@@ -6,7 +6,13 @@ An on-demand native Windows file-preview window for desktop apps. The first inte
 
 Download the [Windows x64 ZIP](https://github.com/MaxMiksa/preview/releases/latest/download/BetterCodexPreview.zip) and extract the whole `BetterCodexPreview` folder. In Better-Codex, set `workspaceTreePreviewPath` to the absolute path to `BetterCodexPreview.exe` and reload its enhancement controller. You can keep the same path when replacing an existing installation.
 
-Preview displays static JPEG/PNG, UTF-8 text, and highlighted source. Press **Esc** or **Space** to dismiss. The process exits after about five seconds of being hidden. This version is a companion app: it does not register a global shortcut, take over Explorer's preview, or open arbitrary files passed to the EXE. Other apps can integrate using the [host protocol](docs/host-protocol.md).
+Preview displays static JPEG/PNG, UTF-8 text, and highlighted source. Press **Esc** to dismiss, or **Space** when not editing. The process exits after about five seconds of being hidden. This version is a companion app: it does not register a global shortcut, take over Explorer's preview, or open arbitrary files passed to the EXE. Other apps can integrate using the [host protocol](docs/host-protocol.md).
+
+## Edit text
+
+When the host supports editing, click the text of a small UTF-8 document to edit it. Changes, including **Ctrl+Z** (undo) and **Ctrl+Y** (redo), are saved to the original shortly after you stop typing. Undo history lasts until you close the preview. If the file changes on disk, Preview keeps your draft and refuses to overwrite the other changes.
+
+Supported documents include Markdown (as source text), TXT, RST, AsciiDoc, Org, LOG, CSV and TSV, up to 160 KiB. Truncated previews, source code and images stay read-only. See [local memory measurements](docs/text-autosave.md).
 
 ## Build on Windows
 
