@@ -4,7 +4,9 @@ An on-demand native Windows file-preview window for desktop apps. The first inte
 
 ## Download
 
-Download the [Windows x64 ZIP](https://github.com/MaxMiksa/preview/releases/latest/download/BetterCodexPreview.zip) and extract the whole `BetterCodexPreview` folder. In Better-Codex, set `workspaceTreePreviewPath` to the absolute path to `BetterCodexPreview.exe` and reload its enhancement controller. You can keep the same path when replacing an existing installation.
+Download the [Windows x64 ZIP](https://github.com/MaxMiksa/preview/releases/latest/download/BetterCodexPreview.zip) and extract the whole `BetterCodexPreview` folder. In Better-Codex, set `workspaceTreePreviewPath` to the absolute path to `BetterCodexPreview.exe` and reload its enhancement controller.
+
+To update an existing installation, close Preview, wait for the process to exit, and replace the entire contents of the installation folder, including the `nsh` subfolder. Replacing just the EXE leaves the old renderer in place. If the EXE path stays the same, Better-Codex does not need to reload.
 
 Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 text, and highlighted source. Markdown headings, lists, tables, and code blocks are formatted in place. Images show their alt text instead of loading, and only HTTP(S) links can open in the browser. Use **Open** in the toolbar to view the original file.
 
