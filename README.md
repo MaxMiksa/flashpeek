@@ -14,9 +14,13 @@ Press **Esc** to dismiss, or **Space** when not editing. The process exits after
 
 ## Edit text
 
-When the host supports editing, click the text of a small UTF-8 document to edit it. Markdown opens formatted; press **Ctrl+E** to switch between the source editor and the formatted preview. Changes, including **Ctrl+Z** (undo) and **Ctrl+Y** (redo), are saved to the original shortly after you stop typing. Undo history lasts until you close the preview. If the file changes on disk, Preview keeps your draft and refuses to overwrite the other changes.
+When the host supports editing, click the text of a small UTF-8 file to edit it. Markdown opens formatted; press **Ctrl+E** to switch between the source editor and formatted preview. **Ctrl+Z** undoes and **Ctrl+Y** redoes changes until you close Preview. If the file changes on disk, Preview keeps your draft instead of overwriting the other changes.
 
-Supported documents include Markdown, TXT, RST, AsciiDoc, Org, LOG, CSV and TSV, up to 160 KiB. Truncated previews, source code and images stay read-only. See [local memory measurements](docs/text-autosave.md).
+Better-Codex supports two save modes for complete, writable UTF-8 files up to 160 KiB:
+
+- **Autosave:** Markdown, TXT, RST, AsciiDoc, Org, LOG, CSV, TSV, extensionless README and LICENSE, JSON, JSONC, YAML, TOML, INI, `.gitignore`, `.gitattributes`, and `.env.example`. Structured configs with invalid syntax stay in the editor without being written to disk.
+- **Ctrl+S only:** `.js`, `.ts`, `.py`, `.sh`, `.ps1`, `Dockerfile`, and `Makefile`. Closing the preview never saves a manual draft on your behalf.
+- Other source files, actual `.env` variants, images, and truncated previews are not editable. See [local memory measurements](docs/text-autosave.md).
 
 ## Build on Windows
 

@@ -10,9 +10,9 @@ import { pathToFileURL } from "url";
 type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
   image?: string; width?: number; height?: number; body?: string; ext?: string; truncated?: boolean;
-  editable?: boolean;
+  editable?: boolean; saveMode?: "manual";
 };
-type SaveStatus = "editable" | "saving" | "saved" | "conflict" | "limit" | "error";
+type SaveStatus = "editable" | "dirty" | "saving" | "saved" | "conflict" | "limit" | "invalid" | "error";
 type Draft = {
   item: Item; value: string; saved: string; revision: number; status: SaveStatus;
   timer?: ReturnType<typeof setTimeout>; pending?: Promise<boolean>;
@@ -81,13 +81,17 @@ function MarkdownPreview(props: { body: string }) {
   </Scroll>;
 }
 
-function saveLabel(status: SaveStatus, zh: boolean) {
+function saveLabel(status: SaveStatus, zh: boolean, manual: boolean) {
   switch (status) {
-    case "editable": return zh ? "可编辑 · 自动保存" : "Editable · Autosave";
+    case "editable": return manual
+      ? (zh ? "可编辑 · Ctrl+S 保存" : "Editable · Ctrl+S to save")
+      : (zh ? "可编辑 · 自动保存" : "Editable · Autosave");
+    case "dirty": return zh ? "未保存 · Ctrl+S 保存" : "Unsaved · Ctrl+S to save";
     case "saving": return zh ? "正在保存…" : "Saving…";
     case "saved": return zh ? "已保存" : "Saved";
     case "conflict": return zh ? "原文件已变更，未覆盖" : "File changed on disk; not overwritten";
     case "limit": return zh ? "超出编辑限制，未保存" : "Edit limit exceeded; not saved";
+    case "invalid": return zh ? "配置语法无效，未保存" : "Invalid config syntax; not saved";
     case "error": return zh ? "保存失败 · Ctrl+S 重试" : "Save failed · Ctrl+S to retry";
   }
 }
@@ -143,14 +147,15 @@ function App() {
   }
   function schedule(edit: Draft) {
     clearTimeout(edit.timer);
-    if (edit.status !== "conflict" && edit.value !== edit.saved)
+    if (edit.item.saveMode !== "manual" && edit.status !== "conflict" && edit.value !== edit.saved)
       edit.timer = setTimeout(() => void save(edit), saveDelay);
   }
   function changed(f: Item, value: string) {
     const edit = draft;
     if (!edit || edit.item !== f || edit.value === value) return;
     edit.value = value;
-    if (edit.status !== "conflict") setStatus(edit, value === edit.saved && !edit.pending ? "saved" : "saving");
+    if (!edit.pending && edit.status !== "conflict")
+      setStatus(edit, value === edit.saved ? "saved" : edit.item.saveMode === "manual" ? "dirty" : "saving");
     if (!edit.pending && !dismissing) schedule(edit);
   }
   async function send(edit: Draft, body: string): Promise<SaveStatus> {
@@ -166,7 +171,8 @@ function App() {
         if (!info.isFile() || info.size > 256) return "error";
         const response = JSON.parse(await readFile(result, "utf8"));
         if (response.revision !== revision) continue;
-        if (response.status === "saved" || response.status === "conflict" || response.status === "limit")
+        if (response.status === "saved" || response.status === "conflict" ||
+            response.status === "limit" || response.status === "invalid")
           return response.status;
         return "error";
       } catch { /* Host has not yet published the reply. */ }
@@ -187,8 +193,10 @@ function App() {
     const task = send(edit, body).catch((): SaveStatus => "error").then(status => {
       edit.pending = undefined;
       if (status === "saved") edit.saved = body;
-      setStatus(edit, status);
-      if (!dismissing && draft === edit && edit.value !== body) schedule(edit);
+      const newer = edit.value !== body;
+      setStatus(edit, status === "conflict" || !newer ? status : edit.value === edit.saved
+        ? "saved" : edit.item.saveMode === "manual" ? "dirty" : "saving");
+      if (!dismissing && draft === edit && newer) schedule(edit);
       return status === "saved";
     });
     edit.pending = task;
@@ -200,12 +208,14 @@ function App() {
     try {
       const edit = draft;
       if (edit) {
-        while (edit.pending || edit.value !== edit.saved) {
-          if (await save(edit) || edit.value === edit.saved) continue;
+        const manual = edit.item.saveMode === "manual";
+        if (edit.pending) await edit.pending;
+        while (edit.value !== edit.saved) {
+          if (!manual && (await save(edit) || edit.value === edit.saved)) continue;
           const zh = edit.item.zh;
           const result = await AlertDialog.show({
             title: zh ? "关闭并丢弃未保存的修改？" : "Discard unsaved changes?",
-            description: saveLabel(edit.status, zh),
+            description: saveLabel(edit.status, zh, manual),
             closeOnEscape: true,
             actions: [
               { id: "keep", label: zh ? "继续编辑" : "Keep editing", role: "cancel" },
@@ -249,7 +259,9 @@ function App() {
         void mark(request, "blocked");
         return;
       }
-      const next: Item = { ...data, request, editable: data.editable === true && !data.image && !data.truncated };
+      const manual = data.saveMode === "manual";
+      const next: Item = { ...data, request, saveMode: manual ? "manual" : undefined,
+        editable: (manual || data.editable === true) && !data.image && !data.truncated };
       const old = item()?.request;
       // The prebuilt runtime does not expose its process-wide decoded image
       // budget to TSX. Bound that cache by retiring the runner on new images.
@@ -293,7 +305,7 @@ function App() {
   win.on("closePress", () => { void dismiss().catch(() => {}); });
   keymap.bind("escape", () => { void dismiss().catch(() => {}); });
   keymap.bind("space", () => { void dismiss().catch(() => {}); }, { when: "notEditing" });
-  keymap.bind("mod+s", () => { if (draft) void save(draft); }, { when: "always" });
+  keymap.bind("mod+s", () => { if (draft && !dismissing) void save(draft); }, { when: "always", overFocused: true });
   keymap.bind("mod+e", toggleMarkdown, { when: "always", overFocused: true });
   arm();
 
@@ -308,7 +320,7 @@ function App() {
         f.image ? `${f.width} × ${f.height}` : ext.toUpperCase(),
         sizeLabel(f.size),
         f.truncated ? (f.zh ? "仅预览开头" : "Partial preview") : null,
-        f.editable && (!markdown || markdownSource() || saveStatus() !== "editable") ? saveLabel(saveStatus(), f.zh) : null,
+        f.editable && (!markdown || markdownSource() || saveStatus() !== "editable") ? saveLabel(saveStatus(), f.zh, f.saveMode === "manual") : null,
         f.editable && markdown ? (markdownSource() ? (f.zh ? "Ctrl+E 预览" : "Ctrl+E to preview") :
           (f.zh ? "Ctrl+E 编辑" : "Ctrl+E to edit")) : null,
       ].filter(Boolean).join(" · ");
