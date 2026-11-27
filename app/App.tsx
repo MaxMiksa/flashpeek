@@ -1,5 +1,5 @@
-import { Image, Text, View, keymap, mount, signal } from "nsh";
-import { Button, Editor } from "nsh/base";
+import { Image, Scroll, Text, View, keymap, mount, signal } from "nsh";
+import { Button, Editor, TextView } from "nsh/base";
 import { Application, currentWindow } from "nsh/desktop";
 import { readFile, stat, writeFile } from "fs/promises";
 import { dirname, join } from "path";
@@ -46,6 +46,22 @@ function sizeLabel(size: number) {
   if (size >= 1048576) return `${(size / 1048576).toFixed(1)} MiB`;
   if (size >= 1024) return `${(size / 1024).toFixed(1)} KiB`;
   return `${size} B`;
+}
+
+function MarkdownPreview(props: { body: string }) {
+  return <Scroll style={{flex:1,minHeight:0}} contentStyle={{alignItems:"center",paddingHorizontal:24,paddingVertical:24}}>
+    <TextView markdown={props.body} options={{html:false,images:false}} links="open" selectable
+      style={{width:"100%",maxWidth:800}}
+      styles={{
+        root:{fontSize:15,lineHeight:23,color:palette.fg},
+        heading1:{fontSize:32,lineHeight:40},
+        heading2:{fontSize:24,lineHeight:32},
+        heading3:{fontSize:19,lineHeight:26},
+        link:{color:"#83d5cc"},
+        code:{backgroundColor:"#252a31"},
+        codeBlock:{backgroundColor:"#1b1f25",borderColor:palette.line},
+      }}/>
+  </Scroll>;
 }
 
 function App() {
@@ -131,9 +147,11 @@ function App() {
     {() => {
       const f = item();
       if (!f) return null;
+      const ext = typeof f.ext === "string" ? f.ext.toLowerCase() : "";
+      const markdown = ext === "md" || ext === "markdown" || /\.(?:md|markdown)$/i.test(f.name);
       const place = f.openable ? (f.zh ? "打开" : "Open") : (f.zh ? "定位" : "Show file");
       const metadata = [
-        f.image ? `${f.width} × ${f.height}` : f.ext?.toUpperCase(),
+        f.image ? `${f.width} × ${f.height}` : ext.toUpperCase(),
         sizeLabel(f.size),
         f.truncated ? (f.zh ? "仅预览开头" : "Partial preview") : null,
       ].filter(Boolean).join(" · ");
@@ -160,9 +178,10 @@ function App() {
           <Image src={pathToFileURL(join(dirname(dirname(f.request)),f.image)).href}
             style={{width:"100%",height:"100%",objectFit:"contain"}}
             onLoad={() => painted(f)} onError={() => failed(f)}/>
-        </View> : <Editor style={{flex:1,backgroundColor:palette.canvas}} value={f.body ?? ""} language={f.ext || f.name}
+        </View> : markdown ? <MarkdownPreview body={f.body ?? ""}/> :
+          <Editor style={{flex:1,backgroundColor:palette.canvas}} value={f.body ?? ""} language={ext || f.name}
           readOnly activeLine={false} scrollBeyondLastLine={false}
-          lineNumbers={Boolean(f.ext && !["txt","md","markdown","log"].includes(f.ext))} softWrap/>}
+          lineNumbers={Boolean(ext && !["txt","log"].includes(ext))} softWrap/>}
       </View>;
     }}
   </View>;

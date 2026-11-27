@@ -13,6 +13,8 @@ Common fields: `name` (display name, at most 255 characters), `size` (original b
 
 Do not put original file paths or executable commands in the request. Reusing a staged basename for identical bytes enables decoding cache hits; do not reuse a basename for different bytes.
 
+Markdown uses the same text request. An `ext` of `md` or `markdown`, or a matching filename suffix, enables formatted preview. Inline HTML is shown as text and embedded images show alt text without loading. Only HTTP(S) links can open, in the browser and only when clicked; relative paths and document anchors are not followed.
+
 ## Handle replies
 
 Preview creates empty marker files beside the request:

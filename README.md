@@ -6,7 +6,9 @@ An on-demand native Windows file-preview window for desktop apps. The first inte
 
 Download the [Windows x64 ZIP](https://github.com/MaxMiksa/preview/releases/latest/download/BetterCodexPreview.zip) and extract the whole `BetterCodexPreview` folder. In Better-Codex, set `workspaceTreePreviewPath` to the absolute path to `BetterCodexPreview.exe` and reload its enhancement controller. You can keep the same path when replacing an existing installation.
 
-Preview displays static JPEG/PNG, UTF-8 text, and highlighted source. Press **Esc** or **Space** to dismiss. The process exits after about five seconds of being hidden. This version is a companion app: it does not register a global shortcut, take over Explorer's preview, or open arbitrary files passed to the EXE. Other apps can integrate using the [host protocol](docs/host-protocol.md).
+Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 text, and highlighted source. Markdown headings, lists, tables, and code blocks are formatted in place. Images show their alt text instead of loading, and only HTTP(S) links can open in the browser. Use **Open** in the toolbar to view the original file.
+
+Press **Esc** or **Space** to dismiss. The process exits after about five seconds of being hidden. Preview is a companion app: it does not register a global shortcut, take over Explorer's preview, or open arbitrary files passed to the EXE. Other apps can integrate using the [host protocol](docs/host-protocol.md).
 
 ## Build on Windows
 

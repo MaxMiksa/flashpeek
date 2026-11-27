@@ -20,6 +20,7 @@
   },
   "capabilities": {
     "application": true,
+    "openUrl": {"schemes":["http","https"]},
     "windows": {"kinds":["normal"],"levels":["normal","floating"],"max":1},
     "fs": {"read":["${dataDir}/requests"],"write":["${dataDir}/requests"]}
   }
