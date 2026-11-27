@@ -10,7 +10,13 @@ To update an existing installation, close Preview, wait for the process to exit,
 
 Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 text, and highlighted source. Markdown headings, lists, tables, and code blocks are formatted in place. Images show their alt text instead of loading, and only HTTP(S) links can open in the browser. Use **Open** in the toolbar to view the original file.
 
-Press **Esc** or **Space** to dismiss. The process exits after about five seconds of being hidden. Preview is a companion app: it does not register a global shortcut, take over Explorer's preview, or open arbitrary files passed to the EXE. Other apps can integrate using the [host protocol](docs/host-protocol.md).
+Press **Esc** to dismiss, or **Space** when not editing. The process exits after about five seconds of being hidden. Preview is a companion app: it does not register a global shortcut, take over Explorer's preview, or open arbitrary files passed to the EXE. Other apps can integrate using the [host protocol](docs/host-protocol.md).
+
+## Edit text
+
+When the host supports editing, click the text of a small UTF-8 document to edit it. Markdown opens formatted; press **Ctrl+E** to switch between the source editor and the formatted preview. Changes, including **Ctrl+Z** (undo) and **Ctrl+Y** (redo), are saved to the original shortly after you stop typing. Undo history lasts until you close the preview. If the file changes on disk, Preview keeps your draft and refuses to overwrite the other changes.
+
+Supported documents include Markdown, TXT, RST, AsciiDoc, Org, LOG, CSV and TSV, up to 160 KiB. Truncated previews, source code and images stay read-only. See [local memory measurements](docs/text-autosave.md).
 
 ## Build on Windows
 

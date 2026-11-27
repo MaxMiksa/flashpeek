@@ -1,7 +1,8 @@
 import { Image, Scroll, Text, View, keymap, mount, signal } from "nsh";
-import { Button, Editor, TextView } from "nsh/base";
+import { AlertDialog, Button, Editor, TextView } from "nsh/base";
+import type { EditorRef } from "nsh/base";
 import { Application, currentWindow } from "nsh/desktop";
-import { readFile, stat, writeFile } from "fs/promises";
+import { readFile, rename, stat, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 import process from "process";
 import { pathToFileURL } from "url";
@@ -9,7 +10,15 @@ import { pathToFileURL } from "url";
 type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
   image?: string; width?: number; height?: number; body?: string; ext?: string; truncated?: boolean;
+  editable?: boolean;
 };
+type SaveStatus = "editable" | "saving" | "saved" | "conflict" | "limit" | "error";
+type Draft = {
+  item: Item; value: string; saved: string; revision: number; status: SaveStatus;
+  timer?: ReturnType<typeof setTimeout>; pending?: Promise<boolean>;
+};
+const saveDelay = 450;
+const textLimit = 160 * 1024;
 const idleMs = 5000;
 const validRequest = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/request\.bcpreview$/;
 const validImage = /^image-[0-9a-f]{64}\.(?:jpg|png)$/;
@@ -38,14 +47,22 @@ function requestPath(input: string) {
   return join(process.dataDir, "requests", ...relative.split("/"));
 }
 
-function mark(request: string, kind: "ready" | "failed" | "open" | "closed" | "recycle") {
-  return writeFile(join(dirname(request), kind), "", { flag: "wx" }).catch(() => {});
+function mark(request: string, kind: "ready" | "failed" | "open" | "closed" | "recycle" | "blocked") {
+  return writeFile(join(dirname(request), kind), "").catch(() => {});
 }
 
 function sizeLabel(size: number) {
   if (size >= 1048576) return `${(size / 1048576).toFixed(1)} MiB`;
   if (size >= 1024) return `${(size / 1024).toFixed(1)} KiB`;
   return `${size} B`;
+}
+
+function extension(f: Item) {
+  return typeof f.ext === "string" ? f.ext.toLowerCase() : "";
+}
+
+function isMarkdown(f: Item) {
+  return ["md", "markdown"].includes(extension(f)) || /\.(?:md|markdown)$/i.test(f.name);
 }
 
 function MarkdownPreview(props: { body: string }) {
@@ -64,23 +81,145 @@ function MarkdownPreview(props: { body: string }) {
   </Scroll>;
 }
 
+function saveLabel(status: SaveStatus, zh: boolean) {
+  switch (status) {
+    case "editable": return zh ? "可编辑 · 自动保存" : "Editable · Autosave";
+    case "saving": return zh ? "正在保存…" : "Saving…";
+    case "saved": return zh ? "已保存" : "Saved";
+    case "conflict": return zh ? "原文件已变更，未覆盖" : "File changed on disk; not overwritten";
+    case "limit": return zh ? "超出编辑限制，未保存" : "Edit limit exceeded; not saved";
+    case "error": return zh ? "保存失败 · Ctrl+S 重试" : "Save failed · Ctrl+S to retry";
+  }
+}
+
 function App() {
   const win = currentWindow();
   const item = signal<Item | null>(null);
+  const saveStatus = signal<SaveStatus>("editable");
+  const markdownBody = signal("");
+  const markdownSource = signal(false);
+  const markdownEditorMounted = signal(false);
   const decoded = new Set<string>();
   let serial = 0, lastRequest = "", timer: ReturnType<typeof setTimeout>;
   let recycle = "";
+  let draft: Draft | undefined;
+  let markdownEditor: EditorRef | undefined;
+  let dismissing = false;
   function arm() {
     clearTimeout(timer);
     timer = setTimeout(() => Application.quit(), idleMs);
   }
-  function dismiss(open = false) {
+  function hide(open = false) {
     ++serial;
     const request = item()?.request;
+    if (draft) clearTimeout(draft.timer);
+    draft = undefined;
+    markdownEditor = undefined;
+    markdownBody.set("");
+    markdownEditorMounted.set(false);
     item.set(null);
     win.hide();
     arm();
     if (request) void mark(request, open ? "open" : "closed");
+  }
+  function setStatus(edit: Draft, status: SaveStatus) {
+    edit.status = status;
+    if (draft === edit) saveStatus.set(status);
+  }
+  function toggleMarkdown() {
+    const edit = draft;
+    if (dismissing || !edit || !isMarkdown(edit.item)) return;
+    if (markdownSource()) {
+      markdownBody.set(edit.value);
+      markdownEditor?.blur();
+      markdownSource.set(false);
+    } else {
+      markdownEditorMounted.set(true);
+      markdownSource.set(true);
+      requestAnimationFrame(() => {
+        if (draft === edit && markdownSource()) markdownEditor?.focus();
+      });
+    }
+  }
+  function schedule(edit: Draft) {
+    clearTimeout(edit.timer);
+    if (edit.status !== "conflict" && edit.value !== edit.saved)
+      edit.timer = setTimeout(() => void save(edit), saveDelay);
+  }
+  function changed(f: Item, value: string) {
+    const edit = draft;
+    if (!edit || edit.item !== f || edit.value === value) return;
+    edit.value = value;
+    if (edit.status !== "conflict") setStatus(edit, value === edit.saved && !edit.pending ? "saved" : "saving");
+    if (!edit.pending && !dismissing) schedule(edit);
+  }
+  async function send(edit: Draft, body: string): Promise<SaveStatus> {
+    const revision = ++edit.revision;
+    const dir = dirname(edit.item.request), result = join(dir, "save-result.json");
+    const tmp = join(dir, "save.tmp");
+    await writeFile(tmp, JSON.stringify({revision, body}));
+    await rename(tmp, join(dir, "save.json"));
+    for (let i = 0; i < 50 && draft === edit; i++) {
+      await new Promise<void>(resolve => setTimeout(resolve, 100));
+      try {
+        const info = await stat(result);
+        if (!info.isFile() || info.size > 256) return "error";
+        const response = JSON.parse(await readFile(result, "utf8"));
+        if (response.revision !== revision) continue;
+        if (response.status === "saved" || response.status === "conflict" || response.status === "limit")
+          return response.status;
+        return "error";
+      } catch { /* Host has not yet published the reply. */ }
+    }
+    return "error";
+  }
+  function save(edit: Draft): Promise<boolean> {
+    clearTimeout(edit.timer);
+    if (edit.pending) return edit.pending;
+    if (edit.value === edit.saved) return Promise.resolve(true);
+    if (edit.status === "conflict") return Promise.resolve(false);
+    const body = edit.value;
+    if (body.length > textLimit) {
+      setStatus(edit, "limit");
+      return Promise.resolve(false);
+    }
+    setStatus(edit, "saving");
+    const task = send(edit, body).catch((): SaveStatus => "error").then(status => {
+      edit.pending = undefined;
+      if (status === "saved") edit.saved = body;
+      setStatus(edit, status);
+      if (!dismissing && draft === edit && edit.value !== body) schedule(edit);
+      return status === "saved";
+    });
+    edit.pending = task;
+    return task;
+  }
+  async function dismiss(open = false) {
+    if (dismissing) return;
+    dismissing = true;
+    try {
+      const edit = draft;
+      if (edit) {
+        while (edit.pending || edit.value !== edit.saved) {
+          if (await save(edit) || edit.value === edit.saved) continue;
+          const zh = edit.item.zh;
+          const result = await AlertDialog.show({
+            title: zh ? "关闭并丢弃未保存的修改？" : "Discard unsaved changes?",
+            description: saveLabel(edit.status, zh),
+            closeOnEscape: true,
+            actions: [
+              { id: "keep", label: zh ? "继续编辑" : "Keep editing", role: "cancel" },
+              { id: "discard", label: zh ? "丢弃修改" : "Discard", role: "destructive" },
+            ],
+          });
+          if (result.action !== "discard") return;
+          break;
+        }
+      }
+      hide(open);
+    } finally {
+      dismissing = false;
+    }
   }
   function painted(f: Item) {
     if (item()?.request === f.request) void mark(f.request, "ready");
@@ -104,20 +243,33 @@ function App() {
       if (typeof data.name !== "string" || data.name.length > 255 ||
           !Number.isSafeInteger(data.size) || data.size < 0 ||
           (data.image !== undefined ? typeof data.image !== "string" || !validImage.test(data.image) :
-            typeof data.body !== "string" || data.body.length > 160 * 1024)) throw Error("Invalid request");
+            typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
       if (ticket !== serial || recycle) return;
-      const next: Item = { ...data, request };
+      if (dismissing || draft && (draft.pending || draft.value !== draft.saved)) {
+        void mark(request, "blocked");
+        return;
+      }
+      const next: Item = { ...data, request, editable: data.editable === true && !data.image && !data.truncated };
       const old = item()?.request;
       // The prebuilt runtime does not expose its process-wide decoded image
       // budget to TSX. Bound that cache by retiring the runner on new images.
       if (next.image && !decoded.has(next.image) && decoded.size >= 4) {
         recycle = request;
-        dismiss();
+        hide();
         Application.quit();
         return;
       }
       if (next.image) decoded.add(next.image);
       clearTimeout(timer);
+      if (draft) clearTimeout(draft.timer);
+      draft = next.editable
+        ? {item:next, value:next.body!, saved:next.body!, revision:0, status:"editable"}
+        : undefined;
+      saveStatus.set("editable");
+      markdownEditor = undefined;
+      markdownSource.set(false);
+      markdownEditorMounted.set(false);
+      markdownBody.set(!next.image && isMarkdown(next) ? next.body ?? "" : "");
       item.set(next);
       if (old && old !== request) void mark(old, "closed");
       win.set({ title: next.name + " — Better Codex Preview" });
@@ -138,23 +290,35 @@ function App() {
     if (request) return mark(request, "closed");
   });
   win.set({ closeOnPress: false });
-  win.on("closePress", () => dismiss());
-  keymap.bind("escape", () => dismiss());
-  keymap.bind("space", () => dismiss(), { when: "notEditing" });
+  win.on("closePress", () => { void dismiss().catch(() => {}); });
+  keymap.bind("escape", () => { void dismiss().catch(() => {}); });
+  keymap.bind("space", () => { void dismiss().catch(() => {}); }, { when: "notEditing" });
+  keymap.bind("mod+s", () => { if (draft) void save(draft); }, { when: "always" });
+  keymap.bind("mod+e", toggleMarkdown, { when: "always", overFocused: true });
   arm();
 
   return <View style={{flex:1,backgroundColor:palette.canvas}}>
     {() => {
       const f = item();
       if (!f) return null;
-      const ext = typeof f.ext === "string" ? f.ext.toLowerCase() : "";
-      const markdown = ext === "md" || ext === "markdown" || /\.(?:md|markdown)$/i.test(f.name);
+      const ext = extension(f);
+      const markdown = isMarkdown(f);
       const place = f.openable ? (f.zh ? "打开" : "Open") : (f.zh ? "定位" : "Show file");
-      const metadata = [
+      const metadata = () => [
         f.image ? `${f.width} × ${f.height}` : ext.toUpperCase(),
         sizeLabel(f.size),
         f.truncated ? (f.zh ? "仅预览开头" : "Partial preview") : null,
+        f.editable && (!markdown || markdownSource() || saveStatus() !== "editable") ? saveLabel(saveStatus(), f.zh) : null,
+        f.editable && markdown ? (markdownSource() ? (f.zh ? "Ctrl+E 预览" : "Ctrl+E to preview") :
+          (f.zh ? "Ctrl+E 编辑" : "Ctrl+E to edit")) : null,
       ].filter(Boolean).join(" · ");
+      const textEditor = () => <Editor key={f.request} style={{flex:1,backgroundColor:palette.canvas}}
+        ref={markdown ? ref => { if (item() === f) markdownEditor = ref; } : undefined}
+        defaultValue={f.editable ? f.body ?? "" : undefined}
+        value={f.editable ? undefined : f.body ?? ""} language={ext || f.name}
+        onChange={f.editable ? event => changed(f, event.value) : undefined}
+        readOnly={!f.editable} autoClose={!f.editable} activeLine={false} scrollBeyondLastLine={false}
+        lineNumbers={Boolean(ext && !["txt","md","markdown","log"].includes(ext))} softWrap/>;
       return <View style={{flex:1}}>
         <View style={{height:57,flexDirection:"row",alignItems:"center",backgroundColor:palette.toolbar,
           paddingLeft:15,paddingRight:57,gap:9,borderBottomWidth:1,borderColor:palette.line}}>
@@ -164,10 +328,10 @@ function App() {
             </View>
             <View style={{flex:1,minWidth:0,gap:2}}>
               <Text style={{fontSize:15,fontWeight:"600",color:palette.fg,numberOfLines:1,textOverflow:"ellipsis-middle"}}>{f.name}</Text>
-              <Text style={{fontSize:12,color:palette.secondary,numberOfLines:1}}>{metadata}</Text>
+              <Text style={{fontSize:12,color:palette.secondary,numberOfLines:1}}>{() => metadata()}</Text>
             </View>
           </View>
-          <Button accessibilityLabel={place} onPress={() => dismiss(true)}
+          <Button accessibilityLabel={place} onPress={() => { void dismiss(true).catch(() => {}); }}
             style={{height:34,flexDirection:"row",alignItems:"center",gap:7,paddingHorizontal:11,borderRadius:7,borderWidth:1,borderColor:"#656b74"}}
             hoverStyle={{backgroundColor:"#2a3038"}}>
             <Icon name="external-link" size={15}/>
@@ -178,10 +342,13 @@ function App() {
           <Image src={pathToFileURL(join(dirname(dirname(f.request)),f.image)).href}
             style={{width:"100%",height:"100%",objectFit:"contain"}}
             onLoad={() => painted(f)} onError={() => failed(f)}/>
-        </View> : markdown ? <MarkdownPreview body={f.body ?? ""}/> :
-          <Editor style={{flex:1,backgroundColor:palette.canvas}} value={f.body ?? ""} language={ext || f.name}
-          readOnly activeLine={false} scrollBeyondLastLine={false}
-          lineNumbers={Boolean(ext && !["txt","log"].includes(ext))} softWrap/>}
+        </View> : markdown ? <>
+          {() => !markdownSource() ? <MarkdownPreview body={markdownBody()}/> : null}
+          {() => markdownEditorMounted() ? <View accessibilityElementsHidden={!markdownSource()}
+            style={{flex:1,display:markdownSource() ? "flex" : "none"}}>
+            {textEditor()}
+          </View> : null}
+        </> : textEditor()}
       </View>;
     }}
   </View>;
