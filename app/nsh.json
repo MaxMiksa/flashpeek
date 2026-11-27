@@ -1,7 +1,7 @@
 {
   "name": "BetterCodexPreview",
   "id": "dev.bettercodex.workspace-preview",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "entry": "App.tsx",
   "appearance": "dark",
   "singleInstance": true,

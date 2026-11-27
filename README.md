@@ -4,7 +4,7 @@ An on-demand native Windows file-preview window for desktop apps. The first inte
 
 ## Download
 
-Download the [Windows x64 ZIP](https://github.com/MaxMiksa/preview/releases/tag/v1.0.0) and extract the whole `BetterCodexPreview` folder. In Better-Codex, set `workspaceTreePreviewPath` to the absolute path to `BetterCodexPreview.exe` and reload its enhancement controller. An existing v1.0.0 installation works without moving or reinstalling it.
+Download the [Windows x64 ZIP](https://github.com/MaxMiksa/preview/releases/latest/download/BetterCodexPreview.zip) and extract the whole `BetterCodexPreview` folder. In Better-Codex, set `workspaceTreePreviewPath` to the absolute path to `BetterCodexPreview.exe` and reload its enhancement controller. You can keep the same path when replacing an existing installation.
 
 Preview displays static JPEG/PNG, UTF-8 text, and highlighted source. Press **Esc** or **Space** to dismiss. The process exits after about five seconds of being hidden. This version is a companion app: it does not register a global shortcut, take over Explorer's preview, or open arbitrary files passed to the EXE. Other apps can integrate using the [host protocol](docs/host-protocol.md).
 
