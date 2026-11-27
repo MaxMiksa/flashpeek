@@ -1,0 +1,22 @@
+# Preview
+
+An on-demand native Windows file-preview window for desktop apps. The first integration is [Better-Codex](https://github.com/MaxMiksa/better-codex): open its workspace tree, select a file, and press **Space**.
+
+## Download
+
+Download the [Windows x64 ZIP](https://github.com/MaxMiksa/preview/releases/tag/v1.0.0) and extract the whole `BetterCodexPreview` folder. In Better-Codex, set `workspaceTreePreviewPath` to the absolute path to `BetterCodexPreview.exe` and reload its enhancement controller. An existing v1.0.0 installation works without moving or reinstalling it.
+
+Preview displays static JPEG/PNG, UTF-8 text, and highlighted source. Press **Esc** or **Space** to dismiss. The process exits after about five seconds of being hidden. This version is a companion app: it does not register a global shortcut, take over Explorer's preview, or open arbitrary files passed to the EXE. Other apps can integrate using the [host protocol](docs/host-protocol.md).
+
+## Build on Windows
+
+1. Download [NSH 0.7.2 for Windows x64](https://github.com/longbridge/nsh/releases/tag/v0.7.2), verify its published SHA-256, and extract the distribution with both `bin` and `runtime`.
+2. From this repository root, pass its `nsh.exe` to the build script and choose a new output directory:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Preview.ps1 -NshExe 'C:\path\to\nsh\bin\nsh.exe' -OutputDir .\dist
+```
+
+This uses the official prebuilt Windows runtime: no local Rust compilation, Node.js, or Better-Codex checkout is required. The build produces `BetterCodexPreview.zip` and an unpacked folder. The executable name, app ID, and request protocol are retained for compatibility with existing hosts.
+
+Preview source is [MIT-licensed](LICENSE). The archive includes the license and notices for NSH's prebuilt runner (Apache-2.0).
