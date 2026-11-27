@@ -14,7 +14,7 @@ Press **Esc** to dismiss, or **Space** when not editing. The process exits after
 
 ## Edit text
 
-When the host supports editing, click the text of a small UTF-8 file to edit it. Markdown opens formatted; press **Ctrl+E** to switch between the source editor and formatted preview. **Ctrl+Z** undoes and **Ctrl+Y** redoes changes until you close Preview. If the file changes on disk, Preview keeps your draft instead of overwriting the other changes.
+Editable Markdown opens in **Preview** mode. Use **Preview / Edit** in the toolbar or press **Ctrl+E** to switch between formatted Markdown and its source. Click the text of other editable files to edit them. **Ctrl+Z** undoes and **Ctrl+Y** redoes changes until you close Preview. If the file changes on disk, Preview keeps your draft instead of overwriting the other changes.
 
 Better-Codex supports two save modes for complete, writable UTF-8 files up to 160 KiB:
 

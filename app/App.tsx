@@ -1,5 +1,5 @@
 import { Image, Scroll, Text, View, keymap, mount, signal } from "nsh";
-import { AlertDialog, Button, Editor, TextView } from "nsh/base";
+import { AlertDialog, Button, Editor, Tab, Tabs, TextView } from "nsh/base";
 import type { EditorRef } from "nsh/base";
 import { Application, currentWindow } from "nsh/desktop";
 import { readFile, rename, stat, writeFile } from "fs/promises";
@@ -81,6 +81,21 @@ function MarkdownPreview(props: { body: string }) {
   </Scroll>;
 }
 
+function MarkdownModeSwitch(props: { zh: boolean; source: boolean; onChange: (source: boolean) => void }) {
+  const segment = (source: boolean, label: string) => <Tab selected={props.source === source}
+    onPress={() => props.onChange(source)}
+    style={{width:64,height:26,borderRadius:5,alignItems:"center",justifyContent:"center"}}
+    hoverStyle={{backgroundColor:"#2a3038"}} selectedStyle={{backgroundColor:"#3a434d"}}>
+    <Text style={{fontSize:13,fontWeight:"500",color:props.source === source ? palette.fg : palette.secondary}}>{label}</Text>
+  </Tab>;
+  return <Tabs orientation="horizontal" accessibilityLabel={props.zh ? "Markdown 显示模式" : "Markdown view mode"}
+    style={{height:34,flexDirection:"row",alignItems:"center",paddingHorizontal:3,gap:2,
+      borderRadius:7,borderWidth:1,borderColor:palette.line,backgroundColor:palette.canvas}}>
+    {segment(false, props.zh ? "预览" : "Preview")}
+    {segment(true, props.zh ? "编辑" : "Edit")}
+  </Tabs>;
+}
+
 function saveLabel(status: SaveStatus, zh: boolean, manual: boolean) {
   switch (status) {
     case "editable": return manual
@@ -130,10 +145,10 @@ function App() {
     edit.status = status;
     if (draft === edit) saveStatus.set(status);
   }
-  function toggleMarkdown() {
+  function setMarkdownSource(source: boolean) {
     const edit = draft;
-    if (dismissing || !edit || !isMarkdown(edit.item)) return;
-    if (markdownSource()) {
+    if (dismissing || !edit || !isMarkdown(edit.item) || markdownSource() === source) return;
+    if (!source) {
       markdownBody.set(edit.value);
       markdownEditor?.blur();
       markdownSource.set(false);
@@ -306,7 +321,7 @@ function App() {
   keymap.bind("escape", () => { void dismiss().catch(() => {}); });
   keymap.bind("space", () => { void dismiss().catch(() => {}); }, { when: "notEditing" });
   keymap.bind("mod+s", () => { if (draft && !dismissing) void save(draft); }, { when: "always", overFocused: true });
-  keymap.bind("mod+e", toggleMarkdown, { when: "always", overFocused: true });
+  keymap.bind("mod+e", () => setMarkdownSource(!markdownSource()), { when: "always", overFocused: true });
   arm();
 
   return <View style={{flex:1,backgroundColor:palette.canvas}}>
@@ -321,8 +336,6 @@ function App() {
         sizeLabel(f.size),
         f.truncated ? (f.zh ? "仅预览开头" : "Partial preview") : null,
         f.editable && (!markdown || markdownSource() || saveStatus() !== "editable") ? saveLabel(saveStatus(), f.zh, f.saveMode === "manual") : null,
-        f.editable && markdown ? (markdownSource() ? (f.zh ? "Ctrl+E 预览" : "Ctrl+E to preview") :
-          (f.zh ? "Ctrl+E 编辑" : "Ctrl+E to edit")) : null,
       ].filter(Boolean).join(" · ");
       const textEditor = () => <Editor key={f.request} style={{flex:1,backgroundColor:palette.canvas}}
         ref={markdown ? ref => { if (item() === f) markdownEditor = ref; } : undefined}
@@ -343,6 +356,7 @@ function App() {
               <Text style={{fontSize:12,color:palette.secondary,numberOfLines:1}}>{() => metadata()}</Text>
             </View>
           </View>
+          {markdown && f.editable && <MarkdownModeSwitch zh={f.zh} source={markdownSource()} onChange={setMarkdownSource}/>}
           <Button accessibilityLabel={place} onPress={() => { void dismiss(true).catch(() => {}); }}
             style={{height:34,flexDirection:"row",alignItems:"center",gap:7,paddingHorizontal:11,borderRadius:7,borderWidth:1,borderColor:"#656b74"}}
             hoverStyle={{backgroundColor:"#2a3038"}}>
