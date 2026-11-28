@@ -24,6 +24,8 @@ Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 
 
 The preview window process exits about five seconds after closing. The optional shortcut listener stays in the background; it does not replace the built-in Explorer preview pane.
 
+Long Markdown previews render the sections near the viewport as you scroll. To select or copy the entire source, switch to **Edit** when available or open the original file. See the [performance measurements and loading strategy](docs/preview-performance.md).
+
 ## Edit text
 
 Editable Markdown opens in **Preview** mode. Use **Preview / Edit** in the toolbar or press **Ctrl+E** to switch between formatted Markdown and its source. Click the text of other editable files to edit them. **Ctrl+Z** undoes and **Ctrl+Y** redoes changes until you close Preview. If the file changes on disk, Preview keeps your draft instead of overwriting the other changes.

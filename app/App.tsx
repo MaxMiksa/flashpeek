@@ -1,11 +1,12 @@
-import { Image, Scroll, Text, View, keymap, mount, signal } from "nsh";
-import { AlertDialog, Button, Editor, Tab, Tabs, TextView } from "nsh/base";
+import { Image, Text, View, batch, keymap, mount, signal } from "nsh";
+import { AlertDialog, Button, Editor, Tab, Tabs } from "nsh/base";
 import type { EditorRef } from "nsh/base";
 import { Application, currentWindow } from "nsh/desktop";
 import { readFile, rename, stat, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 import process from "process";
 import { pathToFileURL } from "url";
+import { MarkdownPreview } from "./MarkdownPreview";
 
 type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
@@ -23,9 +24,12 @@ const idleMs = 5000;
 const dismissArg = "--dismiss-preview=";
 const validRequest = /^(?:windows\/)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/request\.bcpreview$/;
 const validImage = /^image-[0-9a-f]{64}\.(?:jpg|png)$/;
+const requestRoot = process.dataDir ? join(process.dataDir, "requests") : "";
+const requestPrefix = requestRoot && requestRoot.replace(/\\/g, "/").toLowerCase() + "/";
 const palette = {
   toolbar: "#191c21", canvas: "#101216", line: "#373d45",
-  fg: "#f3f4f6", secondary: "#bac1ca", accent: "#245e59",
+  fg: "#f3f4f6", secondary: "#bac1ca", accent: "#245e59", link: "#83d5cc",
+  inlineCode: "#252a31", codeBlock: "#1b1f25",
 };
 const icons = {
   image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m3 17 5-4 4 3 4-5 5 5"/>',
@@ -39,13 +43,12 @@ function Icon(props: { name: keyof typeof icons; size: number }) {
 }
 
 function requestPath(input: string) {
-  if (typeof input !== "string" || !process.dataDir) return null;
-  const base = process.dataDir.replace(/\\/g, "/") + "/requests/";
+  if (typeof input !== "string" || !requestPrefix) return null;
   const candidate = input.replace(/\\/g, "/");
-  if (!candidate.toLowerCase().startsWith(base.toLowerCase())) return null;
-  const relative = candidate.slice(base.length);
+  if (candidate.slice(0, requestPrefix.length).toLowerCase() !== requestPrefix) return null;
+  const relative = candidate.slice(requestPrefix.length);
   if (!validRequest.test(relative)) return null;
-  return join(process.dataDir, "requests", ...relative.split("/"));
+  return join(requestRoot, ...relative.split("/"));
 }
 
 function mark(request: string, kind: "ready" | "failed" | "open" | "closed" | "recycle" | "blocked") {
@@ -69,21 +72,15 @@ function isMarkdown(f: Item) {
   return ["md", "markdown"].includes(extension(f)) || /\.(?:md|markdown)$/i.test(f.name);
 }
 
-function MarkdownPreview(props: { body: string }) {
-  return <Scroll style={{flex:1,minHeight:0}} contentStyle={{alignItems:"center",paddingHorizontal:24,paddingVertical:24}}>
-    <TextView markdown={props.body} options={{html:false,images:false}} links="open" selectable
-      style={{width:"100%",maxWidth:800}}
-      styles={{
-        root:{fontSize:15,lineHeight:23,color:palette.fg},
-        heading1:{fontSize:32,lineHeight:40},
-        heading2:{fontSize:24,lineHeight:32},
-        heading3:{fontSize:19,lineHeight:26},
-        link:{color:"#83d5cc"},
-        code:{backgroundColor:"#252a31"},
-        codeBlock:{backgroundColor:"#1b1f25",borderColor:palette.line},
-      }}/>
-  </Scroll>;
-}
+const markdownStyles = {
+  root:{fontSize:15,lineHeight:23,color:palette.fg},
+  heading1:{fontSize:32,lineHeight:40},
+  heading2:{fontSize:24,lineHeight:32},
+  heading3:{fontSize:19,lineHeight:26},
+  link:{color:palette.link},
+  code:{backgroundColor:palette.inlineCode},
+  codeBlock:{backgroundColor:palette.codeBlock,borderColor:palette.line},
+};
 
 function MarkdownModeSwitch(props: { zh: boolean; source: boolean; onChange: (source: boolean) => void }) {
   const segment = (source: boolean, label: string) => <Tab selected={props.source === source}
@@ -139,10 +136,13 @@ function App() {
     if (draft) clearTimeout(draft.timer);
     draft = undefined;
     markdownEditor = undefined;
-    markdownBody.set("");
-    markdownEditorMounted.set(false);
-    item.set(null);
     win.hide();
+    batch(() => {
+      item.set(null);
+      markdownBody.set("");
+      markdownSource.set(false);
+      markdownEditorMounted.set(false);
+    });
     arm();
     if (request) void mark(request, open ? "open" : "closed");
   }
@@ -154,12 +154,16 @@ function App() {
     const edit = draft;
     if (dismissing || !edit || !isMarkdown(edit.item) || markdownSource() === source) return;
     if (!source) {
-      markdownBody.set(edit.value);
       markdownEditor?.blur();
-      markdownSource.set(false);
+      batch(() => {
+        markdownBody.set(edit.value);
+        markdownSource.set(false);
+      });
     } else {
-      markdownEditorMounted.set(true);
-      markdownSource.set(true);
+      batch(() => {
+        markdownEditorMounted.set(true);
+        markdownSource.set(true);
+      });
       requestAnimationFrame(() => {
         if (draft === edit && markdownSource()) markdownEditor?.focus();
       });
@@ -270,13 +274,15 @@ function App() {
     const ticket = ++serial;
     try {
       const status = await stat(request);
+      if (ticket !== serial || recycle) return;
       if (!status.isFile() || status.size > 1024 * 1024) throw Error("Invalid request");
-      const data = JSON.parse(await readFile(request, "utf8"));
+      const payload = await readFile(request, "utf8");
+      if (ticket !== serial || recycle) return;
+      const data = JSON.parse(payload);
       if (typeof data.name !== "string" || data.name.length > 255 ||
           !Number.isSafeInteger(data.size) || data.size < 0 ||
           (data.image !== undefined ? typeof data.image !== "string" || !validImage.test(data.image) :
             typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
-      if (ticket !== serial || recycle) return;
       if (dismissing || draft && (draft.pending || draft.value !== draft.saved)) {
         void mark(request, "blocked");
         return;
@@ -299,12 +305,14 @@ function App() {
       draft = next.editable
         ? {item:next, value:next.body!, saved:next.body!, revision:0, status:"editable"}
         : undefined;
-      saveStatus.set("editable");
       markdownEditor = undefined;
-      markdownSource.set(false);
-      markdownEditorMounted.set(false);
-      markdownBody.set(!next.image && isMarkdown(next) ? next.body ?? "" : "");
-      item.set(next);
+      batch(() => {
+        item.set(next);
+        saveStatus.set("editable");
+        markdownSource.set(false);
+        markdownEditorMounted.set(false);
+        markdownBody.set(!next.image && isMarkdown(next) ? next.body ?? "" : "");
+      });
       if (old && old !== request) void mark(old, "closed");
       win.set({ title: next.name + " — Better Codex Preview" });
       win.show();
@@ -313,7 +321,7 @@ function App() {
         if (item() !== next) return;
         // The first show may still be committing the native window state.
         if (!dismissing && !win.state()?.focused) win.focus();
-        if (!next.image) painted(next);
+        if (!next.image && !isMarkdown(next)) painted(next);
       });
     } catch {
       if (ticket !== serial) return;
@@ -358,7 +366,7 @@ function App() {
         f.truncated ? (f.zh ? "仅预览开头" : "Partial preview") : null,
         f.editable && (!markdown || markdownSource() || saveStatus() !== "editable") ? saveLabel(saveStatus(), f.zh, f.saveMode === "manual") : null,
       ].filter(Boolean).join(" · ");
-      const textEditor = () => <Editor key={f.request} style={{flex:1,backgroundColor:palette.canvas}}
+      const textEditor = () => <Editor style={{flex:1,backgroundColor:palette.canvas}}
         ref={markdown ? ref => { if (item() === f) markdownEditor = ref; } : undefined}
         defaultValue={f.editable ? f.body ?? "" : undefined}
         value={f.editable ? undefined : f.body ?? ""} language={ext || f.name}
@@ -390,7 +398,8 @@ function App() {
             style={{width:"100%",height:"100%",objectFit:"contain"}}
             onLoad={() => painted(f)} onError={() => failed(f)}/>
         </View> : markdown ? <>
-          {() => !markdownSource() ? <MarkdownPreview body={markdownBody()}/> : null}
+          {() => !markdownSource() ? <MarkdownPreview body={markdownBody()} styles={markdownStyles}
+            onReady={() => painted(f)}/> : null}
           {() => markdownEditorMounted() ? <View accessibilityElementsHidden={!markdownSource()}
             style={{flex:1,display:markdownSource() ? "flex" : "none"}}>
             {textEditor()}
