@@ -3,7 +3,8 @@ function Build-PreviewNative {
         [Parameter(Mandatory)][string]$OutputFile,
         [Parameter(Mandatory)][string[]]$Sources,
         [Parameter(Mandatory)][string]$Subsystem,
-        [Parameter(Mandatory)][string[]]$Libraries
+        [Parameter(Mandatory)][string[]]$Libraries,
+        [string]$Manifest
     )
     $vsWhere = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (!(Test-Path -LiteralPath $vsWhere -PathType Leaf)) { throw 'Install the Visual Studio C++ Build Tools and Windows SDK.' }
@@ -26,13 +27,17 @@ function Build-PreviewNative {
     $objects = @($sourcePaths | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' })
     $nativeArgs = @('/nologo','/std:c++17','/O2','/MT','/EHsc','/W4','/WX') + $includes +
         @("/Fe$output") + $sourcePaths + @('/link',"/SUBSYSTEM:$Subsystem") + $libPaths + $Libraries
+    if ($Manifest) { $nativeArgs += @('/MANIFEST:EMBED', ('/MANIFESTINPUT:' + (Join-Path $PSScriptRoot "..\windows\$Manifest"))) }
     $objectDir = Join-Path (Split-Path $output) ('.preview-build-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $objectDir | Out-Null
+    $nativeOldPath = $env:Path
     Push-Location -LiteralPath $objectDir
     try {
+        if ($Manifest) { $env:Path = "$sdk\bin\$sdkVersion\x64;$nativeOldPath" }
         & $cl @nativeArgs
         if ($LASTEXITCODE -ne 0) { throw "$OutputFile compilation failed." }
     } finally {
+        $env:Path = $nativeOldPath
         foreach ($object in $objects) {
             if (Test-Path -LiteralPath $object -PathType Leaf) { Remove-Item -LiteralPath $object }
         }

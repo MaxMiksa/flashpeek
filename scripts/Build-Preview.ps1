@@ -1,6 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$NshExe,
-    [Parameter(Mandatory)][string]$OutputDir
+    [Parameter(Mandatory)][string]$OutputDir,
+    [string]$FeedUrl = 'https://github.com/MaxMiksa/preview/releases/latest/download/preview-update.json',
+    [ValidatePattern('^[A-Za-z0-9-]+$')][string]$Channel = 'stable'
 )
 $ErrorActionPreference = 'Stop'
 $nshCommand = (Get-Item -LiteralPath $NshExe).FullName
@@ -16,6 +18,19 @@ $previewWindowsSources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '
 $nshOutput = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 if (Test-Path -LiteralPath $nshOutput) { throw 'Choose a new output directory.' }
 $nshSource = Join-Path $PSScriptRoot '..\app'
+$previewVersion = (Get-Content -Raw -LiteralPath (Join-Path $nshSource 'nsh.json') | ConvertFrom-Json).version
+if ($previewVersion -cnotmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z') { throw 'app/nsh.json must contain a semantic version.' }
+$previewFeed = $null
+if (![uri]::TryCreate($FeedUrl, [UriKind]::Absolute, [ref]$previewFeed) -or
+    $previewFeed.Scheme -ne 'https' -or !$previewFeed.Host -or $previewFeed.UserInfo) { throw 'The installed feed must be an HTTPS URL.' }
+$previewIscc = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+if (!$previewIscc) {
+    $previewIscc = @(
+        (Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Inno Setup 6\ISCC.exe')
+        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+}
 . (Join-Path $PSScriptRoot 'PreviewNativeBuild.ps1')
 $nshOldPath = $env:Path
 Push-Location -LiteralPath $nshSource
@@ -32,11 +47,20 @@ try {
     $previewEntry = Join-Path $nshProduct 'Preview.exe'
     $previewRunner = Join-Path $nshProduct 'Preview.Runner.exe'
     Move-Item -LiteralPath $previewEntry -Destination $previewRunner
-    Build-PreviewNative -OutputFile $previewEntry -Sources 'launch\PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib')
+    Build-PreviewNative -OutputFile $previewEntry -Sources 'launch\PreviewLauncher.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
     Build-PreviewNative -OutputFile (Join-Path $nshProduct 'PreviewHotkey.exe') -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib')
     $previewHost = Join-Path $nshProduct 'PreviewRequestHost.exe'
-    & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:winexe /platform:x64 /reference:System.Web.Extensions.dll "/out:$previewHost" $previewWindowsSources
-    if ($LASTEXITCODE -ne 0) { throw 'PreviewRequestHost compilation failed.' }
+    $previewVersionSource = Join-Path $nshOutput 'PreviewBuild.g.cs'
+    try {
+        "internal static class PreviewBuild { internal const string Version = `"$previewVersion`"; }" |
+            Set-Content -LiteralPath $previewVersionSource -Encoding Ascii
+        & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll "/out:$previewHost" $previewWindowsSources $previewVersionSource
+        if ($LASTEXITCODE -ne 0) { throw 'PreviewRequestHost compilation failed.' }
+    } finally { Remove-Item -LiteralPath $previewVersionSource -ErrorAction SilentlyContinue }
+    $previewUpdater = Join-Path $nshProduct 'PreviewUpdater.exe'
+    $previewUpdaterSources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '..\updater') -Filter '*.cs' -File | ForEach-Object FullName)
+    & $previewCompiler /nologo /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll "/out:$previewUpdater" $previewUpdaterSources
+    if ($LASTEXITCODE -ne 0) { throw 'PreviewUpdater compilation failed.' }
     & (Join-Path $PSScriptRoot 'Build-PreviewMedia.ps1') -OutputFile (Join-Path $nshProduct 'PreviewMedia.exe')
     Copy-Item -LiteralPath $nshLicense -Destination (Join-Path $nshProduct 'NSH-LICENSE-APACHE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $nshProduct 'LICENSE.txt')
@@ -54,11 +78,25 @@ try {
         foreach ($previewProgram in 'Preview.exe','Preview.Runner.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $previewProgram),$nshPrefix+$previewProgram) | Out-Null
         }
-        foreach ($nshDoc in 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','PreviewHotkey.exe','PreviewRequestHost.exe','PreviewMedia.exe') {
+        foreach ($nshDoc in 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','PreviewHotkey.exe','PreviewRequestHost.exe','PreviewMedia.exe','PreviewUpdater.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $nshDoc),$nshPrefix+$nshDoc) | Out-Null
         }
     } finally { $nshZip.Dispose() }
 } finally {
     Pop-Location
     $env:Path = $nshOldPath
+}
+
+# Keep the installer input outside the portable tree and never add it to Preview.zip.
+$previewInstallerInput = New-Item -ItemType Directory -Path (Join-Path $nshOutput 'installer-input')
+@{ mode = 'installed'; version = $previewVersion; channel = $Channel; feedUrl = $previewFeed.AbsoluteUri } |
+    ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $previewInstallerInput.FullName 'install-manifest.json') -Encoding UTF8
+$previewIss = Join-Path $nshOutput 'Preview.iss'
+$previewTemplate = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'Preview.iss')
+$previewTemplate.Replace('@PREVIEW_VERSION@', $previewVersion) | Set-Content -LiteralPath $previewIss -Encoding UTF8
+if ($previewIscc) {
+    & $previewIscc $previewIss
+    if ($LASTEXITCODE -ne 0) { throw 'Preview-Setup compilation failed.' }
+} else {
+    Write-Host 'Inno Setup (ISCC.exe) not found. Preview.zip and Preview.iss are ready; compile Preview.iss with Inno Setup 6 to create Preview-Setup.exe.'
 }

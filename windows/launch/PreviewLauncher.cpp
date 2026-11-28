@@ -4,8 +4,10 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include <cstdio>
 #include <string>
 #include <string_view>
+#include "../ProcessArguments.h"
 
 namespace {
 constexpr std::wstring_view dismissFlag = L"--dismiss-preview=";
@@ -14,11 +16,20 @@ bool begins(std::wstring_view text, std::wstring_view prefix) {
     return text.size() >= prefix.size() && text.substr(0, prefix.size()) == prefix;
 }
 
+bool protocolArgument(std::wstring_view text) {
+    constexpr std::wstring_view extension = L".previewreq";
+    const bool absolute = text.size() > 2 && ((text[1] == L':' && (text[2] == L'\\' || text[2] == L'/')) ||
+        text.substr(0, 2) == L"\\\\" || text.substr(0, 2) == L"//");
+    return begins(text, dismissFlag) || (absolute && text.size() >= extension.size() &&
+        !_wcsnicmp(text.data() + text.size() - extension.size(), extension.data(), extension.size()));
+}
+
 bool requestPath(std::wstring& path, const std::wstring& root) {
     for (auto& c : path) if (c == L'/') c = L'\\';
     if (path.size() < root.size() || _wcsnicmp(path.c_str(), root.c_str(), root.size())) return false;
     auto relative = std::wstring_view(path).substr(root.size());
     if (begins(relative, L"windows\\")) relative.remove_prefix(8);
+    else if (begins(relative, L"cli\\")) relative.remove_prefix(4);
     if (relative.size() < 36 || relative.substr(36) != L"\\request.previewreq") return false;
     for (size_t i = 0; i < 36; ++i) {
         const auto c = relative[i];
@@ -80,6 +91,28 @@ std::wstring roaming() {
     std::wstring path(value);
     CoTaskMemFree(value);
     return path;
+}
+
+int cli(const std::wstring& installed, int count, wchar_t** args) {
+    const auto host = installed + L"PreviewRequestHost.exe";
+    std::wstring command = quoteArgument(host) + L" --cli";
+    for (int i = 1; i < count; ++i) command += L" " + quoteArgument(args[i]);
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    PROCESS_INFORMATION child{};
+    // Inherit the console or redirected standard streams and preserve the caller's CWD.
+    if (!CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &child)) {
+        std::fputs("preview: could not start PreviewRequestHost.exe\n", stderr);
+        return 1;
+    }
+    Handle process(child.hProcess), thread(child.hThread);
+    DWORD result = 1;
+    if (WaitForSingleObject(process.value, INFINITE) == WAIT_OBJECT_0) GetExitCodeProcess(process.value, &result);
+    return static_cast<int>(result);
 }
 
 bool isRunner(DWORD processId, const std::wstring& runner) {
@@ -171,27 +204,25 @@ void activate(const std::wstring& runner, const std::wstring& folder, HWND sourc
 }
 
 #ifndef PREVIEW_LAUNCHER_TEST
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
-    int count = 0;
-    const auto args = CommandLineToArgvW(GetCommandLineW(), &count);
-    if (!args) return 1;
+int wmain(int count, wchar_t** args) try {
+    std::wstring executable(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+    if (!length || length >= executable.size()) return 1;
+    executable.resize(length);
+    const auto installed = executable.substr(0, executable.rfind(L'\\') + 1);
+    if (count <= 1 || !protocolArgument(args[1])) return cli(installed, count, args);
     const auto data = roaming();
     const auto app = data + L"\\dev.preview.windows";
     const auto root = app + L"\\requests";
     Request request{};
     const bool valid = !data.empty() && parse(root + L"\\",
         count > 1 ? args[1] : L"", count > 2 ? args[2] : L"", count - 1, request);
-    LocalFree(args);
     if (!valid || !plainDirectory(app) || !plainDirectory(root)) return 2;
     auto folder = request.path.substr(0, request.path.rfind(L'\\') + 1);
     if ((begins(std::wstring_view(folder).substr(root.size() + 1), L"windows\\") &&
-        !plainDirectory(root + L"\\windows")) || !plainDirectory(folder.substr(0, folder.size() - 1)) ||
+        !plainDirectory(root + L"\\windows")) || (begins(std::wstring_view(folder).substr(root.size() + 1), L"cli\\") &&
+        !plainDirectory(root + L"\\cli")) || !plainDirectory(folder.substr(0, folder.size() - 1)) ||
         terminal(folder, true) || !exists(request.path)) return 2;
-    std::wstring executable(32768, L'\0');
-    const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-    if (!length || length >= executable.size()) return 1;
-    executable.resize(length);
-    const auto installed = executable.substr(0, executable.rfind(L'\\') + 1);
     const auto runner = installed + L"Preview.Runner.exe";
     const HWND source = GetForegroundWindow();
     const bool handoff = !request.dismiss && !exists(folder + L"presented");

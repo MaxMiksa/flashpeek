@@ -1,0 +1,33 @@
+param([Parameter(Mandatory)][string]$PackageDir)
+$ErrorActionPreference = 'Stop'
+$package = (Get-Item -LiteralPath $PackageDir).FullName
+$media = Join-Path $package 'PreviewMedia.exe'
+if (!(Test-Path -LiteralPath $media -PathType Leaf)) { throw 'Build Preview first; pass the unpacked Preview product directory.' }
+$previewCompiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$windows = Join-Path $PSScriptRoot '..\windows'
+$updater = Join-Path $PSScriptRoot '..\updater'
+$testRoot = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('preview-tests-' + [guid]::NewGuid().ToString('N')))).FullName
+$versionSource = Join-Path $testRoot 'PreviewBuild.g.cs'
+$version = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\app\nsh.json') | ConvertFrom-Json).version
+if ($version -cnotmatch '^[0-9A-Za-z.+-]+$') { throw 'Invalid Preview version.' }
+"internal static class PreviewBuild { internal const string Version = `"$version`"; }" |
+    Set-Content -LiteralPath $versionSource -Encoding Ascii
+. (Join-Path $PSScriptRoot 'PreviewNativeBuild.ps1')
+$launcher = Join-Path $testRoot 'LauncherTests.exe'
+Build-PreviewNative -OutputFile $launcher -Sources 'tests\LauncherTests.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib')
+& $launcher
+if ($LASTEXITCODE -ne 0) { throw 'LauncherTests failed.' }
+foreach ($suite in @(
+    @{ Main = 'RequestTests'; Directory = $windows; Source = 'tests\RequestTests.cs'; Extra = @($versionSource); Args = @($testRoot, $media) }
+    @{ Main = 'UpdaterTests'; Directory = $updater; Source = 'tests\UpdaterTests.cs'; Extra = @(); Args = @($testRoot) }
+)) {
+    $exe = Join-Path $testRoot ($suite.Main + '.exe')
+    $sources = @(Get-ChildItem -LiteralPath $suite.Directory -Filter '*.cs' -File | ForEach-Object FullName)
+    $sources += @(Join-Path $suite.Directory $suite.Source) + $suite.Extra
+    & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.Drawing.dll "/main:$($suite.Main)" "/out:$exe" $sources
+    if ($LASTEXITCODE -ne 0) { throw "$($suite.Main) compilation failed." }
+    $testArgs = $suite.Args
+    & $exe @testArgs
+    if ($LASTEXITCODE -ne 0) { throw "$($suite.Main) failed." }
+}
+Write-Host "Offline test workspace: $testRoot"

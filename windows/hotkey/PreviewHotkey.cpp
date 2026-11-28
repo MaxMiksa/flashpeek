@@ -152,7 +152,7 @@ struct Broker {
                 startup.StartupInfo.cb = sizeof(startup);
                 startup.lpAttributeList = attributes;
                 PROCESS_INFORMATION child{};
-                if (CreateProcessW(worker.c_str(), args.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT,
+                if (CreateProcessW(worker.c_str(), args.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
                     nullptr, folder.c_str(), &startup.StartupInfo, &child)) {
                     CloseHandle(child.hThread);
                     result = child.hProcess;
@@ -236,6 +236,18 @@ int listen(const std::wstring& executable) {
         focusChanged, 0, 0, WINEVENT_OUTOFCONTEXT);
     Handle broker(hook ? CreateThread(nullptr, 0, brokerThread, &config, 0, nullptr) : nullptr);
     if (broker.value) {
+        const auto updater = folder + L"PreviewUpdater.exe";
+        if (exists(folder + L"install-manifest.json") && exists(updater)) {
+            STARTUPINFOW startup{};
+            startup.cb = sizeof(startup);
+            PROCESS_INFORMATION child{};
+            auto args = L"\"" + updater + L"\" --check-background";
+            if (CreateProcessW(updater.c_str(), args.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                nullptr, folder.c_str(), &startup, &child)) {
+                CloseHandle(child.hThread);
+                CloseHandle(child.hProcess);
+            }
+        }
         while (MsgWaitForMultipleObjectsEx(1, &stop.value, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + 1) {
             MSG message;
             while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
@@ -258,6 +270,17 @@ bool signal(bool stop) {
     Handle event(OpenEventW(stop ? EVENT_MODIFY_STATE : SYNCHRONIZE, FALSE, stopName));
     return event.value && (stop ? !!SetEvent(event.value) : WaitForSingleObject(event.value, 0) == WAIT_TIMEOUT);
 }
+
+int stopListener() {
+    const auto deadline = GetTickCount64() + 5000;
+    for (;;) {
+        Handle listener(OpenMutexW(SYNCHRONIZE, FALSE, instance));
+        if (!listener.value) return GetLastError() == ERROR_FILE_NOT_FOUND ? 0 : 1;
+        signal(true);
+        if (GetTickCount64() >= deadline) return 1;
+        Sleep(25); // Release our reference before checking whether the listener exited.
+    }
+}
 }
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) try {
@@ -265,11 +288,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) try {
     if (exe.empty()) return 1;
     if (!*args) return listen(exe);
     if (!wcscmp(args, L"--status")) return signal(false) ? 0 : 1;
-    if (!wcscmp(args, L"--stop")) { signal(true); return 0; }
+    if (!wcscmp(args, L"--stop")) return stopListener();
     if (!wcscmp(args, L"--disable")) {
         LONG result = RegDeleteKeyValueW(HKEY_CURRENT_USER, runKey, runName);
-        signal(true);
-        return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND ? 0 : 1;
+        return (result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND) && stopListener() == 0 ? 0 : 1;
     }
     if (wcscmp(args, L"--enable")) return 2;
     if (!signal(false)) {

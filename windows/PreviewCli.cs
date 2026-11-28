@@ -1,0 +1,299 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+internal sealed class PreviewCli
+{
+    internal string Target, Language, Command;
+    internal bool ReadOnly, Wait;
+
+    internal static PreviewCli Parse(string[] args, int start = 0)
+    {
+        var options = new PreviewCli();
+        if (args.Length == start) { options.Command = "help"; return options; }
+        if (args.Length == start + 1)
+        {
+            switch (args[start])
+            {
+                case "-h": case "--help": options.Command = "help"; return options;
+                case "-v": case "--version": options.Command = "version"; return options;
+                case "--close": options.Command = "close"; return options;
+            }
+        }
+        for (int i = start; i < args.Length; i++)
+        {
+            string arg = args[i];
+            switch (arg)
+            {
+                case "--read-only":
+                    if (options.ReadOnly) throw new ArgumentException("Duplicate --read-only.");
+                    options.ReadOnly = true; break;
+                case "--wait":
+                    if (options.Wait) throw new ArgumentException("Duplicate --wait.");
+                    options.Wait = true; break;
+                case "--lang":
+                    if (options.Language != null || ++i >= args.Length || (args[i] != "zh" && args[i] != "en"))
+                        throw new ArgumentException("Use --lang zh or --lang en once.");
+                    options.Language = args[i]; break;
+                case "--path":
+                    if (++i >= args.Length || args[i].StartsWith("-", StringComparison.Ordinal))
+                        throw new ArgumentException("--path requires a file path.");
+                    SetPath(options, args[i]); break;
+                case "--":
+                    if (++i != args.Length - 1) throw new ArgumentException("Pass one file path after --.");
+                    SetPath(options, args[i]); break;
+                default:
+                    if (arg.StartsWith("-", StringComparison.Ordinal)) throw new ArgumentException("Unexpected option: " + arg);
+                    SetPath(options, arg); break;
+            }
+        }
+        if (options.Target == null) throw new ArgumentException("Specify a local file path. See preview --help.");
+        return options;
+    }
+
+    private static void SetPath(PreviewCli options, string path)
+    {
+        if (options.Target != null || String.IsNullOrWhiteSpace(path)) throw new ArgumentException("Specify exactly one file path.");
+        options.Target = path;
+    }
+
+    internal static string LocalPath(string path)
+    {
+        path = path.Replace('/', '\\');
+        int colon = path.IndexOf(':');
+        if (path.StartsWith("\\\\", StringComparison.Ordinal) || colon >= 0 &&
+            (colon != 1 || path.Length < 3 || path[2] != '\\' || path.IndexOf(':', 2) >= 0))
+            throw new ArgumentException("Use a local file path (not a network path, device, or alternate stream).");
+        path = Path.GetFullPath(path);
+        if (!PreviewRequest.IsLocalFile(path)) throw new IOException("Not a local file: " + path);
+        return path;
+    }
+
+    internal static int Run(string[] args, int start = 0)
+    {
+        try
+        {
+            var options = Parse(args, start);
+            switch (options.Command)
+            {
+                case "help":
+                    Console.WriteLine("Usage: preview <path> [--read-only] [--wait] [--lang zh|en]\n" +
+                        "       preview --close | --help | --version\n" +
+                        "  --read-only   Preview without writing to the file\n" +
+                        "  --wait        Wait until this preview closes\n" +
+                        "  --lang zh|en  Override the preview language\n" +
+                        "  --close       Request normal closure of the current preview\n" +
+                        "  -h, --help    Show this help\n" +
+                        "  -v, --version Print the version");
+                    return 0;
+                case "version": Console.WriteLine(PreviewBuild.Version); return 0;
+                case "close": ClosePreview(); return 0;
+            }
+            options.Target = LocalPath(options.Target);
+            return options.StartWorker();
+        }
+        catch (Exception error)
+        {
+            if (!Expected(error)) throw;
+            Console.Error.WriteLine("preview: " + error.Message);
+            return error is ArgumentException ? 2 : 1;
+        }
+    }
+
+    private int StartWorker()
+    {
+        // Keep the save handler alive even when the CLI returns or is interrupted.
+        // Do not leak the terminal's redirected pipes into that background process.
+        MakeStreamsPrivate();
+        string command = "--cli-worker --path \"" + Target + "\"" + (ReadOnly ? " --read-only" : "") +
+            (Language == null ? "" : " --lang " + Language) + (Wait ? " --wait" : "");
+        using (var process = Process.Start(new ProcessStartInfo(typeof(PreviewCli).Assembly.Location, command) {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+            RedirectStandardError = true, RedirectStandardInput = true, StandardOutputEncoding = Encoding.UTF8
+        }))
+        {
+            process.StandardInput.Close();
+            process.BeginErrorReadLine();
+            string reply = process.StandardOutput.ReadLine();
+            if (reply != "ready") throw new IOException(reply ?? "The preview worker exited before opening the file.");
+            if (!Wait) return 0;
+            string error = process.StandardOutput.ReadLine();
+            process.WaitForExit();
+            if (process.ExitCode != 0) throw new IOException(error ?? "The preview worker exited unexpectedly.");
+            return 0;
+        }
+    }
+
+    internal static int Worker(string[] args)
+    {
+        Console.OutputEncoding = new UTF8Encoding(false);
+        MakeStreamsPrivate();
+        bool reported = false;
+        PreviewCli options = null;
+        try
+        {
+            options = Parse(args, 1);
+            if (options.Target == null) return 2;
+            options.Target = LocalPath(options.Target);
+            return options.Show(() => { Report("ready"); reported = true; });
+        }
+        catch (Exception error)
+        {
+            if (!Expected(error)) throw;
+            if (!reported || options.Wait) Report(error.Message);
+            return 1;
+        }
+    }
+
+    private static void MakeStreamsPrivate()
+    {
+        foreach (int id in new[] { -10, -11, -12 }) SetHandleInformation(GetStdHandle(id), 1, 0);
+    }
+
+    private static void Report(string message)
+    {
+        // Losing the CLI's pipe (e.g. Ctrl+C) is not a reason to interrupt a live editor.
+        try { Console.WriteLine(message.Replace('\r', ' ').Replace('\n', ' ')); }
+        catch (IOException) { }
+    }
+
+    private int Show(Action opened)
+    {
+        string folder = AppDomain.CurrentDomain.BaseDirectory;
+        string viewer = Path.Combine(folder, "Preview.exe");
+        var request = PreviewRequest.Stage(Target, PreviewRequest.EnsureRoot(cli: true),
+            Path.Combine(folder, "PreviewMedia.exe"), readOnly: ReadOnly, language: Language, strictAccess: true);
+        if (request == null) throw new IOException("Could not stage the local file.");
+        try
+        {
+            bool retried = false, fallback = false;
+            using (var changed = new AutoResetEvent(false))
+            {
+                for (;;)
+                {
+                    request.Watch(() => { try { changed.Set(); } catch (ObjectDisposedException) { } });
+                    if (LaunchAndServe(request, viewer, changed, opened)) return 0;
+                    if (!retried && request.Has("recycle"))
+                    {
+                        var clock = Stopwatch.StartNew();
+                        using (var wait = new RecycleWait(request.RecyclePid(), 0))
+                        {
+                            if (wait.ProcessExit != null) wait.ProcessExit.WaitOne(wait.Remaining(clock.ElapsedMilliseconds));
+                            else Thread.Sleep(wait.Remaining(clock.ElapsedMilliseconds));
+                            if (!wait.Exited(clock.ElapsedMilliseconds)) throw new IOException("Preview did not restart in time.");
+                        }
+                        retried = true;
+                        continue;
+                    }
+                    if (!fallback && request.Has("failed") && request.HasImage)
+                    {
+                        var notice = request.ImageFailure(() => true);
+                        if (notice == null) throw new IOException("Could not prepare the preview.");
+                        request.Dispose();
+                        request = notice;
+                        fallback = true;
+                        continue;
+                    }
+                    throw new IOException("Preview could not display the request.");
+                }
+            }
+        }
+        finally
+        {
+            using (request) request.Cancel();
+        }
+    }
+
+    private static bool LaunchAndServe(PreviewRequest request, string viewer, AutoResetEvent changed, Action opened)
+    {
+        using (var launch = request.StartViewer(viewer))
+        {
+            var clock = Stopwatch.StartNew();
+            bool ready = false;
+            Process runner = null;
+            try
+            {
+                for (;;)
+                {
+                    if (request.Has("closed") || request.Has("open"))
+                    {
+                        if (request.Has("open")) ShellSelection.Locate(request.Original);
+                        if (!ready) opened();
+                        return true;
+                    }
+                    if (request.Has("blocked")) throw new IOException("The current preview has unsaved changes or is closing.");
+                    if (request.Has("failed") || (!ready && request.Has("recycle"))) return false;
+                    if (!ready && request.Has("ready"))
+                    {
+                        ready = true;
+                        IntPtr window;
+                        runner = FindRunner(null, out window);
+                        opened();
+                    }
+                    if (ready)
+                    {
+                        request.CheckSave();
+                        if (runner == null || runner.HasExited) throw new IOException("The preview window's process exited unexpectedly.");
+                    }
+                    else if (launch.HasExited && launch.ExitCode != 0 || clock.ElapsedMilliseconds >= 10000)
+                        throw new IOException("Preview did not open the file.");
+                    changed.WaitOne(1000);
+                }
+            }
+            finally { if (runner != null) runner.Dispose(); }
+        }
+    }
+
+    private static void ClosePreview()
+    {
+        IntPtr window;
+        string runnerPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Preview.Runner.exe");
+        using (var runner = FindRunner(runnerPath, out window))
+            if (runner != null && !PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero)) // WM_CLOSE, not terminate
+                throw new Win32Exception();
+    }
+
+    private static Process FindRunner(string executable, out IntPtr window)
+    {
+        window = IntPtr.Zero;
+        for (var candidate = IntPtr.Zero; (candidate = FindWindowEx(IntPtr.Zero, candidate, "NshWindow", null)) != IntPtr.Zero;)
+        {
+            if (!IsWindowVisible(candidate)) continue;
+            int pid;
+            GetWindowThreadProcessId(candidate, out pid);
+            Process process = null;
+            try
+            {
+                process = Process.GetProcessById(pid);
+                if (!String.Equals(process.ProcessName, "Preview.Runner", StringComparison.OrdinalIgnoreCase) ||
+                    (executable != null && !String.Equals(process.MainModule.FileName, executable, StringComparison.OrdinalIgnoreCase))) continue;
+                window = candidate;
+                var found = process;
+                process = null;
+                return found;
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (Win32Exception) { }
+            finally { if (process != null) process.Dispose(); }
+        }
+        return null;
+    }
+
+    private static bool Expected(Exception error)
+    {
+        return error is IOException || error is UnauthorizedAccessException || error is Win32Exception ||
+            error is ArgumentException || error is InvalidOperationException || error is NotSupportedException || error is COMException;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string name, string text);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll")] private static extern IntPtr GetStdHandle(int id);
+    [DllImport("kernel32.dll")] private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+}

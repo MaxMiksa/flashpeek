@@ -63,6 +63,9 @@ internal unsafe sealed class PreviewRequestHost
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--cli-worker") return PreviewCli.Worker(args);
+        if (args.Length > 0 && args[0] == "--cli") return PreviewCli.Run(args, 1);
+        if (args.Length > 0 && args[0].StartsWith("-", StringComparison.Ordinal)) return PreviewCli.Run(args);
         long map, signal, quit;
         if (args.Length != 3 || !Int64.TryParse(args[0], out map) || !Int64.TryParse(args[1], out signal) ||
             !Int64.TryParse(args[2], out quit) || map <= 0 || signal <= 0 || quit <= 0) return 2;

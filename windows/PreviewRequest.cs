@@ -53,7 +53,7 @@ internal sealed class PreviewRequest : IDisposable
         return (File.GetAttributes(source) & NonFile) == 0;
     }
 
-    private static Dictionary<string, object> Metadata(string source)
+    private static Dictionary<string, object> Metadata(string source, string language)
     {
         long size = 0;
         try { size = new FileInfo(source).Length; } // metadata only, including cloud placeholders
@@ -61,18 +61,19 @@ internal sealed class PreviewRequest : IDisposable
         catch (UnauthorizedAccessException) { }
         return new Dictionary<string, object> {
             { "name", Path.GetFileName(source) }, { "size", size }, { "openable", false },
-            { "zh", CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh" }
+            { "zh", (language ?? CultureInfo.CurrentUICulture.TwoLetterISOLanguageName) == "zh" }
         };
     }
 
     internal static PreviewRequest Stage(string source, string root = null, string worker = null,
         Func<bool> current = null, Action<PreviewRequest> begin = null, Func<bool> publish = null,
-        PreviewImages cache = null, WaitHandle[] cancellationSignals = null)
+        PreviewImages cache = null, WaitHandle[] cancellationSignals = null,
+        bool readOnly = false, string language = null, bool strictAccess = false)
     {
         current = current ?? (() => true);
         if (!current() || !IsLocalFile(source)) return null;
         root = root ?? EnsureRoot();
-        var request = NewRequest(root, source, Metadata(source));
+        var request = NewRequest(root, source, Metadata(source, language));
         bool staged = false, ownsCache = cache == null;
         cache = cache ?? new PreviewImages(false);
         try
@@ -92,13 +93,14 @@ internal sealed class PreviewRequest : IDisposable
             try
             {
                 var attributes = File.GetAttributes(source);
+                bool unsupported = mode == null && !TextExtensions.Contains(ext) && !TextNames.Contains(name);
                 if ((attributes & Cloud) != 0) failure = "cloud-only";
                 else if ((attributes & NonFile) != 0 || PreviewEdit.IsRedirected(source)) failure = "file-unavailable";
-                else if (mode == null && !TextExtensions.Contains(ext) && !TextNames.Contains(name))
+                else if (unsupported && !strictAccess)
                     failure = "unsupported-type";
                 else
                 {
-                    var editMode = mode == null ? PreviewEdit.Mode(name, ext) : null;
+                    var editMode = mode == null && !readOnly && !unsupported ? PreviewEdit.Mode(name, ext) : null;
                     bool writable = false;
                     using (var stream = mode != null ? new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read) :
                         PreviewEdit.OpenText(source, editMode != null, out writable))
@@ -107,6 +109,7 @@ internal sealed class PreviewRequest : IDisposable
                         if (!current()) return null;
                         PreviewEdit.Version version;
                         if (!PreviewEdit.IsLocalHandle(stream, source, out version)) failure = "file-unavailable";
+                        else if (unsupported) failure = "unsupported-type";
                         else if (mode != null)
                             failure = request.PrepareImage(stream, root, worker, mode, version, cache, current, start,
                                 data, cancellationSignals);
@@ -120,11 +123,14 @@ internal sealed class PreviewRequest : IDisposable
             {
                 if (!(error is IOException || error is UnauthorizedAccessException ||
                       error is System.ComponentModel.Win32Exception || error is InvalidOperationException)) throw;
+                if (strictAccess) throw;
                 failure = mode != null ? MediaWorker.Failure(mode) : "file-unavailable";
             }
 
             if (failure != null)
             {
+                if (strictAccess && (failure == "file-unavailable" || failure == "cloud-only"))
+                    throw new IOException(failure == "cloud-only" ? "File is not available offline." : "File is not accessible as a local file.");
                 string failureKind = failure == "unsupported-type" ? "unsupported" :
                     failure == "too-large" || failure == "too-many-pixels" || failure == "cloud-only" ? "limit" : "failed";
                 data = request.Notice(failureKind, failure);
@@ -424,6 +430,7 @@ internal sealed class PreviewRequest : IDisposable
 
     internal void Watch(Action changed)
     {
+        if (watcher != null) watcher.Dispose();
         watcher = new FileSystemWatcher(directory) { NotifyFilter = NotifyFilters.FileName };
         watcher.Created += (sender, entry) => changed();
         watcher.Renamed += (sender, entry) => changed();
@@ -481,21 +488,26 @@ internal sealed class PreviewRequest : IDisposable
 
     internal void Launch(string viewer, bool dismiss = false, bool space = false)
     {
-        string command = "\"" + (dismiss ? "--dismiss-preview=" : "") + RequestPath + "\"" +
-            (dismiss && space ? " --space" : "");
-        using (Process.Start(new ProcessStartInfo(viewer, command)
-        {
-            UseShellExecute = false,
-            WorkingDirectory = Path.GetDirectoryName(viewer)
-        })) { }
+        using (StartViewer(viewer, dismiss, space)) { }
     }
 
-    private static string EnsureRoot()
+    internal Process StartViewer(string viewer, bool dismiss = false, bool space = false)
     {
-        // Keep shell staging separate from external hosts and refuse redirected staging folders.
-        string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        string path = roaming;
-        foreach (string name in new[] { "dev.preview.windows", "requests", "windows" })
+        string command = "\"" + (dismiss ? "--dismiss-preview=" : "") + RequestPath + "\"" +
+            (dismiss && space ? " --space" : "");
+        return Process.Start(new ProcessStartInfo(viewer, command)
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            WorkingDirectory = Path.GetDirectoryName(viewer)
+        });
+    }
+
+    internal static string EnsureRoot(bool cli = false, string roaming = null)
+    {
+        // Keep the shell and CLI separate from each other and from external hosts.
+        string path = roaming ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        if (String.IsNullOrEmpty(path)) throw new IOException("Could not locate roaming AppData.");
+        foreach (string name in new[] { "dev.preview.windows", "requests", cli ? "cli" : "windows" })
         {
             path = Path.Combine(path, name);
             if ((Directory.CreateDirectory(path).Attributes & FileAttributes.ReparsePoint) != 0)

@@ -34,6 +34,7 @@ internal static class RequestTests
         try
         {
             File.WriteAllText(md, "# 中文 😀\r\n\r\nHello", Encoding.UTF8);
+            CheckCli(fixtures, md);
             using (var request = PreviewRequest.Stage(md, root))
             {
                 var data = ReadRequest(root);
@@ -521,6 +522,57 @@ internal static class RequestTests
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
     private static extern bool CreateHardLink(string link, string existing, IntPtr reserved);
+
+    private static void CheckCli(string fixtures, string original)
+    {
+        var options = PreviewCli.Parse(new[] { "--read-only", "--path", original, "--wait", "--lang", "zh" });
+        Require(options.ReadOnly && options.Wait && options.Target == original && options.Language == "zh", "CLI options");
+        Require(PreviewCli.Parse(new[] { "--close" }).Command == "close" &&
+            PreviewCli.Parse(new[] { "-v" }).Command == "version" && PreviewCli.Parse(new[] { "-h" }).Command == "help", "CLI actions");
+        Require(PreviewCli.Parse(new[] { "--", "-file.txt" }).Target == "-file.txt", "CLI literal path");
+        foreach (string[] args in new[] { new[] { "--not-a-flag" }, new[] { "--lang", "ja", original },
+            new[] { "--lang" }, new[] { "--read-only" }, new[] { "--close", original },
+            new[] { original, original }, new[] { original, "--wait", "--wait" } })
+            Reject(() => PreviewCli.Parse(args), "invalid CLI arguments");
+        string current = Directory.GetCurrentDirectory();
+        try
+        {
+            Directory.SetCurrentDirectory(fixtures);
+            Require(PreviewCli.LocalPath(@".\Markdown.md") == original && PreviewCli.LocalPath(original) == original, "relative and absolute CLI paths");
+        }
+        finally { Directory.SetCurrentDirectory(current); }
+        foreach (string path in new[] { original + ":stream", @"\\server\share\file.txt", @"\\.\CON", "C:relative.txt",
+            fixtures, Path.Combine(fixtures, "missing.txt") })
+            Reject(() => PreviewCli.LocalPath(path), "invalid CLI target");
+
+        string roaming = Path.Combine(fixtures, "appdata");
+        string cli = PreviewRequest.EnsureRoot(cli: true, roaming: roaming);
+        string windows = PreviewRequest.EnsureRoot(roaming: roaming);
+        Require(cli == Path.Combine(roaming, "dev.preview.windows", "requests", "cli") &&
+            windows == Path.Combine(Path.GetDirectoryName(cli), "windows"), "CLI staging isolation");
+        string before = File.ReadAllText(original);
+        using (var request = PreviewRequest.Stage(original, cli, readOnly: true, language: options.Language, strictAccess: true))
+        {
+            Require(ReadOnly(cli) && (bool)ReadRequest(cli)["zh"] && !Directory.EnumerateFileSystemEntries(windows).Any(), "CLI read-only Chinese request");
+            string requestFolder = Path.GetDirectoryName(request.RequestPath);
+            string save = Path.Combine(requestFolder, "save.json");
+            File.WriteAllText(save, "{\"revision\":1,\"body\":\"must not write\"}");
+            request.CheckSave();
+            Require(File.ReadAllText(original) == before && !File.Exists(Path.Combine(requestFolder, "save-result.json")), "CLI read-only broker refuses writes");
+        }
+        using (PreviewRequest.Stage(original, cli, language: "en", strictAccess: true))
+            Require(!(bool)ReadRequest(cli)["zh"] && !ReadOnly(cli), "CLI English retains shell edit rules");
+        using (File.Open(original, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Reject(() => PreviewRequest.Stage(original, cli, strictAccess: true), "CLI inaccessible target");
+    }
+
+    private static void Reject(Action action, string label)
+    {
+        try { action(); }
+        catch (ArgumentException) { return; }
+        catch (IOException) { return; }
+        Require(false, label);
+    }
 
     private static void Require(bool result, string description)
     {
