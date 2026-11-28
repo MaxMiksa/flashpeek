@@ -361,6 +361,7 @@ function App() {
       });
       if (old && old !== request) void mark(old, "closed");
       win.set({ title: next.name + " — Better Codex Preview" });
+      win.center();
       win.show();
       requestAnimationFrame(() => {
         if (item() !== next) return;

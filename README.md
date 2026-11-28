@@ -1,6 +1,6 @@
 # Preview
 
-A quick file preview for Windows. Select a file in File Explorer, on the desktop, or in the [Better-Codex](https://github.com/MaxMiksa/better-codex) workspace tree and press **Space**. Preview takes keyboard focus when it opens. Press **Esc** to close, or **Space** again when not editing. While editing, **Space** types normally and **Esc** follows the normal save and discard checks.
+A quick file preview for Windows. Select a file in File Explorer, on the desktop, or in the [Better-Codex](https://github.com/MaxMiksa/better-codex) workspace tree and press **Space**. Preview opens in the center of the screen's usable area and takes keyboard focus. Press **Esc** to close, or **Space** again when not editing. While editing, **Space** types normally and **Esc** follows the normal save and discard checks.
 
 ## Download
 
