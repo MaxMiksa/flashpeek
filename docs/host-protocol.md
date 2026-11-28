@@ -10,6 +10,8 @@ Common fields: `name` (display name, at most 255 characters), `size` (original b
 
 - For text, include `body` (UTF-8 text, at most 160 KiB of source), `ext` (language hint), and `truncated` (whether a prefix was shown). Omit `image`.
 - For a static JPEG/PNG, include `image` (a staged basename matching `image-<64 lowercase hex digits>.jpg` or `.png`), `width` and `height` in pixels. Stage the image directly in `requests`, not inside the UUID directory. Reject animated or oversized files in the host before staging; Better-Codex uses 12 MiB and 12 megapixels as limits.
+- If the asset is downscaled, keep `width` and `height` as the original display dimensions and add `imageWidth` and `imageHeight` for the staged pixels. Use the actual staged dimensions for the optional pair. Older viewers ignore the pair and still display the image.
+- For a video poster, stage only a static PNG and add `poster: true`. The shipped helper accepts bounded, seekable local MP4/H.264 input. It does not play media, pass a URL to the decoder, or pass the original video or its path to the viewer. An older viewer displays the poster as an ordinary image.
 
 Do not put original file paths or executable commands in the request. Reusing a staged basename for identical bytes enables decoding cache hits; do not reuse a basename for different bytes.
 
@@ -23,7 +25,7 @@ Preview creates marker files beside the request:
 - `presented`: the window has been shown for this request. This is an internal activation marker; hosts should clean it up but still use `ready` to determine whether rendering succeeded.
 - `failed`: it rejected the request or could not load the image. The host may fall back to another viewer on failure or timeout.
 - `open`: the user clicked Open or Locate. Reauthorize the original host selection before acting; this marker grants no authority by itself.
-- `closed`: the request was dismissed or replaced.
+- `closed`: the request was dismissed, replaced, or skipped in favor of a newer request. Do not start another preview provider for it.
 - `recycle`: the runner is exiting to release decoded images. Resend the same pending request once the old runner has had time to exit. It was not shown.
 - `blocked`: the runner declined this replacement while the visible editor has unsaved changes. Do not fall back or revoke the visible request; the user can retry once its changes are saved or discarded.
 

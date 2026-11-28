@@ -16,21 +16,31 @@ internal sealed class PreviewHotkey
     private static readonly int[] Modifiers = { 0x10, 0x11, 0x12, 0x5B, 0x5C }; // Shift, Ctrl, Alt, Win.
 
     private readonly string viewer;
+    private readonly string mediaWorker;
     private readonly AutoResetEvent wake = new AutoResetEvent(false);
     private readonly Hook callback;
-    private FileView capturedView, queuedView, pendingView;
-    private int capturedScan, capturedKey, queuedScan, queuedKey, busy;
+    private FileView capturedView;
+    private int capturedScan, capturedKey, generation;
+    private Input queued, pendingInput;
     private bool spaceHeld, escapeHeld;
     private IntPtr dismissView;
 
+    private sealed class Input
+    {
+        internal readonly FileView View;
+        internal readonly int Scan, Key, Generation;
+        internal Input(FileView view, int scan, int key, int generation)
+        { View = view; Scan = scan; Key = key; Generation = generation; }
+    }
+
     private PreviewRequest pending, active;
-    private long started;
-    private bool recycled;
+    private long started, relaunchAt;
     private readonly Stopwatch clock = Stopwatch.StartNew();
 
     private PreviewHotkey(string viewer)
     {
         this.viewer = viewer;
+        mediaWorker = Path.Combine(Path.GetDirectoryName(viewer), "PreviewMedia.exe");
         callback = OnKeyboard;
     }
 
@@ -137,7 +147,7 @@ internal sealed class PreviewHotkey
             if (!held && capturedKey == 0)
             {
                 // Only the scoped focus check belongs on the hook thread, never COM or disk I/O.
-                if (Volatile.Read(ref busy) == 0 && !HasModifiers() &&
+                if (!HasModifiers() &&
                     (Marshal.ReadInt32(data, 8) & 0x20) == 0 && FileView.TryCapture(out capturedView) &&
                     (key == Space || capturedView.View == Volatile.Read(ref dismissView)))
                 {
@@ -156,10 +166,8 @@ internal sealed class PreviewHotkey
                 capturedKey = 0;
                 if (capturedView.StillFocused() && !HasModifiers())
                 {
-                    queuedView = capturedView;
-                    queuedScan = capturedScan;
-                    queuedKey = key;
-                    Volatile.Write(ref busy, 1);
+                    var next = new Input(capturedView, capturedScan, key, Interlocked.Increment(ref generation));
+                    Interlocked.Exchange(ref queued, next);
                     wake.Set();
                 }
                 return new IntPtr(1);
@@ -175,9 +183,15 @@ internal sealed class PreviewHotkey
         catch (UnauthorizedAccessException) { }
         while (true)
         {
-            if (wake.WaitOne(active != null || pending != null ? 180 : Timeout.Infinite))
-                StartRequest(queuedView, queuedScan, queuedKey);
-            try { CheckReplies(); }
+            int wait = active != null || pending != null ? 500 : Timeout.Infinite;
+            if (relaunchAt > 0) wait = (int)Math.Max(0, relaunchAt - clock.ElapsedMilliseconds);
+            wake.WaitOne(wait);
+            try
+            {
+                CheckReplies();
+                var next = Interlocked.Exchange(ref queued, null);
+                if (next != null) StartRequest(next);
+            }
             catch (Exception error)
             {
                 if (!Expected(error)) throw;
@@ -186,15 +200,19 @@ internal sealed class PreviewHotkey
         }
     }
 
-    private void StartRequest(FileView view, int scan, int key)
+    private bool Current(Input input) { return input.Generation == Volatile.Read(ref generation); }
+
+    private void StartRequest(Input input)
     {
+        FileView view = input.View;
+        int key = input.Key;
         bool sent = false;
         PreviewRequest request = null;
         try
         {
-            if (!view.StillFocused()) return;
+            if (!Current(input) || !view.StillFocused()) return;
             string selected = ShellSelection.Read(view);
-            if (!view.StillFocused()) return;
+            if (!Current(input) || !view.StillFocused()) return;
             if (active != null && view.View == Volatile.Read(ref dismissView) &&
                 String.Equals(selected, active.Original, StringComparison.OrdinalIgnoreCase) &&
                 active.CanDismiss())
@@ -204,13 +222,16 @@ internal sealed class PreviewHotkey
                 return;
             }
             if (key == Escape) return;
-            request = PreviewRequest.Stage(selected);
-            if (request == null || !view.StillFocused()) return;
+            request = PreviewRequest.Stage(selected, worker: mediaWorker, current: () => Current(input));
+            if (request == null || !Current(input) || !view.StillFocused()) return;
+            CheckReplies();
+            if (!Current(input) || !view.StillFocused()) return;
+            request.Watch(() => wake.Set());
             request.Launch(viewer);
+            if (pending != null) DropPending();
             pending = request;
-            pendingView = view;
+            pendingInput = input;
             started = clock.ElapsedMilliseconds;
-            recycled = false;
             sent = true;
         }
         catch (Exception error)
@@ -222,15 +243,14 @@ internal sealed class PreviewHotkey
             if (!sent)
             {
                 if (request != null) request.Dispose();
-                if (!HasModifiers() && view.StillFocused())
+                if (Current(input) && !HasModifiers() && view.StillFocused())
                 {
                     // Restore the ordinary action only to the still-focused file view.
-                    int detail = 1 | ((scan & 0xFF) << 16);
+                    int detail = 1 | ((input.Scan & 0xFF) << 16);
                     PostMessage(view.Focus, KeyDown, new IntPtr(key), new IntPtr(detail));
                     PostMessage(view.Focus, KeyUp, new IntPtr(key), new IntPtr(unchecked((int)0xC0000000) | detail));
                 }
             }
-            if (pending == null) Volatile.Write(ref busy, 0);
         }
     }
 
@@ -249,24 +269,27 @@ internal sealed class PreviewHotkey
         if (pending.Has("ready"))
         {
             if (active != null) active.Dispose();
-            bool canDismiss = pending.CanDismiss();
             active = pending;
             pending = null;
-            Volatile.Write(ref dismissView, canDismiss ? pendingView.View : IntPtr.Zero);
-            Volatile.Write(ref busy, 0);
+            Volatile.Write(ref dismissView, active.CanDismiss() ? pendingInput.View.View : IntPtr.Zero);
+            pendingInput = null;
+            relaunchAt = 0;
         }
         else if (pending.Has("failed") || pending.Has("blocked") || pending.Has("closed") ||
             clock.ElapsedMilliseconds - started > 10000)
         {
             DropPending();
         }
-        else if (!recycled && pending.Has("recycle"))
+        else if (relaunchAt == 0 && pending.Has("recycle"))
         {
-            recycled = true;
-            Thread.Sleep(160); // The viewer writes recycle while its single instance is exiting.
-            if (pendingView.StillFocused() && !HasModifiers() &&
-                String.Equals(ShellSelection.Read(pendingView), pending.Original, StringComparison.OrdinalIgnoreCase) &&
-                pendingView.StillFocused()) pending.Launch(viewer);
+            // The marker is written just before process exit. Stay interruptible while waiting.
+            relaunchAt = clock.ElapsedMilliseconds + 160;
+            wake.Set();
+        }
+        else if (relaunchAt > 0 && clock.ElapsedMilliseconds >= relaunchAt)
+        {
+            relaunchAt = -1;
+            if (Current(pendingInput) && pendingInput.View.StillFocused()) pending.Launch(viewer);
             else DropPending();
         }
     }
@@ -275,7 +298,8 @@ internal sealed class PreviewHotkey
     {
         pending.Dispose();
         pending = null;
-        Volatile.Write(ref busy, 0);
+        pendingInput = null;
+        relaunchAt = 0;
     }
 
     private static bool Expected(Exception error)

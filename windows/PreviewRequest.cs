@@ -17,11 +17,12 @@ internal sealed class PreviewRequest : IDisposable
     private static readonly HashSet<string> TextNames = new HashSet<string>(
         new[] { "readme", "license", "dockerfile", "makefile", ".gitignore", ".gitattributes", ".env.example" },
         StringComparer.OrdinalIgnoreCase);
-    private static readonly string[] Markers = { "request.bcpreview", "presented", "ready", "ready.tmp", "failed", "open", "closed",
-        "recycle", "blocked", "save.json", "save.tmp", "save-result.json", "save-result.tmp" };
+    private static readonly string[] Markers = { "request.bcpreview", "ready", "ready.tmp", "failed", "open", "closed",
+        "recycle", "blocked", "save.json", "save.tmp", "save-result.json", "save-result.tmp", "media.tmp" };
 
     private readonly string directory;
     private readonly PreviewEdit edit;
+    private FileSystemWatcher watcher;
     internal readonly string Original;
     private long lastRevision;
 
@@ -32,8 +33,9 @@ internal sealed class PreviewRequest : IDisposable
         this.edit = edit;
     }
 
-    internal static PreviewRequest Stage(string source, string root = null)
+    internal static PreviewRequest Stage(string source, string root = null, string worker = null, Func<bool> current = null)
     {
+        current = current ?? (() => true);
         if (String.IsNullOrEmpty(source) || source.Length < 4 || source[1] != ':' || source[2] != '\\')
             return null;
         var drive = new DriveInfo(source.Substring(0, 3)).DriveType;
@@ -44,62 +46,87 @@ internal sealed class PreviewRequest : IDisposable
         if (name.Length == 0 || name.Length > 255) return null;
         var ext = Path.GetExtension(name).TrimStart('.').ToLowerInvariant();
         var imageKind = ext == "png" ? "png" : ext == "jpg" || ext == "jpeg" ? "jpg" : null;
-        if (imageKind == null && !TextExtensions.Contains(ext) && !TextNames.Contains(name)) return null;
+        bool video = ext == "mp4";
+        if (video ? worker == null : imageKind == null && !TextExtensions.Contains(ext) && !TextNames.Contains(name))
+            return null;
 
         const FileAttributes skip = FileAttributes.Directory | FileAttributes.Device | FileAttributes.Offline |
             (FileAttributes)0x00440000; // RecallOnOpen / RecallOnDataAccess
-        if ((File.GetAttributes(source) & skip) != 0) return null;
+        if (!current() || (File.GetAttributes(source) & skip) != 0) return null;
 
         var data = new Dictionary<string, object> {
             { "name", name }, { "openable", false },
             { "zh", CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh" }
         };
         byte[] image = null;
+        bool derivative = false;
         PreviewEdit edit = null;
-        using (var stream = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        var share = imageKind != null ? FileShare.Read : FileShare.ReadWrite | FileShare.Delete;
+        using (var stream = new FileStream(source, FileMode.Open, FileAccess.Read, share))
         {
             long size = stream.Length;
             data["size"] = size;
-            if (imageKind == null)
+            if (!current()) return null;
+            if (video)
+            {
+                if (size < 12) return null;
+                derivative = true;
+                imageKind = "png";
+            }
+            else if (imageKind == null)
             {
                 if (!ReadText(stream, size, source, name, ext, data, out edit)) return null;
             }
             else
             {
                 if (size == 0 || size > ImageLimit) return null;
-                image = new byte[(int)size];
-                if (Read(stream, image) != image.Length || stream.Length != size) return null;
                 uint width, height;
-                if (!ImageDimensions(image, imageKind, out width, out height) ||
+                bool exif;
+                if (!ImageDimensions(stream, size, imageKind, current, out width, out height, out exif) ||
                     width == 0 || height == 0 || width > 8192 || height > 8192 || width * height > 12000000)
                     return null;
                 data["width"] = width;
                 data["height"] = height;
+                derivative = worker != null && (width > 2048 || height > 2048 || width * height > 3000000 || exif);
+                if (!derivative)
+                {
+                    stream.Position = 0;
+                    image = new byte[(int)size];
+                    if (Read(stream, image) != image.Length || stream.Length != size) return null;
+                }
             }
         }
 
+        if (!current()) return null;
         var id = Guid.NewGuid();
         root = root ?? EnsureRoot();
         var directory = Path.Combine(root, id.ToString("D"));
         Directory.CreateDirectory(directory);
         var request = new PreviewRequest(directory, source, edit);
+        bool staged = false;
         try
         {
-            if (image != null)
+            if (imageKind != null)
             {
                 string asset = AssetName(id, imageKind);
-                File.WriteAllBytes(Path.Combine(root, asset), image);
+                string output = Path.Combine(root, asset);
+                if (derivative)
+                {
+                    string temp = Path.Combine(directory, "media.tmp");
+                    if (!MediaWorker.TryPrepare(worker, video ? "poster" : imageKind == "jpg" ? "jpeg" : "png",
+                        source, temp, current, data)) return null;
+                    File.Move(temp, output);
+                }
+                else File.WriteAllBytes(output, image);
                 data["image"] = asset;
             }
+            if (!current()) return null;
             File.WriteAllText(Path.Combine(directory, "request.bcpreview"),
                 new JavaScriptSerializer().Serialize(data), Utf8);
+            staged = true;
             return request;
         }
-        catch
-        {
-            request.Dispose();
-            throw;
-        }
+        finally { if (!staged) request.Dispose(); }
     }
 
     private static bool ReadText(FileStream stream, long size, string path, string name, string ext,
@@ -143,10 +170,11 @@ internal sealed class PreviewRequest : IDisposable
         return true;
     }
 
-    internal static int Read(Stream stream, byte[] buffer)
+    internal static int Read(Stream stream, byte[] buffer, int length = -1)
     {
+        if (length < 0) length = buffer.Length;
         int total = 0, count;
-        while (total < buffer.Length && (count = stream.Read(buffer, total, buffer.Length - total)) > 0)
+        while (total < length && (count = stream.Read(buffer, total, length - total)) > 0)
             total += count;
         return total;
     }
@@ -157,46 +185,66 @@ internal sealed class PreviewRequest : IDisposable
             ((uint)bytes[offset + 2] << 8) | bytes[offset + 3];
     }
 
-    private static bool ImageDimensions(byte[] bytes, string kind, out uint width, out uint height)
+    private static bool ImageDimensions(Stream stream, long length, string kind, Func<bool> current,
+        out uint width, out uint height, out bool exif)
     {
         width = height = 0;
+        exif = false;
+        var bytes = new byte[33];
         if (kind == "png")
         {
-            if (bytes.Length < 33 || UInt32(bytes, 0) != 0x89504E47 || UInt32(bytes, 4) != 0x0D0A1A0A ||
+            if (Read(stream, bytes) != bytes.Length || UInt32(bytes, 0) != 0x89504E47 || UInt32(bytes, 4) != 0x0D0A1A0A ||
                 UInt32(bytes, 8) != 13 || UInt32(bytes, 12) != 0x49484452) return false; // IHDR
             width = UInt32(bytes, 16);
             height = UInt32(bytes, 20);
-            for (int offset = 8; offset <= bytes.Length - 12;)
+            long offset = 33;
+            for (int chunks = 0; chunks < 16384 && offset <= length - 12 && current(); chunks++)
             {
-                uint size = UInt32(bytes, offset), type = UInt32(bytes, offset + 4);
-                if (size > bytes.Length - offset - 12 || type == 0x6163544C || type == 0x6663544C ||
+                stream.Position = offset;
+                if (Read(stream, bytes, 8) != 8) return false;
+                uint size = UInt32(bytes, 0), type = UInt32(bytes, 4);
+                if (size > length - offset - 12 || type == 0x6163544C || type == 0x6663544C ||
                     type == 0x66644154) return false; // No APNG chunks.
                 offset += (int)size + 12;
-                if (type == 0x49454E44) return size == 0 && offset == bytes.Length; // IEND
+                if (type == 0x49454E44) return size == 0 && offset == length; // IEND
             }
             return false;
         }
 
-        if (bytes.Length < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8) return false;
-        for (int offset = 2; offset < bytes.Length - 3;)
+        if (stream.ReadByte() != 0xFF || stream.ReadByte() != 0xD8) return false;
+        while (stream.Position <= Math.Min(length, 128 * 1024) - 4 && current())
         {
-            if (bytes[offset++] != 0xFF) return false;
-            while (offset < bytes.Length && bytes[offset] == 0xFF) offset++;
-            if (offset > bytes.Length - 3) return false;
-            int marker = bytes[offset++], length = (bytes[offset] << 8) | bytes[offset + 1];
-            if (marker == 0xDA || marker == 0xD9 || length < 2 || length > bytes.Length - offset) return false;
-            if ((marker == 0xC0 || marker == 0xC1 || marker == 0xC2) && length >= 8)
+            if (stream.ReadByte() != 0xFF) return false;
+            int marker;
+            do { marker = stream.ReadByte(); } while (marker == 0xFF);
+            long start = stream.Position;
+            if (marker < 0 || marker == 0xDA || marker == 0xD9) return width != 0 && height != 0;
+            if (Read(stream, bytes, 2) != 2) return false;
+            int segment = (bytes[0] << 8) | bytes[1];
+            if (segment < 2 || segment > length - start) return false;
+            if (marker == 0xE1 && !exif && segment >= 8 && Read(stream, bytes, 6) == 6)
+                exif = bytes[0] == 'E' && bytes[1] == 'x' && bytes[2] == 'i' && bytes[3] == 'f' &&
+                    bytes[4] == 0 && bytes[5] == 0;
+            if ((marker == 0xC0 || marker == 0xC1 || marker == 0xC2) && segment >= 8)
             {
-                width = (uint)((bytes[offset + 5] << 8) | bytes[offset + 6]);
-                height = (uint)((bytes[offset + 3] << 8) | bytes[offset + 4]);
-                return true;
+                if (Read(stream, bytes, 5) != 5) return false;
+                width = (uint)((bytes[3] << 8) | bytes[4]);
+                height = (uint)((bytes[1] << 8) | bytes[2]);
             }
-            offset += length;
+            stream.Position = start + segment;
         }
-        return false;
+        return width != 0 && height != 0;
     }
 
     internal bool Has(string marker) { return File.Exists(Path.Combine(directory, marker)); }
+
+    internal void Watch(Action changed)
+    {
+        watcher = new FileSystemWatcher(directory) { NotifyFilter = NotifyFilters.FileName };
+        watcher.Created += (sender, entry) => changed();
+        watcher.Renamed += (sender, entry) => changed();
+        watcher.EnableRaisingEvents = true;
+    }
 
     internal void CheckSave()
     {
@@ -294,12 +342,14 @@ internal sealed class PreviewRequest : IDisposable
 
     public void Dispose()
     {
+        if (watcher != null) { watcher.Dispose(); watcher = null; }
         try
         {
             Guid id;
             if (!Guid.TryParseExact(Path.GetFileName(directory), "D", out id) ||
                 (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) return;
             foreach (var marker in Markers) File.Delete(Path.Combine(directory, marker));
+            File.Delete(Path.Combine(directory, "presented"));
             var root = Path.GetDirectoryName(directory);
             File.Delete(Path.Combine(root, AssetName(id, "png")));
             File.Delete(Path.Combine(root, AssetName(id, "jpg")));

@@ -8,10 +8,12 @@ import process from "process";
 import { pathToFileURL } from "url";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { validConfig } from "./config-syntax.mjs";
+import { ImageBudget, skipHighlighting, validPixels } from "./load-budget";
 
 type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
   image?: string; width?: number; height?: number; body?: string; ext?: string; truncated?: boolean;
+  imageWidth?: number; imageHeight?: number; poster?: boolean;
   editable?: boolean; saveMode?: "manual";
 };
 type SaveStatus = "editable" | "dirty" | "saving" | "saved" | "conflict" | "limit" | "invalid" | "error";
@@ -120,8 +122,11 @@ function App() {
   const markdownBody = signal("");
   const markdownSource = signal(false);
   const markdownEditorMounted = signal(false);
-  const decoded = new Set<string>();
+  const plainMarkdown = signal(false);
+  const decoded = new ImageBudget();
   let serial = 0, lastRequest = "", timer: ReturnType<typeof setTimeout>;
+  let queued: {request: string; ticket: number} | undefined;
+  let reading = false;
   let recycle = "";
   let draft: Draft | undefined;
   let markdownEditor: EditorRef | undefined;
@@ -135,6 +140,8 @@ function App() {
   }
   function hide(open = false) {
     ++serial;
+    if (queued) void mark(queued.request, "closed");
+    queued = undefined;
     const request = item()?.request;
     if (draft) clearTimeout(draft.timer);
     draft = undefined;
@@ -146,6 +153,7 @@ function App() {
       markdownBody.set("");
       markdownSource.set(false);
       markdownEditorMounted.set(false);
+      plainMarkdown.set(false);
     });
     arm();
     if (request) void mark(request, open ? "open" : "closed");
@@ -277,21 +285,49 @@ function App() {
     arm();
     void mark(f.request, "failed");
   }
-  async function receive(path: string) {
+  function receive(path: string) {
     const request = requestPath(path);
     if (!request || request === lastRequest) return;
     lastRequest = request;
-    const ticket = ++serial;
+    if (recycle) {
+      void mark(request, "recycle");
+      return;
+    }
+    if (queued) void mark(queued.request, "closed");
+    queued = {request, ticket:++serial};
+    if (!reading) void readLatest();
+  }
+  async function readLatest() {
+    reading = true;
+    try {
+      while (queued) {
+        const {request, ticket} = queued;
+        queued = undefined;
+        await load(request, ticket);
+      }
+    } finally {
+      reading = false;
+    }
+  }
+  async function load(request: string, ticket: number) {
+    const stale = () => {
+      if (ticket === serial && !recycle) return false;
+      void mark(request, recycle ? "recycle" : "closed");
+      return true;
+    };
     try {
       const status = await stat(request);
-      if (ticket !== serial || recycle) return;
+      if (stale()) return;
       if (!status.isFile() || status.size > 1024 * 1024) throw Error("Invalid request");
       const payload = await readFile(request, "utf8");
-      if (ticket !== serial || recycle) return;
+      if (stale()) return;
       const data = JSON.parse(payload);
       if (typeof data.name !== "string" || data.name.length > 255 ||
           !Number.isSafeInteger(data.size) || data.size < 0 ||
-          (data.image !== undefined ? typeof data.image !== "string" || !validImage.test(data.image) :
+          (data.image !== undefined ? typeof data.image !== "string" || !validImage.test(data.image) ||
+            !validPixels(data.width, data.height) ||
+            ((data.imageWidth !== undefined || data.imageHeight !== undefined) &&
+              (!validPixels(data.imageWidth, data.imageHeight) || data.imageWidth > data.width || data.imageHeight > data.height)) :
             typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
       if (dismissing() || draft && (draft.pending || draft.value !== draft.saved)) {
         void mark(request, "blocked");
@@ -301,15 +337,13 @@ function App() {
       const next: Item = { ...data, request, saveMode: manual ? "manual" : undefined,
         editable: (manual || data.editable === true) && !data.image && !data.truncated };
       const old = item()?.request;
-      // The prebuilt runtime does not expose its process-wide decoded image
-      // budget to TSX. Bound that cache by retiring the runner on new images.
-      if (next.image && !decoded.has(next.image) && decoded.size >= 4) {
+      if (next.image && !decoded.reserve(join(dirname(dirname(request)), next.image),
+        next.imageWidth ?? next.width!, next.imageHeight ?? next.height!)) {
         recycle = request;
         hide();
         Application.quit();
         return;
       }
-      if (next.image) decoded.add(next.image);
       clearTimeout(timer);
       if (draft) clearTimeout(draft.timer);
       draft = next.editable
@@ -322,6 +356,7 @@ function App() {
         saveStatus.set("editable");
         markdownSource.set(false);
         markdownEditorMounted.set(false);
+        plainMarkdown.set(false);
         markdownBody.set(!next.image && isMarkdown(next) ? next.body ?? "" : "");
       });
       if (old && old !== request) void mark(old, "closed");
@@ -334,7 +369,7 @@ function App() {
         if (!next.image && !isMarkdown(next)) painted(next);
       });
     } catch {
-      if (ticket !== serial) return;
+      if (stale()) return;
       if (!item()) arm();
       void mark(request, "failed");
     }
@@ -380,11 +415,15 @@ function App() {
       if (!f) return null;
       const ext = extension(f);
       const markdown = isMarkdown(f);
+      const plainSource = !f.image && skipHighlighting(f.body ?? "");
       const place = f.openable ? (f.zh ? "打开" : "Open") : (f.zh ? "定位" : "Show file");
       const metadata = () => [
         f.image ? `${f.width} × ${f.height}` : ext.toUpperCase(),
         sizeLabel(f.size),
+        f.poster === true ? (f.zh ? "视频封面" : "Video poster") : null,
         f.truncated ? (f.zh ? "仅预览开头" : "Partial preview") : null,
+        (!markdown ? plainSource : markdownSource() ? plainSource : plainMarkdown()) ?
+          (f.zh ? "纯文本" : "Plain text") : null,
         f.editable && (!markdown || markdownSource() || saveStatus() !== "editable") ? saveLabel(saveStatus(), f.zh, f.saveMode === "manual") : null,
       ].filter(Boolean).join(" · ");
       const textEditor = () => <Editor style={{flex:1,backgroundColor:palette.canvas}}
@@ -392,7 +431,7 @@ function App() {
         onFocus={f.editable && !markdown ? () => { if (item() === f) editorFocused.set(true); } : undefined}
         onBlur={f.editable && !markdown ? () => { if (item() === f) editorFocused.set(false); } : undefined}
         defaultValue={f.editable ? f.body ?? "" : undefined}
-        value={f.editable ? undefined : f.body ?? ""} language={ext || f.name}
+        value={f.editable ? undefined : f.body ?? ""} language={plainSource ? undefined : ext || f.name}
         onChange={f.editable ? event => changed(f, event.value) : undefined}
         readOnly={!f.editable} autoClose={!f.editable} activeLine={false} scrollBeyondLastLine={false}
         lineNumbers={Boolean(ext && !["txt","md","markdown","log"].includes(ext))} softWrap/>;
@@ -422,7 +461,7 @@ function App() {
             onLoad={() => painted(f)} onError={() => failed(f)}/>
         </View> : markdown ? <>
           {() => !markdownSource() ? <MarkdownPreview body={markdownBody()} styles={markdownStyles}
-            onReady={() => painted(f)}/> : null}
+            onReady={plain => { if (item() === f) plainMarkdown.set(plain); painted(f); }}/> : null}
           {() => markdownEditorMounted() ? <View accessibilityElementsHidden={!markdownSource()}
             style={{flex:1,display:markdownSource() ? "flex" : "none"}}>
             {textEditor()}

@@ -18,13 +18,13 @@ Set `workspaceTreePreviewPath` to the absolute path to `BetterCodexPreview.exe` 
 
 ### Update an existing installation
 
-Close the preview and wait for it to exit. Stop the background shortcut with `.\PreviewHotkey.exe --stop` if it was running, then replace the whole folder (including `BetterCodexPreview.Runner.exe` and `nsh`) and start the shortcut again. The Better-Codex preview path stays the same.
+Close the preview and wait for it to exit. Stop the background shortcut with `.\PreviewHotkey.exe --stop` if it was running, then replace the whole folder (including `BetterCodexPreview.Runner.exe`, `PreviewMedia.exe`, and `nsh`) and start the shortcut again. The Better-Codex preview path stays the same.
 
-Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 text, and highlighted source. Markdown headings, lists, tables, and code blocks are formatted in place. Embedded Markdown images show their alt text instead of loading, and only HTTP(S) links can open in the browser.
+Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 text, and highlighted source. Large static images are reduced before display. Supported local MP4/H.264 files show one cover frame, without audio or playback. Embedded Markdown images show their alt text instead of loading, and only HTTP(S) links can open in the browser.
 
 If Windows keeps focus in the original file list, **Esc** and **Space** still work on the same selected file. Preview does not take focus back after you switch apps. The window process exits about five seconds after closing; the optional shortcut listener stays in the background and does not replace the built-in Explorer preview pane.
 
-Long Markdown previews render the sections near the viewport as you scroll. To select or copy the entire source, switch to **Edit** when available or open the original file. See the [performance measurements and loading strategy](docs/preview-performance.md).
+Long Markdown previews render the sections near the viewport as you scroll. Expensive blocks and very large source views use plain text; this does not change which files you can edit or save. To select or copy the entire Markdown source, switch to **Edit** when available or open the original file. See the [performance measurements and loading strategy](docs/preview-performance.md).
 
 ## Edit text
 
@@ -39,12 +39,13 @@ File Explorer, the desktop, and the Better-Codex workspace tree use the same sav
 ## Build on Windows
 
 1. Download [NSH 0.7.2 for Windows x64](https://github.com/longbridge/nsh/releases/tag/v0.7.2), verify its published SHA-256, and extract the distribution with both `bin` and `runtime`.
-2. From this repository root, pass its `nsh.exe` to the build script and choose a new output directory:
+2. Install the Visual Studio C++ x64 Build Tools and a Windows 10 or 11 SDK (to compile the media helper).
+3. From this repository root, pass `nsh.exe` to the build script and choose a new output directory:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Preview.ps1 -NshExe 'C:\path\to\nsh\bin\nsh.exe' -OutputDir .\dist
 ```
 
-This uses the official prebuilt Windows runtime and the Windows .NET Framework C# compiler bundled with the OS. No local Rust compilation, Node.js, or Better-Codex checkout is required. The build produces `BetterCodexPreview.zip` and an unpacked folder. The viewer's executable name, app ID, and request protocol are retained for compatibility with existing hosts.
+This uses the official prebuilt Windows runtime and the Windows .NET Framework C# compiler bundled with the OS. No local Rust compilation, Node.js, or Better-Codex checkout is required. The build produces `BetterCodexPreview.zip` and an unpacked folder. The short-lived `PreviewMedia.exe` uses Windows imaging and media components; it does not require FFmpeg or an extra runtime on end-user machines. The viewer's executable name, app ID, and request protocol are retained for compatibility with existing hosts.
 
 Preview source is [MIT-licensed](LICENSE). The archive includes notices for NSH's prebuilt runner (Apache-2.0) and the [bundled configuration parsers](docs/CONFIG-PARSER-LICENSES.txt).

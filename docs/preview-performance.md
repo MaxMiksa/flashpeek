@@ -1,8 +1,13 @@
 # Preview performance on Windows
 
-Preview bounds the input and the work needed to display it. Text remains limited to a 160 KiB source prefix. Requests that become stale during lookup or reading are dropped before more work is done; the viewer does not prefetch neighboring files or start a background renderer.
+Preview bounds both the source reads and the work needed to display them. Explorer and the Better-Codex file tree use the same viewer and media helper; neither prefetches neighboring files.
 
-Large Markdown documents are parsed once per preview mount, including forward references and footnotes. Only sections near the viewport are drawn, using the same native renderer as small documents. A section never splits a table, list, or code block; a document dominated by a single complex block does not get the same benefit.
+## Loading strategy
+
+- **Text:** Read a source prefix of at most 160 KiB, 4,000 lines and 8,192 UTF-16 units per line. Drop highlighting above a separate budget (64 Ki UTF-16 units, 1,500 lines or a line over 2,048 units), without changing write-back eligibility. Large Markdown is parsed as a whole so references and footnotes still resolve, then drawn near the viewport. A table, list, code block or footnote set that is too expensive by itself uses the plain-text viewer rather than blocking the first paint. Size and line gates are also used in [QuickLook](https://github.com/QL-Win/QuickLook/blob/fb862ee7080ad9f2dc6ade4354105cc3859544e2/QuickLook.Plugin/QuickLook.Plugin.TextViewer/TextViewerPanel.cs#L331-L405) and [VS Code](https://github.com/microsoft/vscode/blob/aa8b6108589ac94b357e919d633f885c0fb12375/src/vs/editor/common/model/textModel.ts#L337-L348).
+- **Images:** Stage small static JPEG/PNG directly. A short-lived helper stages a smaller copy of larger allowed images (up to 2,048 pixels on either side and 3 megapixels), preserving JPEG orientation and PNG transparency. It uses [WIC decoder scaling](https://learn.microsoft.com/en-us/windows/win32/wic/-wic-imp-iwicbitmapsourcetransform) where useful; PNG may still need a full decode in that short-lived process. The viewer estimates retained image cost at 8 bytes per output pixel plus overhead and recycles its process before a new distinct image crosses the 48 MiB allowance. This is an estimate for retained images, not a cap on process memory or on decoder peaks.
+- **Rapid switching:** Keep only the newest waiting read. Cancel superseded media work, publish only the current selection, and use filesystem replies instead of polling on the critical path. Like [PowerToys Peek](https://github.com/microsoft/PowerToys/blob/abe9f4ebc6535ea71cf13c20c3ffba59f1505530/src/modules/peek/Peek.FilePreviewer/FilePreview.xaml.cs#L235-L268), stale work is dropped rather than queued for completion. An unsaved editor still blocks replacement.
+- **Video:** For supported local MP4/H.264, use [Windows Media Foundation](https://learn.microsoft.com/en-us/windows/win32/medfound/mf-source-reader-enable-video-processing) to extract one frame in the helper, with a read budget and host-side timeout. No audio or playback; the viewer sees a PNG only.
 
 ## Local measurements
 
@@ -12,9 +17,14 @@ On one Windows machine, both builds used the official NSH 0.7.2 runner. The test
 - **Long Markdown in an existing process:** 203 → 111 ms to ready. After switching back to small text, private memory was 129 → 83 MiB.
 - **Fresh process, small text:** about 79 MiB with either build; no consistent speed improvement. A separately built, smaller NSH runner did not materially improve startup in this test, so the official prebuilt runner remains in use.
 
-## Where to optimize next
+### Heavy blocks and media
 
-- **Large text and source:** keep reading a bounded prefix, and put a separate budget on long lines and syntax highlighting. [QuickLook limits its text read and highlighting](https://github.com/QL-Win/QuickLook/blob/fb862ee7080ad9f2dc6ade4354105cc3859544e2/QuickLook.Plugin/QuickLook.Plugin.TextViewer/TextViewerPanel.cs#L331-L405), while [VS Code gates tokenization by size and line count](https://github.com/microsoft/vscode/blob/aa8b6108589ac94b357e919d633f885c0fb12375/src/vs/editor/common/model/textModel.ts#L337-L348).
-- **Static images:** NSH already targets display dimensions. The next step is to measure decode peaks separately for JPEG and PNG and bound retained CPU/GPU images by bytes, not just file count. [QuickLook shows a size-targeted image first](https://github.com/QL-Win/QuickLook/blob/fb862ee7080ad9f2dc6ade4354105cc3859544e2/QuickLook.Plugin/QuickLook.Plugin.ImageViewer/AnimatedImage/AnimatedImage.cs#L114-L153). [WIC can scale during decode when the codec supports it](https://learn.microsoft.com/en-us/windows/win32/wic/-wic-imp-iwicbitmapsourcetransform); a smaller output does not guarantee a proportionally lower decode peak.
-- **Rapid switching:** keep only the newest pending load, cancel work that can be stopped, and release the old content as soon as it is no longer displayed. [PowerToys Peek cancels the previous load and disposes its previewer](https://github.com/microsoft/PowerToys/blob/abe9f4ebc6535ea71cf13c20c3ffba59f1505530/src/modules/peek/Peek.FilePreviewer/FilePreview.xaml.cs#L235-L268). Measure from the host shortcut before changing the viewer's idle lifetime.
-- **Video is not supported.** Start with a poster frame, not playback, once the host can supply an authorized seekable source. Use [Media Foundation's asynchronous Source Reader](https://learn.microsoft.com/en-us/windows/win32/medfound/using-the-source-reader-in-asynchronous-mode) rather than copying the entire video or guessing from a fixed byte prefix.
+Three interleaved runs per synthetic fixture on Windows, from Explorer-host staging through the real isolated runner's `ready` marker. These are medians, not first-run or P95 results. Private memory is for the viewer after render; the image worker has already exited and its transient memory is not included.
+
+- **Markdown with one 600-row table:** 598 → 376 ms; 184 → 87 MiB. The new viewer shows plain text for this fixture instead of formatting all 600 rows.
+- **12-megapixel JPEG:** 438 → 436 ms; 92 → 84 MiB. The helper staged a 2,000 × 1,500 image.
+- **12-megapixel transparent PNG:** 375 → 453 ms; 93 → 84 MiB. Resizing trades some initial latency for lower retained memory.
+- **Three successive 12-megapixel JPEGs:** At the third `ready` marker, viewer private memory was 121 → 72 MiB in one run; the new viewer recycled before loading the third distinct image.
+- **Rapid switching:** In a reuse run with 13 requests, the last became ready in 44 ms after dispatch; only one intermediate request reached `ready`. This is an example, not keyboard-to-paint timing.
+
+First use of a fresh executable can be much slower. The NSH runtime still sets the baseline for small files, and very large videos or videos requiring too much read-ahead may not produce a poster.
