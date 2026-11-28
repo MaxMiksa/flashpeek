@@ -8,10 +8,10 @@
   "fileTypes": [{"name":"Better Codex Preview request","extensions":["bcpreview"]}],
   "window": {
     "title": "Better Codex Preview",
-    "titleBar": {"style":"hidden"},
+    "titleBar": {"style":"hidden","height":44},
     "defaultVisible": false,
-    "defaultSize": {"width":920,"height":620},
-    "minSize": {"width":420,"height":280},
+    "defaultSize": {"width":660,"height":650},
+    "minSize": {"width":280,"height":200},
     "maxSize": {"width":1280,"height":850},
     "minimizable": false,
     "maximizable": false,
@@ -22,6 +22,9 @@
     "application": true,
     "openUrl": {"schemes":["http","https"]},
     "windows": {"kinds":["normal"],"levels":["normal","floating"],"max":1},
-    "fs": {"read":["${dataDir}/requests"],"write":["${dataDir}/requests"]}
+    "fs": {
+      "read":["${dataDir}/requests","${dataDir}/top-bar.preference"],
+      "write":["${dataDir}/requests","${dataDir}/top-bar.preference","${dataDir}/top-bar.preference.tmp"]
+    }
   }
 }

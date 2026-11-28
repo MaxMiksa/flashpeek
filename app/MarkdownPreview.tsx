@@ -3,11 +3,13 @@ import type { Bounds } from "nsh";
 import { Editor, TextView } from "nsh/base";
 import type { TextViewBlock, TextViewDocument, TextViewStyles } from "nsh/base";
 import { skipHighlighting } from "./load-budget";
+import { chrome, palette, space } from "./ui/preview-theme";
 
 const options = {html:false,images:false};
 const viewport = {flex:1,minHeight:0};
-const insets = {paddingHorizontal:24,paddingVertical:24};
-const column = {width:"100%",maxWidth:800} as const;
+const verticalInsets = {paddingTop:chrome.height + space.sm,paddingBottom:space.reading};
+const readingInset = "6.67%";
+const column = {width:"100%",maxWidth:760} as const;
 const virtualizeAfter = 96;
 const sectionSize = 20;
 const blockBudget = 384;
@@ -80,19 +82,21 @@ export function MarkdownPreview(props: { body: string; styles: TextViewStyles; o
     laidOut = true;
     requestAnimationFrame(() => props.onReady(plain));
   }
-  if (plain) return <Editor value={source} style={viewport} onLayout={ready}
-    readOnly softWrap activeLine={false} scrollBeyondLastLine={false}/>;
+  if (plain) return <View style={{...viewport,paddingTop:chrome.height + space.xs,paddingHorizontal:space.sm}}>
+    <Editor value={source} style={{...viewport,backgroundColor:palette.canvas}} onLayout={ready}
+      readOnly softWrap activeLine={false} scrollBeyondLastLine={false}/>
+  </View>;
   if (!document || (document.blocks.length <= virtualizeAfter &&
       weights.reduce((total, cost) => total + cost, 0) <= sectionBudget * 2)) {
-    return <Scroll style={viewport} contentStyle={{...insets,alignItems:"center"}}>
+    return <Scroll style={viewport} contentStyle={{...verticalInsets,paddingHorizontal:readingInset,alignItems:"center"}}>
       <TextView markdown={document ? undefined : source} document={document}
         options={options} links="open" selectable style={column} styles={props.styles} onLayout={ready}/>
     </Scroll>;
   }
   const sections = sectionsFor(document, weights);
   return <View style={viewport} selectable>
-    <List each={sections} estimatedItemSize={sectionSize * 40} style={viewport} contentStyle={insets}>
-      {(section, index) => <View style={{alignItems:"center",paddingTop:section().inset}}
+    <List each={sections} estimatedItemSize={sectionSize * 40} style={viewport} contentStyle={verticalInsets}>
+      {(section, index) => <View style={{alignItems:"center",paddingHorizontal:readingInset,paddingTop:section().inset}}
         onLayout={event => { if (index() === 0) ready(event); }}>
         <TextView document={section().document} options={options} links="open" selectable
           style={column} styles={props.styles}/>

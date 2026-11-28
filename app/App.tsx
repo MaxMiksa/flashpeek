@@ -1,7 +1,8 @@
-import { Image, Text, View, batch, effect, keymap, mount, signal } from "nsh";
-import { AlertDialog, Button, Editor, Tab, Tabs } from "nsh/base";
+import { Image, View, batch, computed, effect, keymap, mount, signal } from "nsh";
+import type { MouseEvent } from "nsh";
+import { AlertDialog, Editor } from "nsh/base";
 import type { EditorRef } from "nsh/base";
-import { Application, currentWindow } from "nsh/desktop";
+import { Application, currentWindow, displays } from "nsh/desktop";
 import { readFile, rename, stat, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 import process from "process";
@@ -9,6 +10,9 @@ import { pathToFileURL } from "url";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { validConfig } from "./config-syntax.mjs";
 import { ImageBudget, skipHighlighting, validPixels } from "./load-budget";
+import { minWindow, previewWindowSize } from "./preview-layout";
+import { PreviewChrome, PreviewNotice } from "./ui/PreviewChrome";
+import { chrome, motion, palette, space, type } from "./ui/preview-theme";
 
 type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
@@ -23,27 +27,13 @@ type Draft = {
 };
 const saveDelay = 450;
 const textLimit = 160 * 1024;
-const idleMs = 5000;
+const publishLimit = 3300;
 const dismissArg = "--dismiss-preview=";
 const validRequest = /^(?:windows\/)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/request\.bcpreview$/;
 const validImage = /^image-[0-9a-f]{64}\.(?:jpg|png)$/;
 const requestRoot = process.dataDir ? join(process.dataDir, "requests") : "";
 const requestPrefix = requestRoot && requestRoot.replace(/\\/g, "/").toLowerCase() + "/";
-const palette = {
-  toolbar: "#191c21", canvas: "#101216", line: "#373d45",
-  fg: "#f3f4f6", secondary: "#bac1ca", accent: "#245e59", link: "#83d5cc",
-  inlineCode: "#252a31", codeBlock: "#1b1f25",
-};
-const icons = {
-  image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m3 17 5-4 4 3 4-5 5 5"/>',
-  "file-text": '<path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/>',
-  "external-link": '<path d="M14 4h6v6m0-6-9 9m0-8H4v15h15v-7"/>',
-};
-function Icon(props: { name: keyof typeof icons; size: number }) {
-  const uri = (name: keyof typeof icons) => "data:image/svg+xml," + encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="${palette.fg}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${icons[name]}</svg>`);
-  return <Image src={uri(props.name)} style={{width:props.size,height:props.size}}/>;
-}
+const topBarPreference = process.dataDir ? join(process.dataDir, "top-bar.preference") : "";
 
 function requestPath(input: string) {
   if (typeof input !== "string" || !requestPrefix) return null;
@@ -76,28 +66,23 @@ function isMarkdown(f: Item) {
 }
 
 const markdownStyles = {
-  root:{fontSize:15,lineHeight:23,color:palette.fg},
-  heading1:{fontSize:32,lineHeight:40},
-  heading2:{fontSize:24,lineHeight:32},
-  heading3:{fontSize:19,lineHeight:26},
+  root:{fontSize:type.body,lineHeight:24,color:palette.fg},
+  heading1:{fontSize:type.h1,lineHeight:40},
+  heading2:{fontSize:type.h2,lineHeight:32},
+  heading3:{fontSize:type.h3,lineHeight:26},
   link:{color:palette.link},
   code:{backgroundColor:palette.inlineCode},
   codeBlock:{backgroundColor:palette.codeBlock,borderColor:palette.line},
 };
 
-function MarkdownModeSwitch(props: { zh: boolean; source: boolean; onChange: (source: boolean) => void }) {
-  const segment = (source: boolean, label: string) => <Tab selected={props.source === source}
-    onPress={() => props.onChange(source)}
-    style={{width:64,height:26,borderRadius:5,alignItems:"center",justifyContent:"center"}}
-    hoverStyle={{backgroundColor:"#2a3038"}} selectedStyle={{backgroundColor:"#3a434d"}}>
-    <Text style={{fontSize:13,fontWeight:"500",color:props.source === source ? palette.fg : palette.secondary}}>{label}</Text>
-  </Tab>;
-  return <Tabs orientation="horizontal" accessibilityLabel={props.zh ? "Markdown 显示模式" : "Markdown view mode"}
-    style={{height:34,flexDirection:"row",alignItems:"center",paddingHorizontal:3,gap:2,
-      borderRadius:7,borderWidth:1,borderColor:palette.line,backgroundColor:palette.canvas}}>
-    {segment(false, props.zh ? "预览" : "Preview")}
-    {segment(true, props.zh ? "编辑" : "Edit")}
-  </Tabs>;
+async function readAutoHide() {
+  if (!topBarPreference) return true;
+  try {
+    const stored = await stat(topBarPreference);
+    return !stored.isFile() || stored.size !== 1 || (await readFile(topBarPreference, "utf8")) !== "0";
+  } catch {
+    return true;
+  }
 }
 
 function saveLabel(status: SaveStatus, zh: boolean, manual: boolean) {
@@ -123,6 +108,18 @@ function App() {
   const markdownSource = signal(false);
   const markdownEditorMounted = signal(false);
   const plainMarkdown = signal(false);
+  const autoHide = signal(true);
+  const hoverTop = signal(false);
+  const menuOpen = signal(false);
+  const menuFocused = signal(false);
+  const actionFocused = signal(false);
+  const showSaved = signal(false);
+  const chromeVisible = computed(() => !autoHide() || hoverTop() || menuOpen() || actionFocused());
+  const preferenceReady = readAutoHide().then(value => autoHide.set(value));
+  let preferenceWrite = Promise.resolve();
+  let leaveTimer: ReturnType<typeof setTimeout> | undefined;
+  let savedTimer: ReturnType<typeof setTimeout> | undefined;
+  let viewportHeight = 0;
   const decoded = new ImageBudget();
   let serial = 0, lastRequest = "", timer: ReturnType<typeof setTimeout>;
   let queued: {request: string; ticket: number} | undefined;
@@ -134,12 +131,53 @@ function App() {
   const editing = () => markdownSource() || editorFocused();
   let paintedRequest = "";
   const dismissing = signal(false);
-  function arm() {
-    clearTimeout(timer);
-    timer = setTimeout(() => Application.quit(), idleMs);
+  function toggleAutoHide() {
+    const enabled = !autoHide();
+    batch(() => {
+      autoHide.set(enabled);
+      if (!enabled) clearHover();
+    });
+    if (!topBarPreference) return;
+    const temp = topBarPreference + ".tmp";
+    preferenceWrite = preferenceWrite.then(async () => {
+      await writeFile(temp, enabled ? "1" : "0");
+      await rename(temp, topBarPreference);
+    }).catch(() => {});
   }
-  function hide(open = false) {
-    ++serial;
+  function clearHover() {
+    clearTimeout(leaveTimer);
+    leaveTimer = undefined;
+    hoverTop.set(false);
+  }
+  function leaveTop() {
+    if (!hoverTop() || leaveTimer !== undefined) return;
+    leaveTimer = setTimeout(clearHover, motion.grace);
+  }
+  function trackPointer(e: MouseEvent) {
+    if (!(viewportHeight > 0) || e.pressedButton != null) return;
+    if (e.position.y < 0 || e.position.y >= viewportHeight / 4) {
+      leaveTop();
+      return;
+    }
+    clearTimeout(leaveTimer);
+    leaveTimer = undefined;
+    hoverTop.set(true);
+  }
+  function resetChrome() {
+    clearHover();
+    clearTimeout(savedTimer);
+    showSaved.set(false);
+    menuOpen.set(false);
+    menuFocused.set(false);
+    actionFocused.set(false);
+  }
+  function arm(delay = 500) {
+    clearTimeout(timer);
+    timer = setTimeout(() => Application.quit(), delay);
+  }
+  async function hide(open = false) {
+    const closing = ++serial;
+    clearTimeout(timer);
     if (queued) void mark(queued.request, "closed");
     queued = undefined;
     const request = item()?.request;
@@ -148,6 +186,7 @@ function App() {
     markdownEditor = undefined;
     win.hide();
     batch(() => {
+      resetChrome();
       item.set(null);
       editorFocused.set(false);
       markdownBody.set("");
@@ -155,12 +194,18 @@ function App() {
       markdownEditorMounted.set(false);
       plainMarkdown.set(false);
     });
-    arm();
-    if (request) void mark(request, open ? "open" : "closed");
+    if (request) await mark(request, open ? "open" : "closed");
+    if (!recycle && closing === serial) arm(0);
   }
   function setStatus(edit: Draft, status: SaveStatus) {
     edit.status = status;
-    if (draft === edit) saveStatus.set(status);
+    if (draft !== edit) return;
+    clearTimeout(savedTimer);
+    batch(() => {
+      showSaved.set(status === "saved");
+      saveStatus.set(status);
+    });
+    if (status === "saved") savedTimer = setTimeout(() => showSaved.set(false), 1600);
   }
   function setMarkdownSource(source: boolean) {
     const edit = draft;
@@ -179,6 +224,12 @@ function App() {
       requestAnimationFrame(() => {
         if (draft === edit && markdownSource()) markdownEditor?.focus();
       });
+    }
+  }
+  function toggleMarkdownSource() {
+    if (draft && isMarkdown(draft.item) && !dismissing()) {
+      menuOpen.set(false);
+      setMarkdownSource(!markdownSource());
     }
   }
   function schedule(edit: Draft) {
@@ -268,7 +319,7 @@ function App() {
           break;
         }
       }
-      hide(open);
+      await hide(open);
     } finally {
       dismissing.set(false);
     }
@@ -280,7 +331,10 @@ function App() {
   }
   function failed(f: Item) {
     if (item()?.request !== f.request) return;
-    item.set(null);
+    batch(() => {
+      resetChrome();
+      item.set(null);
+    });
     win.hide();
     arm();
     void mark(f.request, "failed");
@@ -294,6 +348,7 @@ function App() {
       return;
     }
     if (queued) void mark(queued.request, "closed");
+    clearTimeout(timer);
     queued = {request, ticket:++serial};
     if (!reading) void readLatest();
   }
@@ -316,7 +371,18 @@ function App() {
       return true;
     };
     try {
-      const status = await stat(request);
+      let status = await stat(request);
+      if (stale()) return;
+      if (status.isFile() && status.size === 0) {
+        const marker = await stat(join(dirname(request), "preparing"));
+        if (!marker.isFile() || marker.size !== 0) throw Error("Invalid staging marker");
+        const end = Date.now() + publishLimit;
+        while (status.size === 0 && Date.now() < end) {
+          await new Promise<void>(resolve => setTimeout(resolve, 16));
+          if (stale()) return;
+          status = await stat(request);
+        }
+      }
       if (stale()) return;
       if (!status.isFile() || status.size > 1024 * 1024) throw Error("Invalid request");
       const payload = await readFile(request, "utf8");
@@ -329,6 +395,8 @@ function App() {
             ((data.imageWidth !== undefined || data.imageHeight !== undefined) &&
               (!validPixels(data.imageWidth, data.imageHeight) || data.imageWidth > data.width || data.imageHeight > data.height)) :
             typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
+      await preferenceReady;
+      if (stale()) return;
       if (dismissing() || draft && (draft.pending || draft.value !== draft.saved)) {
         void mark(request, "blocked");
         return;
@@ -340,7 +408,7 @@ function App() {
       if (next.image && !decoded.reserve(join(dirname(dirname(request)), next.image),
         next.imageWidth ?? next.width!, next.imageHeight ?? next.height!)) {
         recycle = request;
-        hide();
+        await hide();
         Application.quit();
         return;
       }
@@ -351,6 +419,7 @@ function App() {
         : undefined;
       markdownEditor = undefined;
       batch(() => {
+        resetChrome();
         item.set(next);
         editorFocused.set(false);
         saveStatus.set("editable");
@@ -360,6 +429,11 @@ function App() {
         markdownBody.set(!next.image && isMarkdown(next) ? next.body ?? "" : "");
       });
       if (old && old !== request) void mark(old, "closed");
+      const state = win.state();
+      const screens = displays();
+      const display = state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
+      const kind = next.image ? {width:next.width!,height:next.height!} : isMarkdown(next) ? "reading" : "source";
+      win.setBounds({ size: previewWindowSize(kind, display?.visibleBounds.size) });
       win.set({ title: next.name + " — Better Codex Preview" });
       win.center();
       win.show();
@@ -384,50 +458,61 @@ function App() {
       return;
     }
     const request = requestPath(arg.slice(dismissArg.length));
-    if (request && request === item()?.request && (args[1] !== "--space" || !editing())) {
-      void dismiss().catch(() => {});
+    if (!request || request !== item()?.request) return;
+    if (menuOpen()) {
+      if (args[1] !== "--space") menuOpen.set(false);
+      return;
     }
+    if (args[1] !== "--space" || !editing()) void dismiss().catch(() => {});
   });
-  Application.on("quit", () => {
-    if (recycle) return mark(recycle, "recycle");
+  Application.on("quit", async () => {
     const request = item()?.request;
-    if (request) return mark(request, "closed");
+    await Promise.all([preferenceWrite, recycle ? mark(recycle, "recycle") : request ? mark(request, "closed") : undefined]);
   });
-  win.set({ closeOnPress: false, activate: false });
+  win.set({ closeOnPress: false, activate: false, minSize:minWindow });
   win.on("closePress", () => { void dismiss().catch(() => {}); });
+  win.on("focusChange", ({focused}) => { if (!focused) clearHover(); });
   effect(() => {
-    if (!item() || dismissing()) return;
+    if (!item() || dismissing() || menuOpen()) return;
     return keymap.bind("escape", () => { void dismiss().catch(() => {}); },
       { when: "always", overFocused: true });
   });
   effect(() => {
-    if (!item() || editing() || dismissing()) return;
-    // Read-only editors and focused buttons are still in preview mode.
-    return keymap.bind("space", () => { if (item() && !editing()) void dismiss().catch(() => {}); },
+    if (!item() || editing() || dismissing() || menuOpen() || menuFocused() || actionFocused()) return;
+    return keymap.bind("space", () => { if (item() && !editing() && !menuOpen() && !menuFocused() && !actionFocused())
+      void dismiss().catch(() => {}); },
       { when: "always", forFocus: true, overFocused: true });
   });
   keymap.bind("mod+s", () => { if (draft && !dismissing()) void save(draft); }, { when: "always", overFocused: true });
-  keymap.bind("mod+e", () => setMarkdownSource(!markdownSource()), { when: "always", overFocused: true });
-  arm();
+  keymap.bind("mod+e", toggleMarkdownSource, { when: "always", overFocused: true });
+  if (!reading) arm();
 
-  return <View style={{flex:1,backgroundColor:palette.canvas}}>
+  return <View style={{flex:1,overflow:"hidden",backgroundColor:palette.canvas}}
+    onLayout={({bounds}) => { viewportHeight = bounds.size.height; }}
+    onMouseMove={autoHide() ? trackPointer : undefined} onMouseLeave={autoHide() ? leaveTop : undefined}>
     {() => {
       const f = item();
       if (!f) return null;
       const ext = extension(f);
       const markdown = isMarkdown(f);
       const plainSource = !f.image && skipHighlighting(f.body ?? "");
-      const place = f.openable ? (f.zh ? "打开" : "Open") : (f.zh ? "定位" : "Show file");
-      const metadata = () => [
-        f.image ? `${f.width} × ${f.height}` : ext.toUpperCase(),
-        sizeLabel(f.size),
-        f.poster === true ? (f.zh ? "视频封面" : "Video poster") : null,
-        f.truncated ? (f.zh ? "仅预览开头" : "Partial preview") : null,
-        (!markdown ? plainSource : markdownSource() ? plainSource : plainMarkdown()) ?
-          (f.zh ? "纯文本" : "Plain text") : null,
-        f.editable && (!markdown || markdownSource() || saveStatus() !== "editable") ? saveLabel(saveStatus(), f.zh, f.saveMode === "manual") : null,
-      ].filter(Boolean).join(" · ");
-      const textEditor = () => <Editor style={{flex:1,backgroundColor:palette.canvas}}
+      const notice = () => {
+        const status = saveStatus();
+        if (f.editable && (status !== "editable" && (status !== "saved" || showSaved()) ||
+            status === "editable" && f.saveMode === "manual" && editing())) {
+          const warning = status === "conflict" || status === "limit" || status === "invalid" || status === "error";
+          return <PreviewNotice warning={warning} label={saveLabel(status, f.zh, f.saveMode === "manual")}/>;
+        }
+        const info = [
+          f.poster === true ? (f.zh ? "视频封面" : "Video poster") : null,
+          f.truncated ? (f.zh ? "仅预览开头" : "Partial preview") : null,
+          (!markdown || markdownSource() ? plainSource : plainMarkdown()) ? (f.zh ? "纯文本" : "Plain text") : null,
+        ].filter(Boolean).join(" · ");
+        return info ? <PreviewNotice label={info}/> : null;
+      };
+      const textEditor = () => <View style={{flex:1,minHeight:0,paddingTop:chrome.height + space.xs,
+        paddingHorizontal:space.sm}}>
+        <Editor style={{flex:1,backgroundColor:palette.canvas}}
         ref={markdown ? ref => { if (item() === f) markdownEditor = ref; } : undefined}
         onFocus={f.editable && !markdown ? () => { if (item() === f) editorFocused.set(true); } : undefined}
         onBlur={f.editable && !markdown ? () => { if (item() === f) editorFocused.set(false); } : undefined}
@@ -435,28 +520,16 @@ function App() {
         value={f.editable ? undefined : f.body ?? ""} language={plainSource ? undefined : ext || f.name}
         onChange={f.editable ? event => changed(f, event.value) : undefined}
         readOnly={!f.editable} autoClose={!f.editable} activeLine={false} scrollBeyondLastLine={false}
-        lineNumbers={Boolean(ext && !["txt","md","markdown","log"].includes(ext))} softWrap/>;
-      return <View style={{flex:1}}>
-        <View style={{height:57,flexDirection:"row",alignItems:"center",backgroundColor:palette.toolbar,
-          paddingLeft:15,paddingRight:57,gap:9,borderBottomWidth:1,borderColor:palette.line}}>
-          <View desktop={{windowDrag:true}} style={{flex:1,minWidth:0,height:"100%",gap:12,flexDirection:"row",alignItems:"center"}}>
-            <View style={{width:34,height:34,borderRadius:8,backgroundColor:palette.accent,alignItems:"center",justifyContent:"center"}}>
-              <Icon name={f.image ? "image" : "file-text"} size={19}/>
-            </View>
-            <View style={{flex:1,minWidth:0,gap:2}}>
-              <Text style={{fontSize:15,fontWeight:"600",color:palette.fg,numberOfLines:1,textOverflow:"ellipsis-middle"}}>{f.name}</Text>
-              <Text style={{fontSize:12,color:palette.secondary,numberOfLines:1}}>{() => metadata()}</Text>
-            </View>
-          </View>
-          {markdown && f.editable && <MarkdownModeSwitch zh={f.zh} source={markdownSource()} onChange={setMarkdownSource}/>}
-          <Button accessibilityLabel={place} onPress={() => { void dismiss(true).catch(() => {}); }}
-            style={{height:34,flexDirection:"row",alignItems:"center",gap:7,paddingHorizontal:11,borderRadius:7,borderWidth:1,borderColor:"#656b74"}}
-            hoverStyle={{backgroundColor:"#2a3038"}}>
-            <Icon name="external-link" size={15}/>
-            <Text style={{fontSize:13,fontWeight:"500",color:palette.fg}}>{place}</Text>
-          </Button>
-        </View>
-        {f.image ? <View style={{flex:1,padding:20}}>
+        lineNumbers={Boolean(ext && !["txt","md","markdown","log"].includes(ext))} softWrap/>
+      </View>;
+      return <View style={{flex:1,minHeight:0}}>
+        <PreviewChrome name={f.name} size={sizeLabel(f.size)} zh={f.zh} image={Boolean(f.image)}
+          openable={f.openable} visible={chromeVisible()} captionRight={win.titleBar().right || chrome.nativeClose}
+          autoHide={autoHide()} menuOpen={menuOpen()} markdownEditable={markdown && Boolean(f.editable)} source={markdownSource()}
+          onMenuOpen={menuOpen.set} onMenuFocus={menuFocused.set} onActionFocus={actionFocused.set}
+          onToggleAutoHide={toggleAutoHide} onToggleSource={toggleMarkdownSource}
+          onFileAction={() => { void dismiss(true).catch(() => {}); }}/>
+        {f.image ? <View style={{flex:1,minHeight:0,backgroundColor:palette.imageCanvas}}>
           <Image src={pathToFileURL(join(dirname(dirname(f.request)),f.image)).href}
             style={{width:"100%",height:"100%",objectFit:"contain"}}
             onLoad={() => painted(f)} onError={() => failed(f)}/>
@@ -468,6 +541,7 @@ function App() {
             {textEditor()}
           </View> : null}
         </> : textEditor()}
+        {notice}
       </View>;
     }}
   </View>;

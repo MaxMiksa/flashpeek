@@ -10,7 +10,7 @@ Download the [Windows x64 ZIP](https://github.com/MaxMiksa/preview/releases/late
 
 Double-click `PreviewHotkey.exe` to enable previews for this Windows session. To start it now and automatically at Windows sign-in, run `.\PreviewHotkey.exe --enable` from the extracted folder in PowerShell. Run `.\PreviewHotkey.exe --disable` to stop it and turn off automatic startup. If QuickLook or PowerToys Peek also uses plain **Space**, disable or change that shortcut in the other app.
 
-Select one local file in the file list or on the desktop. Supported text files can be edited in Preview, just as in the Better-Codex workspace tree. The toolbar can locate the original in Explorer. The shortcut does not apply to folders, file dialogs, search boxes, or rename fields.
+Select one local file in the file list or on the desktop. Supported text files can be edited in Preview, just as in the Better-Codex workspace tree. The shortcut does not apply to folders, file dialogs, search boxes, or rename fields.
 
 ### Better-Codex
 
@@ -22,13 +22,17 @@ Close the preview and wait for it to exit. Stop the background shortcut with `.\
 
 Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 text, and highlighted source. Large static images are reduced before display. Supported local MP4/H.264 files show one cover frame, without audio or playback. Embedded Markdown images show their alt text instead of loading, and only HTTP(S) links can open in the browser.
 
+## Use the preview window
+
+Images open at their aspect ratio when it fits; documents open at a comfortable reading width. By default the title bar is hidden. Move the pointer into the top quarter of the window to reveal the file name, size, and its Open or Show file action without moving the content. The **More actions** menu is always available, including by keyboard, and also contains the file action. Uncheck **Auto-hide top bar** there to keep the bar visible. Preview remembers the choice across entry points.
+
 If Windows keeps focus in the original file list, **Esc** and **Space** still work on the same selected file. Preview does not take focus back after you switch apps. The window process exits about five seconds after closing; the optional shortcut listener stays in the background and does not replace the built-in Explorer preview pane.
 
 Long Markdown previews render the sections near the viewport as you scroll. Expensive blocks and very large source views use plain text; this does not change which files you can edit or save. To select or copy the entire Markdown source, switch to **Edit** when available or open the original file. See the [performance measurements and loading strategy](docs/preview-performance.md).
 
 ## Edit text
 
-Editable Markdown opens in **Preview** mode. Use **Preview / Edit** in the toolbar or press **Ctrl+E** to switch between formatted Markdown and its source. Click the text of other editable files to edit them. **Ctrl+Z** undoes and **Ctrl+Y** redoes changes until you close Preview. If the file changes on disk, Preview keeps your draft instead of overwriting the other changes.
+Editable Markdown opens in **Preview** mode. Choose **Edit** or **Preview** in **More actions**, or press **Ctrl+E** to switch between formatted Markdown and its source. Click the text of other editable files to edit them. **Ctrl+Z** undoes and **Ctrl+Y** redoes changes until you close Preview. If the file changes on disk, Preview keeps your draft instead of overwriting the other changes.
 
 File Explorer, the desktop, and the Better-Codex workspace tree use the same save modes for complete, writable UTF-8 files up to 160 KiB:
 
