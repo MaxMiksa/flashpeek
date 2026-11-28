@@ -49,7 +49,7 @@ test("a 600-row table degrades without losing surrounding formatting or a resolv
     seen.push(input);
     assert.deepEqual(options, { html: false, images: false });
     assert.ok(!input.includes("| Row") && input.includes("[ref]: https://example.com"));
-    return { blocks: [heading("Document"), intro, paragraph(text(input.match(/BCPREVIEWBLOCK\d+X0/)[0])), outro] };
+    return { blocks: [heading("Document"), intro, paragraph(text(input.match(/PREVIEWBLOCK\d+X0/)[0])), outro] };
   }));
   assert.equal(seen.length, 1);
   assert.deepEqual(plan.sections.flatMap(section => section.document.blocks),
@@ -66,7 +66,7 @@ test("a long code line degrades even in a short document, without touching the p
   assert.ok(markdown.length < 4096, "exercise the old small-document fast path");
   const plan = formatted(planMarkdownPreview(markdown, input => {
     assert.ok(!input.includes("中"));
-    return { blocks: [before, paragraph(text(input.match(/BCPREVIEWBLOCK\d+X0/)[0])), after] };
+    return { blocks: [before, paragraph(text(input.match(/PREVIEWBLOCK\d+X0/)[0])), after] };
   }));
   assert.deepEqual(plan.sections[0].document.blocks, [before, placeholder(0), after]);
   assert.equal(plainBlockText(plan.plainBlocks, 0, () => assert.fail("use the code as parsed")), code);

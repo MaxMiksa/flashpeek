@@ -425,7 +425,7 @@ internal static class RequestTests
 
     private static Dictionary<string, object> ReadRequestDirectory(string directory)
     {
-        string file = Path.Combine(directory, "request.bcpreview");
+        string file = Path.Combine(directory, "request.previewreq");
         return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(file));
     }
 
@@ -442,7 +442,7 @@ internal static class RequestTests
     {
         string dir = Directory.GetDirectories(root).Single();
         Require(File.Exists(Path.Combine(dir, "preparing")) &&
-            new FileInfo(Path.Combine(dir, "request.bcpreview")).Length == 0,
+            new FileInfo(Path.Combine(dir, "request.previewreq")).Length == 0,
             "prelaunch sees only a placeholder");
         return dir;
     }
@@ -458,11 +458,11 @@ internal static class RequestTests
                 early = candidate;
                 string dir = CheckPlaceholder(root);
                 // Hold the first file so we can inspect the state before cleanup completes.
-                retain = File.Open(Path.Combine(dir, "request.bcpreview"), FileMode.Open, FileAccess.Read, FileShare.Read);
+                retain = File.Open(Path.Combine(dir, "request.previewreq"), FileMode.Open, FileAccess.Read, FileShare.Read);
                 if (loseFocus) current = false;
                 else focused = false;
             }) == null && early != null && early.Has("cancelled") &&
-                new FileInfo(Path.Combine(Directory.GetDirectories(root).Single(), "request.bcpreview")).Length == 0,
+                new FileInfo(Path.Combine(Directory.GetDirectories(root).Single(), "request.previewreq")).Length == 0,
                 "abandonment writes cancelled before cleanup and publishes no payload");
         }
         finally

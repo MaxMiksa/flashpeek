@@ -16,7 +16,7 @@ import psutil
 
 
 HERE = Path(__file__).resolve().parent
-TEST_ID = "dev.bettercodex.preview-benchmark"
+TEST_ID = "dev.preview.benchmark"
 APPS = ("Preview", "QuickLook", "Peek")
 CORE = ("small.txt", "code.ts", "reading.md", "table.md", "small.png", "large.jpg", "large.png")
 EDGE = ("log-8m.log", "log-32m.log", "oversize.jpg", "orientation.jpg", "video-4k.mp4", "document.pdf",
@@ -65,16 +65,15 @@ class App:
         self.driver = None
         self.messages = queue.Queue()
         self.replies = {}
-        self.request = None
         self.serial = 0
         if name == "Preview":
-            self.driver = command(args.node, [HERE / "preview-driver.cjs", args.bridge, exe, TEST_ID], lines=True)
+            self.driver = command(args.workspace / "PreviewBenchmark.exe", [exe, args.fixtures], lines=True)
             threading.Thread(target=self._messages, daemon=True).start()
             event = self.messages.get(timeout=8)
             if event.get("type") != "driver":
-                raise RuntimeError("Isolated Preview adapter did not start")
+                raise RuntimeError("Isolated Preview benchmark host did not start")
         self.launcher_names = {
-            "Preview": ("bettercodexpreview.exe", "bettercodexpreview.runner.exe", "previewmedia.exe"),
+            "Preview": ("preview.exe", "preview.runner.exe", "previewmedia.exe"),
             "QuickLook": ("quicklook.exe",),
             "Peek": ("powertoys.peek.ui.exe",),
         }[name]
@@ -86,10 +85,8 @@ class App:
     def drain(self):
         while not self.messages.empty():
             value = self.messages.get_nowait()
-            if "id" in value and value.get("type") != "launcher":
+            if value.get("id", 0) > 0:
                 self.replies[value["id"]] = value
-            if value.get("request"):
-                self.request = Path(value["request"])
 
     def track(self, p):
         try:
@@ -108,7 +105,7 @@ class App:
     def discover(self):
         self.drain()
         if self.name == "Preview":
-            # Node is the already-running host. Track its child tree, not Node's whole baseline.
+            # Track the already-running host's child tree, not the host baseline.
             try:
                 for p in psutil.Process(self.driver.pid).children(recursive=True):
                     self.track(p)
@@ -158,23 +155,37 @@ class App:
         return True
 
     def reset(self):
-        # Only stop processes spawned by this run, or under the isolated Preview package.
-        for p in reversed(self.live()):
-            try:
-                p.terminate()
-            except psutil.Error:
-                pass
-        psutil.wait_procs([p for p, _ in self.owned.values()], timeout=3)
-        for proc in self.started:
-            proc.poll()
-        self.started.clear()
-        self.owned.clear()
+        try:
+            if self.driver:
+                line(self.driver, json.dumps({"id": -2, "action": "reset"}))
+                deadline = time.perf_counter() + 5
+                while True:
+                    message = self.messages.get(timeout=max(0, deadline - time.perf_counter()))
+                    if message.get("id") == -2:
+                        if message.get("result") is not True:
+                            raise RuntimeError("Isolated Preview benchmark host could not reset")
+                        break
+                self.replies.clear()
+        finally:
+            # Only stop processes spawned by this run, or under the isolated Preview package.
+            for p in reversed(self.live()):
+                try:
+                    p.terminate()
+                except psutil.Error:
+                    pass
+            psutil.wait_procs([p for p, _ in self.owned.values()], timeout=3)
+            for proc in self.started:
+                proc.poll()
+            self.started.clear()
+            self.owned.clear()
 
     def shutdown(self):
-        self.reset()
-        if self.driver:
-            self.driver.stdin.close()
-            self.driver.wait(5)
+        try:
+            self.reset()
+        finally:
+            if self.driver:
+                self.driver.stdin.close()
+                self.driver.wait(5)
 
 
 class Meter:
@@ -278,7 +289,7 @@ def observe(app, meter, metadata, file, t0, deadline, serial, hold):
                 status = "unconfirmed"
             else:
                 status = "rejected"
-                reason = "legacy-bridge-rejected" if not event.get("error") else "driver-error"
+                reason = "request-rejected" if not event.get("error") else "driver-error"
             if shown:
                 finish = shown + hold
             elif event.get("result") is False or event.get("error") or status in ("cancelled", "blocked"):
@@ -438,13 +449,15 @@ def run(args):
         manifest = actual["Preview"].parent / "nsh" / "app.json"
         if json.loads(manifest.read_text(encoding="utf-8-sig"))["id"] != TEST_ID:
             raise ValueError("Use Prepare.ps1 to build the isolated Preview, not the installed copy.")
+        if actual["Preview"].name.lower() != "preview.exe" or not (args.workspace / "PreviewBenchmark.exe").is_file():
+            raise ValueError("Use the Preview launcher and benchmark host built by Prepare.ps1.")
     if "QuickLook" in actual and not (actual["QuickLook"].parent / "portable.lock").is_file():
         raise ValueError("Use the isolated portable QuickLook distribution.")
-    if args.workspace not in args.bridge.parents or args.workspace not in args.fixtures.parents:
-        raise ValueError("The bridge and fixture directory must be inside the benchmark workspace.")
-    guarded = {p.name.lower() for p in actual.values() if p.name.lower() != "bettercodexpreview.exe"}
+    if args.workspace not in args.fixtures.parents:
+        raise ValueError("The fixture directory must be inside the benchmark workspace.")
+    guarded = {p.name.lower() for name, p in actual.items() if name != "Preview"}
     if "Preview" in actual:
-        guarded.update(("bettercodexpreview.runner.exe", "previewrequesthost.exe", "previewmedia.exe"))
+        guarded.update(("preview.runner.exe", "previewrequesthost.exe", "previewmedia.exe", "previewbenchmark.exe"))
     assert_empty(guarded)
     rng = random.Random(60317)
     fixtures = [args.fixtures / name for name in (args.inspect or args.files)]
@@ -455,10 +468,10 @@ def run(args):
     # Warm file cache, not the viewer. No OS cache flush or desktop reboot.
     for file in fixtures:
         file.read_bytes()
-    headers = dict(type="inspect" if args.inspect else "run", benchmark="1.0",
+    headers = dict(type="inspect" if args.inspect else "run", benchmark="2.0",
                    time=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                    os=platform.version(), cpu=os.environ.get("PROCESSOR_IDENTIFIER"), memory=psutil.virtual_memory().total,
-                   preview_commit=args.preview_commit, bridge_commit=args.bridge_commit,
+                   preview_commit=args.preview_commit,
                    quicklook_version=args.quicklook_version, peek_version=args.peek_version,
                    poll_ms=1000 * POLL, timeout_s=args.timeout, hold_s=args.hold, gap_s=args.gap,
                    trials=args.trials, preview_listener=resident_snapshot(args.preview_listener),
@@ -575,11 +588,10 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     modes = cli.add_subparsers(dest="mode", required=True)
     measure = modes.add_parser("run")
-    for flag in ("workspace", "fixtures", "bridge", "preview", "quicklook", "peek", "output"):
+    for flag in ("workspace", "fixtures", "preview", "quicklook", "peek", "output"):
         measure.add_argument("--" + flag, type=lambda s: Path(s).resolve(), required=True)
-    for flag in ("preview-commit", "bridge-commit", "quicklook-version", "peek-version", "preview-listener"):
+    for flag in ("preview-commit", "quicklook-version", "peek-version", "preview-listener"):
         measure.add_argument("--" + flag)
-    measure.add_argument("--node", default="node")
     measure.add_argument("--powershell", default="pwsh")
     measure.add_argument("--apps", nargs="+", choices=APPS, default=APPS)
     measure.add_argument("--files", nargs="+", choices=CORE + EDGE, default=CORE + EDGE)

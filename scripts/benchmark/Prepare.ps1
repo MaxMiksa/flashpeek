@@ -1,16 +1,13 @@
 param(
-    [Parameter(Mandatory)][string]$BetterCodexRepo,
     [Parameter(Mandatory)][string]$QuickLookArchive,
     [Parameter(Mandatory)][string]$NshExe,
     [Parameter(Mandatory)][string]$Workspace,
     [string]$PreviewRef = 'HEAD',
-    [string]$BetterCodexRef = 'beba83f',
     [string]$Python = 'python',
     [string]$Ffmpeg = 'ffmpeg'
 )
 $ErrorActionPreference = 'Stop'
 $previewRepo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
-$bridgeRepo = (Resolve-Path -LiteralPath $BetterCodexRepo).Path
 $nsh = (Resolve-Path -LiteralPath $NshExe).Path
 $archive = (Resolve-Path -LiteralPath $QuickLookArchive).Path
 # Official GitHub release digest for the portable QuickLook 4.5.0 .7z.
@@ -24,30 +21,34 @@ function Resolve-Commit($repo, $ref) {
     if ($LASTEXITCODE -or $commit -notmatch '^[a-f0-9]{40}$') { throw 'Failed to resolve the benchmark revision.' }
     $commit
 }
-function Export-Commit($repo, $commit, $name, $paths) {
+function Export-Commit($repo, $commit, $name) {
     $zip = Join-Path $destination "$name.zip"
     $out = Join-Path $destination $name
-    git -C $repo archive --format=zip "--output=$zip" $commit @paths
+    git -C $repo archive --format=zip "--output=$zip" $commit
     if ($LASTEXITCODE) { throw 'Git archive failed.' }
     Expand-Archive -LiteralPath $zip -DestinationPath $out
     $out
 }
 function Set-IsolatedAppId($path) {
-    $id = 'dev.bettercodex.workspace-preview'
+    $id = 'dev.preview.windows'
     $old = [IO.File]::ReadAllText($path)
     if (!$old.Contains($id)) { throw "Expected the original app identifier in $path." }
-    [IO.File]::WriteAllText($path, $old.Replace($id, 'dev.bettercodex.preview-benchmark'))
+    [IO.File]::WriteAllText($path, $old.Replace($id, 'dev.preview.benchmark'))
 }
 $previewCommit = Resolve-Commit $previewRepo $PreviewRef
-$bridgeCommit = Resolve-Commit $bridgeRepo $BetterCodexRef
 New-Item -ItemType Directory -Path $destination | Out-Null
-$previewSource = Export-Commit $previewRepo $previewCommit 'source' @()
-$bridgeSource = Export-Commit $bridgeRepo $bridgeCommit 'bridge' @('src/interface/workspace_tree')
+$previewSource = Export-Commit $previewRepo $previewCommit 'source'
 foreach ($name in 'app/nsh.json','windows/launch/PreviewLauncher.cpp','windows/PreviewRequest.cs') {
     Set-IsolatedAppId (Join-Path $previewSource $name)
 }
-Set-IsolatedAppId (Join-Path $bridgeSource 'src/interface/workspace_tree/preview-bridge.cjs')
 & (Join-Path $previewSource 'scripts/Build-Preview.ps1') -NshExe $nsh -OutputDir (Join-Path $destination 'package')
+
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$sources = @(Get-ChildItem -LiteralPath (Join-Path $previewSource 'windows') -Filter '*.cs' -File | ForEach-Object FullName)
+$driver = Join-Path $previewSource 'scripts/benchmark/PreviewBenchmark.cs'
+$driverExe = Join-Path $destination 'PreviewBenchmark.exe'
+& $csc /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /main:PreviewBenchmark "/out:$driverExe" $sources $driver
+if ($LASTEXITCODE) { throw 'Preview benchmark host compilation failed.' }
 
 $quickLook = Join-Path $destination 'quicklook'
 New-Item -ItemType Directory -Path $quickLook | Out-Null
@@ -62,5 +63,5 @@ New-Item -ItemType Directory -Path $isolatedConfig | Out-Null
 
 & $Python (Join-Path $PSScriptRoot 'fixtures.py') (Join-Path $destination 'fixtures') --ffmpeg $Ffmpeg
 if ($LASTEXITCODE) { throw 'Fixture generation failed.' }
-[pscustomobject]@{preview = $previewCommit; betterCodex = $bridgeCommit; quickLook = '4.5.0'} |
+[pscustomobject]@{preview = $previewCommit; quickLook = '4.5.0'} |
     ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $destination 'revisions.json') -Encoding UTF8

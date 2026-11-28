@@ -29,7 +29,7 @@ type Draft = {
 const saveDelay = 450;
 const textLimit = 160 * 1024;
 const dismissArg = "--dismiss-preview=";
-const validRequest = /^(?:windows\/)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/request\.bcpreview$/;
+const validRequest = /^(?:windows\/)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/request\.previewreq$/;
 const validImage = /^image-[0-9a-f]{64}\.(?:jpg|png)$/;
 const requestRoot = process.dataDir ? join(process.dataDir, "requests") : "";
 const requestPrefix = requestRoot && requestRoot.replace(/\\/g, "/").toLowerCase() + "/";
@@ -54,7 +54,7 @@ function mark(request: string, kind: "presented" | "ready" | "failed" | "open" |
 }
 
 async function readRunnerPid() {
-  const launch = process.env.BETTER_CODEX_PREVIEW_LAUNCH ?? "";
+  const launch = process.env.PREVIEW_LAUNCH ?? "";
   if (!requestRoot || !/^[1-9][0-9]{0,9}$/.test(launch)) return "";
   const file = join(requestRoot, "runner-" + launch);
   try {
@@ -471,7 +471,7 @@ function App() {
       const content = next.notice ? {notice:true as const} : next.image ? {width:next.width!,height:next.height!} :
         {body:next.body!,markdown:isMarkdown(next),lineNumbers:editorHasLineNumbers(extension(next))};
       const size = previewWindowSize(content, display?.bounds.size, display?.visibleBounds.size);
-      win.set({ title: next.name + " — Better Codex Preview",
+      win.set({ title: next.name + " — Preview",
         minSize:{width:Math.min(size.width, minWindow.width),height:Math.min(size.height, minWindow.height)} });
       win.setBounds({ size });
       win.center(display ? {display:display.id} : undefined);

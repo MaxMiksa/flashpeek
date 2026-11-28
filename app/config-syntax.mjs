@@ -1,6 +1,6 @@
 import { parseJsonc, parseToml, parseYaml } from "./config-parsers.mjs";
 
-// Keep the Windows shortcut's config checks aligned with Better-Codex's workspace viewer.
+// Validate structured config edits before publishing a save to the Windows host.
 export function validConfig(ext, body) {
   try {
     switch (ext) {

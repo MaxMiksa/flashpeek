@@ -56,7 +56,7 @@ internal unsafe sealed class PreviewRequestHost
         this.stop = stop;
         signals = new WaitHandle[] { stop, wake };
         string folder = AppDomain.CurrentDomain.BaseDirectory;
-        viewer = Path.Combine(folder, "BetterCodexPreview.exe");
+        viewer = Path.Combine(folder, "Preview.exe");
         mediaWorker = Path.Combine(folder, "PreviewMedia.exe");
     }
 

@@ -6,11 +6,11 @@
 
 namespace {
 #ifdef PREVIEW_TEST_LISTENER
-constexpr wchar_t instance[] = L"Local\\BetterCodexPreview.Hotkey.Test";
-constexpr wchar_t stopName[] = L"Local\\BetterCodexPreview.Hotkey.Test.Stop";
+constexpr wchar_t instance[] = L"Local\\Preview.Hotkey.Test";
+constexpr wchar_t stopName[] = L"Local\\Preview.Hotkey.Test.Stop";
 #else
-constexpr wchar_t instance[] = L"Local\\BetterCodexPreview.Hotkey";
-constexpr wchar_t stopName[] = L"Local\\BetterCodexPreview.Hotkey.Stop";
+constexpr wchar_t instance[] = L"Local\\Preview.Hotkey";
+constexpr wchar_t stopName[] = L"Local\\Preview.Hotkey.Stop";
 #endif
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runName[] = L"PreviewHotkey";
@@ -214,7 +214,7 @@ DWORD WINAPI brokerThread(void* pointer) {
 
 int listen(const std::wstring& executable) {
     auto folder = executable.substr(0, executable.rfind(L'\\') + 1);
-    if (!exists(folder + L"BetterCodexPreview.exe") || !exists(folder + L"PreviewRequestHost.exe")) return 2;
+    if (!exists(folder + L"Preview.exe") || !exists(folder + L"PreviewRequestHost.exe")) return 2;
     Handle mutex(CreateMutexW(nullptr, FALSE, instance));
     const DWORD result = GetLastError();
     if (!mutex.value || result == ERROR_ALREADY_EXISTS) return mutex.value ? 0 : 1;

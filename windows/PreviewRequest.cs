@@ -19,7 +19,7 @@ internal sealed class PreviewRequest : IDisposable
     private static readonly HashSet<string> TextNames = new HashSet<string>(
         new[] { "readme", "license", "dockerfile", "makefile", ".gitignore", ".gitattributes", ".env.example" },
         StringComparer.OrdinalIgnoreCase);
-    private static readonly string[] Markers = { "request.bcpreview", "request.tmp", "preparing", "presented", "ready",
+    private static readonly string[] Markers = { "request.previewreq", "request.tmp", "preparing", "presented", "ready",
         "ready.tmp", "failed", "open", "closed", "recycle", "recycle.tmp", "blocked", "save.json", "save.tmp",
         "save-result.json", "save-result.tmp", "media.tmp", "cancelled" };
     private const FileAttributes Cloud = FileAttributes.Offline | (FileAttributes)0x00440000; // RecallOnOpen / RecallOnDataAccess
@@ -206,7 +206,7 @@ internal sealed class PreviewRequest : IDisposable
         return null;
     }
 
-    private string RequestPath { get { return Path.Combine(directory, "request.bcpreview"); } }
+    internal string RequestPath { get { return Path.Combine(directory, "request.previewreq"); } }
 
     private static PreviewRequest NewRequest(string root, string source, Dictionary<string, object> metadata)
     {
@@ -481,8 +481,7 @@ internal sealed class PreviewRequest : IDisposable
 
     internal void Launch(string viewer, bool dismiss = false, bool space = false)
     {
-        string request = Path.Combine(directory, "request.bcpreview");
-        string command = "\"" + (dismiss ? "--dismiss-preview=" : "") + request + "\"" +
+        string command = "\"" + (dismiss ? "--dismiss-preview=" : "") + RequestPath + "\"" +
             (dismiss && space ? " --space" : "");
         using (Process.Start(new ProcessStartInfo(viewer, command)
         {
@@ -493,10 +492,10 @@ internal sealed class PreviewRequest : IDisposable
 
     private static string EnsureRoot()
     {
-        // Keep shell staging independent of Better-Codex and refuse redirected staging folders.
+        // Keep shell staging separate from external hosts and refuse redirected staging folders.
         string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         string path = roaming;
-        foreach (string name in new[] { "dev.bettercodex.workspace-preview", "requests", "windows" })
+        foreach (string name in new[] { "dev.preview.windows", "requests", "windows" })
         {
             path = Path.Combine(path, name);
             if ((Directory.CreateDirectory(path).Attributes & FileAttributes.ReparsePoint) != 0)

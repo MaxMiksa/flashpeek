@@ -179,7 +179,7 @@ function prescan(source: string) {
 
 export function planMarkdownPreview(source: string, parse: Parse): Plan {
   const scan = prescan(source);
-  const prefix = "BCPREVIEWBLOCK" + source.length + "X";
+  const prefix = "PREVIEWBLOCK" + source.length + "X";
   const blocks = source.includes(prefix) ? [] : scan.blocks;
   // Parse once before splitting so link definitions and footnote numbering remain global.
   let document: TextViewDocument;

@@ -19,7 +19,7 @@ bool requestPath(std::wstring& path, const std::wstring& root) {
     if (path.size() < root.size() || _wcsnicmp(path.c_str(), root.c_str(), root.size())) return false;
     auto relative = std::wstring_view(path).substr(root.size());
     if (begins(relative, L"windows\\")) relative.remove_prefix(8);
-    if (relative.size() < 36 || relative.substr(36) != L"\\request.bcpreview") return false;
+    if (relative.size() < 36 || relative.substr(36) != L"\\request.previewreq") return false;
     for (size_t i = 0; i < 36; ++i) {
         const auto c = relative[i];
         if (i == 8 || i == 13 || i == 18 || i == 23) { if (c != L'-') return false; }
@@ -113,7 +113,7 @@ bool running(const std::wstring& runner) {
     entry.dwSize = sizeof(entry);
     if (!Process32FirstW(processes.value, &entry)) return false;
     do {
-        if (!_wcsicmp(entry.szExeFile, L"BetterCodexPreview.Runner.exe") && isRunner(entry.th32ProcessID, runner))
+        if (!_wcsicmp(entry.szExeFile, L"Preview.Runner.exe") && isRunner(entry.th32ProcessID, runner))
             return true;
     } while (Process32NextW(processes.value, &entry));
     return false;
@@ -176,7 +176,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
     const auto args = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!args) return 1;
     const auto data = roaming();
-    const auto app = data + L"\\dev.bettercodex.workspace-preview";
+    const auto app = data + L"\\dev.preview.windows";
     const auto root = app + L"\\requests";
     Request request{};
     const bool valid = !data.empty() && parse(root + L"\\",
@@ -192,7 +192,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
     if (!length || length >= executable.size()) return 1;
     executable.resize(length);
     const auto installed = executable.substr(0, executable.rfind(L'\\') + 1);
-    const auto runner = installed + L"BetterCodexPreview.Runner.exe";
+    const auto runner = installed + L"Preview.Runner.exe";
     const HWND source = GetForegroundWindow();
     const bool handoff = !request.dismiss && !exists(folder + L"presented");
     auto command = L"\"" + runner + L"\" \"" + (request.dismiss ? std::wstring(dismissFlag) : L"") + request.path + L"\"" +
@@ -207,7 +207,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
     Handle pid(request.dismiss || running(runner) ? INVALID_HANDLE_VALUE :
         CreateFileW(pidFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
             FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
-    SetEnvironmentVariableW(L"BETTER_CODEX_PREVIEW_LAUNCH", pid.value != INVALID_HANDLE_VALUE ? launch.c_str() : nullptr);
+    SetEnvironmentVariableW(L"PREVIEW_LAUNCH", pid.value != INVALID_HANDLE_VALUE ? launch.c_str() : nullptr);
     const auto deadline = GetTickCount64() + 3600;
     if (!CreateProcessW(runner.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr,
         installed.c_str(), &startup, &child)) return 1;

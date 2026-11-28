@@ -1,13 +1,13 @@
 {
-  "name": "BetterCodexPreview",
-  "id": "dev.bettercodex.workspace-preview",
+  "name": "Preview",
+  "id": "dev.preview.windows",
   "version": "0.1.0",
   "entry": "App.tsx",
   "appearance": "dark",
   "singleInstance": true,
-  "fileTypes": [{"name":"Better Codex Preview request","extensions":["bcpreview"]}],
+  "fileTypes": [{"name":"Preview request","extensions":["previewreq"]}],
   "window": {
-    "title": "Better Codex Preview",
+    "title": "Preview",
     "titleBar": {"style":"hidden","height":44},
     "defaultVisible": false,
     "defaultSize": {"width":660,"height":650},
@@ -19,7 +19,7 @@
   },
   "capabilities": {
     "application": true,
-    "process": { "env": ["BETTER_CODEX_PREVIEW_LAUNCH"] },
+    "process": { "env": ["PREVIEW_LAUNCH"] },
     "openUrl": {"schemes":["http","https"]},
     "windows": {"kinds":["normal"],"levels":["normal","floating"],"max":1},
     "fs": {

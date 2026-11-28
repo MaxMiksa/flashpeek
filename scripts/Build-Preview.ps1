@@ -28,9 +28,9 @@ try {
     if ($LASTEXITCODE -ne 0 -or $nshVersion -notmatch '\b0\.7\.2\b') { throw "Expected NSH 0.7.2, got: $nshVersion" }
     & $nshCommand package --target windows -o $nshOutput
     if ($LASTEXITCODE -ne 0) { throw 'NSH packaging failed.' }
-    $nshProduct = Join-Path $nshOutput 'BetterCodexPreview'
-    $previewEntry = Join-Path $nshProduct 'BetterCodexPreview.exe'
-    $previewRunner = Join-Path $nshProduct 'BetterCodexPreview.Runner.exe'
+    $nshProduct = Join-Path $nshOutput 'Preview'
+    $previewEntry = Join-Path $nshProduct 'Preview.exe'
+    $previewRunner = Join-Path $nshProduct 'Preview.Runner.exe'
     Move-Item -LiteralPath $previewEntry -Destination $previewRunner
     Build-PreviewNative -OutputFile $previewEntry -Sources 'launch\PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib')
     Build-PreviewNative -OutputFile (Join-Path $nshProduct 'PreviewHotkey.exe') -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib')
@@ -41,17 +41,17 @@ try {
     Copy-Item -LiteralPath $nshLicense -Destination (Join-Path $nshProduct 'NSH-LICENSE-APACHE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $nshProduct 'LICENSE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../docs/CONFIG-PARSER-LICENSES.txt') -Destination $nshProduct
-    'Better Codex Preview bundles the prebuilt Windows runner from NSH v0.7.2 (Longbridge, Apache-2.0). Source: https://github.com/longbridge/nsh/tree/v0.7.2' |
+    'Preview bundles the prebuilt Windows runner from NSH v0.7.2 (Longbridge, Apache-2.0). Source: https://github.com/longbridge/nsh/tree/v0.7.2' |
         Set-Content -LiteralPath (Join-Path $nshProduct 'THIRD-PARTY-NOTICE.txt') -Encoding UTF8
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $nshZip = [IO.Compression.ZipFile]::Open((Join-Path $nshOutput 'BetterCodexPreview.zip'), [IO.Compression.ZipArchiveMode]::Update)
+    $nshZip = [IO.Compression.ZipFile]::Open((Join-Path $nshOutput 'Preview.zip'), [IO.Compression.ZipArchiveMode]::Update)
     try {
-        $nshOldEntry = $nshZip.Entries | Where-Object Name -eq 'BetterCodexPreview.exe' | Select-Object -First 1
+        $nshOldEntry = $nshZip.Entries | Where-Object Name -eq 'Preview.exe' | Select-Object -First 1
         $nshPrefix = $nshOldEntry.FullName
-        $nshPrefix = $nshPrefix.Substring(0,$nshPrefix.Length - 'BetterCodexPreview.exe'.Length)
+        $nshPrefix = $nshPrefix.Substring(0,$nshPrefix.Length - 'Preview.exe'.Length)
         $nshOldEntry.Delete()
-        foreach ($previewProgram in 'BetterCodexPreview.exe','BetterCodexPreview.Runner.exe') {
+        foreach ($previewProgram in 'Preview.exe','Preview.Runner.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $previewProgram),$nshPrefix+$previewProgram) | Out-Null
         }
         foreach ($nshDoc in 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','PreviewHotkey.exe','PreviewRequestHost.exe','PreviewMedia.exe') {

@@ -31,7 +31,7 @@ test("large display dimensions do not relax the staged raster budget", () => {
 
 test("preparation observes atomic publication, cancellation and host cleanup", {timeout:1000}, async () => {
   const directory = await mkdtemp(join(tmpdir(), "preview-preparation-test-"));
-  const request = join(directory,"request.bcpreview"), cancelled = join(directory,"cancelled");
+  const request = join(directory,"request.previewreq"), cancelled = join(directory,"cancelled");
   const temp = join(directory,"request.tmp");
   try {
     await writeFile(join(directory,"preparing"), "");
