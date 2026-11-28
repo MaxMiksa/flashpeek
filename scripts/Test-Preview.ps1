@@ -1,12 +1,26 @@
-param([Parameter(Mandatory)][string]$PackageDir)
+[CmdletBinding(DefaultParameterSetName = 'NSH')]
+param(
+    [Parameter(Mandatory, ParameterSetName = 'NSH')][string]$NshExe,
+    [Parameter(Mandatory, ParameterSetName = 'Package')][string]$PackageDir
+)
 $ErrorActionPreference = 'Stop'
-$package = (Get-Item -LiteralPath $PackageDir).FullName
-$media = Join-Path $package 'PreviewMedia.exe'
-if (!(Test-Path -LiteralPath $media -PathType Leaf)) { throw 'Build Preview first; pass the unpacked Preview product directory.' }
 $previewCompiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $windows = Join-Path $PSScriptRoot '..\windows'
 $updater = Join-Path $PSScriptRoot '..\updater'
 $testRoot = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('preview-tests-' + [guid]::NewGuid().ToString('N')))).FullName
+if ($PSCmdlet.ParameterSetName -eq 'NSH') {
+    $nsh = (Get-Item -LiteralPath $NshExe).FullName
+    Push-Location -LiteralPath (Join-Path $PSScriptRoot '..\app')
+    try {
+        & $nsh check
+        if ($LASTEXITCODE -ne 0) { throw 'NSH check failed.' }
+    } finally { Pop-Location }
+    $media = Join-Path $testRoot 'PreviewMedia.exe'
+    & (Join-Path $PSScriptRoot 'Build-PreviewMedia.ps1') -OutputFile $media
+} else {
+    $media = Join-Path (Get-Item -LiteralPath $PackageDir).FullName 'PreviewMedia.exe'
+    if (!(Test-Path -LiteralPath $media -PathType Leaf)) { throw 'Build Preview first; pass the unpacked Preview product directory.' }
+}
 $versionSource = Join-Path $testRoot 'PreviewBuild.g.cs'
 $version = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\app\nsh.json') | ConvertFrom-Json).version
 if ($version -cnotmatch '^[0-9A-Za-z.+-]+$') { throw 'Invalid Preview version.' }

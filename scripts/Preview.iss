@@ -11,6 +11,8 @@ RestartApplications=no
 ChangesEnvironment=yes
 OutputDir=.
 OutputBaseFilename=Preview-Setup
+SetupIconFile=Preview\preview.ico
+UninstallDisplayIcon={app}\preview.ico
 
 [Tasks]
 Name: addtopath; Description: "Add Preview to my PATH (enables the preview command)"

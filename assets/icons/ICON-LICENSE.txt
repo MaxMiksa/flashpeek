@@ -1,0 +1,11 @@
+Eye Scan (Solar Bold Duotone) by Solar Icons.
+Source: https://www.svgrepo.com/svg/527703/eye-scan/
+Author: https://www.figma.com/community/file/1166831539721848736
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+Preview adaptations retain the original paths and add dark-mode recoloring,
+an app icon background and outline, and raster renditions.
+
+To regenerate the derived assets from preview-light.svg on Windows, run:
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-PreviewIcons.ps1

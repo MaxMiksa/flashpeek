@@ -3,6 +3,7 @@
   "id": "dev.preview.windows",
   "version": "0.1.0",
   "entry": "App.tsx",
+  "icon": "../assets/icons/preview-256.png",
   "appearance": "dark",
   "singleInstance": true,
   "fileTypes": [{"name":"Preview request","extensions":["previewreq"]}],

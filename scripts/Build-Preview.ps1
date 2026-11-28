@@ -18,6 +18,8 @@ $previewWindowsSources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '
 $nshOutput = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 if (Test-Path -LiteralPath $nshOutput) { throw 'Choose a new output directory.' }
 $nshSource = Join-Path $PSScriptRoot '..\app'
+$previewIconDir = Join-Path $PSScriptRoot '..\assets\icons'
+$previewIcon = (Get-Item -LiteralPath (Join-Path $previewIconDir 'preview.ico')).FullName
 $previewVersion = (Get-Content -Raw -LiteralPath (Join-Path $nshSource 'nsh.json') | ConvertFrom-Json).version
 if ($previewVersion -cnotmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z') { throw 'app/nsh.json must contain a semantic version.' }
 $previewFeed = $null
@@ -47,24 +49,25 @@ try {
     $previewEntry = Join-Path $nshProduct 'Preview.exe'
     $previewRunner = Join-Path $nshProduct 'Preview.Runner.exe'
     Move-Item -LiteralPath $previewEntry -Destination $previewRunner
-    Build-PreviewNative -OutputFile $previewEntry -Sources 'launch\PreviewLauncher.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
-    Build-PreviewNative -OutputFile (Join-Path $nshProduct 'PreviewHotkey.exe') -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib')
+    Build-PreviewNative -OutputFile $previewEntry -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
+    Build-PreviewNative -OutputFile (Join-Path $nshProduct 'PreviewHotkey.exe') -AppIcon -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib')
     $previewHost = Join-Path $nshProduct 'PreviewRequestHost.exe'
     $previewVersionSource = Join-Path $nshOutput 'PreviewBuild.g.cs'
     try {
         "internal static class PreviewBuild { internal const string Version = `"$previewVersion`"; }" |
             Set-Content -LiteralPath $previewVersionSource -Encoding Ascii
-        & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll "/out:$previewHost" $previewWindowsSources $previewVersionSource
+        & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll "/win32icon:$previewIcon" "/out:$previewHost" $previewWindowsSources $previewVersionSource
         if ($LASTEXITCODE -ne 0) { throw 'PreviewRequestHost compilation failed.' }
     } finally { Remove-Item -LiteralPath $previewVersionSource -ErrorAction SilentlyContinue }
     $previewUpdater = Join-Path $nshProduct 'PreviewUpdater.exe'
     $previewUpdaterSources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '..\updater') -Filter '*.cs' -File | ForEach-Object FullName)
-    & $previewCompiler /nologo /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll "/out:$previewUpdater" $previewUpdaterSources
+    & $previewCompiler /nologo /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll "/win32icon:$previewIcon" "/out:$previewUpdater" $previewUpdaterSources
     if ($LASTEXITCODE -ne 0) { throw 'PreviewUpdater compilation failed.' }
     & (Join-Path $PSScriptRoot 'Build-PreviewMedia.ps1') -OutputFile (Join-Path $nshProduct 'PreviewMedia.exe')
     Copy-Item -LiteralPath $nshLicense -Destination (Join-Path $nshProduct 'NSH-LICENSE-APACHE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $nshProduct 'LICENSE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../docs/CONFIG-PARSER-LICENSES.txt') -Destination $nshProduct
+    Copy-Item -LiteralPath $previewIcon,(Join-Path $previewIconDir 'ICON-LICENSE.txt') -Destination $nshProduct
     'Preview bundles the prebuilt Windows runner from NSH v0.7.2 (Longbridge, Apache-2.0). Source: https://github.com/longbridge/nsh/tree/v0.7.2' |
         Set-Content -LiteralPath (Join-Path $nshProduct 'THIRD-PARTY-NOTICE.txt') -Encoding UTF8
     Add-Type -AssemblyName System.IO.Compression
@@ -78,7 +81,7 @@ try {
         foreach ($previewProgram in 'Preview.exe','Preview.Runner.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $previewProgram),$nshPrefix+$previewProgram) | Out-Null
         }
-        foreach ($nshDoc in 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','PreviewHotkey.exe','PreviewRequestHost.exe','PreviewMedia.exe','PreviewUpdater.exe') {
+        foreach ($nshDoc in 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','ICON-LICENSE.txt','preview.ico','PreviewHotkey.exe','PreviewRequestHost.exe','PreviewMedia.exe','PreviewUpdater.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $nshDoc),$nshPrefix+$nshDoc) | Out-Null
         }
     } finally { $nshZip.Dispose() }

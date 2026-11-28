@@ -1,7 +1,7 @@
 param([Parameter(Mandatory)][string]$OutputFile)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'PreviewNativeBuild.ps1')
-Build-PreviewNative -OutputFile $OutputFile -Subsystem CONSOLE -Sources @(
+Build-PreviewNative -OutputFile $OutputFile -AppIcon -Subsystem CONSOLE -Sources @(
     'media\PreviewMedia.cpp', 'media\MediaProtection.cpp', 'media\ExtendedFormats.cpp', 'media\PdfRender.cpp'
 ) -Libraries @(
     'ole32.lib', 'oleaut32.lib', 'uuid.lib', 'windowscodecs.lib', 'mfplat.lib', 'mfreadwrite.lib', 'mfuuid.lib',
