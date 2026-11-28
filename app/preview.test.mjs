@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
-import { ImageBudget, validPixels } from "./load-budget.ts";
+import { ImageBudget } from "./load-budget.ts";
+import { control, isOverview, isPlayback, mediaByteLimit, mediaTime, pageTarget, parsePageReply,
+  transport, validPixels } from "./preview-content.ts";
 import { isNotice, noticeReason } from "./preview-notice.ts";
 import { previewWindowSize } from "./preview-layout.ts";
 import { waitForRequest } from "./request-files.ts";
@@ -27,6 +29,78 @@ test("large display dimensions do not relax the staged raster budget", () => {
   assert.equal(validPixels(2048, 1500, true), false);
   assert.equal(validPixels(2048, 1365, true), true);
   assert.equal(validPixels(2048, undefined, true), false);
+});
+
+const row = {name:"Notes", directory:false, encrypted:false, size:500, packed:0, modified:1700000000000};
+const folder = {kind:"folder", files:1, folders:1, total:2, bytes:500, packedBytes:0, compression:null,
+  truncated:false, timedOut:false, listLimited:false, skipped:0, entries:[row]};
+
+test("folder overview accepts bounded rows and reports partial totals independently of the visible list", () => {
+  assert.equal(isOverview(folder), true);
+  assert.equal(isOverview({...folder, timedOut:true, truncated:true, skipped:1}), true);
+  assert.equal(isOverview({...folder, timedOut:true}), false);
+  assert.equal(isOverview({...folder, total:5001, files:5000}), false);
+  assert.equal(isOverview({...folder, entries:[{...row, name:"../../one.txt"}]}), false);
+  assert.equal(isOverview({...folder, entries:[{...row, encrypted:true}]}), false);
+  assert.deepEqual(previewWindowSize({panel:{width:630,height:520}}, {width:800,height:600}), {width:533,height:400});
+});
+
+test("ZIP uses inert entry paths and checks catalog size, encryption and ratios", () => {
+  const zip = {...folder, kind:"zip", files:700, total:701, packedBytes:200, compression:0.6, listLimited:true,
+    entries:Array(500).fill({...row, name:"../shown-as-text.txt", packed:200, encrypted:true})};
+  assert.equal(isOverview(zip), true);
+  assert.equal(isOverview({...zip, compression:Infinity}), false);
+  assert.equal(isOverview({...zip, entries:[...zip.entries, row]}), false);
+  assert.equal(isOverview({...zip, entries:[{...zip.entries[0], name:"z".repeat(257)}]}), false);
+  assert.match(noticeReason({kind:"failed",code:"invalid-zip"},false), /ZIP.*damaged/);
+});
+
+test("PDF pager bounds every turn and only adopts an atomic matching page snapshot", () => {
+  assert.equal(pageTarget(1, 2, -1), null);
+  assert.equal(pageTarget(1, 2, 1), 2);
+  assert.equal(pageTarget(2, 2, 1), null);
+  assert.equal(pageTarget(2, 2, -1), 1);
+  const image = `image-${"0".repeat(64)}.png`;
+  const snapshot = {page:2, status:"ok", pageCount:2, revision:7, image, width:600, height:700, imageWidth:600, imageHeight:700};
+  const command = {revision:7, page:2};
+  assert.deepEqual(parsePageReply(snapshot,command,2), {page:2,image,width:600,height:700,imageWidth:600,imageHeight:700});
+  assert.equal(parsePageReply({...snapshot,revision:6},command,2), null);
+  for (const override of [{page:1}, {pageCount:3}, {image:"../source.pdf"}, {imageWidth:700}, {status:"failed"}])
+    assert.equal(parsePageReply({...snapshot,...override},command,2), "failed");
+});
+
+test("native media request accepts only allowlisted, bounded staging assets", () => {
+  const audio = {kind:"audio",asset:"media.flac",durationMs:3480,width:0,height:0};
+  const video = {kind:"video",asset:"media.mov",durationMs:3480,width:1920,height:1080};
+  assert.equal(isPlayback(audio,16000), true);
+  assert.equal(isPlayback(video,mediaByteLimit), true);
+  for (const asset of ["../media.flac", "https://example.invalid/media.flac", "media.flac:ads", "media.mp4"])
+    assert.equal(isPlayback({...audio,asset},16000), false);
+  assert.equal(isPlayback(video,mediaByteLimit + 1), false);
+  assert.equal(isPlayback({...video,width:3840},16000), false);
+  assert.equal(isPlayback({...audio,durationMs:0},16000), false);
+});
+
+test("playback controls seek without progress fighting the drag, and retain level across mute", () => {
+  let state = transport(100);
+  assert.equal(state.playing, false);
+  const send = (event) => state = control(state, event);
+  assert.equal(send({type:"toggle"}).playing, true);
+  send({type:"progress",value:12});
+  send({type:"scrub",value:60.8});
+  assert.equal(send({type:"progress",value:13}).scrubbing, 60.8);
+  assert.equal(send({type:"seek",value:60.8}).time, 60.8);
+  assert.equal(state.scrubbing, null);
+  assert.equal(send({type:"mute"}).muted, true);
+  assert.equal(state.volume, 0.75);
+  assert.equal(send({type:"volume",value:0.25}).muted, false);
+  assert.equal(send({type:"toggle"}).playing, false);
+  assert.equal(send({type:"seek",value:700}).time, 100);
+  assert.equal(send({type:"ended"}).playing, false);
+  assert.equal(send({type:"toggle"}).time, 0);
+  assert.equal(state.playing, true);
+  assert.equal(state.volume, 0.25);
+  assert.equal(mediaTime(3661.9), "1:01:01");
 });
 
 test("preparation observes atomic publication, cancellation and host cleanup", {timeout:1000}, async () => {

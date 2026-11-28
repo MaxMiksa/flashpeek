@@ -7,7 +7,7 @@ using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 
-internal sealed class PreviewRequest : IDisposable
+internal sealed partial class PreviewRequest : IDisposable
 {
     private const int SavePayloadLimit = 6 * PreviewEdit.TextLimit + 128;
     private const int JpegProbeLimit = 128 * 1024;
@@ -42,25 +42,26 @@ internal sealed class PreviewRequest : IDisposable
         Original = original;
     }
 
-    internal static bool IsLocalFile(string source)
+    internal static bool IsLocalTarget(string source)
     {
-        if (String.IsNullOrEmpty(source) || source.Length < 4 || source[1] != ':' || source[2] != '\\' ||
+        if (String.IsNullOrEmpty(source) || source.Length < 3 || source[1] != ':' || source[2] != '\\' ||
             source.IndexOf(':', 2) >= 0 || !String.Equals(Path.GetFullPath(source), source, StringComparison.OrdinalIgnoreCase))
             return false;
         var drive = new DriveInfo(source.Substring(0, 3)).DriveType;
         if (drive != DriveType.Fixed && drive != DriveType.Removable && drive != DriveType.CDRom &&
             drive != DriveType.Ram) return false;
-        return (File.GetAttributes(source) & NonFile) == 0;
+        return (File.GetAttributes(source) & FileAttributes.Device) == 0;
     }
 
-    private static Dictionary<string, object> Metadata(string source, string language)
+    private static Dictionary<string, object> Metadata(string source, string language, bool folder)
     {
         long size = 0;
-        try { size = new FileInfo(source).Length; } // metadata only, including cloud placeholders
+        try { if (!folder) size = new FileInfo(source).Length; } // metadata only, including cloud placeholders
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         return new Dictionary<string, object> {
-            { "name", Path.GetFileName(source) }, { "size", size }, { "openable", false },
+            { "name", Path.GetFileName(source) == "" ? Path.GetPathRoot(source).TrimEnd('\\') : Path.GetFileName(source) },
+            { "size", size }, { "openable", false },
             { "zh", (language ?? CultureInfo.CurrentUICulture.TwoLetterISOLanguageName) == "zh" }
         };
     }
@@ -71,17 +72,22 @@ internal sealed class PreviewRequest : IDisposable
         bool readOnly = false, string language = null, bool strictAccess = false)
     {
         current = current ?? (() => true);
-        if (!current() || !IsLocalFile(source)) return null;
+        if (!current() || !IsLocalTarget(source)) return null;
+        bool folder = (File.GetAttributes(source) & FileAttributes.Directory) != 0;
+        if (folder && source.Length > 3) source = source.TrimEnd('\\');
         root = root ?? EnsureRoot();
-        var request = NewRequest(root, source, Metadata(source, language));
+        var request = NewRequest(root, source, Metadata(source, language, folder));
         bool staged = false, ownsCache = cache == null;
-        cache = cache ?? new PreviewImages(false);
+        bool pdf = !folder && String.Equals(Path.GetExtension(source), ".pdf", StringComparison.OrdinalIgnoreCase);
+        cache = cache ?? new PreviewImages(pdf);
         try
         {
             var data = new Dictionary<string, object>(request.metadata);
             var name = (string)data["name"];
             var ext = Path.GetExtension(name).TrimStart('.').ToLowerInvariant();
             var mode = MediaWorker.Mode(ext);
+            var playback = MediaWorker.PlaybackKind(ext);
+            bool zip = ext == "zip";
             string failure;
             Action start = begin == null ? (Action)null : () => {
                 if (!current() || publish != null && !publish()) return;
@@ -93,16 +99,25 @@ internal sealed class PreviewRequest : IDisposable
             try
             {
                 var attributes = File.GetAttributes(source);
-                bool unsupported = mode == null && !TextExtensions.Contains(ext) && !TextNames.Contains(name);
+                bool binary = mode != null || zip || playback != null;
+                bool unsupported = !binary && !TextExtensions.Contains(ext) && !TextNames.Contains(name);
                 if ((attributes & Cloud) != 0) failure = "cloud-only";
-                else if ((attributes & NonFile) != 0 || PreviewEdit.IsRedirected(source)) failure = "file-unavailable";
+                else if ((attributes & (FileAttributes.Device | FileAttributes.ReparsePoint)) != 0 ||
+                    (!folder && PreviewEdit.IsRedirected(source))) failure = "file-unavailable";
+                else if (folder)
+                {
+                    data["overview"] = PreviewOverview.Folder(source, current);
+                    data["openable"] = true;
+                    failure = null;
+                }
+                else if ((attributes & NonFile) != 0) failure = "file-unavailable";
                 else if (unsupported && !strictAccess)
                     failure = "unsupported-type";
                 else
                 {
-                    var editMode = mode == null && !readOnly && !unsupported ? PreviewEdit.Mode(name, ext) : null;
+                    var editMode = !binary && !readOnly && !unsupported ? PreviewEdit.Mode(name, ext) : null;
                     bool writable = false;
-                    using (var stream = mode != null ? new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read) :
+                    using (var stream = binary ? new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read) :
                         PreviewEdit.OpenText(source, editMode != null, out writable))
                     {
                         data["size"] = request.metadata["size"] = stream.Length;
@@ -110,21 +125,46 @@ internal sealed class PreviewRequest : IDisposable
                         PreviewEdit.Version version;
                         if (!PreviewEdit.IsLocalHandle(stream, source, out version)) failure = "file-unavailable";
                         else if (unsupported) failure = "unsupported-type";
+                        else if (zip)
+                        {
+                            data["overview"] = PreviewOverview.Zip(stream, current);
+                            failure = null;
+                        }
+                        else if (playback != null)
+                        {
+                            failure = request.PreparePlayback(stream, worker, ext, playback, current, start, data, cancellationSignals);
+                            // Preserve the existing bounded poster lane for larger MP4s.
+                            if (failure == "too-large" && mode == "poster" && !request.Preparing)
+                                failure = request.PrepareImage(stream, root, worker, mode, version, cache, current, start, data, cancellationSignals);
+                        }
                         else if (mode != null)
+                        {
                             failure = request.PrepareImage(stream, root, worker, mode, version, cache, current, start,
                                 data, cancellationSignals);
+                            if (failure == null && pdf && (int)data["pageCount"] > 1)
+                            {
+                                data["page"] = 1;
+                                request.pdf = new PdfSession { Worker = worker, Version = version,
+                                    Cache = cache, OwnsCache = ownsCache, Count = (int)data["pageCount"] };
+                                ownsCache = false;
+                            }
+                        }
                         else
                             failure = ReadText(stream, stream.Length, source, ext, writable ? editMode : null,
                                 version, data, out request.edit) ? null : "invalid-text";
                     }
                 }
             }
+            catch (InvalidDataException) { failure = zip && !folder ? "invalid-zip" : "file-unavailable"; }
+            catch (NotSupportedException) { failure = zip && !folder ? "zip-limit" : "file-unavailable"; }
+            catch (TimeoutException) { failure = "timeout"; }
             catch (Exception error)
             {
                 if (!(error is IOException || error is UnauthorizedAccessException ||
                       error is System.ComponentModel.Win32Exception || error is InvalidOperationException)) throw;
                 if (strictAccess) throw;
-                failure = mode != null ? MediaWorker.Failure(mode) : "file-unavailable";
+                failure = folder ? "file-unavailable" : zip ? "invalid-zip" : playback != null ? "media-failed" :
+                    mode != null ? MediaWorker.Failure(mode) : "file-unavailable";
             }
 
             if (failure != null)
@@ -132,7 +172,7 @@ internal sealed class PreviewRequest : IDisposable
                 if (strictAccess && (failure == "file-unavailable" || failure == "cloud-only"))
                     throw new IOException(failure == "cloud-only" ? "File is not available offline." : "File is not accessible as a local file.");
                 string failureKind = failure == "unsupported-type" ? "unsupported" :
-                    failure == "too-large" || failure == "too-many-pixels" || failure == "cloud-only" ? "limit" : "failed";
+                    failure == "too-large" || failure == "too-many-pixels" || failure == "cloud-only" || failure == "zip-limit" ? "limit" : "failed";
                 data = request.Notice(failureKind, failure);
             }
             staged = request.Publish(data, () => current() && (publish == null || publish()) && current());
@@ -160,7 +200,7 @@ internal sealed class PreviewRequest : IDisposable
         if (!video && size > MediaWorker.SourceByteLimit) return "too-large";
         if (video && size < 12) return "media-failed";
         if (video) data["poster"] = true;
-        var key = new PreviewImages.Key(version, mode);
+        var key = new PreviewImages.Key(version, mode == "pdf" ? "pdf:1" : mode);
         image = cache.Find(root, key, data);
         if (image != null)
         {
@@ -548,14 +588,20 @@ internal sealed class PreviewRequest : IDisposable
 
     public void Dispose()
     {
+        bool hadPdf = pdf != null;
         if (watcher != null) { watcher.Dispose(); watcher = null; }
         if (image != null) { image.Dispose(); image = null; }
+        if (pdf != null) { pdf.Dispose(); pdf = null; }
+        if (playbackLease != null) { playbackLease.Dispose(); playbackLease = null; }
         try
         {
             Guid id;
             if (!Guid.TryParseExact(Path.GetFileName(directory), "D", out id) ||
                 (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) return;
             foreach (var marker in Markers) File.Delete(Path.Combine(directory, marker));
+            if (hadPdf || Original == null) foreach (var marker in PdfMarkers) File.Delete(Path.Combine(directory, marker));
+            if (playbackAsset != null) DeletePlayback(playbackAsset);
+            else if (Original == null) foreach (string ext in PlaybackExtensions) File.Delete(Path.Combine(directory, "media." + ext));
             Directory.Delete(directory);
         }
         catch (IOException) { } // Retry abandoned copies on a later session.

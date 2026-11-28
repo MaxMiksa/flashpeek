@@ -8,17 +8,22 @@ import { dirname, join } from "path";
 import process from "process";
 import { pathToFileURL } from "url";
 import { MarkdownPreview } from "./MarkdownPreview";
-import { ImageBudget, skipHighlighting, validPixels } from "./load-budget";
+import { ImageBudget, skipHighlighting } from "./load-budget";
+import { isOverview, isPlayback, isRaster, whole, type Overview, type Playback } from "./preview-content";
 import { minWindow, previewWindowSize } from "./preview-layout";
 import { isNotice, noticeReason, type Notice } from "./preview-notice";
 import { optionalStat, requestCancelled, waitForRequest } from "./request-files";
 import { PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
+import { MediaPreview } from "./ui/MediaPreview";
+import { OverviewPreview } from "./ui/OverviewPreview";
+import { PdfPreview } from "./ui/PdfPreview";
 import { chrome, motion, palette, shortcuts, space, type } from "./ui/preview-theme";
 
 type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
   image?: string; width?: number; height?: number; body?: string; ext?: string; truncated?: boolean;
-  imageWidth?: number; imageHeight?: number; poster?: boolean; pageCount?: number;
+  imageWidth?: number; imageHeight?: number; poster?: boolean; pageCount?: number; page?: number;
+  overview?: Overview; media?: Playback;
   editable?: boolean; saveMode?: "manual"; notice?: Notice;
 };
 type SaveStatus = "editable" | "dirty" | "saving" | "saved" | "conflict" | "limit" | "invalid" | "error";
@@ -30,7 +35,6 @@ const saveDelay = 450;
 const textLimit = 160 * 1024;
 const dismissArg = "--dismiss-preview=";
 const validRequest = /^(?:(?:windows|cli)\/)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/request\.previewreq$/;
-const validImage = /^image-[0-9a-f]{64}\.(?:jpg|png)$/;
 const requestRoot = process.dataDir ? join(process.dataDir, "requests") : "";
 const requestPrefix = requestRoot && requestRoot.replace(/\\/g, "/").toLowerCase() + "/";
 const topBarPreference = process.dataDir ? join(process.dataDir, "top-bar.preference") : "";
@@ -77,7 +81,7 @@ function extension(f: Item) {
 }
 
 function isMarkdown(f: Item) {
-  return !f.notice && (["md", "markdown"].includes(extension(f)) || /\.(?:md|markdown)$/i.test(f.name));
+  return f.body !== undefined && !f.notice && (["md", "markdown"].includes(extension(f)) || /\.(?:md|markdown)$/i.test(f.name));
 }
 
 function editorHasLineNumbers(ext: string) {
@@ -414,24 +418,26 @@ function App() {
       const payload = await readFile(request, "utf8");
       if (stale()) return;
       const data = JSON.parse(payload);
+      const has = (key: string) => data[key] !== undefined;
       if (typeof data.name !== "string" || data.name.length > 255 ||
           !Number.isSafeInteger(data.size) || data.size < 0 ||
-          (data.pageCount !== undefined &&
-            (!data.image || data.poster === true || !Number.isSafeInteger(data.pageCount) || data.pageCount < 1)) ||
-          (data.notice !== undefined ? !isNotice(data.notice) || data.body !== undefined || data.image !== undefined :
-          data.image !== undefined ? typeof data.image !== "string" || !validImage.test(data.image) ||
-            !validPixels(data.width, data.height) ||
-            (data.imageWidth !== undefined || data.imageHeight !== undefined
-              ? !validPixels(data.imageWidth, data.imageHeight, true) || data.imageWidth > data.width || data.imageHeight > data.height
-              : !validPixels(data.width, data.height, true)) :
-            typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
+          Number(has("notice")) + Number(has("image")) + Number(has("body")) + Number(has("overview")) + Number(has("media")) !== 1 ||
+          (has("pageCount") && (!has("image") || data.poster === true || !whole(data.pageCount, 1, 0x7fffffff))) ||
+          (has("page") && (!has("pageCount") || !whole(data.page, 1, data.pageCount))) ||
+          (has("notice") ? !isNotice(data.notice) : has("image") ? !isRaster(data) :
+            has("overview") ? !isOverview(data.overview) : has("media") ? !isPlayback(data.media, data.size) :
+              typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
       await preferenceReady;
       const manual = data.saveMode === "manual";
       const next: Item = { ...data, request, saveMode: manual ? "manual" : undefined,
-        editable: (manual || data.editable === true) && !data.notice && !data.image && !data.truncated };
+        editable: (manual || data.editable === true) && typeof data.body === "string" && !data.truncated };
       if (next.image) {
         const info = await lstat(join(dirname(dirname(request)), next.image));
         if (!info.isFile() || info.size < 1 || info.size > 12 * 1024 * 1024) throw Error("Invalid staged image");
+      }
+      if (next.media) {
+        const info = await lstat(join(dirname(request), next.media.asset));
+        if (!info.isFile() || info.size !== next.size) throw Error("Invalid staged media");
       }
       const [stopped, present] = await Promise.all([requestCancelled(request), optionalStat(request)]);
       if (stopped || !present) { abandon(); return; }
@@ -468,7 +474,11 @@ function App() {
       const state = win.state();
       const screens = displays();
       const display = state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
-      const content = next.notice ? {notice:true as const} : next.image ? {width:next.width!,height:next.height!} :
+      const content = next.notice ? {notice:true as const} : next.overview
+        ? {panel:{width:630,height:Math.min(520, 160 + next.overview.entries.length * 32)}} : next.media
+        ? {panel:next.media.kind === "audio" ? {width:460,height:300} : {width:Math.max(460, Math.min(800, next.media.width)),
+          height:Math.max(300, Math.min(600, next.media.height + 110))}} : next.image
+        ? {width:next.width!,height:next.height!,footer:next.page && next.pageCount! > 1 ? 44 : undefined} :
         {body:next.body!,markdown:isMarkdown(next),lineNumbers:editorHasLineNumbers(extension(next))};
       const size = previewWindowSize(content, display?.bounds.size, display?.visibleBounds.size);
       win.set({ title: next.name + " — Preview",
@@ -503,6 +513,7 @@ function App() {
   });
   Application.on("quit", async () => {
     const request = item()?.request;
+    if (item()?.media) item.set(null); // Release the native player before the host removes the asset.
     await Promise.all([preferenceWrite, ...recycleMarks.values(), request ? mark(request, "closed") : undefined]);
   });
   win.set({ closeOnPress: false, activate: false, minSize:minWindow });
@@ -538,7 +549,8 @@ function App() {
       if (!f) return null;
       const ext = extension(f);
       const markdown = isMarkdown(f);
-      const plainSource = !f.image && skipHighlighting(f.body ?? "");
+      const plainSource = f.body !== undefined && skipHighlighting(f.body);
+      const paging = f.page !== undefined && (f.pageCount ?? 0) > 1;
       const notice = () => {
         const status = saveStatus();
         if (f.editable && (status !== "editable" && (status !== "saved" || showSaved()) ||
@@ -548,7 +560,7 @@ function App() {
         }
         const info = [
           f.poster === true ? (f.zh ? "视频封面" : "Video poster") : null,
-          f.pageCount === undefined ? null : f.pageCount === 1 ? "PDF" :
+          f.pageCount === undefined || paging ? null : f.pageCount === 1 ? "PDF" :
             (f.zh ? `PDF · 第 1/${f.pageCount} 页` : `PDF · Page 1 of ${f.pageCount}`),
           f.truncated ? (f.zh ? "仅预览开头" : "Partial preview") : null,
           (!markdown || markdownSource() ? plainSource : plainMarkdown()) ? (f.zh ? "纯文本" : "Plain text") : null,
@@ -568,13 +580,19 @@ function App() {
         lineNumbers={editorHasLineNumbers(ext)} softWrap/>
       </View>;
       return <View style={{flex:1,minHeight:0}}>
-        <PreviewChrome name={f.name} size={sizeLabel(f.size)} zh={f.zh} image={Boolean(f.image)}
-          openable={f.openable} visible={chromeVisible()} captionRight={win.titleBar().right || chrome.nativeClose}
+        <PreviewChrome name={f.name} size={f.overview?.kind === "folder" ? "" : sizeLabel(f.size)} zh={f.zh} image={Boolean(f.image)}
+          openable={f.openable} folder={f.overview?.kind === "folder"} visible={chromeVisible()} captionRight={win.titleBar().right || chrome.nativeClose}
           autoHide={autoHide()} markdownEditable={markdown && Boolean(f.editable)} source={markdownSource()}
           onActionFocus={actionFocused.set}
           onToggleAutoHide={toggleAutoHide} onToggleSource={toggleMarkdownSource}
           onFileAction={openFile}/>
         {f.notice ? <PreviewStatus name={f.name} size={sizeLabel(f.size)} reason={noticeReason(f.notice, f.zh)}/> :
+          f.overview ? <OverviewPreview overview={f.overview} zh={f.zh}/> :
+          f.media ? <MediaPreview media={f.media} name={f.name} size={f.size} zh={f.zh}
+            src={pathToFileURL(join(dirname(f.request), f.media.asset)).href} onActionFocus={actionFocused.set}/> :
+          paging ? <PdfPreview request={f.request} count={f.pageCount!}
+            first={{page:f.page!,image:f.image!,width:f.width!,height:f.height!,imageWidth:f.imageWidth,imageHeight:f.imageHeight}}
+            zh={f.zh} onReady={() => painted(f)} onError={() => failed(f)} onActionFocus={actionFocused.set}/> :
           f.image ? <View style={{flex:1,minHeight:0,backgroundColor:palette.imageCanvas}}>
           <Image src={pathToFileURL(join(dirname(dirname(f.request)),f.image)).href}
             style={{width:"100%",height:"100%",objectFit:"contain"}}

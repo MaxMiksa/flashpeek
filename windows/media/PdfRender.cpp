@@ -68,7 +68,7 @@ std::unique_ptr<BYTE[]> renderPage(const PdfPage& page, Size target) {
 }
 }
 
-PdfRaster renderPdf(IStream* source) try {
+PdfRaster renderPdf(IStream* source, UINT pageNumber) try {
     BYTE header[5];
     readExact(source, header, sizeof(header));
     require(!std::memcmp(header, "%PDF-", sizeof(header)));
@@ -78,8 +78,8 @@ PdfRaster renderPdf(IStream* source) try {
     // The adapter can clone independent cursors, never reopen the file.
     const auto doc = PdfDocument::LoadFromStreamAsync(randomAccess(source)).get();
     const UINT pageCount = doc.PageCount();
-    require(pageCount != 0 && pageCount <= INT_MAX);
-    const auto page = doc.GetPage(0);
+    require(pageNumber > 0 && pageNumber <= pageCount && pageCount <= INT_MAX);
+    const auto page = doc.GetPage(pageNumber - 1);
     const auto logical = page.Size(); // DIPs, already accounting for page rotation.
     require(logical.Width > 0 && logical.Height > 0);
     if (logical.Width > maxSourceSide || logical.Height > maxSourceSide) throw Limit::Pixels;

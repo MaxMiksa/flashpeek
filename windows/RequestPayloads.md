@@ -1,0 +1,27 @@
+# Preview request extensions
+
+External hosts can use the same read-only payloads as the bundled Explorer and CLI hosts. Start `Preview.exe` with the absolute path of `request.previewreq` in a UUID directory under `%APPDATA%\dev.preview.windows\requests`. Stage the files before publishing the UTF-8 request, and keep the request and assets alive until the viewer writes `closed`, `open`, or `failed`. The host handles `open` against its own authorized selection; the viewer never receives the original path. The bundled hosts additionally use their reserved `requests/windows` and `requests/cli` namespaces.
+
+In addition to `name`, `size`, `zh`, and `openable`, send exactly one content form. These forms are never editable.
+
+## Folder and ZIP overview
+
+Use `overview: { kind, files, folders, total, bytes, packedBytes, compression, truncated, timedOut, listLimited, skipped, entries }`. Sizes are nonnegative safe integer bytes; counts are nonnegative integers and `total = files + folders`.
+
+- For `kind: "folder"`, totals cover the scanned subtree and `entries` lists up to 500 sorted top-level items. `packedBytes` is zero and `compression` is null. Stop at 5,000 visited items or the scan deadline, mark partial totals with `truncated`, and set `timedOut` if the deadline was reached. Do not descend through links, junctions, or offline placeholders. With `openable: true`, clicking Open folder asks the host to open the folder in Explorer.
+- For `kind: "zip"`, read the central directory only. `entries` contains the first 500 records; `listLimited` says there are more. `compression` is `1 - packedBytes / bytes`, or null for an empty archive. Do not open entry streams or extract files. For damaged or over-budget catalogs, publish a notice with `invalid-zip` or `zip-limit` instead.
+- A row is `{ name, directory, encrypted, size, packed, modified }`. `name` is inert display text (up to 256 UTF‑16 code units), not a destination or a URL. Folder rows use the basename and Unix milliseconds for `modified`; ZIP rows show the archive's entry path and can set `modified` to zero. `encrypted` is a ZIP central-directory flag.
+
+## PDF paging
+
+Send the first `image` and its display and staged dimensions as for a still image. To enable paging, add `pageCount` and `page` (positive, 1-based; start with `page: 1`). Without `page`, the viewer keeps the legacy still preview.
+
+1. After readiness, the viewer atomically renames `pdf-page.tmp` to `pdf-page.json`, carrying `{ revision, page }`. There is at most one outstanding command. Revisions are increasing positive safe integers scoped to the request directory.
+2. Consume the command only for the active request. Validate its revision, page range, and the original file's unchanged identity. Stage the new content-keyed `image-<64 lowercase hex digits>.png` or `.jpg` alongside the first image, in the request namespace, not the UUID directory.
+3. Atomically rename or replace `pdf-page-result.tmp` as `pdf-page-result.json`. Return `{ revision, status: "ok", page, pageCount, image, width, height, imageWidth, imageHeight }` as one snapshot; on failure return only `{ revision, status: "invalid" | "failed" }`. Keep the current and previous images live until the viewer can adopt the new snapshot. Remove command, result, and temporary files when cleaning up.
+
+## Local playback
+
+Use `media: { kind: "audio" | "video", asset, durationMs, width, height }`. Stage exactly `size` bytes in the UUID directory with an allowlisted basename `media.<ext>`: `mp3`, `wav`, `m4a`, `flac`, `ogg`, `aac`, `wma`, `mp4`, `m4v`, `mov`, `webm`, or `mkv`, matching the media kind. Use a bounded regular file (16 bytes to 128 MiB), never a link, playlist, remote reference, or path to the original. Probe the native duration and dimensions, reject external track references, and keep the staged bytes immutable throughout playback. `durationMs` is positive and at most seven days; dimensions are both zero for audio, otherwise at most 2,048 per side and 3 million pixels. Do not pass additional source URLs or commands.
+
+Playback starts paused. The viewer handles native playback, seeking, volume, mute, and engine teardown; there is no playback process or control channel for the host to keep alive. If probing or playback fails, use a bounded `poster: true` image or a `media-failed` notice, rather than launching an external player.

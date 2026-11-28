@@ -16,14 +16,6 @@ export function skipHighlighting(body: string) {
   return false;
 }
 
-export function validPixels(width: unknown, height: unknown, staged = false) {
-  const side = staged ? 2048 : 12000;
-  return typeof width === "number" && typeof height === "number" &&
-    Number.isSafeInteger(width) && Number.isSafeInteger(height) &&
-    width > 0 && height > 0 && width <= side && height <= side &&
-    width * height <= (staged ? 3_000_000 : 50_000_000);
-}
-
 export class ImageBudget {
   private entries = new Set<string>();
   private bytes = 0;

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -96,7 +97,8 @@ internal static class RequestTests
             using (PreviewRequest.Stage(md, root)) RequireNotice(ReadRequest(root), "failed", "invalid-text");
             File.WriteAllText(unknown, "not a previewable format");
             using (PreviewRequest.Stage(unknown, root)) RequireNotice(ReadRequest(root), "unsupported", "unsupported-type");
-            Require(PreviewRequest.Stage(fixtures, root) == null, "passes through non-file targets");
+            CheckOverviews(fixtures, root);
+            CheckPlayback(fixtures, root, worker);
 
             using (var bitmap = new Bitmap(3, 2))
             {
@@ -199,6 +201,198 @@ internal static class RequestTests
             if (Directory.Exists(root) && !Directory.EnumerateFileSystemEntries(root).Any()) Directory.Delete(root);
             if (!Directory.EnumerateFileSystemEntries(fixtures).Any()) Directory.Delete(fixtures);
         }
+    }
+
+    private static void CheckOverviews(string fixtures, string root)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(fixtures, "overview")).FullName;
+        string child = Directory.CreateDirectory(Path.Combine(folder, "child")).FullName;
+        string link = Path.Combine(child, "loop"), symlink = Path.Combine(child, "alias"),
+            nested = Path.Combine(child, "nested.txt"), top = Path.Combine(folder, "a.txt");
+        string archive = Path.Combine(fixtures, "catalog.zip"), bad = Path.Combine(fixtures, "broken.zip");
+        try
+        {
+            File.WriteAllText(top, "base");
+            File.WriteAllText(nested, "contents");
+            using (var cmd = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                "/d /c mklink /J \"" + link + "\" \"" + folder + "\"") { UseShellExecute = false, CreateNoWindow = true }))
+            {
+                cmd.WaitForExit();
+                Require(cmd.ExitCode == 0, "create a looping directory junction");
+            }
+            // Also exercise real symlinks where Windows grants creation to the test user.
+            bool hasSymlink = CreateSymbolicLink(symlink, folder, 3);
+            using (PreviewRequest.Stage(folder, root, strictAccess: true))
+            {
+                var data = ReadRequest(root);
+                var overview = (Dictionary<string, object>)data["overview"];
+                var entries = (System.Collections.ArrayList)overview["entries"];
+                var row = (Dictionary<string, object>)entries[0];
+                Require((bool)data["openable"] && !data.ContainsKey("editable") && !data.ContainsKey("path") &&
+                    (string)overview["kind"] == "folder" && (int)overview["files"] == 2 && (int)overview["folders"] == 1 &&
+                    (int)overview["bytes"] == 12 && (int)overview["skipped"] == (hasSymlink ? 2 : 1) && !(bool)overview["truncated"] &&
+                    entries.Count == 2 && (string)row["name"] == "child" && (bool)row["directory"],
+                    "folder totals recurse and skip junctions; visible rows are sorted top-level entries");
+            }
+            var limited = PreviewOverview.Folder(folder, () => true, 1, 400);
+            Require(limited.truncated && !limited.timedOut && limited.total == 1, "folder item cap");
+            var timed = PreviewOverview.Folder(folder, () => true, 5000, 0);
+            Require(timed.truncated && timed.timedOut && timed.total == 0, "folder time cap");
+            using (PreviewRequest.Stage(link, root)) RequireNotice(ReadRequest(root), "failed", "file-unavailable");
+            using (PreviewRequest.Stage(Path.Combine(link, "child"), root))
+                RequireNotice(ReadRequest(root), "failed", "file-unavailable");
+
+            using (var zip = new ZipArchive(File.Create(archive), ZipArchiveMode.Create))
+            {
+                zip.CreateEntry("empty/");
+                using (var stream = zip.CreateEntry("../never-extract.txt").Open())
+                    stream.Write(new byte[4096], 0, 4096);
+                for (int i = 0; i < 499; ++i) zip.CreateEntry("file-" + i);
+            }
+            var bytes = File.ReadAllBytes(archive);
+            var second = Enumerable.Range(0, bytes.Length - 4)
+                .Where(i => BitConverter.ToUInt32(bytes, i) == 0x02014b50).Skip(1).First();
+            bytes[second + 8] |= 1; // Simulate an encrypted central entry; no payload must be opened.
+            File.WriteAllBytes(archive, bytes);
+            using (PreviewRequest.Stage(archive, root, strictAccess: true))
+            {
+                var data = ReadRequest(root);
+                var overview = (Dictionary<string, object>)data["overview"];
+                var rows = (System.Collections.ArrayList)overview["entries"];
+                var entry = (Dictionary<string, object>)rows[1];
+                Require((string)overview["kind"] == "zip" && (int)overview["total"] == 501 &&
+                    (int)overview["folders"] == 1 && (int)overview["bytes"] == 4096 &&
+                    (int)overview["packedBytes"] < 4096 && (bool)overview["listLimited"] && rows.Count == 500 &&
+                    (bool)entry["encrypted"] && (string)entry["name"] == "../never-extract.txt" &&
+                    Directory.GetFiles(Directory.GetDirectories(root).Single()).Length == 1 &&
+                    !File.Exists(Path.Combine(root, "never-extract.txt")), "ZIP central-only catalog, flags, and row bound");
+            }
+            File.WriteAllBytes(bad, bytes.Take(bytes.Length - 10).ToArray());
+            using (PreviewRequest.Stage(bad, root, strictAccess: true)) RequireNotice(ReadRequest(root), "failed", "invalid-zip");
+        }
+        finally
+        {
+            if (Directory.Exists(link)) Directory.Delete(link); // Remove the junction itself, never recurse through it.
+            if (Directory.Exists(symlink)) Directory.Delete(symlink);
+            File.Delete(nested); File.Delete(top); Directory.Delete(child); Directory.Delete(folder);
+            File.Delete(archive); File.Delete(bad);
+        }
+    }
+
+    private static void CheckPlayback(string fixtures, string root, string worker)
+    {
+        string wave = Path.Combine(fixtures, "sound.wav"), video = Path.Combine(fixtures, "clip.mp4");
+        string poster = Path.Combine(fixtures, "poster.jpg"), disguised = Path.Combine(fixtures, "playlist.mp4");
+        try
+        {
+            using (var wav = new BinaryWriter(File.Create(wave)))
+            {
+                wav.Write(Encoding.ASCII.GetBytes("RIFF")); wav.Write(16036);
+                wav.Write(Encoding.ASCII.GetBytes("WAVEfmt ")); wav.Write(16);
+                wav.Write((short)1); wav.Write((short)1); wav.Write(8000); wav.Write(16000);
+                wav.Write((short)2); wav.Write((short)16); wav.Write(Encoding.ASCII.GetBytes("data")); wav.Write(16000);
+                for (int n = 0; n < 8000; n++) wav.Write((short)(Math.Sin(n * (2 * Math.PI * 440 / 8000)) * 4000));
+            }
+            // Synthetic 64x64, 1 s solid-blue H.264/MP4 fixture; no runtime encoder dependency.
+            File.WriteAllBytes(video, Convert.FromBase64String(
+                "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAAAP9tZGF0AAAAJ2WIhAS//ujJ/MsteeZ1GomWWg+VpxzC" +
+                "PR0j/rkHZkvIIcFZB4uJwQAAAAtBmjsQX//+2qajQAAAAA5Bmk8IZMphBf/+2qajQQAAAA9BmnJ4Q8mUwIL//tqmo0AAAAAPQZqS" +
+                "eEPJlMCC//7apqNBAAAAD0GasnhDyZTAgv/+2qajQQAAAA9BmtJ4Q8mUwIL//tqmo0EAAAAPQZryeEPJlMCC//7apqNBAAAAD0Gb" +
+                "EnhDyZTAgv/+2qajQAAAAA9BmzJ4Q8mUwIL//tqmo0AAAAAPQZtSeEPJlMCC//7apqNBAAAAD0GbcnhDyZTAgv/+2qajQAAAA1lt" +
+                "b292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAD6AABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAA" +
+                "AAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAChHRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAD" +
+                "6AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAQAAAAEAAAAAAACRlZHRzAAAAHGVs" +
+                "c3QAAAAAAAAAAQAAA+gAAAAAAAEAAAAAAfxtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAADAAAAAwAFXEAAAAAAAtaGRscgAAAAAA" +
+                "AAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAGnbWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJl" +
+                "ZgAAAAAAAAABAAAADHVybCAAAAABAAABZ3N0YmwAAAC/c3RzZAAAAAAAAAABAAAAr2F2YzEAAAAAAAAAAQAAAAAAAAAAAAAAAAAA" +
+                "AAAAQABAAEgAAABIAAAAAAAAAAEVTGF2YzYyLjExLjEwMCBsaWJ4MjY0AAAAAAAAAAAAAAAY//8AAAA1YXZjQwFkAAr/4QAYZ2QA" +
+                "CqyyCE2AiAAAAwAIAAADAMR4kTJAAQAGaOvDyyLA/fj4AAAAABBwYXNwAAAAAQAAAAEAAAAUYnRydAAAAAAAAAe4AAAAAAAAABhz" +
+                "dHRzAAAAAAAAAAEAAAAMAAAEAAAAABRzdHNzAAAAAAAAAAEAAAABAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAAMAAAAAQAAAERzdHN6" +
+                "AAAAAAAAAAAAAAAMAAAAKwAAAA8AAAASAAAAEwAAABMAAAATAAAAEwAAABMAAAATAAAAEwAAABMAAAATAAAAFHN0Y28AAAAAAAAA" +
+                "AQAAADAAAABhdWR0YQAAAFltZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAACxpbHN0AAAAJKl0b28A" +
+                "AAAcZGF0YQAAAAEAAAAATGF2ZjYyLjMuMTAw"));
+            foreach (var source in new[] { wave, video })
+            {
+                string asset;
+                using (var request = PreviewRequest.Stage(source, root, worker))
+                {
+                    var data = ReadRequest(root);
+                    var media = (Dictionary<string, object>)data["media"];
+                    asset = Path.Combine(Path.GetDirectoryName(request.RequestPath), (string)media["asset"]);
+                    bool isVideo = source == video;
+                    Require((string)media["asset"] == (isVideo ? "media.mp4" : "media.wav") &&
+                        (string)media["kind"] == (isVideo ? "video" : "audio") && (int)media["durationMs"] == 1000 &&
+                        (int)media["width"] == (isVideo ? 64 : 0) && !data.ContainsKey("path") &&
+                        !data.ContainsKey("editable") && File.ReadAllBytes(asset).SequenceEqual(File.ReadAllBytes(source)),
+                        "playback request exposes only a bounded read-only staging asset and metadata");
+                    using (File.Open(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                    Reject(() => { using (File.OpenWrite(asset)) { } }, "hold the staged file read-only for playback");
+                }
+                Require(!File.Exists(asset), "closed playback releases and removes the staging file");
+            }
+            string kind;
+            var metadata = new Dictionary<string, object>();
+            Require(MediaWorker.Prepare(worker, "poster", video, poster, () => true, metadata, out kind) == null &&
+                kind == "jpg" && (int)metadata["width"] == 64 && File.Exists(poster), "native MP4 poster extraction");
+            File.WriteAllText(disguised, "#EXTM3U\nhttps://example.invalid/remote.mp4");
+            using (PreviewRequest.Stage(disguised, root, worker))
+                RequireNotice(ReadRequest(root), "failed", "media-failed");
+            byte[] external = File.ReadAllBytes(video);
+            int trackRef = Enumerable.Range(0, external.Length - 8).First(i => Encoding.ASCII.GetString(external, i, 4) == "url ");
+            external[trackRef + 7] = 0;
+            File.WriteAllBytes(disguised, external);
+            using (PreviewRequest.Stage(disguised, root, worker))
+                RequireNotice(ReadRequest(root), "failed", "media-failed");
+            using (var large = File.OpenWrite(wave)) large.SetLength(MediaWorker.PlaybackByteLimit + 1L);
+            using (PreviewRequest.Stage(wave, root, worker)) RequireNotice(ReadRequest(root), "limit", "too-large");
+        }
+        finally { foreach (var path in new[] { wave, video, poster, disguised }) File.Delete(path); }
+    }
+
+    private static void CheckPdfPaging(PreviewRequest request, string root, string pdf, string first, string worker)
+    {
+        var directory = Path.GetDirectoryName(request.RequestPath);
+        string command = Path.Combine(directory, "pdf-page.json"), result = Path.Combine(directory, "pdf-page-result.json");
+        string direct = Path.Combine(Path.GetDirectoryName(pdf), "pdf-direct.png");
+        var serializer = new JavaScriptSerializer();
+        Func<int, int, Dictionary<string, object>> send = (revision, page) => {
+            File.WriteAllText(command, serializer.Serialize(new { revision, page }));
+            request.CheckPdfPage();
+            return serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(result));
+        };
+        try
+        {
+            File.WriteAllText(command, "{\"revision\":1,\"page\":2}");
+            request.CheckPdfPage();
+            Require(!File.Exists(result), "PDF command requires a ready request");
+            File.WriteAllText(Path.Combine(directory, "ready"), "");
+            var reply = send(1, 2);
+            string second = (string)reply["image"];
+            Require((string)reply["status"] == "ok" && (int)reply["revision"] == 1 && (int)reply["page"] == 2 &&
+                (int)reply["pageCount"] == 2 && (int)reply["width"] == 96 && second != first &&
+                !reply.ContainsKey("path") && File.Exists(Path.Combine(root, second)), "page and new image published together");
+            Require((string)send(2, 3)["status"] == "invalid" && !send(2, 1).ContainsKey("image"), "range and duplicate revision rejected");
+            Require((string)send(3, 1)["image"] == first && (string)send(4, 2)["image"] == second,
+                "page cache retains distinct images for repeated turns");
+            string kind;
+            var data = new Dictionary<string, object>();
+            Require(MediaWorker.Prepare(worker, "pdf", pdf, direct, () => true, data, out kind, page: 2) == null &&
+                (int)data["pageCount"] == 2 && File.ReadAllBytes(direct).SequenceEqual(File.ReadAllBytes(Path.Combine(root, second))),
+                "direct --page 2 produces the same distinct raster");
+            File.Delete(direct);
+            Require(MediaWorker.Prepare(worker, "pdf", pdf, direct, () => true, data, out kind, page: 3) == "invalid-pdf" &&
+                !File.Exists(direct), "native worker rejects nonexistent page without output");
+            var stamp = File.GetLastWriteTimeUtc(pdf);
+            try
+            {
+                File.SetLastWriteTimeUtc(pdf, stamp.AddMinutes(-1));
+                Require((string)send(5, 1)["status"] == "failed", "a changed original invalidates a pending page request");
+            }
+            finally { File.SetLastWriteTimeUtc(pdf, stamp); }
+            File.WriteAllText(Path.Combine(directory, "closed"), "");
+            Require((int)send(6, 1)["revision"] == 5, "closed viewers cannot request PDF pages");
+        }
+        finally { File.Delete(direct); }
     }
 
     private static void RunWorkerFixture(string[] args)
@@ -319,16 +513,17 @@ internal static class RequestTests
             using (var cache = new PreviewImages())
             {
                 string name;
-                using (PreviewRequest.Stage(pdf, root, worker, cache: cache, begin: _ => {
+                using (var request = PreviewRequest.Stage(pdf, root, worker, cache: cache, begin: _ => {
                     CheckPlaceholder(root); pdfBegan = true;
                 }))
                 {
                     var data = ReadRequest(root);
                     name = (string)data["image"];
-                    Require(pdfBegan && name.EndsWith(".png") && (int)data["pageCount"] == 2 &&
+                    Require(pdfBegan && name.EndsWith(".png") && (int)data["pageCount"] == 2 && (int)data["page"] == 1 &&
                         (int)data["width"] == 4500 && (int)data["height"] == 3000 &&
                         (int)data["imageWidth"] == 2048 && (int)data["imageHeight"] == 1365,
                         "first PDF page renders to a bounded PNG, retaining display DIPs and page count");
+                    CheckPdfPaging(request, root, pdf, name, worker);
                 }
                 using (PreviewRequest.Stage(pdf, root, cache: cache))
                 {
@@ -523,6 +718,10 @@ internal static class RequestTests
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
     private static extern bool CreateHardLink(string link, string existing, IntPtr reserved);
 
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.U1)]
+    private static extern bool CreateSymbolicLink(string link, string existing, int flags);
+
     private static void CheckCli(string fixtures, string original)
     {
         var options = PreviewCli.Parse(new[] { "--read-only", "--path", original, "--wait", "--lang", "zh" });
@@ -538,11 +737,13 @@ internal static class RequestTests
         try
         {
             Directory.SetCurrentDirectory(fixtures);
-            Require(PreviewCli.LocalPath(@".\Markdown.md") == original && PreviewCli.LocalPath(original) == original, "relative and absolute CLI paths");
+            Require(PreviewCli.LocalPath(@".\Markdown.md") == original && PreviewCli.LocalPath(original) == original &&
+                PreviewCli.LocalPath(@".\") == fixtures && PreviewCli.LocalPath(Path.GetPathRoot(fixtures)) == Path.GetPathRoot(fixtures),
+                "relative and absolute CLI file and folder paths");
         }
         finally { Directory.SetCurrentDirectory(current); }
         foreach (string path in new[] { original + ":stream", @"\\server\share\file.txt", @"\\.\CON", "C:relative.txt",
-            fixtures, Path.Combine(fixtures, "missing.txt") })
+            Path.Combine(fixtures, "missing.txt") })
             Reject(() => PreviewCli.LocalPath(path), "invalid CLI target");
 
         string roaming = Path.Combine(fixtures, "appdata");

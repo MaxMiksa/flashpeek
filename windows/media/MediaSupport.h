@@ -114,5 +114,5 @@ void publish(IStream* bytes, const wchar_t* output);
 ComPtr<IWICBitmapSource> jpegReduced(IWICImagingFactory* wic, IWICBitmapFrameDecode* frame, Size full, Size target);
 bool extendedMode(std::wstring_view mode);
 DecodedRaster decodeExtended(IWICImagingFactory* wic, IStream* source, ULONGLONG length, std::wstring_view mode);
-PdfRaster renderPdf(IStream* source);
+PdfRaster renderPdf(IStream* source, UINT pageNumber);
 }

@@ -41,23 +41,23 @@ internal sealed class PreviewCli
                     options.Language = args[i]; break;
                 case "--path":
                     if (++i >= args.Length || args[i].StartsWith("-", StringComparison.Ordinal))
-                        throw new ArgumentException("--path requires a file path.");
+                        throw new ArgumentException("--path requires a local file or folder path.");
                     SetPath(options, args[i]); break;
                 case "--":
-                    if (++i != args.Length - 1) throw new ArgumentException("Pass one file path after --.");
+                    if (++i != args.Length - 1) throw new ArgumentException("Pass one file or folder path after --.");
                     SetPath(options, args[i]); break;
                 default:
                     if (arg.StartsWith("-", StringComparison.Ordinal)) throw new ArgumentException("Unexpected option: " + arg);
                     SetPath(options, arg); break;
             }
         }
-        if (options.Target == null) throw new ArgumentException("Specify a local file path. See preview --help.");
+        if (options.Target == null) throw new ArgumentException("Specify a local file or folder. See preview --help.");
         return options;
     }
 
     private static void SetPath(PreviewCli options, string path)
     {
-        if (options.Target != null || String.IsNullOrWhiteSpace(path)) throw new ArgumentException("Specify exactly one file path.");
+        if (options.Target != null || String.IsNullOrWhiteSpace(path)) throw new ArgumentException("Specify exactly one path.");
         options.Target = path;
     }
 
@@ -67,9 +67,10 @@ internal sealed class PreviewCli
         int colon = path.IndexOf(':');
         if (path.StartsWith("\\\\", StringComparison.Ordinal) || colon >= 0 &&
             (colon != 1 || path.Length < 3 || path[2] != '\\' || path.IndexOf(':', 2) >= 0))
-            throw new ArgumentException("Use a local file path (not a network path, device, or alternate stream).");
+            throw new ArgumentException("Use a local file or folder (not a network path, device, or alternate stream).");
         path = Path.GetFullPath(path);
-        if (!PreviewRequest.IsLocalFile(path)) throw new IOException("Not a local file: " + path);
+        if (!PreviewRequest.IsLocalTarget(path)) throw new IOException("Not a local file or folder: " + path);
+        if (path.Length > 3) path = path.TrimEnd('\\');
         return path;
     }
 
@@ -81,7 +82,7 @@ internal sealed class PreviewCli
             switch (options.Command)
             {
                 case "help":
-                    Console.WriteLine("Usage: preview <path> [--read-only] [--wait] [--lang zh|en]\n" +
+                    Console.WriteLine("Usage: preview <file-or-folder> [--read-only] [--wait] [--lang zh|en]\n" +
                         "       preview --close | --help | --version\n" +
                         "  --read-only   Preview without writing to the file\n" +
                         "  --wait        Wait until this preview closes\n" +
@@ -109,7 +110,7 @@ internal sealed class PreviewCli
         // Keep the save handler alive even when the CLI returns or is interrupted.
         // Do not leak the terminal's redirected pipes into that background process.
         MakeStreamsPrivate();
-        string command = "--cli-worker --path \"" + Target + "\"" + (ReadOnly ? " --read-only" : "") +
+        string command = "--cli-worker --path \"" + Target + (Target.EndsWith("\\", StringComparison.Ordinal) ? "\\" : "") + "\"" + (ReadOnly ? " --read-only" : "") +
             (Language == null ? "" : " --lang " + Language) + (Wait ? " --wait" : "");
         using (var process = Process.Start(new ProcessStartInfo(typeof(PreviewCli).Assembly.Location, command) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
@@ -238,6 +239,7 @@ internal sealed class PreviewCli
                     {
                         request.CheckSave();
                         if (runner == null || runner.HasExited) throw new IOException("The preview window's process exited unexpectedly.");
+                        if (request.HasPdf) request.CheckPdfPage(() => !runner.HasExited, new WaitHandle[] { changed });
                     }
                     else if (launch.HasExited && launch.ExitCode != 0 || clock.ElapsedMilliseconds >= 10000)
                         throw new IOException("Preview did not open the file.");

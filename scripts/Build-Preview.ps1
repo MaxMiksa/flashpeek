@@ -54,7 +54,7 @@ try {
     try {
         "internal static class PreviewBuild { internal const string Version = `"$previewVersion`"; }" |
             Set-Content -LiteralPath $previewVersionSource -Encoding Ascii
-        & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll "/out:$previewHost" $previewWindowsSources $previewVersionSource
+        & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll "/out:$previewHost" $previewWindowsSources $previewVersionSource
         if ($LASTEXITCODE -ne 0) { throw 'PreviewRequestHost compilation failed.' }
     } finally { Remove-Item -LiteralPath $previewVersionSource -ErrorAction SilentlyContinue }
     $previewUpdater = Join-Path $nshProduct 'PreviewUpdater.exe'

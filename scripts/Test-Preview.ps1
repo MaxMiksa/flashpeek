@@ -24,7 +24,7 @@ foreach ($suite in @(
     $exe = Join-Path $testRoot ($suite.Main + '.exe')
     $sources = @(Get-ChildItem -LiteralPath $suite.Directory -Filter '*.cs' -File | ForEach-Object FullName)
     $sources += @(Join-Path $suite.Directory $suite.Source) + $suite.Extra
-    & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.Drawing.dll "/main:$($suite.Main)" "/out:$exe" $sources
+    & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.Drawing.dll /reference:System.IO.Compression.dll "/main:$($suite.Main)" "/out:$exe" $sources
     if ($LASTEXITCODE -ne 0) { throw "$($suite.Main) compilation failed." }
     $testArgs = $suite.Args
     & $exe @testArgs

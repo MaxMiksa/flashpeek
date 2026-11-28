@@ -13,6 +13,7 @@ internal unsafe sealed class PreviewRequestHost
     private readonly string viewer, mediaWorker;
     private readonly EventWaitHandle wake, stop;
     private readonly WaitHandle[] signals;
+    private readonly WaitHandle[] pageSignals;
     private readonly ShellSelection selection = new ShellSelection();
     private readonly PreviewImages images = new PreviewImages();
     private readonly Shared* shared;
@@ -55,6 +56,7 @@ internal unsafe sealed class PreviewRequestHost
         this.wake = wake;
         this.stop = stop;
         signals = new WaitHandle[] { stop, wake };
+        pageSignals = new WaitHandle[] { wake };
         string folder = AppDomain.CurrentDomain.BaseDirectory;
         viewer = Path.Combine(folder, "Preview.exe");
         mediaWorker = Path.Combine(folder, "PreviewMedia.exe");
@@ -224,7 +226,7 @@ internal unsafe sealed class PreviewRequestHost
             if (key == Escape) return;
             CheckReplies();
             if (pending != null) DropPending();
-            fileTarget = PreviewRequest.IsLocalFile(selected);
+            fileTarget = PreviewRequest.IsLocalTarget(selected);
             if (!fileTarget) return;
             bool startedEarly = false;
             // Stage only calls begin when a format actually starts a worker.
@@ -294,7 +296,12 @@ internal unsafe sealed class PreviewRequestHost
             using (done)
                 if (done.Has("open")) ShellSelection.Locate(done.Original);
         }
-        if (active != null) active.CheckSave();
+        if (active != null)
+        {
+            active.CheckSave();
+            int sequence = Volatile.Read(ref shared->Sequence);
+            if (active.HasPdf) active.CheckPdfPage(() => sequence == Volatile.Read(ref shared->Sequence), pageSignals);
+        }
         long now = clock.ElapsedMilliseconds;
         if (recycling != null)
         {
@@ -331,6 +338,7 @@ internal unsafe sealed class PreviewRequestHost
             pending = null;
             DismissView = active.CanDismiss() ? pendingInput.View.View : IntPtr.Zero;
             pendingInput = null;
+            if (active.HasPdf && active.Has("pdf-page.json")) Wake(); // A fast first turn can arrive with ready.
             if (!scheduledCleanup)
             {
                 scheduledCleanup = true;

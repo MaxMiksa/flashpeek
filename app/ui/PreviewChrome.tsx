@@ -9,6 +9,15 @@ const icons = {
   preview: '<path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/>',
   pin: '<path d="M16 9V4l1-1H7l1 1v5l-3 3v2h14v-2zM12 14v7"/>',
   unpin: '<path d="M12 3h5l-1 1v5l3 3v2h-2M7 3l1 1v5l-3 3v2h9m-2 0v7M3 3l18 18"/>',
+  file: '<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M13 2v7h7"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  previous: '<path d="m15 18-6-6 6-6"/>',
+  next: '<path d="m9 18 6-6-6-6"/>',
+  play: '<path d="m9 5 10 7-10 7Z"/>',
+  pause: '<path d="M9 5v14m6-14v14"/>',
+  volume: '<path d="M11 5 6 9H3v6h3l5 4Zm4 4a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/>',
+  mute: '<path d="M11 5 6 9H3v6h3l5 4Zm5 5 5 5m0-5-5 5"/>',
+  audio: '<path d="M3 11v2m3-5v8m3-12v16m3-18v20m3-18v16m3-12v8m3-5v2"/>',
 };
 type IconName = keyof typeof icons;
 const glyphs = Object.fromEntries(Object.entries(icons).map(([key, path]) => [key,
@@ -16,8 +25,8 @@ const glyphs = Object.fromEntries(Object.entries(icons).map(([key, path]) => [ke
     `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="${palette.fg}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`),
 ])) as Record<IconName, string>;
 
-function Icon(props: { name: IconName }) {
-  return <Image src={glyphs[props.name]} accessibilityElementsHidden style={{width:16,height:16}}/>;
+export function Icon(props: { name: IconName; size?: number }) {
+  return <Image src={glyphs[props.name]} accessibilityElementsHidden style={{width:props.size ?? 16,height:props.size ?? 16}}/>;
 }
 
 const controlStyle = {
@@ -37,23 +46,26 @@ function Hint(props: { label: string; shortcut: string }) {
   </Tooltip>;
 }
 
-function ChromeButton(props: { label: string; icon: IconName; shortcut: string; scrim: boolean; onPress: () => void }) {
-  return <Button accessibilityLabel={props.label} accessibilityHint={props.shortcut} onPress={props.onPress}
-    tooltip={<Hint label={props.label} shortcut={props.shortcut}/>}
-    style={{...controlStyle,backgroundColor:props.scrim ? palette.floatingControl : palette.transparent}}
+export function ChromeButton(props: { label: string; icon: IconName; shortcut?: string; scrim?: boolean;
+  disabled?: boolean; primary?: boolean; onPress: () => void }) {
+  return <Button accessibilityLabel={props.label} accessibilityHint={props.shortcut} onPress={props.onPress} disabled={props.disabled}
+    tooltip={<Hint label={props.label} shortcut={props.shortcut ?? ""}/>}
+    style={{...controlStyle,backgroundColor:props.primary ? palette.line : props.scrim ? palette.floatingControl : palette.transparent}}
+    disabledStyle={{opacity:0.45}}
     hoverStyle={hoverStyle} activeStyle={pressedStyle} focusVisibleStyle={focusStyle}>
     <Icon name={props.icon}/>
   </Button>;
 }
 
 export function PreviewChrome(props: {
-  name: string; size: string; zh: boolean; image: boolean; openable: boolean;
+  name: string; size: string; zh: boolean; image: boolean; openable: boolean; folder?: boolean;
   visible: boolean; captionRight: number;
   autoHide: boolean; markdownEditable: boolean; source: boolean;
   onActionFocus: (focused: boolean) => void;
   onToggleAutoHide: () => void; onFileAction: () => void; onToggleSource: () => void;
 }) {
-  const fileAction = props.openable ? (props.zh ? "打开文件" : "Open file") : (props.zh ? "定位文件" : "Show file");
+  const fileAction = props.folder && props.openable ? (props.zh ? "打开文件夹" : "Open folder") :
+    props.openable ? (props.zh ? "打开文件" : "Open file") : (props.zh ? "定位文件" : "Show file");
   const fileIcon = props.openable ? "open" : "folder";
   const mode = () => props.source ? (props.zh ? "预览" : "Preview") : (props.zh ? "编辑" : "Edit");
   const pin = () => props.autoHide ? (props.zh ? "固定顶部栏" : "Pin top bar")

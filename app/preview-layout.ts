@@ -180,20 +180,24 @@ function layoutDocument(doc: Document, cap: Size) {
   return { width, height: sampled ? cap.height : Math.min(cap.height, Math.max(minimumDocument.height, height)) };
 }
 
-export function previewWindowSize(content: Document | Size | {notice: true}, screen = fallbackScreen, work = screen): Size {
+export function previewWindowSize(content: Document | (Size & {footer?: number}) | {notice: true} | {panel: Size},
+    screen = fallbackScreen, work = screen): Size {
   const cap = { width: Math.max(1, Math.floor(Math.min(screen.width * 2 / 3, work.width))),
     height: Math.max(1, Math.floor(Math.min(screen.height * 2 / 3, work.height))) };
   if ("notice" in content) return {width:Math.min(420, cap.width),height:Math.min(minWindow.height, cap.height)};
   if ("body" in content) return layoutDocument(content, cap);
+  if ("panel" in content) return {width:Math.min(content.panel.width, cap.width),
+    height:Math.min(Math.max(content.panel.height, minWindow.height), cap.height)};
   const minWidth = Math.min(minWindow.width, cap.width);
   const minHeight = Math.min(minWindow.height, cap.height);
-  const fit = Math.min(cap.width / content.width, cap.height / content.height);
+  const footer = content.footer ?? 0;
+  const fit = Math.min(cap.width / content.width, Math.max(1, cap.height - footer) / content.height);
   // Fill the frame at the file's aspect ratio unless the minimum window
   // makes it impossible. The image view still contains the whole picture.
   const minUseful = Math.max(minWidth / content.width, minHeight / content.height);
   const scale = Math.min(fit, Math.max(1, minUseful));
   return {
     width: Math.max(minWidth, Math.min(cap.width, Math.round(content.width * scale))),
-    height: Math.max(minHeight, Math.min(cap.height, Math.round(content.height * scale))),
+    height: Math.max(minHeight, Math.min(cap.height, Math.round(content.height * scale) + footer)),
   };
 }

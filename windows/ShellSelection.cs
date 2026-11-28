@@ -165,12 +165,21 @@ internal sealed class ShellSelection : IDisposable
 
     internal static void Locate(string file)
     {
+        if (System.IO.Directory.Exists(file))
+        {
+            if (PreviewRequest.IsLocalTarget(file) && !PreviewEdit.IsRedirected(file))
+                ShellExecute(IntPtr.Zero, "explore", file, null, null, 1);
+            return;
+        }
         if (!System.IO.File.Exists(file)) return;
         var pidl = ILCreateFromPath(file);
         if (pidl == IntPtr.Zero) return;
         try { SHOpenFolderAndSelectItems(pidl, 0, IntPtr.Zero, 0); }
         finally { Marshal.FreeCoTaskMem(pidl); }
     }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr ShellExecute(IntPtr window, string operation, string file, string parameters, string directory, int show);
 
     private static void Release(object instance)
     {
