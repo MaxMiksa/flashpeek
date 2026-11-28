@@ -24,7 +24,7 @@ Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 
 
 ## Use the preview window
 
-Images open at their aspect ratio when it fits. Documents open at a width based on their text, usually 400–1,100 points and less on smaller displays. When you resize the window, the text uses the available width instead of staying in a fixed-width column.
+Preview opens at no more than two thirds of its screen's width and height. Images fit without being stretched or cropped. Short documents open compactly, prose wraps to a readable width, and code and tables get more width when needed. Longer documents scroll. The opening limits do not restrict manual resizing; the text follows the window width.
 
 By default the title bar is hidden. Move the pointer into the top quarter to reveal the file name and size. The action icons remain visible: hover over one to see its name and shortcut. Use **Ctrl+Shift+O** to open or show the original file, and **Ctrl+Shift+H** to pin or auto-hide the bar. Preview remembers the choice across entry points.
 

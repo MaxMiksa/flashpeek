@@ -2,15 +2,17 @@ type Size = { width: number; height: number };
 type Document = { body: string; markdown: boolean; lineNumbers: boolean };
 
 export const minWindow: Size = { width: 280, height: 200 };
-export const maxImageWindow: Size = { width: 1280, height: 850 };
-const documentMin = 400;
-const documentMax = 1100;
-const imageLimit: Size = { width: 1120, height: 740 };
-const displayMargin = 20;
-const fallbackWorkArea: Size = { width: 1024, height: 768 };
+const minimumDocument: Size = { width: 400, height: 220 };
+const fallbackScreen: Size = { width: 1280, height: 800 };
 const headingSizes = [32, 24, 19, 16, 15, 15];
+const headingRows = [40, 32, 26, 24, 23, 23];
+const proseRow = 24;
+const sourceRow = 20;
+const gap = 12;
+const layoutBudget = 320;
 
 function estimatedWidth(line: string, em: number, mono: boolean, stopAt: number) {
+  if (stopAt <= 0) return 0;
   let units = 0;
   for (const char of line) {
     const c = char.codePointAt(0)!;
@@ -27,62 +29,170 @@ function estimatedWidth(line: string, em: number, mono: boolean, stopAt: number)
   return units * em;
 }
 
-function initialDocumentWidth(doc: Document, cap: number) {
-  // Estimate before opening: one pass over the staged text, without building a
-  // second Markdown document, and stop as soon as the current display's cap is met.
-  let longest = Math.min(documentMin, cap);
-  let fence = "";
-  for (let start = 0; start < doc.body.length && longest < cap;) {
+type Block = { width: number; extraWidth: number; row: number; spacing: number };
+
+function layoutDocument(doc: Document, cap: Size) {
+  const minWidth = Math.min(minimumDocument.width, cap.width);
+  const readingWidth = Math.min(760, cap.width);
+  const insets = doc.markdown ? 64 : doc.lineNumbers ? 68 : 36;
+  const extent = cap.width * (1 + Math.ceil(cap.height / sourceRow));
+  // A bounded list of metrics, not a second Markdown parse or a set of rendered views.
+  const blocks: Block[] = [];
+  let preferred = minWidth;
+  let start = 0, blankRows = 0;
+  let paragraph = 0, paragraphLines = 0, possibleTableGutter = 0;
+  let fence = "", firstCodeRow = false, table = false;
+  function add(width: number, row: number, spacing = 0, extraWidth = 0, prose = false, padding = 0) {
+    const gutters = insets + extraWidth;
+    preferred = Math.max(preferred, Math.min(prose ? readingWidth : cap.width, Math.ceil(width + gutters)));
+    blocks.push({width, extraWidth:gutters, row, spacing:(blocks.length ? spacing : 0) + padding});
+  }
+  function flushParagraph() {
+    if (paragraphLines) add(paragraph, proseRow, gap, 0, true);
+    resetParagraph();
+  }
+  function resetParagraph() {
+    paragraph = 0;
+    paragraphLines = 0;
+    possibleTableGutter = 0;
+  }
+  function tableGutters(line: string) {
+    let pipes = 0;
+    for (let at = line.indexOf("|"); at >= 0 && pipes < 64; at = line.indexOf("|", at + 1)) pipes++;
+    return pipes ? Math.max(1, pipes - Number(line.startsWith("|")) - Number(line.endsWith("|")) + 1) * 20 : 0;
+  }
+  while (start < doc.body.length && blocks.length < layoutBudget) {
     const newline = doc.body.indexOf("\n", start);
     const end = newline < 0 ? doc.body.length : newline;
-    let line = doc.body.slice(start, end).trimEnd();
+    const raw = doc.body.slice(start, end);
+    let line = raw.trimEnd();
     start = end + 1;
-    if (!line) continue;
-    let em = doc.markdown ? 15 : 14;
-    let mono = !doc.markdown;
-    let insets = doc.markdown ? 64 : doc.lineNumbers ? 68 : 36;
-    if (doc.markdown) {
-      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-      if (marker && (!fence || (fence[0] === marker[0] && marker.length >= fence.length &&
-          line.trimStart().length === marker.length))) {
-        fence = fence ? "" : marker;
-        continue;
+    if (!doc.markdown) {
+      if (!line) blankRows++;
+      else {
+        add(estimatedWidth(line, 14, true, extent), sourceRow, 0, 0, false, blankRows * sourceRow);
+        blankRows = 0;
       }
-      if (fence) {
-        em = 13;
-        mono = true;
-        insets += 24;
-      } else {
-        if (/^ {0,3}\[[^\[\]^]+\]:/.test(line)) continue;
-        const heading = /^ {0,3}(#{1,6})\s+/.exec(line);
-        if (heading) {
-          em = headingSizes[heading[1].length - 1];
-          line = line.slice(heading[0].length);
-        }
-        // Bare URLs are visible; inline destinations and reference IDs are not.
-        line = line.replace(/!?\[([^\[\]]*)\](?:\([^()]*\)|\[[^\[\]]*\])/g, "$1");
+      continue;
+    }
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (marker && (!fence || (fence[0] === marker[0] && marker.length >= fence.length &&
+        line.trimStart().length === marker.length))) {
+      if (fence && firstCodeRow) add(0, sourceRow, gap, 24, false, 20);
+      flushParagraph();
+      fence = fence ? "" : marker;
+      firstCodeRow = Boolean(fence);
+      table = false;
+      continue;
+    }
+    if (fence) {
+      add(estimatedWidth(line, 13, true, extent), sourceRow, firstCodeRow ? gap : 0, 24, false, firstCodeRow ? 20 : 0);
+      firstCodeRow = false;
+      continue;
+    }
+    if (!line) {
+      flushParagraph();
+      table = false;
+      continue;
+    }
+    if (/^ {0,3}\[[^\[\]^]+\]:/.test(line)) {
+      flushParagraph();
+      table = false;
+      continue;
+    }
+    if (paragraphLines === 1 && possibleTableGutter && line.includes("|") &&
+        /^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$/.test(line.trimStart())) {
+      add(paragraph, 32, gap, possibleTableGutter);
+      resetParagraph();
+      table = true;
+      continue;
+    }
+    const cells = tableGutters(line);
+    const heading = /^ {0,3}(#{1,6})\s+/.exec(line);
+    const underline = paragraphLines ? /^ {0,3}(=+|-+)$/.exec(line) : null;
+    if (underline) {
+      const level = underline[1][0] === "=" ? 0 : 1;
+      add(paragraph * headingSizes[level] / 15, headingRows[level], gap + 4);
+      resetParagraph();
+      continue;
+    }
+    // Bare URLs are visible; inline destinations and reference IDs are not.
+    if (line.includes("[")) line = line.replace(/!?\[([^\[\]]*)\](?:\([^()]*\)|\[[^\[\]]*\])/g, "$1");
+    if (table && cells) {
+      add(estimatedWidth(line, 15, false, extent), 32, 0, cells);
+      continue;
+    }
+    table = false;
+    if (heading) {
+      flushParagraph();
+      const level = heading[1].length - 1;
+      add(estimatedWidth(line.slice(heading[0].length), headingSizes[level], false, extent),
+        headingRows[level], gap + 4);
+    } else if (/^\s*(?:>\s?|[-+*]\s+|\d{1,9}[.)]\s+)/.test(line)) {
+      flushParagraph();
+      add(estimatedWidth(line, 15, false, extent), proseRow, 3, 8, true);
+    } else {
+      if (paragraph < extent) {
+        const join = paragraphLines ? 4 : 0;
+        paragraph = Math.min(extent, paragraph + join + estimatedWidth(line, 15, false, extent - paragraph - join));
+      }
+      paragraphLines++;
+      possibleTableGutter = cells;
+      if (raw.endsWith("  ") || line.endsWith("\\")) {
+        flushParagraph();
       }
     }
-    longest = Math.max(longest, Math.min(cap, Math.ceil(insets + estimatedWidth(line, em, mono, cap - insets))));
   }
-  return longest;
+  const sampled = start < doc.body.length;
+  flushParagraph();
+
+  function heightAt(width: number) {
+    let height = doc.markdown ? 96 : 68;
+    for (const block of blocks) {
+      const usable = Math.max(1, width - block.extraWidth);
+      const rows = block.width <= usable ? 1 : Math.ceil(block.width / (usable * (doc.markdown ? 0.93 : 1)));
+      height += block.spacing + block.row * rows;
+    }
+    return height;
+  }
+
+  let width = preferred;
+  let height = heightAt(width);
+  const wider = Math.min(cap.width, doc.markdown ? Math.max(preferred, 920) : cap.width);
+  if (height > cap.height && wider > width) {
+    const shorter = heightAt(wider);
+    if (!sampled && shorter <= cap.height) {
+      // Widen only as far as necessary to show the rest without scrolling.
+      let left = width + 1, right = wider;
+      while (left < right) {
+        const middle = Math.floor((left + right) / 2);
+        if (heightAt(middle) <= cap.height) right = middle;
+        else left = middle + 1;
+      }
+      width = right;
+      height = heightAt(width);
+    } else if (shorter <= height * 0.8) {
+      // Keep the narrower reading width unless extra width saves real vertical space.
+      width = wider;
+      height = shorter;
+    }
+  }
+  return { width, height: sampled ? cap.height : Math.min(cap.height, Math.max(minimumDocument.height, height)) };
 }
 
-export function previewWindowSize(content: Document | Size, available = fallbackWorkArea): Size {
-  const width = Math.max(minWindow.width, available.width - 2 * displayMargin);
-  const height = Math.max(minWindow.height, available.height - 2 * displayMargin);
-  if ("body" in content) {
-    return { width: initialDocumentWidth(content, Math.min(width, documentMax)),
-      height: Math.min(height, content.markdown ? 650 : 620) };
-  }
-  const fit = Math.min(Math.min(width, imageLimit.width) / content.width,
-    Math.min(height, imageLimit.height) / content.height);
+export function previewWindowSize(content: Document | Size, screen = fallbackScreen, work = screen): Size {
+  const cap = { width: Math.max(1, Math.floor(Math.min(screen.width * 2 / 3, work.width))),
+    height: Math.max(1, Math.floor(Math.min(screen.height * 2 / 3, work.height))) };
+  if ("body" in content) return layoutDocument(content, cap);
+  const minWidth = Math.min(minWindow.width, cap.width);
+  const minHeight = Math.min(minWindow.height, cap.height);
+  const fit = Math.min(cap.width / content.width, cap.height / content.height);
   // Fill the frame at the file's aspect ratio unless the minimum window
   // makes it impossible. The image view still contains the whole picture.
-  const minUseful = Math.max(minWindow.width / content.width, minWindow.height / content.height);
+  const minUseful = Math.max(minWidth / content.width, minHeight / content.height);
   const scale = Math.min(fit, Math.max(1, minUseful));
   return {
-    width: Math.max(minWindow.width, Math.round(content.width * scale)),
-    height: Math.max(minWindow.height, Math.round(content.height * scale)),
+    width: Math.max(minWidth, Math.min(cap.width, Math.round(content.width * scale))),
+    height: Math.max(minHeight, Math.min(cap.height, Math.round(content.height * scale))),
   };
 }

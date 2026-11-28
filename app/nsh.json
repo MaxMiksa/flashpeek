@@ -12,7 +12,6 @@
     "defaultVisible": false,
     "defaultSize": {"width":660,"height":650},
     "minSize": {"width":280,"height":200},
-    "maxSize": {"width":1280,"height":850},
     "minimizable": false,
     "maximizable": false,
     "taskbar": false,

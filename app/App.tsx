@@ -10,7 +10,7 @@ import { pathToFileURL } from "url";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { validConfig } from "./config-syntax.mjs";
 import { ImageBudget, skipHighlighting, validPixels } from "./load-budget";
-import { maxImageWindow, minWindow, previewWindowSize } from "./preview-layout";
+import { minWindow, previewWindowSize } from "./preview-layout";
 import { PreviewChrome, PreviewNotice } from "./ui/PreviewChrome";
 import { chrome, motion, palette, shortcuts, space, type } from "./ui/preview-theme";
 
@@ -435,9 +435,11 @@ function App() {
       const display = state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
       const content = next.image ? {width:next.width!,height:next.height!} :
         {body:next.body!,markdown:isMarkdown(next),lineNumbers:editorHasLineNumbers(extension(next))};
-      win.set({ title: next.name + " — Better Codex Preview", maxSize:next.image ? maxImageWindow : null });
-      win.setBounds({ size: previewWindowSize(content, display?.visibleBounds.size) });
-      win.center();
+      const size = previewWindowSize(content, display?.bounds.size, display?.visibleBounds.size);
+      win.set({ title: next.name + " — Better Codex Preview",
+        minSize:{width:Math.min(size.width, minWindow.width),height:Math.min(size.height, minWindow.height)} });
+      win.setBounds({ size });
+      win.center(display ? {display:display.id} : undefined);
       win.show();
       requestAnimationFrame(() => {
         if (item() !== next) return;
