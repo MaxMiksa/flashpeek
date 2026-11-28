@@ -12,10 +12,13 @@ internal unsafe sealed class PreviewRequestHost
     private static readonly int[] Modifiers = { 0x10, 0x11, 0x12, 0x5B, 0x5C };
     private readonly string viewer, mediaWorker;
     private readonly EventWaitHandle wake, stop;
+    private readonly PreviewImages images = new PreviewImages();
     private readonly Shared* shared;
     private PreviewRequest pending, active;
     private Input pendingInput;
-    private long started, relaunchAt;
+    private long started;
+    private bool pendingLaunched, pendingRetried;
+    private RecycleWait recycling;
     private bool scheduledCleanup;
     private readonly Stopwatch clock = Stopwatch.StartNew();
 
@@ -130,31 +133,43 @@ internal unsafe sealed class PreviewRequestHost
                     if (!Expected(error)) throw;
                     if (pending != null) DropPending();
                 }
-                if (active == null && pending == null)
+                if (active == null && pending == null && recycling == null)
                 {
                     // The native listener handles a gesture racing this exit.
                     if (!wake.WaitOne(0)) return;
                     continue;
                 }
-                int wait = relaunchAt > 0 ? (int)Math.Max(0, relaunchAt - clock.ElapsedMilliseconds) : 500;
-                if (WaitHandle.WaitAny(signals, wait) == 0) return;
+                var waitSignals = recycling != null && recycling.ProcessExit != null
+                    ? new[] { stop, wake, recycling.ProcessExit } : signals;
+                int wait = recycling != null ? recycling.Remaining(clock.ElapsedMilliseconds) : 500;
+                if (WaitHandle.WaitAny(waitSignals, wait) == 0) return;
             }
         }
         finally
         {
             DismissView = IntPtr.Zero;
-            if (pending != null) pending.Dispose();
+            if (pending != null) DropPending();
             if (active != null) active.Dispose();
+            if (recycling != null) recycling.Dispose();
+            images.Dispose();
         }
     }
 
     private bool Current(Input input) { return input.Generation == Volatile.Read(ref shared->Sequence); }
 
+    private bool Focused(Input input) { return !stop.WaitOne(0) && Current(input) && input.View.StillFocused(); }
+
+    private bool Authorized(Input input, string selected)
+    {
+        return Focused(input) && String.Equals(ShellSelection.Read(input.View), selected, StringComparison.OrdinalIgnoreCase)
+            && Focused(input);
+    }
+
     private void StartRequest(Input input)
     {
         FileView view = input.View;
         int key = input.Key;
-        bool sent = false;
+        bool sent = false, fileTarget = false;
         PreviewRequest request = null;
         try
         {
@@ -171,24 +186,21 @@ internal unsafe sealed class PreviewRequestHost
             }
             if (key == Escape) return;
             CheckReplies();
-            bool startedEarly = false;
-            Action<PreviewRequest> begin = null;
-            string extension = Path.GetExtension(selected);
-            if (extension != null && (extension.Equals(".png", StringComparison.OrdinalIgnoreCase) ||
-                extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase) || extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase) ||
-                extension.Equals(".mp4", StringComparison.OrdinalIgnoreCase)))
-                begin = candidate => { candidate.Launch(viewer); startedEarly = true; };
-            request = PreviewRequest.Stage(selected, worker: mediaWorker,
-                current: () => !stop.WaitOne(0) && Current(input),
-                begin: begin, publish: view.StillFocused);
-            if (request == null) return;
-            if (!startedEarly && (!Current(input) || !view.StillFocused())) return;
-            request.Watch(() => Wake());
-            if (!startedEarly) request.Launch(viewer);
             if (pending != null) DropPending();
-            pending = request;
-            pendingInput = input;
-            started = clock.ElapsedMilliseconds;
+            fileTarget = PreviewRequest.IsLocalFile(selected);
+            if (!fileTarget) return;
+            bool startedEarly = false;
+            string worker = File.Exists(mediaWorker) ? mediaWorker : null;
+            Action<PreviewRequest> begin = recycling == null && worker != null
+                ? (Action<PreviewRequest>)(candidate => {
+                    try { candidate.Launch(viewer); startedEarly = true; }
+                    catch (Exception error) { if (!Expected(error)) throw; } // Retry with a complete payload.
+                }) : null;
+            request = PreviewRequest.Stage(selected, worker: worker,
+                current: () => Focused(input), begin: begin, publish: () => Authorized(input, selected), cache: images);
+            if (request == null) return;
+            if (!startedEarly && !Focused(input)) return;
+            SetPending(request, input, startedEarly);
             sent = true;
         }
         catch (Exception error)
@@ -199,8 +211,12 @@ internal unsafe sealed class PreviewRequestHost
         {
             if (!sent)
             {
-                if (request != null) request.Dispose();
-                if (Current(input) && !HasModifiers() && view.StillFocused())
+                if (request != null)
+                {
+                    try { request.Cancel(); }
+                    finally { request.Dispose(); }
+                }
+                if (!fileTarget && Current(input) && !HasModifiers() && view.StillFocused())
                 {
                     // Restore the ordinary action only to the still-focused file view.
                     int detail = 1 | ((input.Scan & 0xFF) << 16);
@@ -209,6 +225,21 @@ internal unsafe sealed class PreviewRequestHost
                 }
             }
         }
+    }
+
+    private void SetPending(PreviewRequest request, Input input, bool launched)
+    {
+        request.Watch(Wake);
+        if (!launched && recycling == null)
+        {
+            request.Launch(viewer);
+            launched = true;
+        }
+        pending = request;
+        pendingInput = input;
+        pendingLaunched = launched;
+        pendingRetried = false;
+        started = clock.ElapsedMilliseconds;
     }
 
     private void CheckReplies()
@@ -222,7 +253,35 @@ internal unsafe sealed class PreviewRequestHost
                 if (done.Has("open")) ShellSelection.Locate(done.Original);
         }
         if (active != null) active.CheckSave();
+        long now = clock.ElapsedMilliseconds;
+        if (recycling != null)
+        {
+            bool exited = recycling.Exited(now);
+            if (exited || recycling.Remaining(now) == 0)
+            {
+                recycling.Dispose();
+                recycling = null;
+                // If a PID was supplied, do not send a request to a runner that
+                // still owns the single-instance slot at the handoff deadline.
+                if (!exited && pending != null && !pendingLaunched) DropPending();
+            }
+        }
         if (pending == null) return;
+        if (!pendingLaunched)
+        {
+            if (!Focused(pendingInput)) DropPending();
+            else if (recycling == null)
+            {
+                if (!Authorized(pendingInput, pending.Original)) DropPending();
+                else
+                {
+                    pending.Launch(viewer);
+                    pendingLaunched = true;
+                    started = clock.ElapsedMilliseconds;
+                }
+            }
+            return;
+        }
         if (pending.Has("ready"))
         {
             if (active != null) active.Dispose();
@@ -230,7 +289,6 @@ internal unsafe sealed class PreviewRequestHost
             pending = null;
             DismissView = active.CanDismiss() ? pendingInput.View.View : IntPtr.Zero;
             pendingInput = null;
-            relaunchAt = 0;
             if (!scheduledCleanup)
             {
                 scheduledCleanup = true;
@@ -241,31 +299,40 @@ internal unsafe sealed class PreviewRequestHost
                 });
             }
         }
+        else if (pending.Has("failed") && pending.HasImage)
+        {
+            var input = pendingInput;
+            var original = pending.Original;
+            var notice = pending.ImageFailure(() => Authorized(input, original));
+            DropPending();
+            if (notice != null)
+            {
+                try { SetPending(notice, input, false); }
+                catch { notice.Dispose(); throw; }
+            }
+        }
         else if (pending.Has("failed") || pending.Has("blocked") || pending.Has("closed") ||
             clock.ElapsedMilliseconds - started > 10000)
         {
             DropPending();
         }
-        else if (relaunchAt == 0 && pending.Has("recycle"))
+        else if (!pendingRetried && pending.Has("recycle"))
         {
-            // The marker is written just before process exit. Stay interruptible while waiting.
-            relaunchAt = clock.ElapsedMilliseconds + 160;
-            wake.Set();
-        }
-        else if (relaunchAt > 0 && clock.ElapsedMilliseconds >= relaunchAt)
-        {
-            relaunchAt = -1;
-            if (Current(pendingInput) && pendingInput.View.StillFocused()) pending.Launch(viewer);
-            else DropPending();
+            recycling = new RecycleWait(pending.RecyclePid(), clock.ElapsedMilliseconds);
+            pendingRetried = true;
+            pendingLaunched = false;
         }
     }
 
     private void DropPending()
     {
-        pending.Dispose();
+        var request = pending;
         pending = null;
         pendingInput = null;
-        relaunchAt = 0;
+        try { request.Cancel(); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        finally { request.Dispose(); }
     }
 
     private static bool Expected(Exception error)

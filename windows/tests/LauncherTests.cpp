@@ -2,6 +2,24 @@
 #include "../launch/PreviewLauncher.cpp"
 #include <cstdio>
 
+bool terminalMarkers() {
+    wchar_t temp[MAX_PATH]{}, name[MAX_PATH]{};
+    if (!GetTempPathW(ARRAYSIZE(temp), temp) || !GetTempFileNameW(temp, L"pvt", 0, name) ||
+        !DeleteFileW(name) || !CreateDirectoryW(name, nullptr)) return false;
+    const auto folder = std::wstring(name) + L"\\";
+    const auto recycle = folder + L"recycle", cancelled = folder + L"cancelled";
+    const auto touch = [](const std::wstring& path) {
+        const auto file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        return file != INVALID_HANDLE_VALUE && CloseHandle(file);
+    };
+    const bool ok = !terminal(folder, false) && touch(recycle) && terminal(folder, false) && !terminal(folder, true) &&
+        touch(cancelled) && terminal(folder, false) && terminal(folder, true);
+    DeleteFileW(recycle.c_str());
+    DeleteFileW(cancelled.c_str());
+    RemoveDirectoryW(name);
+    return ok && terminal(folder, false);
+}
+
 int main() {
     const std::wstring root = LR"(C:\Users\Example User\AppData\Roaming\dev.bettercodex.workspace-preview\requests\)";
     const std::wstring id = L"01234567-89ab-4cde-8123-456789abcdef";
@@ -20,5 +38,6 @@ int main() {
         !parse(root, file + L":stream", L"", 1, out) &&
         !parse(root, L"D:\\elsewhere\\" + id + L"\\request.bcpreview", L"", 1, out);
     if (!ok) return 1;
-    std::puts("Launcher argument and staging scope: 10 passed.");
+    if (!terminalMarkers()) return 1;
+    std::puts("Launcher argument, staging scope, recycle and cancellation tests passed.");
 }

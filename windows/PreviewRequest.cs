@@ -8,7 +8,7 @@ using System.Web.Script.Serialization;
 
 internal sealed class PreviewRequest : IDisposable
 {
-    private const int ImageLimit = 12 * 1024 * 1024, SavePayloadLimit = 6 * PreviewEdit.TextLimit + 128;
+    private const int SavePayloadLimit = 6 * PreviewEdit.TextLimit + 128;
     private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly HashSet<string> TextExtensions = new HashSet<string>(
         ("txt text md markdown rst adoc org log csv tsv json jsonc yaml yml toml ini xml sql css scss less " +
@@ -17,11 +17,19 @@ internal sealed class PreviewRequest : IDisposable
     private static readonly HashSet<string> TextNames = new HashSet<string>(
         new[] { "readme", "license", "dockerfile", "makefile", ".gitignore", ".gitattributes", ".env.example" },
         StringComparer.OrdinalIgnoreCase);
-    private static readonly string[] Markers = { "request.bcpreview", "request.tmp", "preparing", "ready", "ready.tmp", "failed", "open", "closed",
-        "recycle", "blocked", "save.json", "save.tmp", "save-result.json", "save-result.tmp", "media.tmp" };
+    private static readonly string[] Markers = { "request.bcpreview", "request.tmp", "preparing", "presented", "ready",
+        "ready.tmp", "failed", "open", "closed", "recycle", "recycle.tmp", "blocked", "save.json", "save.tmp",
+        "save-result.json", "save-result.tmp", "media.tmp", "cancelled" };
+    private const FileAttributes Cloud = FileAttributes.Offline | (FileAttributes)0x00440000; // RecallOnOpen / RecallOnDataAccess
+    private const FileAttributes NonFile = FileAttributes.Directory | FileAttributes.Device;
 
     private readonly string directory;
     private PreviewEdit edit;
+    private PreviewImages.Lease image;
+    private Dictionary<string, object> metadata;
+    private string derivativeKey;
+    internal bool Preparing { get; private set; }
+    internal bool HasImage { get { return image != null; } }
     private FileSystemWatcher watcher;
     internal readonly string Original;
     private long lastRevision;
@@ -32,119 +40,210 @@ internal sealed class PreviewRequest : IDisposable
         Original = original;
     }
 
-    internal static PreviewRequest Stage(string source, string root = null, string worker = null,
-        Func<bool> current = null, Action<PreviewRequest> begin = null, Func<bool> publish = null)
+    internal static bool IsLocalFile(string source)
     {
-        current = current ?? (() => true);
-        if (String.IsNullOrEmpty(source) || source.Length < 4 || source[1] != ':' || source[2] != '\\')
-            return null;
+        if (String.IsNullOrEmpty(source) || source.Length < 4 || source[1] != ':' || source[2] != '\\' ||
+            source.IndexOf(':', 2) >= 0 || !String.Equals(Path.GetFullPath(source), source, StringComparison.OrdinalIgnoreCase))
+            return false;
         var drive = new DriveInfo(source.Substring(0, 3)).DriveType;
         if (drive != DriveType.Fixed && drive != DriveType.Removable && drive != DriveType.CDRom &&
-            drive != DriveType.Ram) return null;
+            drive != DriveType.Ram) return false;
+        return (File.GetAttributes(source) & NonFile) == 0;
+    }
 
-        var name = Path.GetFileName(source);
-        if (name.Length == 0 || name.Length > 255) return null;
-        var ext = Path.GetExtension(name).TrimStart('.').ToLowerInvariant();
-        var imageKind = ext == "png" ? "png" : ext == "jpg" || ext == "jpeg" ? "jpg" : null;
-        bool video = ext == "mp4";
-        if (video ? worker == null : imageKind == null && !TextExtensions.Contains(ext) && !TextNames.Contains(name))
-            return null;
-
-        const FileAttributes skip = FileAttributes.Directory | FileAttributes.Device | FileAttributes.Offline |
-            (FileAttributes)0x00440000; // RecallOnOpen / RecallOnDataAccess
-        if (!current() || (File.GetAttributes(source) & skip) != 0) return null;
-
-        var id = Guid.NewGuid();
-        root = root ?? EnsureRoot();
-        var directory = Path.Combine(root, id.ToString("D"));
-        Directory.CreateDirectory(directory);
-        var request = new PreviewRequest(directory, source);
-        var requestPath = Path.Combine(directory, "request.bcpreview");
-        bool staged = false, starting = false;
-        Action start = begin == null ? (Action)null : () => {
-            if (!current() || publish != null && !publish()) return;
-            // NSH delivers an existing file at cold start. A zero-byte placeholder grants
-            // no UI; the complete payload is published by an atomic rename.
-            File.WriteAllBytes(Path.Combine(directory, "preparing"), new byte[0]);
-            File.WriteAllBytes(requestPath, new byte[0]);
-            begin(request);
-            starting = true;
+    private static Dictionary<string, object> Metadata(string source)
+    {
+        long size = 0;
+        try { size = new FileInfo(source).Length; } // metadata only, including cloud placeholders
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return new Dictionary<string, object> {
+            { "name", Path.GetFileName(source) }, { "size", size }, { "openable", false },
+            { "zh", CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh" }
         };
+    }
+
+    internal static PreviewRequest Stage(string source, string root = null, string worker = null,
+        Func<bool> current = null, Action<PreviewRequest> begin = null, Func<bool> publish = null,
+        PreviewImages cache = null)
+    {
+        current = current ?? (() => true);
+        if (!current() || !IsLocalFile(source)) return null;
+        root = root ?? EnsureRoot();
+        var request = NewRequest(root, source, Metadata(source));
+        bool staged = false, ownsCache = cache == null;
+        cache = cache ?? new PreviewImages(false);
         try
         {
-            var data = new Dictionary<string, object> {
-                { "name", name }, { "openable", false },
-                { "zh", CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh" }
+            var data = new Dictionary<string, object>(request.metadata);
+            var name = (string)data["name"];
+            var ext = Path.GetExtension(name).TrimStart('.').ToLowerInvariant();
+            var imageKind = ext == "png" ? "png" : ext == "jpg" || ext == "jpeg" ? "jpg" : null;
+            bool video = ext == "mp4";
+            string failure;
+            Action start = begin == null ? (Action)null : () => {
+                if (!current() || publish != null && !publish()) return;
+                File.WriteAllBytes(Path.Combine(request.directory, "preparing"), new byte[0]);
+                File.WriteAllBytes(request.RequestPath, new byte[0]);
+                request.Preparing = true;
+                begin(request);
             };
-            byte[] image = null;
-            bool derivative = false;
-            PreviewEdit edit = null;
-            var share = imageKind != null ? FileShare.Read : FileShare.ReadWrite | FileShare.Delete;
-            using (var stream = new FileStream(source, FileMode.Open, FileAccess.Read, share))
+            try
             {
-                long size = stream.Length;
-                data["size"] = size;
-                if (!current()) return null;
-                if (video)
-                {
-                    if (size < 12) return null;
-                    derivative = true;
-                    imageKind = "png";
-                }
-                else if (imageKind == null)
-                {
-                    if (start != null) start();
-                    if (!ReadText(stream, size, source, name, ext, data, out edit)) return null;
-                }
+                var attributes = File.GetAttributes(source);
+                if ((attributes & Cloud) != 0) failure = "cloud-only";
+                else if ((attributes & NonFile) != 0 || PreviewEdit.IsRedirected(source)) failure = "file-unavailable";
+                else if (video ? worker == null : imageKind == null && !TextExtensions.Contains(ext) && !TextNames.Contains(name))
+                    failure = "unsupported-type";
                 else
                 {
-                    if (size == 0 || size > ImageLimit) return null;
-                    uint width, height;
-                    bool exif;
-                    if (!ImageDimensions(stream, size, imageKind, current, out width, out height, out exif) ||
-                        width == 0 || height == 0 || width > 8192 || height > 8192 || width * height > 12000000)
-                        return null;
-                    data["width"] = width;
-                    data["height"] = height;
-                    derivative = worker != null && (width > 2048 || height > 2048 || width * height > 3000000 || exif);
-                    if (!derivative)
+                    var share = video || imageKind != null ? FileShare.Read : FileShare.ReadWrite | FileShare.Delete;
+                    using (var stream = new FileStream(source, FileMode.Open, FileAccess.Read, share))
                     {
-                        stream.Position = 0;
-                        image = new byte[(int)size];
-                        if (Read(stream, image) != image.Length || stream.Length != size) return null;
+                        data["size"] = request.metadata["size"] = stream.Length;
+                        if (!current()) return null;
+                        if (!PreviewEdit.IsLocalHandle(stream, source)) failure = "file-unavailable";
+                        else if (video || imageKind != null)
+                            failure = request.PrepareImage(stream, root, worker, imageKind, video, cache, current, start, data);
+                        else
+                            failure = ReadText(stream, stream.Length, source, name, ext, data, out request.edit) ? null : "invalid-text";
                     }
                 }
             }
-            if (!current()) return null;
-            if (imageKind != null)
+            catch (Exception error)
             {
-                string asset = AssetName(id, imageKind);
-                string output = Path.Combine(root, asset);
-                if (derivative)
-                {
-                    string temp = Path.Combine(directory, "media.tmp");
-                    if (!MediaWorker.TryPrepare(worker, video ? "poster" : imageKind == "jpg" ? "jpeg" : "png",
-                        source, temp, current, data, start)) return null;
-                    File.Move(temp, output);
-                }
-                else File.WriteAllBytes(output, image);
-                data["image"] = asset;
+                if (!(error is IOException || error is UnauthorizedAccessException ||
+                      error is System.ComponentModel.Win32Exception || error is InvalidOperationException)) throw;
+                failure = video ? "media-failed" : imageKind != null ? "invalid-image" : "file-unavailable";
             }
-            if (!current() || publish != null && !publish()) return null;
-            request.edit = edit;
-            string payload = new JavaScriptSerializer().Serialize(data);
-            if (!starting) File.WriteAllText(requestPath, payload, Utf8);
-            else
+
+            if (failure != null)
             {
-                var temp = Path.Combine(directory, "request.tmp");
-                File.WriteAllText(temp, payload, Utf8);
-                if (!current() || publish != null && !publish()) return null;
-                File.Replace(temp, requestPath, null);
+                string failureKind = failure == "unsupported-type" ? "unsupported" :
+                    failure == "too-large" || failure == "too-many-pixels" || failure == "cloud-only" ? "limit" : "failed";
+                data = request.Notice(failureKind, failure);
             }
-            staged = true;
-            return request;
+            staged = request.Publish(data, () => current() && (publish == null || publish()) && current());
+            if (staged && request.derivativeKey != null && request.image != null)
+                cache.Remember(root, request.derivativeKey, request.image, data);
+            return staged ? request : null;
+        }
+        finally
+        {
+            if (!staged)
+            {
+                try { request.Cancel(); }
+                finally { request.Dispose(); }
+            }
+            if (ownsCache) cache.Dispose();
+        }
+    }
+
+    private string PrepareImage(FileStream source, string root, string worker, string kind, bool video,
+        PreviewImages cache, Func<bool> current, Action start, Dictionary<string, object> data)
+    {
+        long size = source.Length;
+        if (!video && size > PreviewImages.ByteLimit) return "too-large";
+        bool derivative = video;
+        kind = video ? "jpg" : kind;
+        if (!video)
+        {
+            uint width, height;
+            bool exif, animated;
+            bool valid = ImageDimensions(source, size, kind, current, out width, out height, out exif, out animated);
+            if (animated) return "unsupported-type";
+            if (!valid || width == 0 || height == 0) return "invalid-image";
+            if (width > 8192 || height > 8192 || width * height > 12000000) return "too-many-pixels";
+            data["width"] = width;
+            data["height"] = height;
+            derivative = width > 2048 || height > 2048 || width * height > 3000000 || exif;
+            // In an incomplete package, keep the existing bounded original-image path.
+            if (worker == null) derivative = false;
+        }
+        else if (size < 12) return "media-failed";
+        if (!current()) return "file-unavailable";
+
+        source.Position = 0;
+        if (derivative)
+        {
+            // For bounded stills, hash the source to skip the worker on a repeated selection.
+            // Do not read entire MP4s for hashing; only their staged poster bytes are keyed.
+            string key = video ? null : cache.Digest(source);
+            image = cache.Find(root, key, data);
+            if (image == null)
+            {
+                string temp = Path.Combine(directory, "media.tmp");
+                string failure = MediaWorker.Prepare(worker, video ? "poster" : kind == "jpg" ? "jpeg" : "png",
+                    Original, temp, () => {
+                        if (current()) return true;
+                        Cancel();
+                        return false;
+                    }, data, start);
+                if (failure != null) return failure;
+                if (!current()) return "file-unavailable";
+                image = cache.Stage(root, kind, null, temp);
+                derivativeKey = key;
+            }
+        }
+        else
+        {
+            var bytes = new byte[(int)size];
+            if (Read(source, bytes) != bytes.Length || source.Length != size) return "invalid-image";
+            image = cache.Stage(root, kind, bytes, null);
+        }
+        data["image"] = image.Name;
+        return null;
+    }
+
+    private string RequestPath { get { return Path.Combine(directory, "request.bcpreview"); } }
+
+    private static PreviewRequest NewRequest(string root, string source, Dictionary<string, object> metadata)
+    {
+        if (PreviewEdit.IsRedirected(Directory.CreateDirectory(root).FullName))
+            throw new IOException("Redirected Preview staging directory.");
+        var directory = Path.Combine(root, Guid.NewGuid().ToString("D"));
+        Directory.CreateDirectory(directory);
+        return new PreviewRequest(directory, source) { metadata = metadata };
+    }
+
+    private Dictionary<string, object> Notice(string kind, string code)
+    {
+        edit = null;
+        if (image != null) { image.Dispose(); image = null; }
+        return new Dictionary<string, object>(metadata) { { "notice", new { kind, code } } };
+    }
+
+    internal PreviewRequest ImageFailure(Func<bool> current)
+    {
+        var request = NewRequest(Path.GetDirectoryName(directory), Original, metadata);
+        bool staged = false;
+        try
+        {
+            string code = String.Equals(Path.GetExtension(Original), ".mp4", StringComparison.OrdinalIgnoreCase) ?
+                "media-failed" : "invalid-image";
+            staged = request.Publish(request.Notice("failed", code), current);
+            return staged ? request : null;
         }
         finally { if (!staged) request.Dispose(); }
+    }
+
+    private bool Publish(Dictionary<string, object> data, Func<bool> current)
+    {
+        if (!current()) return false;
+        string temp = Path.Combine(directory, "request.tmp");
+        File.WriteAllText(temp, new JavaScriptSerializer().Serialize(data), Utf8);
+        if (!current()) return false;
+        if (Preparing) File.Replace(temp, RequestPath, null);
+        else File.Move(temp, RequestPath);
+        return true;
+    }
+
+    internal void Cancel()
+    {
+        if (!Preparing) return;
+        string marker = Path.Combine(directory, "cancelled");
+        if (!File.Exists(marker))
+            using (new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete)) { }
     }
 
     private static bool ReadText(FileStream stream, long size, string path, string name, string ext,
@@ -204,10 +303,10 @@ internal sealed class PreviewRequest : IDisposable
     }
 
     private static bool ImageDimensions(Stream stream, long length, string kind, Func<bool> current,
-        out uint width, out uint height, out bool exif)
+        out uint width, out uint height, out bool exif, out bool animated)
     {
         width = height = 0;
-        exif = false;
+        exif = animated = false;
         var bytes = new byte[33];
         if (kind == "png")
         {
@@ -221,8 +320,9 @@ internal sealed class PreviewRequest : IDisposable
                 stream.Position = offset;
                 if (Read(stream, bytes, 8) != 8) return false;
                 uint size = UInt32(bytes, 0), type = UInt32(bytes, 4);
-                if (size > length - offset - 12 || type == 0x6163544C || type == 0x6663544C ||
-                    type == 0x66644154) return false; // No APNG chunks.
+                if (size > length - offset - 12) return false;
+                if (type == 0x6163544C || type == 0x6663544C || type == 0x66644154)
+                { animated = true; return false; }
                 offset += (int)size + 12;
                 if (type == 0x49454E44) return size == 0 && offset == length; // IEND
             }
@@ -309,7 +409,7 @@ internal sealed class PreviewRequest : IDisposable
     {
         string ready = Path.Combine(directory, "ready");
         var info = new FileInfo(ready);
-        return !Has("closed") && !Has("open") && !Has("failed") && info.Exists && info.Length == 10 &&
+        return !Has("closed") && !Has("open") && !Has("failed") && !Has("cancelled") && info.Exists && info.Length == 10 &&
             File.ReadAllText(ready) == "dismiss-v1";
     }
 
@@ -339,38 +439,46 @@ internal sealed class PreviewRequest : IDisposable
         return path;
     }
 
-    private static string AssetName(Guid id, string kind)
+    internal uint RecyclePid()
     {
-        // Opaque basename scoped to this request; it is not a digest of the user's file.
-        string token = id.ToString("N");
-        return "image-" + token + token + "." + kind;
+        string marker = Path.Combine(directory, "recycle");
+        var info = new FileInfo(marker);
+        if (!info.Exists || info.Length < 1 || info.Length > 10 ||
+            (info.Attributes & FileAttributes.ReparsePoint) != 0) return 0;
+        using (var stream = new FileStream(marker, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+        {
+            var bytes = new byte[11];
+            int count = Read(stream, bytes);
+            uint pid;
+            return count > 0 && count <= 10 && uint.TryParse(Encoding.ASCII.GetString(bytes, 0, count),
+                NumberStyles.None, CultureInfo.InvariantCulture, out pid) ? pid : 0;
+        }
     }
 
     internal static void Prune()
     {
         var root = EnsureRoot();
-        foreach (var dir in new DirectoryInfo(root).EnumerateDirectories())
+        var cutoff = DateTime.UtcNow.AddDays(-1);
+        foreach (var entry in new DirectoryInfo(root).EnumerateFileSystemInfos())
         {
+            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0 || entry.LastWriteTimeUtc >= cutoff) continue;
             Guid id;
-            if ((dir.Attributes & FileAttributes.ReparsePoint) == 0 && Guid.TryParseExact(dir.Name, "D", out id) &&
-                dir.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-1))
-                new PreviewRequest(dir.FullName, null).Dispose();
+            if (entry is DirectoryInfo && Guid.TryParseExact(entry.Name, "D", out id))
+                new PreviewRequest(entry.FullName, null).Dispose();
+            else if (entry is FileInfo && PreviewImages.NamePattern.IsMatch(entry.Name)) entry.Delete();
         }
     }
 
     public void Dispose()
     {
         if (watcher != null) { watcher.Dispose(); watcher = null; }
+        if (image != null) { image.Dispose(); image = null; }
         try
         {
             Guid id;
             if (!Guid.TryParseExact(Path.GetFileName(directory), "D", out id) ||
                 (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) return;
             foreach (var marker in Markers) File.Delete(Path.Combine(directory, marker));
-            File.Delete(Path.Combine(directory, "presented"));
-            var root = Path.GetDirectoryName(directory);
-            File.Delete(Path.Combine(root, AssetName(id, "png")));
-            File.Delete(Path.Combine(root, AssetName(id, "jpg")));
             Directory.Delete(directory);
         }
         catch (IOException) { } // Retry abandoned copies on a later session.

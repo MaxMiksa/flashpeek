@@ -19,6 +19,7 @@
   },
   "capabilities": {
     "application": true,
+    "process": { "env": ["BETTER_CODEX_PREVIEW_LAUNCH"] },
     "openUrl": {"schemes":["http","https"]},
     "windows": {"kinds":["normal"],"levels":["normal","floating"],"max":1},
     "fs": {

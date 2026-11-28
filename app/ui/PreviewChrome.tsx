@@ -125,3 +125,18 @@ export function PreviewNotice(props: { label: string; warning?: boolean }) {
     </View>
   </View>;
 }
+
+export function PreviewStatus(props: { name: string; size: string; reason: string }) {
+  return <View style={{flex:1,justifyContent:"center",paddingTop:chrome.height,paddingBottom:space.md,
+    paddingHorizontal:space.lg}}>
+    <View style={{gap:space.xs,padding:space.md,backgroundColor:palette.notice,
+      borderWidth:1,borderColor:palette.line,borderRadius:radius.control}}>
+      <View style={{flexDirection:"row",alignItems:"center",gap:space.md}}>
+        <Text style={{fontSize:type.body,fontWeight:"600",color:palette.fg,flexShrink:1,minWidth:0,
+          numberOfLines:1,textOverflow:"ellipsis-middle"}}>{props.name}</Text>
+        <Text style={{fontSize:type.chrome,color:palette.secondary,flexShrink:0}}>{props.size}</Text>
+      </View>
+      <Text style={{fontSize:type.body,color:palette.warning}}>{props.reason}</Text>
+    </View>
+  </View>;
+}

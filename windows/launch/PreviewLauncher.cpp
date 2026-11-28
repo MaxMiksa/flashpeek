@@ -38,11 +38,30 @@ bool parse(const std::wstring& root, std::wstring_view first, std::wstring_view 
     return true;
 }
 
-#ifndef PREVIEW_LAUNCHER_TEST
 bool exists(const std::wstring& file) {
     const DWORD attrs = GetFileAttributesW(file.c_str());
     return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
 }
+
+bool terminal(const std::wstring& folder, bool alreadyRecycling) {
+    return GetFileAttributesW(folder.c_str()) == INVALID_FILE_ATTRIBUTES || exists(folder + L"cancelled") ||
+        exists(folder + L"blocked") || exists(folder + L"closed") || exists(folder + L"failed") ||
+        (!alreadyRecycling && exists(folder + L"recycle"));
+}
+
+#ifndef PREVIEW_LAUNCHER_TEST
+bool plainDirectory(const std::wstring& path) {
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+struct Handle {
+    HANDLE value;
+    explicit Handle(HANDLE value) : value(value) {}
+    ~Handle() { if (value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+    Handle(const Handle&) = delete;
+    Handle& operator=(const Handle&) = delete;
+};
 
 std::wstring roaming() {
     PWSTR value = nullptr;
@@ -85,9 +104,7 @@ bool canSignal(HWND source) {
 void activate(const std::wstring& runner, const std::wstring& folder, HWND source, bool staged) {
     bool alreadyRecycling = exists(folder + L"recycle");
     auto ended = [&] {
-        return GetForegroundWindow() != source || GetFileAttributesW(folder.c_str()) == INVALID_FILE_ATTRIBUTES ||
-            exists(folder + L"blocked") || exists(folder + L"closed") || exists(folder + L"failed") ||
-            (!alreadyRecycling && exists(folder + L"recycle"));
+        return GetForegroundWindow() != source || terminal(folder, alreadyRecycling);
     };
     const auto started = GetTickCount64();
     while (GetTickCount64() - started < (staged ? 3600ull : 1800ull)) {
@@ -131,12 +148,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
     const auto args = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!args) return 1;
     const auto data = roaming();
+    const auto app = data + L"\\dev.bettercodex.workspace-preview";
+    const auto root = app + L"\\requests";
     Request request{};
-    const bool valid = !data.empty() && parse(data + L"\\dev.bettercodex.workspace-preview\\requests\\",
+    const bool valid = !data.empty() && parse(root + L"\\",
         count > 1 ? args[1] : L"", count > 2 ? args[2] : L"", count - 1, request);
     LocalFree(args);
-    if (!valid || !exists(request.path)) return 2;
+    if (!valid || !plainDirectory(app) || !plainDirectory(root)) return 2;
     auto folder = request.path.substr(0, request.path.rfind(L'\\') + 1);
+    if ((begins(std::wstring_view(folder).substr(root.size() + 1), L"windows\\") &&
+        !plainDirectory(root + L"\\windows")) || !plainDirectory(folder.substr(0, folder.size() - 1)) ||
+        terminal(folder, true) || !exists(request.path)) return 2;
     std::wstring executable(32768, L'\0');
     const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
     if (!length || length >= executable.size()) return 1;
@@ -150,11 +172,31 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION child{};
-    if (!CreateProcessW(runner.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
+    // NSH 0.7.2 doesn't expose process.pid. Supply the PID before the child can
+    // start, in a per-launch file independent of any cancellable request directory.
+    const auto launch = std::to_wstring(GetCurrentProcessId());
+    const auto pidFile = root + L"\\runner-" + launch;
+    Handle pid(request.dismiss ? INVALID_HANDLE_VALUE :
+        CreateFileW(pidFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
+            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
+    SetEnvironmentVariableW(L"BETTER_CODEX_PREVIEW_LAUNCH", pid.value != INVALID_HANDLE_VALUE ? launch.c_str() : nullptr);
+    const auto started = GetTickCount64();
+    if (!CreateProcessW(runner.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr,
         installed.c_str(), &startup, &child)) return 1;
-    CloseHandle(child.hThread);
-    CloseHandle(child.hProcess);
+    Handle process(child.hProcess), thread(child.hThread);
+    if (pid.value != INVALID_HANDLE_VALUE) {
+        const auto value = std::to_string(child.dwProcessId);
+        DWORD written = 0;
+        WriteFile(pid.value, value.data(), static_cast<DWORD>(value.size()), &written, nullptr);
+    }
+    if (ResumeThread(thread.value) == static_cast<DWORD>(-1)) {
+        TerminateProcess(process.value, 1);
+        return 1;
+    }
     if (handoff) activate(runner, folder, source, exists(folder + L"preparing"));
+    // A focus change can end activation before a cold runner has read its PID.
+    while (pid.value != INVALID_HANDLE_VALUE && exists(pidFile) && GetTickCount64() - started < 3600 &&
+        WaitForSingleObject(process.value, 15) == WAIT_TIMEOUT) {}
     return 0;
 } catch (...) { return 1; }
 #endif

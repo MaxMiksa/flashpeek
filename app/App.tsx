@@ -3,7 +3,7 @@ import type { MouseEvent } from "nsh";
 import { AlertDialog, Editor } from "nsh/base";
 import type { EditorRef } from "nsh/base";
 import { Application, currentWindow, displays } from "nsh/desktop";
-import { readFile, rename, stat, writeFile } from "fs/promises";
+import { lstat, readFile, rename, stat, unlink, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 import process from "process";
 import { pathToFileURL } from "url";
@@ -11,14 +11,16 @@ import { MarkdownPreview } from "./MarkdownPreview";
 import { validConfig } from "./config-syntax.mjs";
 import { ImageBudget, skipHighlighting, validPixels } from "./load-budget";
 import { minWindow, previewWindowSize } from "./preview-layout";
-import { PreviewChrome, PreviewNotice } from "./ui/PreviewChrome";
+import { isNotice, noticeReason, type Notice } from "./preview-notice";
+import { optionalStat, requestCancelled, waitForRequest } from "./request-files";
+import { PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
 import { chrome, motion, palette, shortcuts, space, type } from "./ui/preview-theme";
 
 type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
   image?: string; width?: number; height?: number; body?: string; ext?: string; truncated?: boolean;
   imageWidth?: number; imageHeight?: number; poster?: boolean;
-  editable?: boolean; saveMode?: "manual";
+  editable?: boolean; saveMode?: "manual"; notice?: Notice;
 };
 type SaveStatus = "editable" | "dirty" | "saving" | "saved" | "conflict" | "limit" | "invalid" | "error";
 type Draft = {
@@ -27,7 +29,6 @@ type Draft = {
 };
 const saveDelay = 450;
 const textLimit = 160 * 1024;
-const publishLimit = 3300;
 const dismissArg = "--dismiss-preview=";
 const validRequest = /^(?:windows\/)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/request\.bcpreview$/;
 const validImage = /^image-[0-9a-f]{64}\.(?:jpg|png)$/;
@@ -44,11 +45,26 @@ function requestPath(input: string) {
   return join(requestRoot, ...relative.split("/"));
 }
 
-function mark(request: string, kind: "presented" | "ready" | "failed" | "open" | "closed" | "recycle" | "blocked") {
+function mark(request: string, kind: "presented" | "ready" | "failed" | "open" | "closed" | "recycle" | "blocked",
+    pid = "") {
   const dir = dirname(request);
-  if (kind !== "ready") return writeFile(join(dir, kind), "").catch(() => {});
-  const tmp = join(dir, "ready.tmp");
-  return writeFile(tmp, "dismiss-v1").then(() => rename(tmp, join(dir, kind))).catch(() => {});
+  if (kind !== "ready" && kind !== "recycle") return writeFile(join(dir, kind), "").catch(() => {});
+  const tmp = join(dir, kind + ".tmp");
+  return writeFile(tmp, kind === "ready" ? "dismiss-v1" : pid)
+    .then(() => rename(tmp, join(dir, kind))).catch(() => {});
+}
+
+async function readRunnerPid() {
+  const launch = process.env.BETTER_CODEX_PREVIEW_LAUNCH ?? "";
+  if (!requestRoot || !/^[1-9][0-9]{0,9}$/.test(launch)) return "";
+  const file = join(requestRoot, "runner-" + launch);
+  try {
+    const info = await lstat(file);
+    const pid = info.isFile() && info.size <= 10 ? await readFile(file, "utf8") : "";
+    if (!/^[1-9][0-9]{0,9}$/.test(pid)) return "";
+    await unlink(file).catch(() => {});
+    return pid;
+  } catch { return ""; }
 }
 
 function sizeLabel(size: number) {
@@ -62,7 +78,7 @@ function extension(f: Item) {
 }
 
 function isMarkdown(f: Item) {
-  return ["md", "markdown"].includes(extension(f)) || /\.(?:md|markdown)$/i.test(f.name);
+  return !f.notice && (["md", "markdown"].includes(extension(f)) || /\.(?:md|markdown)$/i.test(f.name));
 }
 
 function editorHasLineNumbers(ext: string) {
@@ -127,6 +143,13 @@ function App() {
   let queued: {request: string; ticket: number} | undefined;
   let reading = false;
   let recycle = "";
+  const runnerPid = readRunnerPid();
+  const recycleMarks = new Map<string, Promise<void>>();
+  function markRecycle(request: string) {
+    const sent = recycleMarks.get(request) ?? runnerPid.then(pid => mark(request, "recycle", pid));
+    recycleMarks.set(request, sent);
+    return sent;
+  }
   let draft: Draft | undefined;
   let markdownEditor: EditorRef | undefined;
   const editorFocused = signal(false);
@@ -328,7 +351,8 @@ function App() {
   function painted(f: Item) {
     if (item() !== f || paintedRequest === f.request) return;
     paintedRequest = f.request;
-    void mark(f.request, "ready");
+    // Activate only once rendered; a failed image should not steal focus from its host.
+    void mark(f.request, "presented").then(() => { if (item() === f) return mark(f.request, "ready"); });
   }
   function failed(f: Item) {
     if (item()?.request !== f.request) return;
@@ -345,7 +369,7 @@ function App() {
     if (!request || request === lastRequest) return;
     lastRequest = request;
     if (recycle) {
-      void mark(request, "recycle");
+      void markRecycle(request);
       return;
     }
     if (queued) void mark(queued.request, "closed");
@@ -368,48 +392,47 @@ function App() {
   async function load(request: string, ticket: number) {
     const stale = () => {
       if (ticket === serial && !recycle) return false;
-      void mark(request, recycle ? "recycle" : "closed");
+      if (recycle) void markRecycle(request);
+      else void mark(request, "closed");
       return true;
     };
+    const abandon = () => { if (!stale() && !item()) Application.quit(); };
     try {
-      let status = await stat(request);
+      const status = await waitForRequest(request, () => ticket === serial && !recycle);
       if (stale()) return;
-      if (status.isFile() && status.size === 0) {
-        const marker = await stat(join(dirname(request), "preparing"));
-        if (!marker.isFile() || marker.size !== 0) throw Error("Invalid staging marker");
-        const end = Date.now() + publishLimit;
-        while (status.size === 0 && Date.now() < end) {
-          await new Promise<void>(resolve => setTimeout(resolve, 16));
-          if (stale()) return;
-          status = await stat(request);
-        }
-      }
-      if (stale()) return;
-      if (!status.isFile() || status.size > 1024 * 1024) throw Error("Invalid request");
+      if (!status) { abandon(); return; }
+      if (!status.isFile() || !status.size || status.size > 1024 * 1024) throw Error("Invalid request");
       const payload = await readFile(request, "utf8");
       if (stale()) return;
       const data = JSON.parse(payload);
       if (typeof data.name !== "string" || data.name.length > 255 ||
           !Number.isSafeInteger(data.size) || data.size < 0 ||
-          (data.image !== undefined ? typeof data.image !== "string" || !validImage.test(data.image) ||
+          (data.notice !== undefined ? !isNotice(data.notice) || data.body !== undefined || data.image !== undefined :
+          data.image !== undefined ? typeof data.image !== "string" || !validImage.test(data.image) ||
             !validPixels(data.width, data.height) ||
             ((data.imageWidth !== undefined || data.imageHeight !== undefined) &&
               (!validPixels(data.imageWidth, data.imageHeight) || data.imageWidth > data.width || data.imageHeight > data.height)) :
             typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
       await preferenceReady;
+      const manual = data.saveMode === "manual";
+      const next: Item = { ...data, request, saveMode: manual ? "manual" : undefined,
+        editable: (manual || data.editable === true) && !data.notice && !data.image && !data.truncated };
+      if (next.image) {
+        const info = await lstat(join(dirname(dirname(request)), next.image));
+        if (!info.isFile() || info.size < 1 || info.size > 12 * 1024 * 1024) throw Error("Invalid staged image");
+      }
+      const [stopped, present] = await Promise.all([requestCancelled(request), optionalStat(request)]);
+      if (stopped || !present) { abandon(); return; }
       if (stale()) return;
       if (dismissing() || draft && (draft.pending || draft.value !== draft.saved)) {
         void mark(request, "blocked");
         return;
       }
-      const manual = data.saveMode === "manual";
-      const next: Item = { ...data, request, saveMode: manual ? "manual" : undefined,
-        editable: (manual || data.editable === true) && !data.image && !data.truncated };
       const old = item()?.request;
       if (next.image && !decoded.reserve(join(dirname(dirname(request)), next.image),
         next.imageWidth ?? next.width!, next.imageHeight ?? next.height!)) {
         recycle = request;
-        await hide();
+        await Promise.all([hide(), markRecycle(request)]);
         Application.quit();
         return;
       }
@@ -433,7 +456,7 @@ function App() {
       const state = win.state();
       const screens = displays();
       const display = state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
-      const content = next.image ? {width:next.width!,height:next.height!} :
+      const content = next.notice ? {notice:true as const} : next.image ? {width:next.width!,height:next.height!} :
         {body:next.body!,markdown:isMarkdown(next),lineNumbers:editorHasLineNumbers(extension(next))};
       const size = previewWindowSize(content, display?.bounds.size, display?.visibleBounds.size);
       win.set({ title: next.name + " — Better Codex Preview",
@@ -443,11 +466,12 @@ function App() {
       win.show();
       requestAnimationFrame(() => {
         if (item() !== next) return;
-        // The shared native launcher owns the foreground handoff for this request.
-        void mark(request, "presented");
         if (!next.image && !isMarkdown(next)) painted(next);
       });
     } catch {
+      if (stale()) return;
+      if (await requestCancelled(request).catch(() => false) ||
+          await optionalStat(request).then(info => !info, () => false)) { abandon(); return; }
       if (stale()) return;
       if (!item()) arm();
       void mark(request, "failed");
@@ -467,7 +491,7 @@ function App() {
   });
   Application.on("quit", async () => {
     const request = item()?.request;
-    await Promise.all([preferenceWrite, recycle ? mark(recycle, "recycle") : request ? mark(request, "closed") : undefined]);
+    await Promise.all([preferenceWrite, ...recycleMarks.values(), request ? mark(request, "closed") : undefined]);
   });
   win.set({ closeOnPress: false, activate: false, minSize:minWindow });
   win.on("closePress", () => { void dismiss().catch(() => {}); });
@@ -536,7 +560,8 @@ function App() {
           onActionFocus={actionFocused.set}
           onToggleAutoHide={toggleAutoHide} onToggleSource={toggleMarkdownSource}
           onFileAction={openFile}/>
-        {f.image ? <View style={{flex:1,minHeight:0,backgroundColor:palette.imageCanvas}}>
+        {f.notice ? <PreviewStatus name={f.name} size={sizeLabel(f.size)} reason={noticeReason(f.notice, f.zh)}/> :
+          f.image ? <View style={{flex:1,minHeight:0,backgroundColor:palette.imageCanvas}}>
           <Image src={pathToFileURL(join(dirname(dirname(f.request)),f.image)).href}
             style={{width:"100%",height:"100%",objectFit:"contain"}}
             onLoad={() => painted(f)} onError={() => failed(f)}/>
@@ -548,7 +573,7 @@ function App() {
             {textEditor()}
           </View> : null}
         </> : textEditor()}
-        {notice}
+        {!f.notice && notice}
       </View>;
     }}
   </View>;

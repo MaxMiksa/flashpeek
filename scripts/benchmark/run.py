@@ -1,6 +1,6 @@
 """Repeatable Windows process/dispatch benchmark; no synthetic keyboard or pixel reads."""
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 import os
 from pathlib import Path
@@ -86,7 +86,7 @@ class App:
     def drain(self):
         while not self.messages.empty():
             value = self.messages.get_nowait()
-            if "id" in value:
+            if "id" in value and value.get("type") != "launcher":
                 self.replies[value["id"]] = value
             if value.get("request"):
                 self.request = Path(value["request"])
@@ -239,7 +239,9 @@ class Meter:
 
 def observe(app, meter, metadata, file, t0, deadline, serial, hold):
     shown, status, stable, internal = None, "no-matching-title", None, None
-    finish = t0 + deadline
+    outcome, stage, reason, notice, recycled = None, None, None, None, None
+    event = None
+    finish = deadline_at = t0 + deadline
     while time.perf_counter() < finish:
         t1 = time.perf_counter()
         pids, private, ws = meter.sample()
@@ -248,22 +250,48 @@ def observe(app, meter, metadata, file, t0, deadline, serial, hold):
             for title in metadata.titles(pids).values():
                 if file.name.casefold() in title.casefold():
                     shown = time.perf_counter()
-                    finish = shown + hold
-                    status = "title"
+                    finish = max(shown + hold, deadline_at) if app.driver and not event else shown + hold
+                    if not app.driver:
+                        status = "title"
                     break
         app.drain()
-        event = app.replies.pop(serial, None)
-        if event and not event.get("error"):
-            if event.get("result") == "dismissible":
-                internal = event["elapsedMs"]
-            elif event.get("result") is False and not shown:
-                status = "rejected"
-                break
         stable = (private, ws)
+        reply = app.replies.pop(serial, None)
+        if reply is not None:
+            event = reply
+            diagnostic = event.get("diagnostic") or {}
+            outcome, stage, reason = (diagnostic.get(key) for key in ("outcome", "stage", "reason"))
+            recycled = diagnostic.get("recycled")
+            notice = event.get("notice")
+            if event.get("result") == "dismissible" or outcome in ("ready", "degraded"):
+                internal = event.get("elapsedMs")
+            if notice or outcome in ("unsupported", "limit") or (
+                    event.get("result") == "dismissible" and outcome in ("failed", "timeout")):
+                status = "notice"
+                notice = notice or dict(kind=outcome if outcome in ("unsupported", "limit") else "failed", code=reason)
+                internal = event.get("elapsedMs")
+            elif outcome:
+                status = outcome
+            elif event.get("result") == "dismissible":
+                status = "ready"
+            elif event.get("result") is True:
+                status = "unconfirmed"
+            else:
+                status = "rejected"
+                reason = "legacy-bridge-rejected" if not event.get("error") else "driver-error"
+            if shown:
+                finish = shown + hold
+            elif event.get("result") is False or event.get("error") or status in ("cancelled", "blocked"):
+                break
         time.sleep(max(0, POLL - (time.perf_counter() - t1)))
+    if app.driver and event is None:
+        status, stage, reason = "timeout", "observe", "no-driver-reply"
     result = meter.result()
     result.update(status=status, title_ms=round((shown - t0) * 1000, 1) if shown else None,
                   preview_internal_ready_ms=internal,
+                  preview_outcome=outcome, preview_recycled=recycled, notice=notice,
+                  failure_stage=stage if reason and status != "degraded" else None,
+                  failure_reason=reason if status != "degraded" else None, degradation=reason if status == "degraded" else None,
                   end_private_bytes=stable[0] if stable else None,
                   end_working_set_bytes=stable[1] if stable else None)
     return result
@@ -274,7 +302,8 @@ def one(app, meta, file, args, lane, trial):
     t0 = time.perf_counter()
     serial = app.open(file)
     result = observe(app, meter, meta, file, t0, args.timeout, serial, args.hold)
-    if result["status"] == "title" and lane != "cold" and app.close_naturally(file):
+    if result["title_ms"] is not None and result["status"] in ("title", "ready", "degraded", "notice") and (
+            lane != "cold" and app.close_naturally(file)):
         closed = time.perf_counter()
         deadline = closed + 2
         while time.perf_counter() < deadline:
@@ -359,7 +388,8 @@ def peek_idle(app, runner_id, trial):
 
 
 def printable(row):
-    return {k: row[k] for k in ("app", "lane", "fixture", "trial", "status", "title_ms") if k in row}
+    return {k: row[k] for k in ("app", "lane", "fixture", "trial", "status", "title_ms",
+                                "notice", "failure_stage", "failure_reason") if row.get(k) is not None}
 
 
 def inspect(app, meta, args, emit):
@@ -516,8 +546,13 @@ def summary(path):
     print(json.dumps(header, ensure_ascii=True))
     for (lane, fixture, app), rows in sorted(groups.items()):
         m = {"lane": lane, "fixture": fixture, "app": app, "n": len(rows)}
-        m["title_n"] = sum(r.get("status") == "title" for r in rows)
+        m["title_n"] = sum(r.get("title_ms") is not None for r in rows)
         m["rejected_n"] = sum(r.get("status") == "rejected" for r in rows)
+        m["recycle_n"] = sum(r.get("preview_recycled") is True for r in rows)
+        m["outcomes"] = dict(Counter(r["status"] for r in rows))
+        m["notices"] = dict(Counter(r["notice"]["kind"] for r in rows if r.get("notice")))
+        m["failures"] = dict(Counter(f"{r.get('failure_stage') or 'unknown'}:{r['failure_reason']}"
+                                     for r in rows if r.get("failure_reason")))
         m["title_median_ms"] = median(rows, "title_ms")
         titles = sorted(r["title_ms"] for r in rows if r.get("title_ms") is not None)
         m["title_max_ms"] = titles[-1] if titles else None

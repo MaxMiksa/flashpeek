@@ -180,9 +180,10 @@ function layoutDocument(doc: Document, cap: Size) {
   return { width, height: sampled ? cap.height : Math.min(cap.height, Math.max(minimumDocument.height, height)) };
 }
 
-export function previewWindowSize(content: Document | Size, screen = fallbackScreen, work = screen): Size {
+export function previewWindowSize(content: Document | Size | {notice: true}, screen = fallbackScreen, work = screen): Size {
   const cap = { width: Math.max(1, Math.floor(Math.min(screen.width * 2 / 3, work.width))),
     height: Math.max(1, Math.floor(Math.min(screen.height * 2 / 3, work.height))) };
+  if ("notice" in content) return {width:Math.min(420, cap.width),height:Math.min(minWindow.height, cap.height)};
   if ("body" in content) return layoutDocument(content, cap);
   const minWidth = Math.min(minWindow.width, cap.width);
   const minHeight = Math.min(minWindow.height, cap.height);

@@ -1,5 +1,5 @@
 const MiB = 1024 * 1024;
-const imageBudget = 48 * MiB;
+const imageBudget = 192 * MiB;
 
 // Hosts limit the body independently. This budget limits native highlighting
 // even on complete files that are still safe to edit and save.

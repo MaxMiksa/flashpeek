@@ -175,15 +175,29 @@ internal sealed class PreviewEdit
     private static bool TryVersion(FileStream stream, string path, out Version version)
     {
         var handle = stream.SafeFileHandle;
-        var final = new StringBuilder(path.Length + 5);
         return GetFileInformationByHandle(handle, out version) && version.Links == 1 &&
             (version.Attributes & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint | FileAttributes.Directory |
                 FileAttributes.Offline | (FileAttributes)0x00440000)) == 0 &&
-            GetFinalPathNameByHandle(handle, final, (uint)final.Capacity, 0) == path.Length + 4 &&
-            String.Equals(final.ToString(), @"\\?\" + path, StringComparison.OrdinalIgnoreCase) && !IsRedirected(path);
+            MatchesPath(handle, path) && !IsRedirected(path);
     }
 
-    private static bool IsRedirected(string path)
+    internal static bool IsLocalHandle(FileStream stream, string path)
+    {
+        var handle = stream.SafeFileHandle;
+        Version version;
+        return GetFileInformationByHandle(handle, out version) &&
+            (version.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device |
+                FileAttributes.Offline | (FileAttributes)0x00440000)) == 0 && MatchesPath(handle, path);
+    }
+
+    private static bool MatchesPath(SafeFileHandle handle, string path)
+    {
+        var final = new StringBuilder(path.Length + 5);
+        return GetFinalPathNameByHandle(handle, final, (uint)final.Capacity, 0) == path.Length + 4 &&
+            String.Equals(final.ToString(), @"\\?\" + path, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsRedirected(string path)
     {
         for (string entry = path; entry != null; entry = Path.GetDirectoryName(entry))
             if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) return true;
