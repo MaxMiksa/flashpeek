@@ -8,6 +8,7 @@ Preview bounds both the source reads and the work needed to display them. Explor
 - **Images:** Stage small static JPEG/PNG directly. A short-lived helper stages a smaller copy of larger allowed images (up to 2,048 pixels on either side and 3 megapixels), preserving JPEG orientation and PNG transparency. It uses [WIC decoder scaling](https://learn.microsoft.com/en-us/windows/win32/wic/-wic-imp-iwicbitmapsourcetransform) where useful; PNG may still need a full decode in that short-lived process. The viewer estimates retained image cost at 8 bytes per output pixel plus overhead and recycles its process before a new distinct image crosses the 48 MiB allowance. This is an estimate for retained images, not a cap on process memory or on decoder peaks.
 - **Rapid switching:** Keep only the newest waiting read. Cancel superseded media work, publish only the current selection, and use filesystem replies instead of polling on the critical path. Like [PowerToys Peek](https://github.com/microsoft/PowerToys/blob/abe9f4ebc6535ea71cf13c20c3ffba59f1505530/src/modules/peek/Peek.FilePreviewer/FilePreview.xaml.cs#L235-L268), stale work is dropped rather than queued for completion. An unsaved editor still blocks replacement.
 - **Video:** For supported local MP4/H.264, use [Windows Media Foundation](https://learn.microsoft.com/en-us/windows/win32/medfound/mf-source-reader-enable-video-processing) to extract one frame in the helper, with a read budget and host-side timeout. No audio or playback; the viewer sees a PNG only.
+- **First open and idle:** Only the native keyboard listener stays resident, and only if Explorer/desktop shortcuts are enabled. It starts a disposable selection host on Space key-down; the host checks focus and reads the selection only on key-up. The launcher no longer starts a .NET runtime. For large images and video posters, both entry points start the decoder before launching the viewer and publish a complete request atomically. Closing the window exits the viewer rather than keeping it warm.
 - **Preview chrome:** The hidden top bar does not keep a blur view or its controls mounted. The blur samples just the top bar's backdrop without decoding a second image, and its view is removed after the closing animation. Pinning the bar disables the extra pointer tracking.
 
 ## Local measurements
@@ -29,3 +30,15 @@ Three interleaved runs per synthetic fixture on Windows, from Explorer-host stag
 - **Rapid switching:** In a reuse run with 13 requests, the last became ready in 44 ms after dispatch; only one intermediate request reached `ready`. This is an example, not keyboard-to-paint timing.
 
 First use of a fresh executable can be much slower. The NSH runtime still sets the baseline for small files, and very large videos or videos requiring too much read-ahead may not produce a poster.
+
+### Lightweight listener and first open
+
+On the same Windows machine, the old idle listener used about **12.2 MiB private bytes / 18.6 MiB working set**. The standalone native candidate used **1.2 MiB / 6.7 MiB**, respectively, under 10,000,000 bytes on both measures. Neither the viewer nor the selection host was resident during that idle measurement.
+
+With a warm filesystem cache and a fresh isolated viewer each time, three interleaved Better-Codex backend runs per fixture gave these median dispatch-to-`ready` times:
+
+- Small text: **290 → 273 ms**.
+- 12-megapixel transparent PNG: **1,146 → 1,141 ms** (effectively unchanged).
+- 4K H.264 poster: **1,034 → 949 ms**.
+
+These results exclude physical key delivery and the desktop compositor, and are not a first-open-after-sign-in or tail-latency measurement. The resident memory savings were substantial; first-open latency improved modestly for some files and varied across runs.

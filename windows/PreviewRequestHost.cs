@@ -1,0 +1,293 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+
+internal unsafe sealed class PreviewRequestHost
+{
+    private const int Space = 0x20, Escape = 0x1B, KeyDown = 0x0100, KeyUp = 0x0101;
+    private static readonly int[] Modifiers = { 0x10, 0x11, 0x12, 0x5B, 0x5C };
+    private readonly string viewer, mediaWorker;
+    private readonly EventWaitHandle wake, stop;
+    private readonly Shared* shared;
+    private PreviewRequest pending, active;
+    private Input pendingInput;
+    private long started, relaunchAt;
+    private bool scheduledCleanup;
+    private readonly Stopwatch clock = Stopwatch.StartNew();
+
+    // Matches the native listener's fixed ABI; no file names cross this mapping.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Shared
+    {
+        internal int Sequence, Acknowledged;
+        internal IntPtr Root, View, Focus;
+        internal int Key, Scan;
+        internal IntPtr DismissView;
+        internal int Warmup;
+    }
+
+    private IntPtr DismissView
+    {
+        get { return Interlocked.CompareExchange(ref shared->DismissView, IntPtr.Zero, IntPtr.Zero); }
+        set { Interlocked.Exchange(ref shared->DismissView, value); }
+    }
+
+    private sealed class Input
+    {
+        internal readonly FileView View;
+        internal readonly int Scan, Key, Generation;
+        internal Input(FileView view, int scan, int key, int generation)
+        { View = view; Scan = scan; Key = key; Generation = generation; }
+    }
+
+    private PreviewRequestHost(Shared* shared, EventWaitHandle wake, EventWaitHandle stop)
+    {
+        this.shared = shared;
+        this.wake = wake;
+        this.stop = stop;
+        string folder = AppDomain.CurrentDomain.BaseDirectory;
+        viewer = Path.Combine(folder, "BetterCodexPreview.exe");
+        mediaWorker = Path.Combine(folder, "PreviewMedia.exe");
+    }
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        long map, signal, quit;
+        if (args.Length != 3 || !Int64.TryParse(args[0], out map) || !Int64.TryParse(args[1], out signal) ||
+            !Int64.TryParse(args[2], out quit) || map <= 0 || signal <= 0 || quit <= 0) return 2;
+        var mapping = new IntPtr(map);
+        // Keep the listener's state out of subsequently launched viewers and decoders.
+        if (!SetHandleInformation(mapping, 1, 0) || !SetHandleInformation(new IntPtr(signal), 1, 0) ||
+            !SetHandleInformation(new IntPtr(quit), 1, 0)) return 2;
+        IntPtr view = MapViewOfFile(mapping, 2, 0, 0, new UIntPtr((uint)sizeof(Shared))); // FILE_MAP_WRITE
+        if (view == IntPtr.Zero) return 2;
+        try
+        {
+            using (var wake = AdoptEvent(signal))
+            using (var stop = AdoptEvent(quit))
+                new PreviewRequestHost((Shared*)view, wake, stop).Work();
+            return 0;
+        }
+        catch (Exception error) { if (Expected(error)) return 1; throw; }
+        finally { UnmapViewOfFile(view); CloseHandle(mapping); }
+    }
+
+    private static EventWaitHandle AdoptEvent(long native)
+    {
+        var handle = new EventWaitHandle(false, EventResetMode.AutoReset);
+        handle.SafeWaitHandle.Dispose();
+        handle.SafeWaitHandle = new SafeWaitHandle(new IntPtr(native), true);
+        return handle;
+    }
+
+    private void Wake()
+    {
+        try { wake.Set(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private Input TakeLatest()
+    {
+        int sequence = Volatile.Read(ref shared->Sequence);
+        if (sequence == 0 || (sequence & 1) != 0 || sequence == Volatile.Read(ref shared->Acknowledged)) return null;
+        IntPtr root = shared->Root, view = shared->View, focus = shared->Focus;
+        int key = shared->Key, scan = shared->Scan;
+        Thread.MemoryBarrier();
+        if (sequence != Volatile.Read(ref shared->Sequence)) return null;
+        Volatile.Write(ref shared->Acknowledged, sequence);
+        FileView now;
+        return (key == Space || key == Escape) && FileView.TryCapture(out now) &&
+            now.Root == root && now.View == view && now.Focus == focus ? new Input(now, scan, key, sequence) : null;
+    }
+
+    private void Work()
+    {
+        WaitHandle[] signals = { stop, wake };
+        try
+        {
+            // A key-down can start this process; don't touch any selection until key-up.
+            if (Volatile.Read(ref shared->Sequence) == Volatile.Read(ref shared->Acknowledged) &&
+                WaitHandle.WaitAny(signals, 350) != 1) return;
+            while (!stop.WaitOne(0))
+            {
+                try
+                {
+                    CheckReplies();
+                    var next = TakeLatest();
+                    if (next != null)
+                    {
+                        StartRequest(next);
+                        CheckReplies();
+                    }
+                }
+                catch (Exception error)
+                {
+                    if (!Expected(error)) throw;
+                    if (pending != null) DropPending();
+                }
+                if (active == null && pending == null)
+                {
+                    // The native listener handles a gesture racing this exit.
+                    if (!wake.WaitOne(0)) return;
+                    continue;
+                }
+                int wait = relaunchAt > 0 ? (int)Math.Max(0, relaunchAt - clock.ElapsedMilliseconds) : 500;
+                if (WaitHandle.WaitAny(signals, wait) == 0) return;
+            }
+        }
+        finally
+        {
+            DismissView = IntPtr.Zero;
+            if (pending != null) pending.Dispose();
+            if (active != null) active.Dispose();
+        }
+    }
+
+    private bool Current(Input input) { return input.Generation == Volatile.Read(ref shared->Sequence); }
+
+    private void StartRequest(Input input)
+    {
+        FileView view = input.View;
+        int key = input.Key;
+        bool sent = false;
+        PreviewRequest request = null;
+        try
+        {
+            if (!Current(input) || !view.StillFocused()) return;
+            string selected = ShellSelection.Read(view);
+            if (!Current(input) || !view.StillFocused()) return;
+            if (active != null && view.View == DismissView &&
+                String.Equals(selected, active.Original, StringComparison.OrdinalIgnoreCase) &&
+                active.CanDismiss())
+            {
+                active.Launch(viewer, true, key == Space);
+                sent = true;
+                return;
+            }
+            if (key == Escape) return;
+            CheckReplies();
+            bool startedEarly = false;
+            Action<PreviewRequest> begin = null;
+            string extension = Path.GetExtension(selected);
+            if (extension != null && (extension.Equals(".png", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase) || extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".mp4", StringComparison.OrdinalIgnoreCase)))
+                begin = candidate => { candidate.Launch(viewer); startedEarly = true; };
+            request = PreviewRequest.Stage(selected, worker: mediaWorker,
+                current: () => !stop.WaitOne(0) && Current(input),
+                begin: begin, publish: view.StillFocused);
+            if (request == null) return;
+            if (!startedEarly && (!Current(input) || !view.StillFocused())) return;
+            request.Watch(() => Wake());
+            if (!startedEarly) request.Launch(viewer);
+            if (pending != null) DropPending();
+            pending = request;
+            pendingInput = input;
+            started = clock.ElapsedMilliseconds;
+            sent = true;
+        }
+        catch (Exception error)
+        {
+            if (!Expected(error)) throw;
+        }
+        finally
+        {
+            if (!sent)
+            {
+                if (request != null) request.Dispose();
+                if (Current(input) && !HasModifiers() && view.StillFocused())
+                {
+                    // Restore the ordinary action only to the still-focused file view.
+                    int detail = 1 | ((input.Scan & 0xFF) << 16);
+                    PostMessage(view.Focus, KeyDown, new IntPtr(key), new IntPtr(detail));
+                    PostMessage(view.Focus, KeyUp, new IntPtr(key), new IntPtr(unchecked((int)0xC0000000) | detail));
+                }
+            }
+        }
+    }
+
+    private void CheckReplies()
+    {
+        if (active != null && (active.Has("open") || active.Has("closed") || active.Has("failed")))
+        {
+            var done = active;
+            active = null;
+            DismissView = IntPtr.Zero;
+            using (done)
+                if (done.Has("open")) ShellSelection.Locate(done.Original);
+        }
+        if (active != null) active.CheckSave();
+        if (pending == null) return;
+        if (pending.Has("ready"))
+        {
+            if (active != null) active.Dispose();
+            active = pending;
+            pending = null;
+            DismissView = active.CanDismiss() ? pendingInput.View.View : IntPtr.Zero;
+            pendingInput = null;
+            relaunchAt = 0;
+            if (!scheduledCleanup)
+            {
+                scheduledCleanup = true;
+                ThreadPool.QueueUserWorkItem(ignored => {
+                    try { PreviewRequest.Prune(); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                });
+            }
+        }
+        else if (pending.Has("failed") || pending.Has("blocked") || pending.Has("closed") ||
+            clock.ElapsedMilliseconds - started > 10000)
+        {
+            DropPending();
+        }
+        else if (relaunchAt == 0 && pending.Has("recycle"))
+        {
+            // The marker is written just before process exit. Stay interruptible while waiting.
+            relaunchAt = clock.ElapsedMilliseconds + 160;
+            wake.Set();
+        }
+        else if (relaunchAt > 0 && clock.ElapsedMilliseconds >= relaunchAt)
+        {
+            relaunchAt = -1;
+            if (Current(pendingInput) && pendingInput.View.StillFocused()) pending.Launch(viewer);
+            else DropPending();
+        }
+    }
+
+    private void DropPending()
+    {
+        pending.Dispose();
+        pending = null;
+        pendingInput = null;
+        relaunchAt = 0;
+    }
+
+    private static bool Expected(Exception error)
+    {
+        return error is IOException || error is UnauthorizedAccessException || error is COMException ||
+            error is Win32Exception || error is ArgumentException || error is InvalidOperationException ||
+            error is InvalidCastException ||
+            error is NotSupportedException;
+    }
+
+    private static bool HasModifiers()
+    {
+        foreach (int key in Modifiers)
+            if (GetAsyncKeyState(key) < 0) return true;
+        return false;
+    }
+
+    [DllImport("kernel32.dll")] private static extern IntPtr MapViewOfFile(IntPtr map, uint access, uint hi, uint lo, UIntPtr count);
+    [DllImport("kernel32.dll")] private static extern bool UnmapViewOfFile(IntPtr view);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")] private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+}

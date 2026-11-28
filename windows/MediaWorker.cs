@@ -7,7 +7,7 @@ using System.Web.Script.Serialization;
 internal static class MediaWorker
 {
     internal static bool TryPrepare(string worker, string mode, string source, string output,
-        Func<bool> current, Dictionary<string, object> data)
+        Func<bool> current, Dictionary<string, object> data, Action started = null)
     {
         if (worker == null || !File.Exists(worker) || !current()) return false;
         using (var job = Process.Start(new ProcessStartInfo(worker, mode + " \"" + source + "\" \"" + output + "\"")
@@ -18,12 +18,16 @@ internal static class MediaWorker
         {
             if (job == null) return false;
             var clock = Stopwatch.StartNew();
+            try { if (started != null) started(); }
+            catch
+            {
+                Stop(job);
+                throw;
+            }
             while (!job.WaitForExit(25))
             {
                 if (current() && clock.ElapsedMilliseconds < 1800) continue;
-                try { job.Kill(); }
-                catch (InvalidOperationException) { }
-                job.WaitForExit();
+                Stop(job);
                 return false;
             }
             if (job.ExitCode != 0 || !current()) return false;
@@ -41,5 +45,12 @@ internal static class MediaWorker
             if (mode == "poster") data["poster"] = true;
             return true;
         }
+    }
+
+    private static void Stop(Process job)
+    {
+        try { job.Kill(); }
+        catch (InvalidOperationException) { }
+        job.WaitForExit();
     }
 }

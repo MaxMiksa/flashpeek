@@ -17,6 +17,10 @@ Do not put original file paths or executable commands in the request. Reusing a 
 
 Markdown uses the same text request. An `ext` of `md` or `markdown`, or a matching filename suffix, enables formatted preview. Inline HTML is shown as text and embedded images show alt text without loading. Only HTTP(S) links can open, in the browser and only when clicked; relative paths and document anchors are not followed.
 
+### Optional parallel media preparation
+
+For the complete package that ships `PreviewRequestHost.exe`, a host can start the viewer while decoding a large image or video poster. In the UUID directory, create an empty `preparing` marker, then a zero-byte `request.bcpreview`, and launch normally. Keep the window hidden until the complete request is available. Once the asset is staged and the selection has been reauthorized, write the final JSON to `request.tmp` and atomically replace `request.bcpreview` in the same directory. On cancellation, remove the draft and staged assets. Preview waits for at most 3.3 seconds after it sees the preparation marker. With older or incomplete packages, always stage the complete request before launching.
+
 ## Handle replies
 
 Preview creates marker files beside the request:

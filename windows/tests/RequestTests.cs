@@ -41,6 +41,22 @@ internal static class RequestTests
             }
             Require(!Directory.EnumerateFileSystemEntries(root).Any(), "cleans up a finished text request");
 
+            bool began = false;
+            using (var request = PreviewRequest.Stage(md, root, begin: candidate => {
+                string dir = Directory.EnumerateDirectories(root).Single();
+                Require(File.Exists(Path.Combine(dir, "preparing")) &&
+                    new FileInfo(Path.Combine(dir, "request.bcpreview")).Length == 0,
+                    "early launch sees only a placeholder");
+                began = true;
+            }))
+            {
+                Require(began && (string)ReadRequest(root)["body"] == "External change",
+                    "atomic publication exposes the complete text after preparation");
+            }
+            began = false;
+            Require(PreviewRequest.Stage(md, root, begin: candidate => began = true, publish: () => !began) == null &&
+                began && !Directory.EnumerateFileSystemEntries(root).Any(), "cancelled publication leaves no staged files");
+
             File.WriteAllText(config, "mode = 'original'\n");
             using (var request = PreviewRequest.Stage(config, root))
             {

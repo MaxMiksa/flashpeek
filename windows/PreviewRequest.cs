@@ -17,23 +17,23 @@ internal sealed class PreviewRequest : IDisposable
     private static readonly HashSet<string> TextNames = new HashSet<string>(
         new[] { "readme", "license", "dockerfile", "makefile", ".gitignore", ".gitattributes", ".env.example" },
         StringComparer.OrdinalIgnoreCase);
-    private static readonly string[] Markers = { "request.bcpreview", "ready", "ready.tmp", "failed", "open", "closed",
+    private static readonly string[] Markers = { "request.bcpreview", "request.tmp", "preparing", "ready", "ready.tmp", "failed", "open", "closed",
         "recycle", "blocked", "save.json", "save.tmp", "save-result.json", "save-result.tmp", "media.tmp" };
 
     private readonly string directory;
-    private readonly PreviewEdit edit;
+    private PreviewEdit edit;
     private FileSystemWatcher watcher;
     internal readonly string Original;
     private long lastRevision;
 
-    private PreviewRequest(string directory, string original, PreviewEdit edit = null)
+    private PreviewRequest(string directory, string original)
     {
         this.directory = directory;
         Original = original;
-        this.edit = edit;
     }
 
-    internal static PreviewRequest Stage(string source, string root = null, string worker = null, Func<bool> current = null)
+    internal static PreviewRequest Stage(string source, string root = null, string worker = null,
+        Func<bool> current = null, Action<PreviewRequest> begin = null, Func<bool> publish = null)
     {
         current = current ?? (() => true);
         if (String.IsNullOrEmpty(source) || source.Length < 4 || source[1] != ':' || source[2] != '\\')
@@ -54,58 +54,68 @@ internal sealed class PreviewRequest : IDisposable
             (FileAttributes)0x00440000; // RecallOnOpen / RecallOnDataAccess
         if (!current() || (File.GetAttributes(source) & skip) != 0) return null;
 
-        var data = new Dictionary<string, object> {
-            { "name", name }, { "openable", false },
-            { "zh", CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh" }
-        };
-        byte[] image = null;
-        bool derivative = false;
-        PreviewEdit edit = null;
-        var share = imageKind != null ? FileShare.Read : FileShare.ReadWrite | FileShare.Delete;
-        using (var stream = new FileStream(source, FileMode.Open, FileAccess.Read, share))
-        {
-            long size = stream.Length;
-            data["size"] = size;
-            if (!current()) return null;
-            if (video)
-            {
-                if (size < 12) return null;
-                derivative = true;
-                imageKind = "png";
-            }
-            else if (imageKind == null)
-            {
-                if (!ReadText(stream, size, source, name, ext, data, out edit)) return null;
-            }
-            else
-            {
-                if (size == 0 || size > ImageLimit) return null;
-                uint width, height;
-                bool exif;
-                if (!ImageDimensions(stream, size, imageKind, current, out width, out height, out exif) ||
-                    width == 0 || height == 0 || width > 8192 || height > 8192 || width * height > 12000000)
-                    return null;
-                data["width"] = width;
-                data["height"] = height;
-                derivative = worker != null && (width > 2048 || height > 2048 || width * height > 3000000 || exif);
-                if (!derivative)
-                {
-                    stream.Position = 0;
-                    image = new byte[(int)size];
-                    if (Read(stream, image) != image.Length || stream.Length != size) return null;
-                }
-            }
-        }
-
-        if (!current()) return null;
         var id = Guid.NewGuid();
         root = root ?? EnsureRoot();
         var directory = Path.Combine(root, id.ToString("D"));
         Directory.CreateDirectory(directory);
-        var request = new PreviewRequest(directory, source, edit);
-        bool staged = false;
+        var request = new PreviewRequest(directory, source);
+        var requestPath = Path.Combine(directory, "request.bcpreview");
+        bool staged = false, starting = false;
+        Action start = begin == null ? (Action)null : () => {
+            if (!current() || publish != null && !publish()) return;
+            // NSH delivers an existing file at cold start. A zero-byte placeholder grants
+            // no UI; the complete payload is published by an atomic rename.
+            File.WriteAllBytes(Path.Combine(directory, "preparing"), new byte[0]);
+            File.WriteAllBytes(requestPath, new byte[0]);
+            begin(request);
+            starting = true;
+        };
         try
         {
+            var data = new Dictionary<string, object> {
+                { "name", name }, { "openable", false },
+                { "zh", CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh" }
+            };
+            byte[] image = null;
+            bool derivative = false;
+            PreviewEdit edit = null;
+            var share = imageKind != null ? FileShare.Read : FileShare.ReadWrite | FileShare.Delete;
+            using (var stream = new FileStream(source, FileMode.Open, FileAccess.Read, share))
+            {
+                long size = stream.Length;
+                data["size"] = size;
+                if (!current()) return null;
+                if (video)
+                {
+                    if (size < 12) return null;
+                    derivative = true;
+                    imageKind = "png";
+                }
+                else if (imageKind == null)
+                {
+                    if (start != null) start();
+                    if (!ReadText(stream, size, source, name, ext, data, out edit)) return null;
+                }
+                else
+                {
+                    if (size == 0 || size > ImageLimit) return null;
+                    uint width, height;
+                    bool exif;
+                    if (!ImageDimensions(stream, size, imageKind, current, out width, out height, out exif) ||
+                        width == 0 || height == 0 || width > 8192 || height > 8192 || width * height > 12000000)
+                        return null;
+                    data["width"] = width;
+                    data["height"] = height;
+                    derivative = worker != null && (width > 2048 || height > 2048 || width * height > 3000000 || exif);
+                    if (!derivative)
+                    {
+                        stream.Position = 0;
+                        image = new byte[(int)size];
+                        if (Read(stream, image) != image.Length || stream.Length != size) return null;
+                    }
+                }
+            }
+            if (!current()) return null;
             if (imageKind != null)
             {
                 string asset = AssetName(id, imageKind);
@@ -114,15 +124,23 @@ internal sealed class PreviewRequest : IDisposable
                 {
                     string temp = Path.Combine(directory, "media.tmp");
                     if (!MediaWorker.TryPrepare(worker, video ? "poster" : imageKind == "jpg" ? "jpeg" : "png",
-                        source, temp, current, data)) return null;
+                        source, temp, current, data, start)) return null;
                     File.Move(temp, output);
                 }
                 else File.WriteAllBytes(output, image);
                 data["image"] = asset;
             }
-            if (!current()) return null;
-            File.WriteAllText(Path.Combine(directory, "request.bcpreview"),
-                new JavaScriptSerializer().Serialize(data), Utf8);
+            if (!current() || publish != null && !publish()) return null;
+            request.edit = edit;
+            string payload = new JavaScriptSerializer().Serialize(data);
+            if (!starting) File.WriteAllText(requestPath, payload, Utf8);
+            else
+            {
+                var temp = Path.Combine(directory, "request.tmp");
+                File.WriteAllText(temp, payload, Utf8);
+                if (!current() || publish != null && !publish()) return null;
+                File.Replace(temp, requestPath, null);
+            }
             staged = true;
             return request;
         }
@@ -302,7 +320,7 @@ internal sealed class PreviewRequest : IDisposable
             (dismiss && space ? " --space" : "");
         using (Process.Start(new ProcessStartInfo(viewer, command)
         {
-            UseShellExecute = true,
+            UseShellExecute = false,
             WorkingDirectory = Path.GetDirectoryName(viewer)
         })) { }
     }

@@ -33,6 +33,16 @@ if (!$previewSdkVersion) { throw 'A Windows SDK with x64 Media Foundation librar
 $previewIncludes = @("/I$previewVc\include") + @('ucrt','shared','um','winrt' | ForEach-Object { "/I$previewSdk\Include\$previewSdkVersion\$_" })
 $previewLibraries = @("/LIBPATH:$previewVc\lib\x64","/LIBPATH:$previewSdk\Lib\$previewSdkVersion\ucrt\x64",
     "/LIBPATH:$previewSdk\Lib\$previewSdkVersion\um\x64")
+function Build-NativePreview([string]$Name, [string]$Source, [string]$Subsystem, [string[]]$Libraries) {
+    $previewObject = Join-Path $nshOutput "$Name.obj"
+    $previewBinary = Join-Path $nshProduct "$Name.exe"
+    $previewNativeArgs = @('/nologo','/std:c++17','/O2','/MT','/EHsc','/W4','/WX') + $previewIncludes +
+        @("/Fo$previewObject","/Fe$previewBinary",(Join-Path $PSScriptRoot "..\windows\$Source"),'/link',"/SUBSYSTEM:$Subsystem") +
+        $previewLibraries + $Libraries
+    & $previewCl @previewNativeArgs
+    if ($LASTEXITCODE -ne 0) { throw "$Name compilation failed." }
+    Remove-Item -LiteralPath $previewObject
+}
 $nshOldPath = $env:Path
 Push-Location -LiteralPath $nshSource
 try {
@@ -48,20 +58,12 @@ try {
     $previewEntry = Join-Path $nshProduct 'BetterCodexPreview.exe'
     $previewRunner = Join-Path $nshProduct 'BetterCodexPreview.Runner.exe'
     Move-Item -LiteralPath $previewEntry -Destination $previewRunner
-    $previewLauncherSource = Join-Path $PSScriptRoot '..\windows\launch\PreviewLauncher.cs'
-    & $previewCompiler /nologo /warnaserror /optimize+ /target:winexe /platform:x64 "/out:$previewEntry" $previewLauncherSource
-    if ($LASTEXITCODE -ne 0) { throw 'Preview launcher compilation failed.' }
-    $previewHotkey = Join-Path $nshProduct 'PreviewHotkey.exe'
-    & $previewCompiler /nologo /warnaserror /optimize+ /codepage:65001 /target:winexe /platform:x64 /reference:System.Web.Extensions.dll "/out:$previewHotkey" $previewWindowsSources
-    if ($LASTEXITCODE -ne 0) { throw 'PreviewHotkey compilation failed.' }
-    $previewMedia = Join-Path $nshProduct 'PreviewMedia.exe'
-    $previewMediaObject = Join-Path $nshOutput 'PreviewMedia.obj'
-    $previewNativeArgs = @('/nologo','/std:c++17','/O2','/MT','/EHsc','/W4','/WX') + $previewIncludes +
-        @("/Fo$previewMediaObject","/Fe$previewMedia",(Join-Path $PSScriptRoot '..\windows\media\PreviewMedia.cpp'),'/link') +
-        $previewLibraries + @('ole32.lib','oleaut32.lib','uuid.lib','windowscodecs.lib','mfplat.lib','mfreadwrite.lib','mfuuid.lib')
-    & $previewCl @previewNativeArgs
-    if ($LASTEXITCODE -ne 0) { throw 'PreviewMedia compilation failed.' }
-    Remove-Item -LiteralPath $previewMediaObject
+    Build-NativePreview 'BetterCodexPreview' 'launch\PreviewLauncher.cpp' 'WINDOWS' @('user32.lib','shell32.lib','ole32.lib','uuid.lib')
+    Build-NativePreview 'PreviewHotkey' 'hotkey\PreviewHotkey.cpp' 'WINDOWS' @('user32.lib','advapi32.lib')
+    $previewHost = Join-Path $nshProduct 'PreviewRequestHost.exe'
+    & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:winexe /platform:x64 /reference:System.Web.Extensions.dll "/out:$previewHost" $previewWindowsSources
+    if ($LASTEXITCODE -ne 0) { throw 'PreviewRequestHost compilation failed.' }
+    Build-NativePreview 'PreviewMedia' 'media\PreviewMedia.cpp' 'CONSOLE' @('ole32.lib','oleaut32.lib','uuid.lib','windowscodecs.lib','mfplat.lib','mfreadwrite.lib','mfuuid.lib')
     Copy-Item -LiteralPath $nshLicense -Destination (Join-Path $nshProduct 'NSH-LICENSE-APACHE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $nshProduct 'LICENSE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../docs/CONFIG-PARSER-LICENSES.txt') -Destination $nshProduct
@@ -78,7 +80,7 @@ try {
         foreach ($previewProgram in 'BetterCodexPreview.exe','BetterCodexPreview.Runner.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $previewProgram),$nshPrefix+$previewProgram) | Out-Null
         }
-        foreach ($nshDoc in 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','PreviewHotkey.exe','PreviewMedia.exe') {
+        foreach ($nshDoc in 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','PreviewHotkey.exe','PreviewRequestHost.exe','PreviewMedia.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $nshDoc),$nshPrefix+$nshDoc) | Out-Null
         }
     } finally { $nshZip.Dispose() }

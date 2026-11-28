@@ -18,7 +18,7 @@ Set `workspaceTreePreviewPath` to the absolute path to `BetterCodexPreview.exe` 
 
 ### Update an existing installation
 
-Close the preview and wait for it to exit. Stop the background shortcut with `.\PreviewHotkey.exe --stop` if it was running, then replace the whole folder (including `BetterCodexPreview.Runner.exe`, `PreviewMedia.exe`, and `nsh`) and start the shortcut again. The Better-Codex preview path stays the same.
+Close the preview and wait for it to exit. Stop the background shortcut with `.\PreviewHotkey.exe --stop` if it was running, then replace the whole folder (including `BetterCodexPreview.Runner.exe`, `PreviewRequestHost.exe`, `PreviewMedia.exe`, and `nsh`) and start the shortcut again. The Better-Codex preview path stays the same.
 
 Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 text, and highlighted source. Large static images are reduced before display. Supported local MP4/H.264 files show one cover frame, without audio or playback. Embedded Markdown images show their alt text instead of loading, and only HTTP(S) links can open in the browser.
 
@@ -26,7 +26,7 @@ Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 
 
 Images open at their aspect ratio when it fits; documents open at a comfortable reading width. By default the title bar is hidden. Move the pointer into the top quarter of the window to reveal the file name, size, and its Open or Show file action without moving the content. The **More actions** menu is always available, including by keyboard, and also contains the file action. Uncheck **Auto-hide top bar** there to keep the bar visible. Preview remembers the choice across entry points.
 
-If Windows keeps focus in the original file list, **Esc** and **Space** still work on the same selected file. Preview does not take focus back after you switch apps. The window process exits about five seconds after closing; the optional shortcut listener stays in the background and does not replace the built-in Explorer preview pane.
+If Windows keeps focus in the original file list, **Esc** and **Space** still work on the same selected file. Preview does not take focus back after you switch apps. The window process exits on close. Only the lightweight shortcut listener stays in the background if enabled; it does not replace the built-in Explorer preview pane or preload files.
 
 Long Markdown previews render the sections near the viewport as you scroll. Expensive blocks and very large source views use plain text; this does not change which files you can edit or save. To select or copy the entire Markdown source, switch to **Edit** when available or open the original file. See the [performance measurements and loading strategy](docs/preview-performance.md).
 
@@ -43,7 +43,7 @@ File Explorer, the desktop, and the Better-Codex workspace tree use the same sav
 ## Build on Windows
 
 1. Download [NSH 0.7.2 for Windows x64](https://github.com/longbridge/nsh/releases/tag/v0.7.2), verify its published SHA-256, and extract the distribution with both `bin` and `runtime`.
-2. Install the Visual Studio C++ x64 Build Tools and a Windows 10 or 11 SDK (to compile the media helper).
+2. Install the Visual Studio C++ x64 Build Tools and a Windows 10 or 11 SDK (to compile the launcher, shortcut listener and media helper).
 3. From this repository root, pass `nsh.exe` to the build script and choose a new output directory:
 
 ```powershell

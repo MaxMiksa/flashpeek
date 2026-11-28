@@ -1,0 +1,160 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shlobj.h>
+#include <shellapi.h>
+#include <string>
+#include <string_view>
+
+namespace {
+constexpr std::wstring_view dismissFlag = L"--dismiss-preview=";
+
+bool begins(std::wstring_view text, std::wstring_view prefix) {
+    return text.size() >= prefix.size() && text.substr(0, prefix.size()) == prefix;
+}
+
+bool requestPath(std::wstring& path, const std::wstring& root) {
+    for (auto& c : path) if (c == L'/') c = L'\\';
+    if (path.size() < root.size() || _wcsnicmp(path.c_str(), root.c_str(), root.size())) return false;
+    auto relative = std::wstring_view(path).substr(root.size());
+    if (begins(relative, L"windows\\")) relative.remove_prefix(8);
+    if (relative.size() < 36 || relative.substr(36) != L"\\request.bcpreview") return false;
+    for (size_t i = 0; i < 36; ++i) {
+        const auto c = relative[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) { if (c != L'-') return false; }
+        else if (!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'))) return false;
+    }
+    return true;
+}
+
+struct Request { std::wstring path; bool dismiss; bool space; };
+
+bool parse(const std::wstring& root, std::wstring_view first, std::wstring_view second, int count, Request& out) {
+    const bool dismiss = begins(first, dismissFlag), space = count == 2 && second == L"--space";
+    if (count != 1 && !(space && dismiss)) return false;
+    std::wstring path(dismiss ? first.substr(dismissFlag.size()) : first);
+    if (!requestPath(path, root)) return false;
+    out = {std::move(path), dismiss, space};
+    return true;
+}
+
+#ifndef PREVIEW_LAUNCHER_TEST
+bool exists(const std::wstring& file) {
+    const DWORD attrs = GetFileAttributesW(file.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+}
+
+std::wstring roaming() {
+    PWSTR value = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &value))) return {};
+    std::wstring path(value);
+    CoTaskMemFree(value);
+    return path;
+}
+
+struct WindowSearch { const std::wstring& runner; HWND window{}; };
+BOOL CALLBACK findPreview(HWND window, LPARAM parameter) {
+    wchar_t name[32];
+    if (!IsWindowVisible(window) || !GetClassNameW(window, name, ARRAYSIZE(name)) || wcscmp(name, L"NshWindow"))
+        return TRUE;
+    auto& search = *reinterpret_cast<WindowSearch*>(parameter);
+    DWORD processId = 0;
+    GetWindowThreadProcessId(window, &processId);
+    if (!processId) return TRUE;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
+    if (!process) return TRUE;
+    std::wstring path(search.runner.size() + 1, L'\0');
+    DWORD count = static_cast<DWORD>(path.size());
+    bool matches = QueryFullProcessImageNameW(process, 0, path.data(), &count) && count == search.runner.size() &&
+        !_wcsicmp(path.c_str(), search.runner.c_str());
+    CloseHandle(process);
+    if (!matches) return TRUE;
+    search.window = window;
+    return FALSE;
+}
+
+bool canSignal(HWND source) {
+    GUITHREADINFO gui{};
+    gui.cbSize = sizeof(gui);
+    if (!GetGUIThreadInfo(0, &gui) || (gui.flags & 0x1e) || gui.hwndCapture) return false;
+    for (int key : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN})
+        if (GetAsyncKeyState(key) < 0) return false;
+    return GetForegroundWindow() == source;
+}
+
+void activate(const std::wstring& runner, const std::wstring& folder, HWND source, bool staged) {
+    bool alreadyRecycling = exists(folder + L"recycle");
+    auto ended = [&] {
+        return GetForegroundWindow() != source || GetFileAttributesW(folder.c_str()) == INVALID_FILE_ATTRIBUTES ||
+            exists(folder + L"blocked") || exists(folder + L"closed") || exists(folder + L"failed") ||
+            (!alreadyRecycling && exists(folder + L"recycle"));
+    };
+    const auto started = GetTickCount64();
+    while (GetTickCount64() - started < (staged ? 3600ull : 1800ull)) {
+        if (ended()) return;
+        if (exists(folder + L"presented")) {
+            WindowSearch target{runner};
+            EnumWindows(findPreview, reinterpret_cast<LPARAM>(&target));
+            if (target.window) {
+                if (ended() || !IsWindowVisible(target.window) || SetForegroundWindow(target.window)) return;
+                // Keep the existing foreground handoff when Windows denies the direct request.
+                // Never try again after the user moves to a different window.
+                if (!source || !canSignal(source)) return;
+                INPUT keys[3]{};
+                for (auto& key : keys) key.type = INPUT_KEYBOARD;
+                keys[0].ki.wVk = VK_LMENU;
+                keys[1].ki.wVk = 0xff;
+                keys[1].ki.dwFlags = KEYEVENTF_KEYUP;
+                keys[2].ki.wVk = VK_LMENU;
+                keys[2].ki.dwFlags = KEYEVENTF_KEYUP;
+                const UINT sent = SendInput(ARRAYSIZE(keys), keys, sizeof(INPUT));
+                if (sent != ARRAYSIZE(keys)) {
+                    if (sent) SendInput(1, keys + 2, sizeof(INPUT));
+                    return;
+                }
+                for (int i = 0; i < 4 && !ended() && IsWindowVisible(target.window); ++i) {
+                    if (SetForegroundWindow(target.window)) return;
+                    Sleep(15);
+                }
+                return;
+            }
+        }
+        Sleep(15);
+    }
+}
+#endif
+}
+
+#ifndef PREVIEW_LAUNCHER_TEST
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
+    int count = 0;
+    const auto args = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!args) return 1;
+    const auto data = roaming();
+    Request request{};
+    const bool valid = !data.empty() && parse(data + L"\\dev.bettercodex.workspace-preview\\requests\\",
+        count > 1 ? args[1] : L"", count > 2 ? args[2] : L"", count - 1, request);
+    LocalFree(args);
+    if (!valid || !exists(request.path)) return 2;
+    auto folder = request.path.substr(0, request.path.rfind(L'\\') + 1);
+    std::wstring executable(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+    if (!length || length >= executable.size()) return 1;
+    executable.resize(length);
+    const auto installed = executable.substr(0, executable.rfind(L'\\') + 1);
+    const auto runner = installed + L"BetterCodexPreview.Runner.exe";
+    const HWND source = GetForegroundWindow();
+    const bool handoff = !request.dismiss && !exists(folder + L"presented");
+    auto command = L"\"" + runner + L"\" \"" + (request.dismiss ? std::wstring(dismissFlag) : L"") + request.path + L"\"" +
+        (request.space ? L" --space" : L"");
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION child{};
+    if (!CreateProcessW(runner.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
+        installed.c_str(), &startup, &child)) return 1;
+    CloseHandle(child.hThread);
+    CloseHandle(child.hProcess);
+    if (handoff) activate(runner, folder, source, exists(folder + L"preparing"));
+    return 0;
+} catch (...) { return 1; }
+#endif
