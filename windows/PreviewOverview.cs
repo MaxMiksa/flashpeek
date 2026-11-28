@@ -8,7 +8,8 @@ using Microsoft.Win32.SafeHandles;
 
 internal static class PreviewOverview
 {
-    private const int RowLimit = 500, ZipEntryLimit = 50000, CentralByteLimit = 8 * 1024 * 1024;
+    internal const int RowLimit = 500, CatalogEntryLimit = 50000;
+    private const int CentralByteLimit = 8 * 1024 * 1024;
     private const long MaxBytes = 9007199254740991L;
     private const FileAttributes Skip = FileAttributes.ReparsePoint | FileAttributes.Device |
         FileAttributes.Offline | (FileAttributes)0x00440000;
@@ -31,7 +32,8 @@ internal static class PreviewOverview
         public int total { get { return files + folders; } }
         public long bytes { get; set; }
         public long packedBytes { get; set; }
-        public double? compression { get { return kind == "zip" && bytes > 0 ? 1d - (double)packedBytes / bytes : (double?)null; } }
+        public double? compression { get { return (kind == "zip" || kind == "rar" && !truncated) && bytes > 0
+            ? 1d - (double)packedBytes / bytes : (double?)null; } }
         public bool truncated { get; set; }
         public bool timedOut { get; set; }
         public bool listLimited { get; set; }
@@ -44,6 +46,12 @@ internal static class PreviewOverview
             if (row.directory) ++folders; else ++files;
             bytes = AddBytes(bytes, row.size);
             packedBytes = AddBytes(packedBytes, row.packed);
+        }
+        internal void AddArchive(Row row)
+        {
+            Add(row);
+            if (entries.Count < RowLimit) entries.Add(row);
+            else listLimited = true;
         }
     }
 
@@ -148,26 +156,26 @@ internal static class PreviewOverview
                 var row = new Row { name = DisplayName(name), directory = name.EndsWith("/", StringComparison.Ordinal) ||
                     name.EndsWith("\\", StringComparison.Ordinal) || (flags[i] & 2) != 0,
                     encrypted = (flags[i] & 1) != 0, size = entry.Length, packed = entry.CompressedLength };
-                result.Add(row);
-                if (i < RowLimit) result.entries.Add(row);
+                result.AddArchive(row);
             }
         }
-        result.listLimited = result.total > RowLimit;
         return result;
     }
 
-    private static string DisplayName(string name)
+    internal static string DisplayName(string name)
     {
         int length = Math.Min(name.Length, 255);
         if (length < name.Length && Char.IsHighSurrogate(name[length - 1])) --length;
         var chars = name.Substring(0, length).ToCharArray();
         for (int i = 0; i < chars.Length; ++i)
-            if (Char.IsControl(chars[i]) || Char.GetUnicodeCategory(chars[i]) == System.Globalization.UnicodeCategory.Format)
+            if (Char.IsControl(chars[i]) || Char.GetUnicodeCategory(chars[i]) == System.Globalization.UnicodeCategory.Format ||
+                (Char.IsHighSurrogate(chars[i]) && (i + 1 == chars.Length || !Char.IsLowSurrogate(chars[i + 1]))) ||
+                (Char.IsLowSurrogate(chars[i]) && (i == 0 || !Char.IsHighSurrogate(chars[i - 1]))))
                 chars[i] = '\uFFFD';
         return new string(chars) + (length < name.Length ? "…" : "");
     }
 
-    private static List<byte> CentralDirectory(Stream source, Func<bool> current)
+    internal static List<byte> CentralDirectory(Stream source, Func<bool> current, List<uint> checksums = null)
     {
         int tailSize = (int)Math.Min(source.Length, 65535 + 22);
         if (tailSize < 22) throw new InvalidDataException();
@@ -202,7 +210,7 @@ internal static class PreviewOverview
                 (offset != UInt32.MaxValue && offset != longOffset)) throw new InvalidDataException();
             count = longCount; size = longSize; offset = longOffset; boundary = record;
         }
-        if (size > CentralByteLimit || count > ZipEntryLimit) throw new NotSupportedException("ZIP catalog exceeds the preview budget.");
+        if (size > CentralByteLimit || count > CatalogEntryLimit) throw new NotSupportedException("ZIP catalog exceeds the preview budget.");
         if (offset > boundary || size != boundary - offset) throw new InvalidDataException();
         long end = (long)(offset + size);
         source.Position = (long)offset;
@@ -218,6 +226,7 @@ internal static class PreviewOverview
             uint attributes = U32(header, 38);
             bool dir = (attributes & 0x10) != 0 || (attributes >> 28) == 4;
             flags.Add((byte)(((U16(header, 8) & 0x41) != 0 ? 1 : 0) | (dir ? 2 : 0)));
+            if (checksums != null) checksums.Add(U32(header, 16));
         }
         if ((ulong)flags.Count != count) throw new InvalidDataException();
         return flags;
@@ -226,6 +235,32 @@ internal static class PreviewOverview
     private static ushort U16(byte[] bytes, int offset) { return BitConverter.ToUInt16(bytes, offset); }
     private static uint U32(byte[] bytes, int offset) { return BitConverter.ToUInt32(bytes, offset); }
     private static ulong U64(byte[] bytes, int offset) { return BitConverter.ToUInt64(bytes, offset); }
+
+    private static class Crc32
+    {
+        internal static readonly uint[] Table = MakeTable();
+
+        private static uint[] MakeTable()
+        {
+            var table = new uint[256];
+            for (uint n = 0; n < table.Length; n++)
+            {
+                uint value = n;
+                for (int k = 0; k < 8; k++) value = (value >> 1) ^ ((value & 1) != 0 ? 0xedb88320U : 0);
+                table[n] = value;
+            }
+            return table;
+        }
+    }
+
+    internal static uint UpdateCrc(uint crc, byte[] bytes, int start, int count)
+    {
+        var table = Crc32.Table;
+        for (int i = start, end = start + count; i < end; i++) crc = table[(crc ^ bytes[i]) & 255] ^ (crc >> 8);
+        return crc;
+    }
+
+    internal static uint Crc(byte[] bytes, int start, int count) { return ~UpdateCrc(UInt32.MaxValue, bytes, start, count); }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,

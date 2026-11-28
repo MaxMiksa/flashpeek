@@ -177,7 +177,7 @@ function prescan(source: string) {
   return { blocks, remaining, nonblank, lines: lines.length };
 }
 
-export function planMarkdownPreview(source: string, parse: Parse): Plan {
+export function planMarkdownPreview(source: string, parse: Parse, options: MarkdownOptions = markdownOptions): Plan {
   const scan = prescan(source);
   const prefix = "PREVIEWBLOCK" + source.length + "X";
   const blocks = source.includes(prefix) ? [] : scan.blocks;
@@ -199,7 +199,7 @@ export function planMarkdownPreview(source: string, parse: Parse): Plan {
         end = block.end;
       }
       pieces.push(source.slice(end));
-      document = parse(pieces.join(""), markdownOptions);
+      document = parse(pieces.join(""), options);
       const sentinels = new Map(blocks.map((_, id) => [prefix + id, id]));
       const found = new Set<number>();
       for (const block of document.blocks) {
@@ -211,10 +211,10 @@ export function planMarkdownPreview(source: string, parse: Parse): Plan {
         plainBlocks = blocks.map(block => source.slice(block.textStart, block.textEnd));
       else {
         placeholders.clear();
-        document = parse(source, markdownOptions);
+        document = parse(source, options);
       }
     } else if (source.length <= 4096 && scan.lines <= 40 && !skipHighlighting(source)) return { kind: "short" };
-    else document = parse(source, markdownOptions);
+    else document = parse(source, options);
   } catch {
     return { kind: "source" };
   }

@@ -1,0 +1,353 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+using System.Xml;
+using System.Xml.Linq;
+
+internal sealed partial class PreviewOffice
+{
+    private const int PartLimit = 4 * 1024 * 1024, PackageXmlLimit = 16 * 1024 * 1024, DepthLimit = 64;
+    private const string Legacy = "office-legacy", Protected = "office-protected";
+    private readonly Dictionary<string, Part> parts = new Dictionary<string, Part>(StringComparer.Ordinal);
+    private readonly Func<bool> current;
+    private readonly Stopwatch clock;
+    private readonly bool zh;
+    private readonly Markdown output = new Markdown();
+    private int remaining = PackageXmlLimit;
+
+    private sealed class XmlLimit : IOException { }
+    private struct Part { internal ZipArchiveEntry Entry; internal uint Crc; }
+
+    internal static bool Supports(string ext)
+    {
+        return ext == "docx" || ext == "xlsx" || ext == "pptx" || ext == "doc" || ext == "xls" || ext == "ppt";
+    }
+
+    internal static string Read(Stream file, string ext, bool zh, Func<bool> current, Dictionary<string, object> data)
+    {
+        if (ext == "doc" || ext == "xls" || ext == "ppt") return Legacy;
+        byte[] magic = new byte[8], compound = { 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1 };
+        if (PreviewRequest.Read(file, magic) != magic.Length) throw new InvalidDataException();
+        // Password-encrypted Open XML uses an OLE compound wrapper, not an OOXML ZIP.
+        if (magic.SequenceEqual(compound)) return Protected;
+        if (magic[0] != 'P' || magic[1] != 'K' || magic[2] != 3 || magic[3] != 4) throw new InvalidDataException();
+        var clock = Stopwatch.StartNew();
+        var checksums = new List<uint>();
+        var flags = PreviewOverview.CentralDirectory(file, () => current() && clock.ElapsedMilliseconds < 700, checksums);
+        if (flags.Any(flag => (flag & 1) != 0)) return Protected;
+        file.Position = 0;
+        using (var zip = new ZipArchive(file, ZipArchiveMode.Read, true))
+        {
+            if (zip.Entries.Count != flags.Count) throw new InvalidDataException();
+            var office = new PreviewOffice(zip, checksums, zh, current, clock);
+            try
+            {
+                if (ext == "docx") office.Word();
+                else if (ext == "xlsx") office.Excel();
+                else office.PowerPoint();
+            }
+            catch (XmlLimit)
+            {
+                if (office.output.Empty) return "office-limit";
+                office.output.Truncated = true;
+            }
+            if (office.output.Empty)
+                office.output.Add(zh ? "没有可预览的文本内容。" : "No previewable text.");
+            data["body"] = office.output.ToString();
+            data["bodyFormat"] = "office-markdown";
+            data["truncated"] = office.output.Truncated;
+            return null;
+        }
+    }
+
+    private PreviewOffice(ZipArchive zip, List<uint> checksums, bool zh, Func<bool> current, Stopwatch clock)
+    {
+        this.zh = zh; this.current = current; this.clock = clock;
+        for (int i = 0; i < zip.Entries.Count; i++)
+        {
+            VerifyTime();
+            var entry = zip.Entries[i];
+            if (parts.ContainsKey(entry.FullName)) throw new InvalidDataException("Duplicate Office package part.");
+            parts.Add(entry.FullName, new Part { Entry = entry, Crc = checksums[i] });
+        }
+    }
+
+    private void VerifyTime()
+    {
+        if (!current() || clock.ElapsedMilliseconds >= 700) throw new TimeoutException();
+    }
+
+    private void Xml(string path, string local, XNamespace ns, Action<XmlReader> visit)
+    {
+        VerifyTime();
+        Part part;
+        if (!parts.TryGetValue(path, out part)) throw new InvalidDataException("Missing Office package part.");
+        using (var stream = new XmlStream(this, part))
+        using (var reader = XmlReader.Create(stream, new XmlReaderSettings {
+            DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
+            MaxCharactersInDocument = PartLimit + 1, MaxCharactersFromEntities = 1024,
+            IgnoreComments = true, IgnoreProcessingInstructions = true
+        }))
+        {
+            if (reader.MoveToContent() != XmlNodeType.Element || !Is(reader, local, ns))
+                throw new InvalidDataException("Unexpected Office part root.");
+            visit(reader);
+            if (!output.Full)
+                while (Next(reader)) { } // validate trailing XML as well
+        }
+    }
+
+    private static readonly XNamespace W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    private static readonly XNamespace S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    private static readonly XNamespace P = "http://schemas.openxmlformats.org/presentationml/2006/main";
+    private static readonly XNamespace A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    private static readonly XNamespace R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    private static readonly XNamespace Rel = "http://schemas.openxmlformats.org/package/2006/relationships";
+    private const string Strict = "http://purl.oclc.org/ooxml/";
+
+    private static string Namespace(string value)
+    {
+        if (value == Strict + "wordprocessingml/main") return W.NamespaceName;
+        if (value == Strict + "spreadsheetml/main") return S.NamespaceName;
+        if (value == Strict + "presentationml/main") return P.NamespaceName;
+        if (value == Strict + "drawingml/main") return A.NamespaceName;
+        if (value == Strict + "officeDocument/relationships") return R.NamespaceName;
+        return value;
+    }
+
+    private static bool Is(XmlReader reader, string local, XNamespace ns)
+    {
+        return reader.LocalName == local && Namespace(reader.NamespaceURI) == ns.NamespaceName;
+    }
+
+    private bool Next(XmlReader reader)
+    {
+        VerifyTime();
+        if (!reader.Read()) return false;
+        if (reader.Depth > DepthLimit) throw new XmlLimit();
+        return true;
+    }
+
+    // Call on a start element. Visitors may consume a child, or leave it for the
+    // iterator to skip without allocating a tree for the rest of the document.
+    private void Children(XmlReader reader, Action<XmlReader> visit)
+    {
+        if (reader.IsEmptyElement) return;
+        int depth = reader.Depth;
+        while (!output.Full && Next(reader) && reader.Depth > depth)
+            if (reader.Depth == depth + 1 && reader.NodeType == XmlNodeType.Element) visit(reader);
+    }
+
+    // Materialize only the block being projected (e.g. one paragraph or one cell).
+    private XElement Element(XmlReader reader)
+    {
+        var element = new XElement(XName.Get(reader.LocalName, Namespace(reader.NamespaceURI)));
+        if (reader.MoveToFirstAttribute())
+        {
+            do
+            {
+                if (reader.NamespaceURI != "http://www.w3.org/2000/xmlns/")
+                {
+                    XName name = XName.Get(reader.LocalName, Namespace(reader.NamespaceURI));
+                    if (element.Attribute(name) != null) throw new InvalidDataException("Duplicate attribute.");
+                    element.Add(new XAttribute(name, reader.Value));
+                }
+            } while (reader.MoveToNextAttribute());
+            reader.MoveToElement();
+        }
+        if (reader.IsEmptyElement) return element;
+        int depth = reader.Depth;
+        while (Next(reader) && reader.Depth > depth)
+        {
+            if (reader.NodeType == XmlNodeType.Element) element.Add(Element(reader));
+            else if (reader.NodeType == XmlNodeType.Text || reader.NodeType == XmlNodeType.CDATA ||
+                     reader.NodeType == XmlNodeType.Whitespace || reader.NodeType == XmlNodeType.SignificantWhitespace)
+                element.Add(reader.Value);
+        }
+        return element;
+    }
+
+    private sealed class XmlStream : Stream
+    {
+        private readonly PreviewOffice office;
+        private readonly Stream input;
+        private readonly long expected;
+        private readonly uint expectedCrc;
+        private uint crc = UInt32.MaxValue;
+        private int read;
+        internal XmlStream(PreviewOffice office, Part part)
+        {
+            this.office = office;
+            expected = part.Entry.Length;
+            expectedCrc = part.Crc;
+            input = part.Entry.Open();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (count == 0) return 0;
+            office.VerifyTime();
+            int available = Math.Min(PartLimit - read, office.remaining);
+            if (available == 0)
+            {
+                if (read < expected) throw new XmlLimit();
+                // A one-byte probe detects forged uncompressed sizes without allocating
+                // or consuming the unbounded expansion.
+                if (read != expected || input.ReadByte() != -1 || ~crc != expectedCrc) throw new InvalidDataException();
+                return 0;
+            }
+            int got = input.Read(buffer, offset, Math.Min(count, available));
+            read += got;
+            office.remaining -= got;
+            if (read > expected || got == 0 && (read != expected || ~crc != expectedCrc))
+                throw new InvalidDataException("Office part size or checksum mismatch.");
+            crc = PreviewOverview.UpdateCrc(crc, buffer, offset, got);
+            return got;
+        }
+
+        protected override void Dispose(bool disposing) { if (disposing) input.Dispose(); base.Dispose(disposing); }
+        public override bool CanRead { get { return true; } }
+        public override bool CanSeek { get { return false; } }
+        public override bool CanWrite { get { return false; } }
+        public override long Length { get { throw new NotSupportedException(); } }
+        public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+        public override void Flush() { throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+        public override void SetLength(long value) { throw new NotSupportedException(); }
+        public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+    }
+
+    private sealed class Relationship { internal string Type, Target; }
+
+    private Dictionary<string, Relationship> Relationships(string part)
+    {
+        var result = new Dictionary<string, Relationship>(StringComparer.Ordinal);
+        int slash = part.LastIndexOf('/');
+        string directory = part.Substring(0, slash + 1);
+        Xml(directory + "_rels/" + part.Substring(slash + 1) + ".rels", "Relationships", Rel, xml =>
+            Children(xml, x => {
+                if (!Is(x, "Relationship", Rel)) return;
+                string id = x.GetAttribute("Id"), type = x.GetAttribute("Type"), target = x.GetAttribute("Target");
+                if (String.IsNullOrEmpty(id) || String.IsNullOrEmpty(type) || result.ContainsKey(id))
+                    throw new InvalidDataException("Invalid Office relationship.");
+                if (result.Count >= 8192) throw new XmlLimit();
+                int last = type.LastIndexOf('/');
+                string family = last > 0 ? type.Substring(0, last) : "";
+                result.Add(id, new Relationship {
+                    Type = Namespace(family) == R.NamespaceName ? type.Substring(last + 1) : "",
+                    Target = (x.GetAttribute("TargetMode") ?? "Internal") == "Internal" ?
+                        LocalPart(directory, target) : null
+                });
+            }));
+        return result;
+    }
+
+    private static string LocalPart(string directory, string target)
+    {
+        if (String.IsNullOrEmpty(target) || target.Length > 1024) return null;
+        string path = Uri.UnescapeDataString(target);
+        if (path.IndexOfAny(new[] { '\\', ':', '#', '?', '\0' }) >= 0 || path.StartsWith("//", StringComparison.Ordinal)) return null;
+        var names = new List<string>();
+        foreach (string segment in (path[0] == '/' ? path.Substring(1) : directory + path).Split('/'))
+        {
+            if (segment.Length == 0 || segment == ".") return null;
+            if (segment == "..")
+            {
+                if (names.Count == 0) return null;
+                names.RemoveAt(names.Count - 1);
+            }
+            else names.Add(segment);
+        }
+        return String.Join("/", names);
+    }
+
+    private static string Id(XmlReader reader)
+    {
+        var id = reader.GetAttribute("id", R.NamespaceName) ??
+            reader.GetAttribute("id", Strict + "officeDocument/relationships");
+        if (String.IsNullOrEmpty(id)) throw new InvalidDataException("Missing Office relationship ID.");
+        return id;
+    }
+
+    private static Relationship Target(Dictionary<string, Relationship> relationships, string id, string prefix)
+    {
+        Relationship resource;
+        if (!relationships.TryGetValue(id, out resource) || resource.Target == null ||
+            !resource.Target.StartsWith(prefix, StringComparison.Ordinal) ||
+            !resource.Target.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Unavailable Office package part.");
+        return resource;
+    }
+
+    private string Local(string en, string cn) { return zh ? cn : en; }
+
+    private sealed class Markdown
+    {
+        private readonly StringBuilder body = new StringBuilder();
+        private int bytes, lines = 1, column;
+        internal bool Truncated, Full;
+        internal bool Empty { get { return body.Length == 0; } }
+
+        internal void Add(string value)
+        {
+            if (Full) return;
+            int size = Encoding.UTF8.GetByteCount(value);
+            if (size > PreviewEdit.TextLimit - bytes) { Truncated = Full = true; return; }
+            int nextLines = lines, nextColumn = column;
+            foreach (char c in value)
+            {
+                if (c == '\n') { ++nextLines; nextColumn = 0; }
+                else if (++nextColumn > PreviewEdit.ColumnLimit) { Truncated = Full = true; return; }
+            }
+            if (nextLines > PreviewEdit.LineLimit) { Truncated = Full = true; return; }
+            body.Append(value);
+            bytes += size; lines = nextLines; column = nextColumn;
+        }
+
+        internal string Text(string value, int limit = 3500)
+        {
+            int n = Math.Min(value.Length, limit);
+            if (n < value.Length && Char.IsHighSurrogate(value[n - 1])) --n;
+            var text = new StringBuilder(n);
+            for (int i = 0; i < n; i++)
+            {
+                char c = value[i];
+                if (Char.IsWhiteSpace(c)) c = ' ';
+                else if (Char.IsControl(c) || Char.GetUnicodeCategory(c) == UnicodeCategory.Format) c = '\ufffd';
+                if (c >= '!' && c <= '~' && !Char.IsLetterOrDigit(c)) text.Append('\\');
+                text.Append(c);
+            }
+            if (n < value.Length) { Truncated = true; text.Append('…'); }
+            return text.ToString().Trim();
+        }
+
+        internal void Table(string[] heading, IEnumerable<string[]> rows)
+        {
+            // Keep tables small enough for the existing Markdown renderer to lay out
+            // as grids, rather than falling back to raw source for very large blocks.
+            int blockRows = Math.Min(16, Math.Max(1, 96 / heading.Length)), row = 0;
+            var header = Row(heading) + Row(Enumerable.Repeat("---", heading.Length));
+            var block = new StringBuilder(header);
+            foreach (var values in rows)
+            {
+                block.Append(Row(values));
+                if (++row == blockRows)
+                {
+                    Add(block.ToString() + "\n");
+                    if (Full) return;
+                    row = 0;
+                    block.Clear().Append(header);
+                }
+            }
+            if (row != 0) Add(block.ToString() + "\n");
+        }
+
+        private static string Row(IEnumerable<string> cells) { return "| " + String.Join(" | ", cells) + " |\n"; }
+        public override string ToString() { return body.ToString().TrimEnd(); }
+    }
+}

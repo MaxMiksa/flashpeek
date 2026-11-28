@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { ImageBudget } from "./load-budget.ts";
-import { control, isOverview, isPlayback, mediaByteLimit, mediaTime, pageTarget, parsePageReply,
-  transport, validPixels } from "./preview-content.ts";
+import { control, isOfficeMarkdown, isOverview, isPlayback, mediaByteLimit, mediaTime, pageTarget, parsePageReply,
+  transport, validOfficeFields, validPixels } from "./preview-content.ts";
 import { isNotice, noticeReason } from "./preview-notice.ts";
 import { previewWindowSize } from "./preview-layout.ts";
 import { waitForRequest } from "./request-files.ts";
@@ -53,6 +53,32 @@ test("ZIP uses inert entry paths and checks catalog size, encryption and ratios"
   assert.equal(isOverview({...zip, entries:[...zip.entries, row]}), false);
   assert.equal(isOverview({...zip, entries:[{...zip.entries[0], name:"z".repeat(257)}]}), false);
   assert.match(noticeReason({kind:"failed",code:"invalid-zip"},false), /ZIP.*damaged/);
+});
+
+test("RAR has packed sizes; 7z catalogs never imply packed sizes or encryption metadata", () => {
+  const rar = {...folder, kind:"rar", packedBytes:100, compression:0.8,
+    entries:[{...row, name:"nested/../report", packed:100, encrypted:true}]};
+  assert.equal(isOverview(rar), true);
+  assert.equal(isOverview({...rar, truncated:true, timedOut:true, compression:null}), true);
+  assert.equal(isOverview({...rar, kind:"7z", packedBytes:0, compression:null}), false);
+  const seven = {...folder, kind:"7z", entries:[{...row, name:"nested/report"}]};
+  assert.equal(isOverview(seven), true);
+  assert.equal(isOverview({...seven, packedBytes:100}), false);
+  assert.match(noticeReason({kind:"failed",code:"archive-encrypted"},false), /encrypted/);
+  assert.match(noticeReason({kind:"unsupported",code:"archive-unavailable"},true), /Windows 无法列出/);
+});
+
+test("Office Markdown is explicit, inert, and cannot carry a save capability", () => {
+  const office = {name:"REPORT.DOCX", bodyFormat:"office-markdown", body:"## Title", truncated:false};
+  assert.equal(isOfficeMarkdown(office), true);
+  assert.equal(validOfficeFields(office), true);
+  for (const changed of [{editable:true}, {editable:false}, {saveMode:"manual"}, {body:undefined},
+    {bodyFormat:undefined}, {bodyFormat:"html"}, {name:"report.md"}, {name:"report.doc"}, {truncated:"false"}])
+    assert.equal(validOfficeFields({...office, ...changed}), false);
+  assert.equal(validOfficeFields({name:"budget.xls", notice:{kind:"unsupported"}}), true);
+  assert.equal(validOfficeFields({name:"notes.md", body:"Ordinary Markdown", editable:true}), true);
+  assert.match(noticeReason({kind:"failed",code:"office-protected"},false), /password-protected/);
+  assert.match(noticeReason({kind:"unsupported",code:"office-legacy"},true), /另存为/);
 });
 
 test("PDF pager bounds every turn and only adopts an atomic matching page snapshot", () => {

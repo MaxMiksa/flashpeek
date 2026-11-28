@@ -18,7 +18,7 @@ Build-PreviewNative -OutputFile $launcher -Sources 'tests\LauncherTests.cpp' -Su
 & $launcher
 if ($LASTEXITCODE -ne 0) { throw 'LauncherTests failed.' }
 foreach ($suite in @(
-    @{ Main = 'RequestTests'; Directory = $windows; Source = 'tests\RequestTests.cs'; Extra = @($versionSource); Args = @($testRoot, $media) }
+    @{ Main = 'RequestTests'; Directory = $windows; Source = 'tests\RequestTests.cs'; Extra = @($versionSource, (Join-Path $windows 'tests\CatalogTests.cs')); Args = @($testRoot, $media) }
     @{ Main = 'UpdaterTests'; Directory = $updater; Source = 'tests\UpdaterTests.cs'; Extra = @(); Args = @($testRoot) }
 )) {
     $exe = Join-Path $testRoot ($suite.Main + '.exe')

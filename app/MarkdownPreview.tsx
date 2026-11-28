@@ -10,6 +10,7 @@ const verticalInsets = { paddingTop: chrome.height + space.sm, paddingBottom: sp
 const readingInset = space.xl;
 const column = { width: "100%" } as const;
 const plainViewport = { ...column, minWidth: 0, height: 200, backgroundColor: palette.codeBlock };
+const officeOptions = { ...markdownOptions, links: false, math: false };
 
 function PlainBlock(props: { readText: () => string; onFailure: () => void }) {
   const text = signal<string | undefined>(undefined);
@@ -36,9 +37,11 @@ function PlainBlock(props: { readText: () => string; onFailure: () => void }) {
   </View>;
 }
 
-export function MarkdownPreview(props: { body: string; styles: TextViewStyles; onReady: (plain: boolean) => void }) {
+export function MarkdownPreview(props: { body: string; styles: TextViewStyles; office?: boolean; onReady: (plain: boolean) => void }) {
   const source = props.body;
-  const plan = planMarkdownPreview(source, TextView.parse);
+  const options = props.office ? officeOptions : markdownOptions;
+  const plan = planMarkdownPreview(source, TextView.parse, options);
+  const links = props.office ? "report" : "open";
   const showSource = signal(plan.kind === "source");
   let reported: boolean | undefined;
   let frame: number | undefined;
@@ -68,20 +71,20 @@ export function MarkdownPreview(props: { body: string; styles: TextViewStyles; o
       </View>;
     if (plan.kind === "short")
       return <Scroll style={viewport} contentStyle={{ ...verticalInsets, paddingHorizontal: readingInset, alignItems: "center" }}>
-        <TextView markdown={source} options={markdownOptions} links="open" selectable style={column}
+        <TextView markdown={source} options={options} links={links} selectable style={column}
           styles={props.styles} onLayout={ready}/>
       </Scroll>;
     const renderCustom = plan.plainBlocks.length ? renderPlainBlock : undefined;
     if (!plan.virtualize)
       return <Scroll style={viewport} contentStyle={{ ...verticalInsets, paddingHorizontal: readingInset, alignItems: "center" }}>
-        <TextView document={plan.sections[0].document} links="open" selectable style={column}
+        <TextView document={plan.sections[0].document} links={links} selectable style={column}
           styles={props.styles} renderCustom={renderCustom} onLayout={ready}/>
       </Scroll>;
     return <View style={viewport} selectable>
       <List each={plan.sections} estimatedItemSize={sectionSize * 40} style={viewport} contentStyle={verticalInsets}>
         {(section, index) => <View style={{ alignItems: "center", paddingHorizontal: readingInset, paddingTop: section().inset }}
           onLayout={event => { if (index() === 0) ready(event); }}>
-          <TextView document={section().document} links="open" selectable style={column}
+          <TextView document={section().document} links={links} selectable style={column}
             styles={props.styles} renderCustom={renderCustom}/>
         </View>}
       </List>

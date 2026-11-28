@@ -88,6 +88,8 @@ internal sealed partial class PreviewRequest : IDisposable
             var mode = MediaWorker.Mode(ext);
             var playback = MediaWorker.PlaybackKind(ext);
             bool zip = ext == "zip";
+            bool archive = ext == "rar" || ext == "7z";
+            bool office = PreviewOffice.Supports(ext), readingCatalog = false;
             string failure;
             Action start = begin == null ? (Action)null : () => {
                 if (!current() || publish != null && !publish()) return;
@@ -99,7 +101,7 @@ internal sealed partial class PreviewRequest : IDisposable
             try
             {
                 var attributes = File.GetAttributes(source);
-                bool binary = mode != null || zip || playback != null;
+                bool binary = mode != null || zip || archive || office || playback != null;
                 bool unsupported = !binary && !TextExtensions.Contains(ext) && !TextNames.Contains(name);
                 if ((attributes & Cloud) != 0) failure = "cloud-only";
                 else if ((attributes & (FileAttributes.Device | FileAttributes.ReparsePoint)) != 0 ||
@@ -130,6 +132,19 @@ internal sealed partial class PreviewRequest : IDisposable
                             data["overview"] = PreviewOverview.Zip(stream, current);
                             failure = null;
                         }
+                        else if (archive)
+                        {
+                            readingCatalog = true;
+                            PreviewOverview.Summary overview;
+                            failure = ext == "rar" ? PreviewRar.Read(stream, current, out overview) :
+                                PreviewSevenZip.Read(stream, source, current, out overview);
+                            if (failure == null) data["overview"] = overview;
+                        }
+                        else if (office)
+                        {
+                            readingCatalog = true;
+                            failure = PreviewOffice.Read(stream, ext, (bool)data["zh"], current, data);
+                        }
                         else if (playback != null)
                         {
                             failure = request.PreparePlayback(stream, worker, ext, playback, current, start, data, cancellationSignals);
@@ -155,15 +170,20 @@ internal sealed partial class PreviewRequest : IDisposable
                     }
                 }
             }
-            catch (InvalidDataException) { failure = zip && !folder ? "invalid-zip" : "file-unavailable"; }
-            catch (NotSupportedException) { failure = zip && !folder ? "zip-limit" : "file-unavailable"; }
+            catch (InvalidDataException) { failure = readingCatalog ? (office ? "invalid-office" : "invalid-archive") :
+                zip && !folder ? "invalid-zip" : "file-unavailable"; }
+            catch (NotSupportedException) { failure = readingCatalog ? (office ? "office-limit" : "archive-limit") :
+                zip && !folder ? "zip-limit" : "file-unavailable"; }
+            catch (System.Xml.XmlException) { if (!readingCatalog || !office) throw; failure = "invalid-office"; }
+            catch (DecoderFallbackException) { if (!readingCatalog || !archive) throw; failure = "invalid-archive"; }
             catch (TimeoutException) { failure = "timeout"; }
             catch (Exception error)
             {
                 if (!(error is IOException || error is UnauthorizedAccessException ||
                       error is System.ComponentModel.Win32Exception || error is InvalidOperationException)) throw;
-                if (strictAccess) throw;
-                failure = folder ? "file-unavailable" : zip ? "invalid-zip" : playback != null ? "media-failed" :
+                if (strictAccess && !readingCatalog) throw;
+                failure = readingCatalog ? (office ? "invalid-office" : "invalid-archive") :
+                    folder ? "file-unavailable" : zip ? "invalid-zip" : playback != null ? "media-failed" :
                     mode != null ? MediaWorker.Failure(mode) : "file-unavailable";
             }
 
@@ -171,8 +191,9 @@ internal sealed partial class PreviewRequest : IDisposable
             {
                 if (strictAccess && (failure == "file-unavailable" || failure == "cloud-only"))
                     throw new IOException(failure == "cloud-only" ? "File is not available offline." : "File is not accessible as a local file.");
-                string failureKind = failure == "unsupported-type" ? "unsupported" :
-                    failure == "too-large" || failure == "too-many-pixels" || failure == "cloud-only" || failure == "zip-limit" ? "limit" : "failed";
+                string failureKind = failure == "unsupported-type" || failure == "office-legacy" || failure == "archive-unavailable"
+                    ? "unsupported" : failure == "too-large" || failure == "too-many-pixels" || failure == "cloud-only" ||
+                    failure.EndsWith("-limit", StringComparison.Ordinal) ? "limit" : "failed";
                 data = request.Notice(failureKind, failure);
             }
             staged = request.Publish(data, () => current() && (publish == null || publish()) && current());

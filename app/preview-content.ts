@@ -6,7 +6,7 @@ const videoAsset = /^media\.(?:mp4|m4v|mov|webm|mkv)$/;
 
 export type OverviewRow = {name: string; directory: boolean; encrypted: boolean; size: number; packed: number; modified: number};
 export type Overview = {
-  kind: "folder" | "zip"; files: number; folders: number; total: number; bytes: number; packedBytes: number;
+  kind: "folder" | "zip" | "rar" | "7z"; files: number; folders: number; total: number; bytes: number; packedBytes: number;
   compression: number | null; truncated: boolean; timedOut: boolean; listLimited: boolean; skipped: number;
   entries: OverviewRow[];
 };
@@ -38,24 +38,44 @@ export function isRaster(value: unknown): value is Raster {
 
 export function isOverview(value: unknown): value is Overview {
   const v = record(value);
-  if (!v || (v.kind !== "folder" && v.kind !== "zip") || !Array.isArray(v.entries)) return false;
+  if (!v || (v.kind !== "folder" && v.kind !== "zip" && v.kind !== "rar" && v.kind !== "7z") ||
+      !Array.isArray(v.entries)) return false;
   const max = v.kind === "folder" ? 5_000 : 50_000;
   if (!whole(v.total, 0, max) || !whole(v.files, 0, v.total) || !whole(v.folders, 0, v.total) ||
       v.files + v.folders !== v.total || !whole(v.bytes) || !whole(v.packedBytes) ||
       !whole(v.skipped, 0, max) || v.entries.length > Math.min(v.total, 500) ||
       typeof v.truncated !== "boolean" || typeof v.timedOut !== "boolean" || typeof v.listLimited !== "boolean" ||
       v.timedOut && !v.truncated) return false;
-  const zip = v.kind === "zip";
-  const ratio = zip && v.bytes > 0 ? 1 - v.packedBytes / v.bytes : null;
+  const archive = v.kind !== "folder";
+  const packed = v.kind === "zip" || v.kind === "rar";
+  if (!packed && v.packedBytes !== 0) return false;
+  const ratio = packed && v.bytes > 0 && (v.kind === "zip" || !v.truncated) ? 1 - v.packedBytes / v.bytes : null;
   if (ratio === null ? v.compression !== null : typeof v.compression !== "number" || !Number.isFinite(v.compression) ||
       Math.abs(v.compression - ratio) > 1e-9 * Math.max(1, Math.abs(ratio))) return false;
   return v.entries.every(row => {
     const e = record(row);
     return e && typeof e.name === "string" && e.name.length > 0 && e.name.length <= 256 &&
-      (zip || !/[\\/]/.test(e.name)) && typeof e.directory === "boolean" && typeof e.encrypted === "boolean" &&
-      (zip || !e.encrypted) && whole(e.size, 0, v.bytes as number) &&
+      (archive || !/[\\/]/.test(e.name)) && typeof e.directory === "boolean" && typeof e.encrypted === "boolean" &&
+      (packed || !e.encrypted) && whole(e.size, 0, v.bytes as number) &&
       whole(e.packed, 0, v.packedBytes as number) && whole(e.modified, -62_135_596_800_000, 253_402_300_799_999);
   });
+}
+
+const officeName = /\.(?:docx?|xlsx?|pptx?)$/i;
+const openXmlName = /\.(?:docx|xlsx|pptx)$/i;
+export function isOfficeMarkdown(value: unknown) {
+  const v = record(value);
+  return v?.bodyFormat === "office-markdown";
+}
+
+export function validOfficeFields(value: unknown) {
+  const v = record(value);
+  if (!v || typeof v.name !== "string") return false;
+  if (isOfficeMarkdown(v))
+    return openXmlName.test(v.name) && typeof v.body === "string" && typeof v.truncated === "boolean" &&
+      v.editable === undefined && v.saveMode === undefined;
+  if (v.bodyFormat !== undefined) return false;
+  return !officeName.test(v.name) || (v.body === undefined && v.editable === undefined && v.saveMode === undefined);
 }
 
 export function isPlayback(value: unknown, size: unknown): value is Playback {

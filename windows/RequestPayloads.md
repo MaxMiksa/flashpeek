@@ -4,13 +4,21 @@ External hosts can use the same read-only payloads as the bundled Explorer and C
 
 In addition to `name`, `size`, `zh`, and `openable`, send exactly one content form. These forms are never editable.
 
-## Folder and ZIP overview
+## Folder and archive overview
 
 Use `overview: { kind, files, folders, total, bytes, packedBytes, compression, truncated, timedOut, listLimited, skipped, entries }`. Sizes are nonnegative safe integer bytes; counts are nonnegative integers and `total = files + folders`.
 
 - For `kind: "folder"`, totals cover the scanned subtree and `entries` lists up to 500 sorted top-level items. `packedBytes` is zero and `compression` is null. Stop at 5,000 visited items or the scan deadline, mark partial totals with `truncated`, and set `timedOut` if the deadline was reached. Do not descend through links, junctions, or offline placeholders. With `openable: true`, clicking Open folder asks the host to open the folder in Explorer.
 - For `kind: "zip"`, read the central directory only. `entries` contains the first 500 records; `listLimited` says there are more. `compression` is `1 - packedBytes / bytes`, or null for an empty archive. Do not open entry streams or extract files. For damaged or over-budget catalogs, publish a notice with `invalid-zip` or `zip-limit` instead.
-- A row is `{ name, directory, encrypted, size, packed, modified }`. `name` is inert display text (up to 256 UTF‑16 code units), not a destination or a URL. Folder rows use the basename and Unix milliseconds for `modified`; ZIP rows show the archive's entry path and can set `modified` to zero. `encrypted` is a ZIP central-directory flag.
+- For `kind: "rar"`, read only RAR4/RAR5 block headers. The same size, packed-size and encryption fields apply as for ZIP. Set `truncated: true` and `compression: null` when the totals are partial (for example, a split volume).
+- For `kind: "7z"`, list entries without extracting. Per-entry packed sizes and flags are not exposed by the Windows listing: send `packed: 0`, `encrypted: false`, `packedBytes: 0`, and `compression: null`. For RAR or 7z catalog failures, use `archive-encrypted`, `invalid-archive`, `archive-unavailable`, `archive-limit`, or `timeout` as appropriate.
+- A row is `{ name, directory, encrypted, size, packed, modified }`. `name` is inert display text (up to 256 UTF‑16 code units), not a destination or a URL. Folder rows use the basename and Unix milliseconds for `modified`; archive rows use the entry path and can set `modified` to zero.
+
+## Office documents
+
+For a `.docx`, `.xlsx`, or `.pptx` filename, send `{ body, bodyFormat: "office-markdown", truncated }`. Keep the UTF-8 Markdown within 160 KiB and omit `editable` and `saveMode` entirely. The viewer treats images, HTML and links as inert. Escape extracted text before adding Markdown structure and never load external relationships or execute formulas, macros, or embedded content.
+
+Word uses headings, paragraphs, lists, and tables. Excel uses named worksheet sections with used row and column bounds, up to 120 rows × 24 columns per sheet (cached values only), and PowerPoint uses numbered slide sections in presentation order. Mark excerpts and clipped content with `truncated: true`. Send a normal `notice` with `office-legacy`, `office-protected`, `invalid-office`, `office-limit`, or `timeout` when a preview is unavailable; the existing Open/Show file action still applies.
 
 ## PDF paging
 

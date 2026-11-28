@@ -9,7 +9,7 @@ import process from "process";
 import { pathToFileURL } from "url";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { ImageBudget, skipHighlighting } from "./load-budget";
-import { isOverview, isPlayback, isRaster, whole, type Overview, type Playback } from "./preview-content";
+import { isOfficeMarkdown, isOverview, isPlayback, isRaster, validOfficeFields, whole, type Overview, type Playback } from "./preview-content";
 import { minWindow, previewWindowSize } from "./preview-layout";
 import { isNotice, noticeReason, type Notice } from "./preview-notice";
 import { optionalStat, requestCancelled, waitForRequest } from "./request-files";
@@ -22,6 +22,7 @@ import { chrome, motion, palette, shortcuts, space, type } from "./ui/preview-th
 type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
   image?: string; width?: number; height?: number; body?: string; ext?: string; truncated?: boolean;
+  bodyFormat?: "office-markdown";
   imageWidth?: number; imageHeight?: number; poster?: boolean; pageCount?: number; page?: number;
   overview?: Overview; media?: Playback;
   editable?: boolean; saveMode?: "manual"; notice?: Notice;
@@ -81,7 +82,8 @@ function extension(f: Item) {
 }
 
 function isMarkdown(f: Item) {
-  return f.body !== undefined && !f.notice && (["md", "markdown"].includes(extension(f)) || /\.(?:md|markdown)$/i.test(f.name));
+  return f.body !== undefined && !f.notice && (isOfficeMarkdown(f) ||
+    ["md", "markdown"].includes(extension(f)) || /\.(?:md|markdown)$/i.test(f.name));
 }
 
 function editorHasLineNumbers(ext: string) {
@@ -420,6 +422,7 @@ function App() {
       const data = JSON.parse(payload);
       const has = (key: string) => data[key] !== undefined;
       if (typeof data.name !== "string" || data.name.length > 255 ||
+          !validOfficeFields(data) ||
           !Number.isSafeInteger(data.size) || data.size < 0 ||
           Number(has("notice")) + Number(has("image")) + Number(has("body")) + Number(has("overview")) + Number(has("media")) !== 1 ||
           (has("pageCount") && (!has("image") || data.poster === true || !whole(data.pageCount, 1, 0x7fffffff))) ||
@@ -428,9 +431,10 @@ function App() {
             has("overview") ? !isOverview(data.overview) : has("media") ? !isPlayback(data.media, data.size) :
               typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
       await preferenceReady;
-      const manual = data.saveMode === "manual";
+      const office = isOfficeMarkdown(data);
+      const manual = !office && data.saveMode === "manual";
       const next: Item = { ...data, request, saveMode: manual ? "manual" : undefined,
-        editable: (manual || data.editable === true) && typeof data.body === "string" && !data.truncated };
+        editable: !office && (manual || data.editable === true) && typeof data.body === "string" && !data.truncated };
       if (next.image) {
         const info = await lstat(join(dirname(dirname(request)), next.image));
         if (!info.isFile() || info.size < 1 || info.size > 12 * 1024 * 1024) throw Error("Invalid staged image");
@@ -562,7 +566,7 @@ function App() {
           f.poster === true ? (f.zh ? "视频封面" : "Video poster") : null,
           f.pageCount === undefined || paging ? null : f.pageCount === 1 ? "PDF" :
             (f.zh ? `PDF · 第 1/${f.pageCount} 页` : `PDF · Page 1 of ${f.pageCount}`),
-          f.truncated ? (f.zh ? "仅预览开头" : "Partial preview") : null,
+          f.truncated ? (f.zh ? (isOfficeMarkdown(f) ? "部分预览" : "仅预览开头") : "Partial preview") : null,
           (!markdown || markdownSource() ? plainSource : plainMarkdown()) ? (f.zh ? "纯文本" : "Plain text") : null,
         ].filter(Boolean).join(" · ");
         return info ? <PreviewNotice label={info}/> : null;
@@ -599,6 +603,7 @@ function App() {
             onLoad={() => painted(f)} onError={() => failed(f)}/>
         </View> : markdown ? <>
           {() => !markdownSource() ? <MarkdownPreview body={markdownBody()} styles={markdownStyles}
+            office={isOfficeMarkdown(f)}
             onReady={plain => { if (item() === f) plainMarkdown.set(plain); painted(f); }}/> : null}
           {() => markdownEditorMounted() ? <View accessibilityElementsHidden={!markdownSource()}
             style={{flex:1,display:markdownSource() ? "flex" : "none"}}>

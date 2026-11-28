@@ -22,24 +22,26 @@ const sizeStyle = {width:68,textAlign:"right",fontSize:type.chrome,color:palette
   fontVariant:["tabular-nums"] as ["tabular-nums"]} as const;
 const rightStyle = (zip: boolean) => ({...sizeStyle,width:zip ? 76 : 117});
 
-function Entry(props: {row: () => OverviewRow; zip: boolean; zh: boolean}) {
+function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boolean}) {
+  const folder = props.kind === "folder";
   return <View style={rowStyle} role="row" accessibilityLabel={props.row().encrypted
     ? (props.zh ? "已加密：" : "Encrypted: ") + props.row().name : undefined}>
     <Icon name={props.row().directory ? "folder" : "file"}/>
     <Text style={nameStyle}>{props.row().name}</Text>
     {props.row().encrypted ? <Icon name="lock" size={14}/> : null}
     <Text style={sizeStyle}>{props.row().directory ? "—" : byteLabel(props.row().size)}</Text>
-    <Text style={rightStyle(props.zip)}>{props.zip
-      ? props.row().directory ? "—" : byteLabel(props.row().packed) : modified(props.row().modified)}</Text>
+    {props.kind === "7z" ? null : <Text style={rightStyle(!folder)}>{folder ? modified(props.row().modified) :
+      props.row().directory ? "—" : byteLabel(props.row().packed)}</Text>}
   </View>;
 }
 
 export function OverviewPreview(props: {overview: Overview; zh: boolean}) {
-  const data = props.overview, zh = props.zh, zip = data.kind === "zip";
-  const stats = zip
+  const data = props.overview, zh = props.zh, folder = data.kind === "folder";
+  const packed = data.kind === "zip" || data.kind === "rar";
+  const stats = !folder
     ? (zh ? `${data.total} 个条目 · ${data.folders} 个文件夹` : `${data.total} entries · ${data.folders} folders`)
     : (zh ? `${data.files} 个文件 · ${data.folders} 个子文件夹` : `${data.files} files · ${data.folders} folders`);
-  const sizes = zip ? `${byteLabel(data.bytes)} → ${byteLabel(data.packedBytes)}` : byteLabel(data.bytes);
+  const sizes = packed ? `${byteLabel(data.bytes)} → ${byteLabel(data.packedBytes)}` : byteLabel(data.bytes);
   const rate = data.compression === null ? "" : (zh ? "压缩率 " : "Savings ") + `${(100 * data.compression).toFixed(1)}%`;
   const footnote = [data.timedOut ? (zh ? "扫描超时，仅显示已扫描项目" : "Scan timed out; totals are partial") :
     data.truncated ? (zh ? "达到扫描上限，统计不完整" : "Scan limit reached; totals are partial") : "",
@@ -51,16 +53,17 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean}) {
       <Text style={{color:palette.fg,fontSize:type.chrome}}>{rate ? `${sizes}  ·  ${rate}` : sizes}</Text>
     </View>
     <View style={{...rowStyle,backgroundColor:palette.notice,borderTopWidth:1}}>
-      <Text style={nameStyle}>{zip ? (zh ? "路径" : "Path") : (zh ? "顶层名称" : "Top-level name")}</Text>
-      <Text style={sizeStyle}>{zip ? (zh ? "原始大小" : "Original") : (zh ? "大小" : "Size")}</Text>
-      <Text style={rightStyle(zip)}>{zip ? (zh ? "压缩后" : "Packed") : (zh ? "修改时间" : "Modified")}</Text>
+      <Text style={nameStyle}>{folder ? (zh ? "顶层名称" : "Top-level name") : (zh ? "路径" : "Path")}</Text>
+      <Text style={sizeStyle}>{folder ? (zh ? "大小" : "Size") : (zh ? "原始大小" : "Original")}</Text>
+      {data.kind === "7z" ? null : <Text style={rightStyle(!folder)}>{folder ? (zh ? "修改时间" : "Modified") :
+        (zh ? "压缩后" : "Packed")}</Text>}
     </View>
     <List each={data.entries} role="table" accessibilityLabel={zh ? "条目" : "Entries"} focusable smoothWheel
       style={{flex:1,minHeight:0}}
       empty={() => <Text style={{padding:space.lg,fontSize:type.body,color:palette.fg}}>
         {zh ? "没有可显示的条目" : "No entries to show"}
       </Text>}>
-      {row => <Entry row={row} zip={zip} zh={zh}/>}
+      {row => <Entry row={row} kind={data.kind} zh={zh}/>}
     </List>
     {footnote ? <Text style={{paddingHorizontal:space.lg,paddingVertical:space.sm,borderTopWidth:1,borderColor:palette.line,
       fontSize:type.chrome,color:palette.fg}}>{footnote}</Text> : null}
