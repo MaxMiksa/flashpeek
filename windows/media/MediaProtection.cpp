@@ -85,12 +85,12 @@ void limitMemory(HANDLE job, SIZE_T bytes) {
     checkWin(SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)));
 }
 
-HANDLE startLimits(bool capMemory) {
+HANDLE startLimits(SIZE_T memory) {
     File job(nullptr);
-    if (capMemory) {
+    if (memory) {
         job.handle = CreateJobObjectW(nullptr, nullptr);
         checkWin(job.handle != nullptr);
-        limitMemory(job.handle, 160ull << 20);
+        limitMemory(job.handle, memory);
         checkWin(AssignProcessToJobObject(job.handle, GetCurrentProcess()));
     }
     File timer(CreateWaitableTimerW(nullptr, TRUE, nullptr));

@@ -3,6 +3,11 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
+#include <codecapi.h>
+#include <strmif.h>
+#include <cstring>
+#include <limits>
+#include <new>
 #include <cstdio>
 #include <vector>
 
@@ -17,19 +22,41 @@ struct ComApartment {
 // Media Foundation gets a seekable handle, not a URL it can reopen or resolve.
 // Keep every read on that handle and cap decoder read-ahead across all seeks.
 class Source final : public IStream {
-    File file;
-    ULONGLONG size, budget;
+    struct Shared {
+        File file;
+        const ULONGLONG size;
+        ULONGLONG budget, ioBudget, cacheStart = 0, fileOffset = 0;
+        DWORD cached = 0;
+        BYTE cache[64 * 1024];
+        SRWLOCK lock = SRWLOCK_INIT;
+        Shared(HANDLE handle, ULONGLONG length, ULONGLONG limit)
+            : file(handle), size(length), budget(limit), ioBudget(limit) {}
+        HRESULT readAt(ULONGLONG offset, void* bytes, DWORD length, DWORD& done) {
+            if (length > ioBudget) return STG_E_READFAULT;
+            LARGE_INTEGER position{};
+            position.QuadPart = static_cast<LONGLONG>(offset);
+            if (fileOffset != offset && !SetFilePointerEx(file.handle, position, nullptr, FILE_BEGIN))
+                return HRESULT_FROM_WIN32(GetLastError());
+            fileOffset = offset;
+            if (!ReadFile(file.handle, bytes, length, &done, nullptr)) return HRESULT_FROM_WIN32(GetLastError());
+            fileOffset += done;
+            ioBudget -= done;
+            return done ? S_OK : STG_E_READFAULT;
+        }
+    };
+    const std::shared_ptr<Shared> state;
+    ULONGLONG at;
     LONG refs = 1;
-    SRWLOCK lock = SRWLOCK_INIT;
     struct Lock {
         SRWLOCK* lock;
         explicit Lock(SRWLOCK& value) : lock(&value) { AcquireSRWLockExclusive(lock); }
         ~Lock() { ReleaseSRWLockExclusive(lock); }
     };
+    Source(std::shared_ptr<Shared> shared, ULONGLONG offset) : state(std::move(shared)), at(offset) {}
 public:
     Source(HANDLE handle, ULONGLONG length, ULONGLONG limit)
-        : file(handle), size(length), budget(limit) {}
-    ULONGLONG Length() const { return size; }
+        : state(std::make_shared<Shared>(handle, length, limit)), at(0) {}
+    ULONGLONG Length() const { return state->size; }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
@@ -45,29 +72,66 @@ public:
         return result;
     }
     HRESULT STDMETHODCALLTYPE Read(void* buffer, ULONG count, ULONG* read) override {
-        Lock guard(lock);
+        Lock guard(state->lock);
         if (read) *read = 0;
         if (!count) return S_OK;
-        if (count > budget) return STG_E_READFAULT;
-        DWORD done = 0;
-        if (!ReadFile(file.handle, buffer, count, &done, nullptr)) return HRESULT_FROM_WIN32(GetLastError());
-        budget -= done;
-        if (read) *read = done;
+        if (!buffer) return STG_E_INVALIDPOINTER;
+        auto& s = *state;
+        const auto wanted = static_cast<ULONG>(std::min<ULONGLONG>(count, at < s.size ? s.size - at : 0));
+        if (wanted > s.budget) return STG_E_READFAULT;
+        ULONG done = 0;
+        auto* destination = static_cast<BYTE*>(buffer);
+        while (done < wanted) {
+            DWORD n = 0;
+            if (at < s.cacheStart || at - s.cacheStart >= s.cached) {
+                // Align fills so codecs reading bottom-up scanlines also reuse
+                // the buffer. Large requests already amortize the syscall.
+                const auto start = at & ~(ULONGLONG(sizeof(s.cache)) - 1);
+                const auto length = static_cast<DWORD>(std::min<ULONGLONG>(sizeof(s.cache), s.size - start));
+                if (wanted - done >= sizeof(s.cache) || length > s.ioBudget) {
+                    const auto hr = s.readAt(at, destination + done, wanted - done, n);
+                    if (FAILED(hr)) return hr;
+                } else {
+                    s.cached = 0;
+                    const auto hr = s.readAt(start, s.cache, length, s.cached);
+                    if (FAILED(hr)) return hr;
+                    s.cacheStart = start;
+                    if (at - start >= s.cached) return STG_E_READFAULT;
+                }
+            }
+            if (!n) {
+                const auto offset = static_cast<DWORD>(at - s.cacheStart);
+                n = std::min(wanted - done, s.cached - offset);
+                std::memcpy(destination + done, s.cache + offset, n);
+            }
+            done += n;
+            at += n;
+            s.budget -= n;
+            if (read) *read = done;
+        }
         return done == count ? S_OK : S_FALSE;
     }
     HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER* position) override {
-        Lock guard(lock);
+        Lock guard(state->lock);
         if (origin > STREAM_SEEK_END) return STG_E_INVALIDFUNCTION;
-        LARGE_INTEGER at{};
-        if (!SetFilePointerEx(file.handle, move, &at, origin)) return HRESULT_FROM_WIN32(GetLastError());
-        if (position) position->QuadPart = static_cast<ULONGLONG>(at.QuadPart);
+        const ULONGLONG base = origin == STREAM_SEEK_SET ? 0 : origin == STREAM_SEEK_CUR ? at : state->size;
+        if (move.QuadPart < 0) {
+            const auto back = ULONGLONG(-(move.QuadPart + 1)) + 1;
+            if (back > base) return STG_E_INVALIDFUNCTION;
+            at = base - back;
+        } else {
+            if (ULONGLONG(move.QuadPart) > ULONGLONG(std::numeric_limits<LONGLONG>::max()) - base)
+                return STG_E_INVALIDFUNCTION;
+            at = base + move.QuadPart;
+        }
+        if (position) position->QuadPart = at;
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Stat(STATSTG* out, DWORD) override {
         if (!out) return E_POINTER;
         *out = {};
         out->type = STGTY_STREAM;
-        out->cbSize.QuadPart = size;
+        out->cbSize.QuadPart = state->size;
         out->grfMode = STGM_READ;
         return S_OK;
     }
@@ -78,7 +142,12 @@ public:
     HRESULT STDMETHODCALLTYPE Revert() override { return STG_E_ACCESSDENIED; }
     HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return STG_E_INVALIDFUNCTION; }
     HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return STG_E_INVALIDFUNCTION; }
-    HRESULT STDMETHODCALLTYPE Clone(IStream**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Clone(IStream** stream) override {
+        if (!stream) return E_POINTER;
+        Lock guard(state->lock);
+        *stream = new (std::nothrow) Source(state, at);
+        return *stream ? S_OK : E_OUTOFMEMORY;
+    }
 };
 
 ComPtr<Source> openLocal(const wchar_t* path, ULONGLONG budget) {
@@ -149,43 +218,61 @@ ComPtr<IWICBitmapSource> jpegFast(IWICImagingFactory* wic, IWICBitmapFrameDecode
     if (w * 10 < target.w * 9 || h * 10 < target.h * 9 || w > full.w || h > full.h ||
         w * h >= full.w * full.h || FAILED(transform->GetClosestPixelFormat(&format)) ||
         format != GUID_WICPixelFormat24bppBGR) return {};
-    const UINT stride = (w * 3u + 3u) & ~3u;
-    std::vector<BYTE> pixels(stride * h);
+    BitmapWrite decoded(wic, {w, h}, format);
     if (FAILED(transform->CopyPixels(nullptr, w, h, &format, WICBitmapTransformRotate0,
-        stride, static_cast<UINT>(pixels.size()), pixels.data()))) return {};
-    ComPtr<IWICBitmap> decoded;
-    check(wic->CreateBitmapFromMemory(w, h, format, stride, static_cast<UINT>(pixels.size()), pixels.data(), &decoded));
-    return decoded;
+        decoded.stride, decoded.length, decoded.bytes))) return {};
+    return decoded.bitmap;
 }
 
-Result encode(IWICImagingFactory* wic, Raster& raster, Size full, IStream* output,
-    bool jpeg, Orientation orientation) {
-    if (swapsAxes(orientation)) std::swap(full.w, full.h);
-    const Size target = raster.size;
+void encodePixels(IWICImagingFactory* wic, IStream* output, Size target, UINT stride, BYTE* pixels,
+    bool jpeg, bool alpha) {
     ComPtr<IWICBitmapEncoder> encoder;
     check(wic->CreateEncoder(jpeg ? GUID_ContainerFormatJpeg : GUID_ContainerFormatPng, nullptr, &encoder));
     check(encoder->Initialize(output, WICBitmapEncoderNoCache));
     ComPtr<IWICBitmapFrameEncode> frame;
     ComPtr<IPropertyBag2> properties;
     check(encoder->CreateNewFrame(&frame, &properties));
-    if (jpeg && properties) {
+    if (properties) {
         PROPBAG2 property{};
-        wchar_t quality[] = L"ImageQuality";
-        property.pstrName = quality;
+        wchar_t quality[] = L"ImageQuality", filter[] = L"FilterOption";
         VARIANT value{};
-        value.vt = VT_R4;
-        value.fltVal = .92f;
+        property.pstrName = jpeg ? quality : filter;
+        if (jpeg) {
+            value.vt = VT_R4;
+            value.fltVal = .92f;
+        } else {
+            value.vt = VT_UI1;
+            value.bVal = WICPngFilterNone;
+        }
         check(properties->Write(1, &property, &value));
     }
     check(frame->Initialize(properties.Get()));
     check(frame->SetSize(target.w, target.h));
-    WICPixelFormatGUID format = jpeg ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
+    const auto& pixelFormat = alpha ? GUID_WICPixelFormat32bppBGRA : GUID_WICPixelFormat24bppBGR;
+    auto format = pixelFormat;
     check(frame->SetPixelFormat(&format));
-    require(format == (jpeg ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA));
-    check(frame->WritePixels(target.h, raster.stride, static_cast<UINT>(raster.pixels.size()), raster.pixels.data()));
+    require(format == pixelFormat);
+    check(frame->WritePixels(target.h, stride, stride * target.h, pixels));
     check(frame->Commit());
     check(encoder->Commit());
-    return {full, target};
+}
+
+Result encode(IWICImagingFactory* wic, Raster& raster, Size full, IStream* output, bool alpha,
+    Orientation orientation) {
+    if (swapsAxes(orientation)) std::swap(full.w, full.h);
+    const auto target = raster.size;
+    if (!alpha && raster.stride == target.w * 4) {
+        // Compact opaque BGRA in place. Each destination trails its source.
+        auto* pixels = raster.pixels.data();
+        for (UINT i = 0; i < target.w * target.h; ++i) {
+            pixels[i * 3] = pixels[i * 4];
+            pixels[i * 3 + 1] = pixels[i * 4 + 1];
+            pixels[i * 3 + 2] = pixels[i * 4 + 2];
+        }
+        raster.stride = target.w * 3;
+    }
+    encodePixels(wic, output, target, raster.stride, raster.pixels.data(), !alpha, alpha);
+    return {full, target, alpha ? "png" : "jpg"};
 }
 
 void staticPng(Source* source) {
@@ -225,48 +312,99 @@ ComPtr<IWICBitmapSource> convert(IWICImagingFactory* wic, IWICBitmapSource* sour
     return converter;
 }
 
-Raster imageRaster(IWICImagingFactory* wic, ComPtr<IWICBitmapSource> bitmap, Size target, bool jpeg,
+Raster imageRaster(IWICImagingFactory* wic, ComPtr<IWICBitmapSource> bitmap, Size target, bool alpha,
     Orientation orientation) {
-    const auto& format = jpeg ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
+    const auto& format = alpha ? GUID_WICPixelFormat32bppBGRA : GUID_WICPixelFormat24bppBGR;
     Size actual{};
     check(bitmap->GetSize(&actual.w, &actual.h));
     if (actual.w != target.w || actual.h != target.h) {
-        bitmap = convert(wic, bitmap.Get(), jpeg ? format : GUID_WICPixelFormat32bppPBGRA);
+        bitmap = convert(wic, bitmap.Get(), alpha ? GUID_WICPixelFormat32bppPBGRA : format);
         ComPtr<IWICBitmapScaler> scaler;
         check(wic->CreateBitmapScaler(&scaler));
-        check(scaler->Initialize(bitmap.Get(), target.w, target.h, WICBitmapInterpolationModeFant));
+        const auto interpolation = actual.w <= target.w * 2 && actual.h <= target.h * 2
+            ? WICBitmapInterpolationModeLinear : WICBitmapInterpolationModeFant;
+        check(scaler->Initialize(bitmap.Get(), target.w, target.h, interpolation));
         bitmap = scaler;
     }
     bitmap = convert(wic, bitmap.Get(), format);
-    const UINT channels = jpeg ? 3u : 4u;
+    const UINT channels = alpha ? 4u : 3u;
     Raster pixels(target, channels);
     // A single full-rectangle CopyPixels is valid even for odd, subsampled JPEGs.
     check(bitmap->CopyPixels(nullptr, pixels.stride, static_cast<UINT>(pixels.pixels.size()), pixels.pixels.data()));
     if (orientation == Orientation::normal) return pixels;
     const Transform transform(target, orientation, channels);
     Raster result(transform.size, channels);
-    for (UINT y = 0; y < target.h; ++y)
-        for (UINT x = 0; x < target.w; ++x)
-            std::copy_n(pixels.pixels.data() + y * pixels.stride + x * channels, channels,
-                result.pixels.data() + transform.offset(x, y));
+    const UINT tile = swapsAxes(orientation) ? 32u : std::max(target.w, target.h);
+    for (UINT by = 0; by < target.h; by += tile)
+        for (UINT bx = 0; bx < target.w; bx += tile)
+            for (UINT y = by; y < std::min(by + tile, target.h); ++y)
+                for (UINT x = bx; x < std::min(bx + tile, target.w); ++x)
+                    std::copy_n(pixels.pixels.data() + y * pixels.stride + x * channels, channels,
+                        result.pixels.data() + transform.offset(x, y));
     return result;
+}
+
+bool canHaveAlpha(IWICImagingFactory* wic, IWICBitmapSource* bitmap) {
+    WICPixelFormatGUID format{};
+    check(bitmap->GetPixelFormat(&format));
+    ComPtr<IWICComponentInfo> component;
+    ComPtr<IWICPixelFormatInfo2> info;
+    BOOL transparent = FALSE;
+    if (FAILED(wic->CreateComponentInfo(format, &component)) || FAILED(component.As(&info)) ||
+        FAILED(info->SupportsTransparency(&transparent))) return true;
+    if (transparent) return true;
+    ComPtr<IWICPalette> palette;
+    return SUCCEEDED(wic->CreatePalette(&palette)) && SUCCEEDED(bitmap->CopyPalette(palette.Get())) &&
+        SUCCEEDED(palette->HasAlpha(&transparent)) && transparent;
+}
+
+bool hasAlpha(IWICImagingFactory* wic, IWICBitmapSource* source, Raster& raster) {
+    for (size_t at = 3; at < raster.pixels.size(); at += 4)
+        if (raster.pixels[at] != 255) return true;
+    Size full{};
+    check(source->GetSize(&full.w, &full.h));
+    if (full.w * full.h == raster.size.w * raster.size.h) return false;
+    // Downsampling can round a tiny translucent region up to opaque.
+    auto rgba = convert(wic, source, GUID_WICPixelFormat32bppBGRA);
+    constexpr UINT rows = 16;
+    Raster strip({full.w, rows}, 4);
+    for (UINT y = 0; y < full.h; y += rows) {
+        const UINT height = std::min(rows, full.h - y);
+        const WICRect rect{0, static_cast<INT>(y), static_cast<INT>(full.w), static_cast<INT>(height)};
+        check(rgba->CopyPixels(&rect, strip.stride, strip.stride * height, strip.pixels.data()));
+        for (size_t at = 3; at < strip.stride * height; at += 4)
+            if (strip.pixels[at] != 255) return true;
+    }
+    return false;
+}
+
+Result encodeStill(IWICImagingFactory* wic, ComPtr<IWICBitmapSource> bitmap, Size full, Size target,
+    IStream* output, Orientation orientation, bool mayHaveAlpha) {
+    auto raster = imageRaster(wic, bitmap, target, mayHaveAlpha, orientation);
+    return encode(wic, raster, full, output, mayHaveAlpha && hasAlpha(wic, bitmap.Get(), raster), orientation);
 }
 
 Result image(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std::wstring_view mode, HANDLE job) {
     auto source = openLocal(path, maxImageBytes * 4);
     if (source->Length() > maxImageBytes) throw Limit::Bytes;
     if (mode == L"pdf") {
-        const auto pdf = renderPdf(wic, source.Get(), source->Length());
-        const auto& page = pdf.raster;
-        auto pixels = imageRaster(wic, page.bitmap, bounded(page.size, true), false, page.orientation);
-        auto result = encode(wic, pixels, page.size, output, false, page.orientation);
-        result.pageCount = pdf.pageCount;
-        return result;
+        const auto pdf = renderPdf(source.Get());
+        auto pixels = pdf.pixels.get();
+        encodePixels(wic, output, pdf.target, pdf.target.w * 3, pixels, false, false);
+        STATSTG stat{};
+        check(output->Stat(&stat, STATFLAG_NONAME));
+        const bool jpeg = stat.cbSize.QuadPart > 2ull << 20;
+        if (jpeg) {
+            check(output->SetSize({}));
+            seek(output);
+            encodePixels(wic, output, pdf.target, pdf.target.w * 3, pixels, true, false);
+        }
+        return {pdf.full, pdf.target, jpeg ? "jpg" : "png", pdf.pageCount};
     }
     if (extendedMode(mode)) {
         const auto decoded = decodeExtended(wic, source.Get(), source->Length(), mode);
-        auto pixels = imageRaster(wic, decoded.bitmap, bounded(decoded.size), false, decoded.orientation);
-        return encode(wic, pixels, decoded.size, output, false, decoded.orientation);
+        return encodeStill(wic, decoded.bitmap, decoded.size, bounded(decoded.size), output, decoded.orientation,
+            canHaveAlpha(wic, decoded.bitmap.Get()));
     }
     const bool jpeg = mode == L"jpeg";
     if (!jpeg) staticPng(source.Get());
@@ -307,8 +445,7 @@ Result image(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std:
         if ((native.w < target.w || native.h < target.h) &&
             native.w <= maxSide && native.h <= maxSide && native.w * native.h <= maxPixels) target = native;
     } else if (!bitmap) bitmap = frame;
-    auto raster = imageRaster(wic, bitmap, target, jpeg, orientation);
-    return encode(wic, raster, full, output, jpeg, orientation);
+    return encodeStill(wic, bitmap, full, target, output, orientation, !jpeg && canHaveAlpha(wic, bitmap.Get()));
 }
 
 struct Foundation {
@@ -369,6 +506,7 @@ std::vector<SampleAt> samples(UINT count, int offset, int span, UINT limit, UINT
     return result;
 }
 
+template<bool continuous>
 Raster videoRaster(IMFMediaBuffer* buffer, IMFMediaType* type, Size full, WICRect crop,
     Size target, Orientation orientation) {
     UINT stride = MFGetAttributeUINT32(type, MF_MT_DEFAULT_STRIDE, full.w);
@@ -413,7 +551,8 @@ Raster videoRaster(IMFMediaBuffer* buffer, IMFMediaType* type, Size full, WICRec
                 return sv.lerp(su.lerp(uvTop[a], uvTop[b]), su.lerp(uvBottom[a], uvBottom[b])) - 128;
             };
             const int u = chroma(0), v = chroma(1);
-            auto* pixel = result.pixels.data() + transform.offset(x, y);
+            auto* pixel = result.pixels.data() +
+                (continuous ? y * result.stride + x * 3 : static_cast<UINT>(transform.offset(x, y)));
             pixel[0] = channel(luma + bu * u);
             pixel[1] = channel(luma - gu * u - gv * v);
             pixel[2] = channel(luma + rv * v);
@@ -459,6 +598,17 @@ Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output) {
     check(outputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
     check(outputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12));
     check(reader->SetCurrentMediaType(video, nullptr, outputType.Get()));
+    ComPtr<ICodecAPI> codecApi;
+    if (SUCCEEDED(reader->GetServiceForStream(video, GUID_NULL, IID_PPV_ARGS(&codecApi)))) {
+        VARIANT option{};
+        option.vt = VT_BOOL;
+        option.boolVal = VARIANT_TRUE;
+        codecApi->SetValue(&CODECAPI_AVDecVideoThumbnailGenerationMode, &option);
+        option.vt = VT_UI4;
+        option.ulVal = 1;
+        codecApi->SetValue(&CODECAPI_AVDecNumWorkerThreads, &option);
+    }
+    codecApi.Reset();
     ComPtr<IMFSample> sample;
     for (int i = 0; i < 12 && !sample; ++i) {
         DWORD flags = 0;
@@ -484,11 +634,14 @@ Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output) {
     const auto orientation = rotation == MFVideoRotationFormat_90 ? Orientation::clockwise :
         rotation == MFVideoRotationFormat_180 ? Orientation::halfTurn :
         rotation == MFVideoRotationFormat_270 ? Orientation::counterclockwise : Orientation::normal;
-    auto raster = videoRaster(buffer.Get(), outputType.Get(), full, crop, bounded(visible), orientation);
+    const auto target = bounded(visible);
+    auto raster = orientation == Orientation::normal
+        ? videoRaster<true>(buffer.Get(), outputType.Get(), full, crop, target, orientation)
+        : videoRaster<false>(buffer.Get(), outputType.Get(), full, crop, target, orientation);
     buffer.Reset();
     sample.Reset();
     reader.Reset();
-    return encode(wic, raster, visible, output, true, orientation);
+    return encode(wic, raster, visible, output, false, orientation);
 }
 }
 
@@ -497,9 +650,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring_view mode(argv[1]);
     if (mode != L"jpeg" && mode != L"png" && mode != L"poster" && mode != L"pdf" && !extendedMode(mode)) return 2;
     try {
-        // Media Foundation keeps its existing read/pixel bounds and the same
-        // watchdog, without imposing the still-image job cap on H.264 decoding.
-        const File job(startLimits(mode != L"poster"));
+        const File job(startLimits((mode == L"poster" ? 256ull : 160ull) << 20));
         ComApartment apartment;
         ComPtr<IStream> bytes;
         check(CreateStreamOnHGlobal(nullptr, TRUE, &bytes));
@@ -514,6 +665,7 @@ int wmain(int argc, wchar_t** argv) {
         publish(bytes.Get(), argv[3]);
         std::printf("{\"width\":%u,\"height\":%u,\"imageWidth\":%u,\"imageHeight\":%u",
             result.full.w, result.full.h, result.output.w, result.output.h);
+        std::printf(",\"format\":\"%s\"", result.format);
         if (result.pageCount) std::printf(",\"pageCount\":%u", result.pageCount);
         std::printf("}\n");
         return 0;

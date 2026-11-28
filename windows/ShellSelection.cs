@@ -66,26 +66,31 @@ internal struct FileView
     private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
 }
 
-internal static class ShellSelection
+internal sealed class ShellSelection : IDisposable
 {
     private static readonly Guid ShellWindowsClass = new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39");
     private static readonly Guid TopLevelBrowser = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837");
 
-    internal static string Read(FileView target)
+    private IShellWindows windows;
+
+    internal string Read(FileView target)
     {
-        var windows = (IShellWindows)Activator.CreateInstance(Type.GetTypeFromCLSID(ShellWindowsClass));
         try
         {
+            if (windows == null) windows = (IShellWindows)Activator.CreateInstance(Type.GetTypeFromCLSID(ShellWindowsClass));
             if (target.Desktop)
             {
                 object location = 0, empty = null, desktop;
                 int handle;
-                return windows.FindWindowSW(ref location, ref empty, 8, out handle, 1, out desktop) == 0
-                    ? ReadWindow(desktop, target) : null; // SWC_DESKTOP, SWFO_NEEDDISPATCH
+                int hr = windows.FindWindowSW(ref location, ref empty, 8, out handle, 1, out desktop);
+                if (hr < 0) Marshal.ThrowExceptionForHR(hr);
+                return hr == 0 ? ReadWindow(desktop, target) : null; // SWC_DESKTOP, SWFO_NEEDDISPATCH
             }
 
             int count;
-            if (windows.GetCount(out count) != 0) return null;
+            int status = windows.GetCount(out count);
+            if (status < 0) Marshal.ThrowExceptionForHR(status);
+            if (status != 0) return null;
             for (int i = 0; i < count; i++)
             {
                 object browser;
@@ -95,8 +100,10 @@ internal static class ShellSelection
             }
             return null;
         }
-        finally { Release(windows); }
+        catch (COMException) { Dispose(); return null; }
     }
+
+    public void Dispose() { Release(windows); windows = null; }
 
     private static string ReadWindow(object window, FileView target)
     {

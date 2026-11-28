@@ -31,12 +31,12 @@ struct Shared {
     HWND volatile root, view, focus;
     volatile LONG key, scan;
     PVOID volatile dismissView;
-    LONG warmup;
+    LONG warmup, watchFocus;
 };
 static_assert(sizeof(Shared) == 56 && FIELD_OFFSET(Shared, dismissView) == 40);
 struct View { HWND root, view, focus; };
 Shared* state;
-HANDLE dispatch;
+HANDLE dispatch, hostWake;
 int capturedKey, capturedScan;
 View captured;
 bool spaceHeld, escapeHeld;
@@ -73,6 +73,10 @@ bool capture(View& out) {
 bool focused(View view) {
     View now{};
     return capture(now) && now.root == view.root && now.view == view.view && now.focus == view.focus;
+}
+
+void CALLBACK focusChanged(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+    if (InterlockedCompareExchange(&state->watchFocus, 0, 0)) SetEvent(hostWake);
 }
 
 LRESULT CALLBACK keyboard(int code, WPARAM kind, LPARAM data) {
@@ -183,6 +187,7 @@ DWORD WINAPI brokerThread(void* pointer) {
         if (next == WAIT_OBJECT_0 + 2) {
             // A normal exit can race a new key-up. The unclaimed ticket causes a fresh worker.
             worker.reset();
+            InterlockedExchange(&state->watchFocus, 0);
             InterlockedExchangePointer(&state->dismissView, nullptr);
         }
         const bool warm = InterlockedExchange(&state->warmup, 0) != 0;
@@ -222,8 +227,13 @@ int listen(const std::wstring& executable) {
     state = static_cast<Shared*>(MapViewOfFile(mapping.value, FILE_MAP_WRITE, 0, 0, sizeof(Shared)));
     if (!state) return 1;
     dispatch = work.value;
+    hostWake = wake.value;
     Broker config{folder, mapping.value, wake.value, stop.value};
     HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard, GetModuleHandleW(nullptr), 0);
+    const auto foreground = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+        focusChanged, 0, 0, WINEVENT_OUTOFCONTEXT);
+    const auto focus = SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, nullptr,
+        focusChanged, 0, 0, WINEVENT_OUTOFCONTEXT);
     Handle broker(hook ? CreateThread(nullptr, 0, brokerThread, &config, 0, nullptr) : nullptr);
     if (broker.value) {
         while (MsgWaitForMultipleObjectsEx(1, &stop.value, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + 1) {
@@ -238,6 +248,8 @@ int listen(const std::wstring& executable) {
         WaitForSingleObject(broker.value, INFINITE);
     }
     if (hook) UnhookWindowsHookEx(hook);
+    if (foreground) UnhookWinEvent(foreground);
+    if (focus) UnhookWinEvent(focus);
     UnmapViewOfFile(state);
     return broker.value ? 0 : 1;
 }

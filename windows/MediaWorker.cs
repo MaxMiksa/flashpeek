@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using System.Web.Script.Serialization;
+using Microsoft.Win32.SafeHandles;
 
 internal static class MediaWorker
 {
@@ -36,8 +38,10 @@ internal static class MediaWorker
 
     // Null denotes success; otherwise return a short status code without any path or decoder text.
     internal static string Prepare(string worker, string mode, string source, string output,
-        Func<bool> current, Dictionary<string, object> data, Action started = null)
+        Func<bool> current, Dictionary<string, object> data, out string kind,
+        Action started = null, WaitHandle[] cancellation = null)
     {
+        kind = OutputKind(mode);
         string failed = Failure(mode);
         if (worker == null || !File.Exists(worker) || !current()) return failed;
         using (var job = Process.Start(new ProcessStartInfo(worker, mode + " \"" + source + "\" \"" + output + "\"")
@@ -51,12 +55,21 @@ internal static class MediaWorker
             try
             {
                 if (started != null) started();
-                while (!job.WaitForExit(25))
+                using (var exited = new EventWaitHandle(false, EventResetMode.ManualReset))
                 {
-                    if (!current()) return failed;
-                    if (clock.ElapsedMilliseconds >= 1800) return "timeout";
+                    exited.SafeWaitHandle.Dispose();
+                    exited.SafeWaitHandle = new SafeWaitHandle(job.Handle, false);
+                    var signals = new WaitHandle[1 + (cancellation == null ? 0 : cancellation.Length)];
+                    signals[0] = exited;
+                    if (cancellation != null) Array.Copy(cancellation, 0, signals, 1, cancellation.Length);
+                    while (current())
+                    {
+                        int signal = WaitHandle.WaitAny(signals, (int)Math.Max(0, 1800 - clock.ElapsedMilliseconds));
+                        if (signal == 0) break;
+                        if (signal == WaitHandle.WaitTimeout) return "timeout";
+                    }
                 }
-                if (!current()) return failed;
+                if (!current() || !job.HasExited) return failed;
                 if (job.ExitCode == 3) return "too-many-pixels";
                 if (job.ExitCode == 4) return "too-large";
                 if (job.ExitCode == 5) return "unsupported-type";
@@ -65,6 +78,13 @@ internal static class MediaWorker
                 Dictionary<string, object> result;
                 try { result = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(job.StandardOutput.ReadToEnd()); }
                 catch (ArgumentException) { return failed; }
+                object format;
+                if (result != null && result.TryGetValue("format", out format))
+                {
+                    kind = format as string;
+                    if ((kind != "jpg" && kind != "png") ||
+                        ((mode == "jpeg" || mode == "poster") && kind != "jpg")) return failed;
+                }
                 int w = PositiveInt(result, "width"), h = PositiveInt(result, "height"),
                     dw = PositiveInt(result, "imageWidth"), dh = PositiveInt(result, "imageHeight");
                 int pages = mode == "pdf" ? PositiveInt(result, "pageCount") : 0;
@@ -78,8 +98,9 @@ internal static class MediaWorker
                     if (stream.Length > PreviewImages.ByteLimit) return "too-large";
                     uint actualWidth, actualHeight;
                     bool exif, animated;
-                    if (!PreviewRequest.ImageDimensions(stream, stream.Length, OutputKind(mode), current,
-                        out actualWidth, out actualHeight, out exif, out animated) || actualWidth != dw || actualHeight != dh)
+                    if (!PreviewRequest.ImageDimensions(stream, stream.Length, kind, current,
+                        out actualWidth, out actualHeight, out exif, out animated) || animated || exif ||
+                        actualWidth != dw || actualHeight != dh)
                         return failed;
                 }
                 data["width"] = w; data["height"] = h;

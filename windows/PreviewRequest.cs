@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 
 internal sealed class PreviewRequest : IDisposable
@@ -28,7 +29,7 @@ internal sealed class PreviewRequest : IDisposable
     private PreviewEdit edit;
     private PreviewImages.Lease image;
     private Dictionary<string, object> metadata;
-    private string derivativeKey;
+    private PreviewImages.Key? derivativeKey;
     internal bool Preparing { get; private set; }
     internal bool HasImage { get { return image != null; } }
     private FileSystemWatcher watcher;
@@ -66,7 +67,7 @@ internal sealed class PreviewRequest : IDisposable
 
     internal static PreviewRequest Stage(string source, string root = null, string worker = null,
         Func<bool> current = null, Action<PreviewRequest> begin = null, Func<bool> publish = null,
-        PreviewImages cache = null)
+        PreviewImages cache = null, WaitHandle[] cancellationSignals = null)
     {
         current = current ?? (() => true);
         if (!current() || !IsLocalFile(source)) return null;
@@ -97,16 +98,21 @@ internal sealed class PreviewRequest : IDisposable
                     failure = "unsupported-type";
                 else
                 {
-                    var share = mode != null ? FileShare.Read : FileShare.ReadWrite | FileShare.Delete;
-                    using (var stream = new FileStream(source, FileMode.Open, FileAccess.Read, share))
+                    var editMode = mode == null ? PreviewEdit.Mode(name, ext) : null;
+                    bool writable = false;
+                    using (var stream = mode != null ? new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read) :
+                        PreviewEdit.OpenText(source, editMode != null, out writable))
                     {
                         data["size"] = request.metadata["size"] = stream.Length;
                         if (!current()) return null;
-                        if (!PreviewEdit.IsLocalHandle(stream, source)) failure = "file-unavailable";
+                        PreviewEdit.Version version;
+                        if (!PreviewEdit.IsLocalHandle(stream, source, out version)) failure = "file-unavailable";
                         else if (mode != null)
-                            failure = request.PrepareImage(stream, root, worker, mode, cache, current, start, data);
+                            failure = request.PrepareImage(stream, root, worker, mode, version, cache, current, start,
+                                data, cancellationSignals);
                         else
-                            failure = ReadText(stream, stream.Length, source, name, ext, data, out request.edit) ? null : "invalid-text";
+                            failure = ReadText(stream, stream.Length, source, ext, writable ? editMode : null,
+                                version, data, out request.edit) ? null : "invalid-text";
                     }
                 }
             }
@@ -125,7 +131,7 @@ internal sealed class PreviewRequest : IDisposable
             }
             staged = request.Publish(data, () => current() && (publish == null || publish()) && current());
             if (staged && request.derivativeKey != null && request.image != null)
-                cache.Remember(root, request.derivativeKey, request.image, data);
+                cache.Remember(root, request.derivativeKey.Value, request.image, data);
             return staged ? request : null;
         }
         finally
@@ -140,12 +146,21 @@ internal sealed class PreviewRequest : IDisposable
     }
 
     private string PrepareImage(FileStream source, string root, string worker, string mode,
-        PreviewImages cache, Func<bool> current, Action start, Dictionary<string, object> data)
+        PreviewEdit.Version version, PreviewImages cache, Func<bool> current, Action start,
+        Dictionary<string, object> data, WaitHandle[] cancellationSignals)
     {
         long size = source.Length;
         bool video = mode == "poster";
         if (!video && size > MediaWorker.SourceByteLimit) return "too-large";
         if (video && size < 12) return "media-failed";
+        if (video) data["poster"] = true;
+        var key = new PreviewImages.Key(version, mode);
+        image = cache.Find(root, key, data);
+        if (image != null)
+        {
+            data["image"] = image.Name;
+            return null;
+        }
         bool derivative = true;
         string kind = MediaWorker.OutputKind(mode);
         if (mode == "jpeg" || mode == "png")
@@ -170,24 +185,16 @@ internal sealed class PreviewRequest : IDisposable
         source.Position = 0;
         if (derivative)
         {
-            // For bounded stills, hash the source to skip the worker on a repeated selection.
-            // Do not read entire MP4s for hashing; only their staged poster bytes are keyed.
-            string key = video ? null : mode + ":" + cache.Digest(source);
-            image = cache.Find(root, key, data);
-            if (image == null)
-            {
-                string temp = Path.Combine(directory, "media.tmp");
-                string failure = MediaWorker.Prepare(worker, mode,
-                    Original, temp, () => {
-                        if (current()) return true;
-                        Cancel();
-                        return false;
-                    }, data, start);
-                if (failure != null) return failure;
-                if (!current()) return "file-unavailable";
-                image = cache.Stage(root, kind, null, temp);
-                derivativeKey = key;
-            }
+            string temp = Path.Combine(directory, "media.tmp");
+            string failure = MediaWorker.Prepare(worker, mode, Original, temp, () => {
+                if (current()) return true;
+                Cancel();
+                return false;
+            }, data, out kind, start, cancellationSignals);
+            if (failure != null) return failure;
+            if (!current()) return "file-unavailable";
+            image = cache.Stage(root, kind, null, temp);
+            derivativeKey = key;
         }
         else
         {
@@ -249,8 +256,8 @@ internal sealed class PreviewRequest : IDisposable
             using (new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete)) { }
     }
 
-    private static bool ReadText(FileStream stream, long size, string path, string name, string ext,
-        Dictionary<string, object> data, out PreviewEdit edit)
+    private static bool ReadText(FileStream stream, long size, string path, string ext, string editMode,
+        PreviewEdit.Version version, Dictionary<string, object> data, out PreviewEdit edit)
     {
         edit = null;
         var bytes = new byte[(int)Math.Min(size, PreviewEdit.TextLimit)];
@@ -262,29 +269,41 @@ internal sealed class PreviewRequest : IDisposable
         try { length = Utf8.GetDecoder().GetChars(bytes, bom, count - bom, chars, 0, !truncated); }
         catch (DecoderFallbackException) { return false; }
 
+        int write = 0, lines = 1, column = 0;
+        bool lf = false, crlf = false, cr = false;
         for (int i = 0; i < length; i++)
         {
             char c = chars[i];
-            if (c < ' ' && c != '\t' && c != '\r' && c != '\n') return false;
-        }
-        var source = new string(chars, 0, length);
-        var lines = source.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-        int lineCount = Math.Min(lines.Length, PreviewEdit.LineLimit);
-        truncated |= lines.Length > lineCount;
-        for (int i = 0; i < lineCount; i++)
-        {
-            if (lines[i].Length <= PreviewEdit.ColumnLimit) continue;
-            int limit = PreviewEdit.ColumnLimit;
-            lines[i] = lines[i].Substring(0, Char.IsHighSurrogate(lines[i][limit - 1]) ? limit - 1 : limit);
-            truncated = true;
+            if (c == '\r' || c == '\n')
+            {
+                if (c == '\n') lf = true;
+                else if (i + 1 < length && chars[i + 1] == '\n') { crlf = true; i++; }
+                else cr = true;
+                if (lines < PreviewEdit.LineLimit) chars[write++] = '\n';
+                else truncated = true;
+                lines++;
+                column = 0;
+            }
+            else
+            {
+                if (c < ' ' && c != '\t') return false;
+                if (lines <= PreviewEdit.LineLimit && column < PreviewEdit.ColumnLimit)
+                    chars[write++] = c;
+                else if (lines <= PreviewEdit.LineLimit && column == PreviewEdit.ColumnLimit)
+                {
+                    if (Char.IsHighSurrogate(chars[write - 1])) write--;
+                    truncated = true;
+                }
+                column++;
+            }
         }
         data["ext"] = ext;
         data["truncated"] = truncated;
-        data["body"] = String.Join("\n", lines, 0, lineCount);
-        var mode = PreviewEdit.Mode(name, ext);
-        if (!truncated && mode != null && (edit = PreviewEdit.TryCreate(path, stream, bytes, source, bom != 0)) != null)
+        data["body"] = new string(chars, 0, write);
+        if (!truncated && !cr && !(lf && crlf) && editMode != null &&
+            (edit = PreviewEdit.TryCreate(path, version, bytes, bom != 0, crlf)) != null)
         {
-            if (mode == "manual") data["saveMode"] = "manual";
+            if (editMode == "manual") data["saveMode"] = "manual";
             else data["editable"] = true;
         }
         return true;
@@ -303,6 +322,45 @@ internal sealed class PreviewRequest : IDisposable
     {
         return ((uint)bytes[offset] << 24) | ((uint)bytes[offset + 1] << 16) |
             ((uint)bytes[offset + 2] << 8) | bytes[offset + 3];
+    }
+
+    // APP1 other than EXIF (for example XMP) does not affect orientation.
+    // Malformed EXIF or non-identity orientation requires the worker.
+    private static bool NeedsExifTransform(Stream stream, byte[] bytes, int payload)
+    {
+        if (payload < 6 || Read(stream, bytes, 6) != 6) return true;
+        if (bytes[0] != 'E' || bytes[1] != 'x' || bytes[2] != 'i' || bytes[3] != 'f') return false;
+        if (bytes[4] != 0 || bytes[5] != 0 || payload < 14) return true;
+        long tiff = stream.Position;
+        int length = payload - 6;
+        if (Read(stream, bytes, 8) != 8) return true;
+        bool little = bytes[0] == 'I' && bytes[1] == 'I';
+        if (!little && !(bytes[0] == 'M' && bytes[1] == 'M')) return true;
+        if (ExifNumber(bytes, 2, 2, little) != 42) return true;
+        uint offset = ExifNumber(bytes, 4, 4, little);
+        if (length < 14 || offset < 8 || offset > length - 6) return true;
+        stream.Position = tiff + offset;
+        if (Read(stream, bytes, 2) != 2) return true;
+        uint entries = ExifNumber(bytes, 0, 2, little);
+        if (entries > (length - offset - 6) / 12) return true;
+        bool found = false;
+        for (uint i = 0; i < entries; i++)
+        {
+            if (Read(stream, bytes, 12) != 12) return true;
+            if (ExifNumber(bytes, 0, 2, little) != 274) continue;
+            if (found || ExifNumber(bytes, 2, 2, little) != 3 || ExifNumber(bytes, 4, 4, little) != 1 ||
+                ExifNumber(bytes, 8, 2, little) != 1) return true;
+            found = true;
+        }
+        return false;
+    }
+
+    private static uint ExifNumber(byte[] bytes, int offset, int count, bool little)
+    {
+        uint value = 0;
+        for (int i = 0; i < count; i++)
+            value = (value << 8) | bytes[offset + (little ? count - 1 - i : i)];
+        return value;
     }
 
     internal static bool ImageDimensions(Stream stream, long length, string kind, Func<bool> current,
@@ -333,20 +391,21 @@ internal sealed class PreviewRequest : IDisposable
         }
 
         if (stream.ReadByte() != 0xFF || stream.ReadByte() != 0xD8) return false;
-        while (stream.Position <= Math.Min(length, JpegProbeLimit) - 4 && current())
+        long end = Math.Min(length, JpegProbeLimit);
+        while (stream.Position <= end - 4 && current())
         {
             if (stream.ReadByte() != 0xFF) return false;
             int marker;
-            do { marker = stream.ReadByte(); } while (marker == 0xFF);
+            do { marker = stream.ReadByte(); } while (marker == 0xFF && stream.Position < end);
             long start = stream.Position;
+            if (start >= end) break;
             if (marker < 0 || marker == 0xD9) return false;
             if (marker == 0xDA) return width != 0 && height != 0;
             if (Read(stream, bytes, 2) != 2) return false;
             int segment = (bytes[0] << 8) | bytes[1];
             if (segment < 2 || segment > length - start) return false;
-            if (marker == 0xE1 && !exif && segment >= 8 && Read(stream, bytes, 6) == 6)
-                exif = bytes[0] == 'E' && bytes[1] == 'x' && bytes[2] == 'i' && bytes[3] == 'f' &&
-                    bytes[4] == 0 && bytes[5] == 0;
+            if (segment > end - start) break;
+            if (marker == 0xE1 && !exif) exif = NeedsExifTransform(stream, bytes, segment - 2);
             if ((marker == 0xC0 || marker == 0xC1 || marker == 0xC2) && segment >= 8)
             {
                 if (Read(stream, bytes, 5) != 5) return false;

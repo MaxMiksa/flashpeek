@@ -14,6 +14,7 @@ internal static class RequestTests
     public static void Main(string[] args)
     {
         if (args.Length == 1 && args[0] == "--wait") { Console.ReadLine(); return; }
+        if (args.Length == 3) { RunWorkerFixture(args); return; }
         string fixtures = Path.Combine(Path.GetFullPath(args[0]), Guid.NewGuid().ToString("N"));
         string worker = Path.GetFullPath(args[1]);
         string root = Path.Combine(fixtures, "windows");
@@ -101,6 +102,7 @@ internal static class RequestTests
                 bitmap.Save(png, ImageFormat.Png);
                 bitmap.Save(jpg, ImageFormat.Jpeg);
             }
+            CheckWorkerContract(fixtures, png);
             foreach (string file in new[] { png, jpg })
                 using (PreviewRequest.Stage(file, root))
                 {
@@ -134,7 +136,8 @@ internal static class RequestTests
                     Require(!File.Exists(asset), "last direct-image release deletes the asset");
                 }
 
-                using (var bitmap = new Bitmap(2201, 1201)) bitmap.Save(large, ImageFormat.Png);
+                using (var bitmap = new Bitmap(2201, 1201, PixelFormat.Format24bppRgb))
+                    bitmap.Save(large, ImageFormat.Png);
                 File.Copy(large, same);
                 string derivative;
                 int starts = 0;
@@ -145,15 +148,21 @@ internal static class RequestTests
                 {
                     var data = ReadRequest(root);
                     derivative = (string)data["image"];
-                    Require(starts == 1 && (int)data["width"] == 2201 && (int)data["imageWidth"] == 2048,
-                        "early launch sees a placeholder, then one complete derivative");
+                    Require(starts == 1 && derivative.EndsWith(".jpg") && (int)data["width"] == 2201 &&
+                        (int)data["imageWidth"] == 2048, "opaque worker PNG stages a JPEG after prelaunch");
                 }
-                using (PreviewRequest.Stage(same, root, worker, cache: cache, begin: candidate => starts++))
+                using (PreviewRequest.Stage(large, root, cache: cache, begin: _ => starts++))
                 {
                     var data = ReadRequest(root);
                     Require(starts == 1 && (string)data["image"] == derivative && (int)data["imageWidth"] == 2048,
-                        "identical content after close skips the worker and retains dimensions and basename");
+                        "same file version skips the worker and retains dimensions and basename");
                 }
+                using (PreviewRequest.Stage(same, root, worker, cache: cache, begin: _ => starts++))
+                    Require(starts == 2 && (string)ReadRequest(root)["image"] == derivative,
+                        "different file identity decodes again but deduplicates the identical staged asset");
+                File.SetLastWriteTimeUtc(large, File.GetLastWriteTimeUtc(large).AddSeconds(-10));
+                using (PreviewRequest.Stage(large, root, worker, cache: cache, begin: _ => starts++))
+                    Require(starts == 3, "a new write time invalidates the derivative");
                 using (PreviewRequest.Stage(large, root, worker))
                     Require((string)ReadRequest(root)["image"] != derivative, "different sessions use independent keys");
             }
@@ -191,6 +200,41 @@ internal static class RequestTests
         }
     }
 
+    private static void RunWorkerFixture(string[] args)
+    {
+        if (args[0] == "webp") { Thread.Sleep(5000); return; }
+        File.Copy(args[1], args[2]);
+        string suffix = args[0] == "bmp" ? ",\"format\":\"jpg\"" : "";
+        Console.WriteLine("{\"width\":3,\"height\":2,\"imageWidth\":3,\"imageHeight\":2" + suffix + "}");
+    }
+
+    private static void CheckWorkerContract(string fixtures, string png)
+    {
+        string output = Path.Combine(fixtures, "worker.tmp"), exe = typeof(RequestTests).Assembly.Location, kind;
+        var data = new Dictionary<string, object>();
+        try
+        {
+            Require(MediaWorker.Prepare(exe, "png", png, output, () => true, data, out kind) == null &&
+                kind == "png", "older worker JSON without format uses its original raster type");
+            File.Delete(output);
+            Require(MediaWorker.Prepare(exe, "bmp", png, output, () => true, data, out kind) == "invalid-image",
+                "format claims must match the actual raster");
+            File.Delete(output);
+            using (var cancel = new ManualResetEvent(false))
+            {
+                var clock = Stopwatch.StartNew();
+                string failure = MediaWorker.Prepare(exe, "webp", png, output, () => !cancel.WaitOne(0),
+                    data, out kind, () => ThreadPool.QueueUserWorkItem(_ => {
+                        Thread.Sleep(50);
+                        cancel.Set();
+                    }), new[] { cancel });
+                Require(failure == "invalid-image" && clock.ElapsedMilliseconds < 1700,
+                    "cancellation wakes the worker wait without reaching its timeout");
+            }
+        }
+        finally { File.Delete(output); }
+    }
+
     private static void CheckExtendedMedia(string fixtures, string root, string worker, string png, string jpg)
     {
         var media = Path.Combine(fixtures, "media");
@@ -206,7 +250,7 @@ internal static class RequestTests
             var jpeg = Path.Combine(media, "photo.jpeg");
             var pdf = Path.Combine(media, "document.pdf");
             File.WriteAllBytes(webp, Convert.FromBase64String("UklGRhwAAABXRUJQVlA4TA8AAAAvAkAAAAcQ/Y/+ByKi/wEA"));
-            using (var bitmap = new Bitmap(3, 2))
+            using (var bitmap = new Bitmap(3, 2, PixelFormat.Format24bppRgb))
             {
                 bitmap.Save(bmp, ImageFormat.Bmp);
                 bitmap.Save(gif, ImageFormat.Gif);
@@ -227,9 +271,10 @@ internal static class RequestTests
                 using (PreviewRequest.Stage(image, root, worker, begin: _ => { CheckPlaceholder(root); began = true; }))
                 {
                     var data = ReadRequest(root);
-                    Require(began && ((string)data["image"]).EndsWith(".png") && (int)data["width"] == 3 &&
+                    Require(began && ((string)data["image"]).EndsWith(image == ico ? ".png" : ".jpg") &&
+                        (int)data["width"] == 3 &&
                         (int)data["height"] == 2 && (int)data["imageWidth"] == 3 && !data.ContainsKey("pageCount"),
-                        Path.GetExtension(image) + " always stages a worker PNG with the shared prelaunch protocol");
+                        Path.GetExtension(image) + " stages a worker raster with the shared prelaunch protocol");
                 }
             }
             using (var bitmap = new Bitmap(2600, 1800, PixelFormat.Format24bppRgb))
@@ -251,6 +296,7 @@ internal static class RequestTests
                     "24 MP JPEG is reduced without clamping its display dimensions");
             }
             var smallJpeg = File.ReadAllBytes(jpg);
+            CheckExif(jpeg, smallJpeg, root, worker);
             using (var stream = File.Create(jpeg))
             {
                 stream.Write(smallJpeg, 0, 2);
@@ -311,6 +357,44 @@ internal static class RequestTests
         {
             foreach (var file in Directory.EnumerateFiles(media)) File.Delete(file);
             Directory.Delete(media);
+        }
+    }
+
+    private static void CheckExif(string file, byte[] jpeg, string root, string worker)
+    {
+        foreach (bool little in new[] { true, false })
+        foreach (int orientation in new[] { 0, 1, 6, 9 })
+        {
+            // 0 constructs an IFD0 without tag 274; 9 is not a valid orientation.
+            var exif = new List<byte> { (byte)'E', (byte)'x', (byte)'i', (byte)'f', 0, 0 };
+            Action<int, int> number = (value, size) => {
+                for (int i = 0; i < size; i++)
+                    exif.Add((byte)(value >> (8 * (little ? i : size - i - 1))));
+            };
+            exif.AddRange(little ? new byte[] { 0x49, 0x49 } : new byte[] { 0x4d, 0x4d });
+            number(42, 2);
+            number(8, 4);
+            number(orientation == 0 ? 0 : 1, 2);
+            if (orientation != 0)
+            {
+                number(274, 2); number(3, 2); number(1, 4);
+                number(orientation, 2); number(0, 2);
+            }
+            number(0, 4);
+            byte[] input = jpeg.Take(2).Concat(new byte[] { 0xff, 0xe1, 0, (byte)(exif.Count + 2) })
+                .Concat(exif).Concat(jpeg.Skip(2)).ToArray();
+            File.WriteAllBytes(file, input);
+            bool began = false;
+            using (PreviewRequest.Stage(file, root, worker, begin: _ => began = true))
+            {
+                var data = ReadRequest(root);
+                Require(began == (orientation > 1), "only non-identity or invalid EXIF needs a worker");
+                if (orientation <= 1)
+                    Require(File.ReadAllBytes(Path.Combine(root, (string)data["image"])).SequenceEqual(input),
+                        "IFD0 without Orientation or with Orientation=1 is staged byte-for-byte");
+                else if (orientation == 6)
+                    Require((int)data["width"] == 2 && (int)data["height"] == 3, "worker rotates EXIF 6");
+            }
         }
     }
 

@@ -44,26 +44,29 @@ internal sealed class PreviewEdit
         return null;
     }
 
-    internal static PreviewEdit TryCreate(string path, FileStream staged, byte[] bytes, string source, bool bom)
+    internal static FileStream OpenText(string path, bool editable, out bool writable)
     {
-        var lf = source.Replace("\r\n", "");
-        bool crlf = lf.Length != source.Length;
-        if (lf.IndexOf('\r') >= 0 || (crlf && lf.IndexOf('\n') >= 0)) return null;
-        try
+        if (editable)
         {
-            Version shown;
-            if (!TryVersion(staged, path, out shown)) return null;
-            // Verify actual write access without modifying the selected file.
-            using (var writable = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, Shared))
+            // Capture a stable snapshot on the same handle that proves data-write access.
+            try
             {
-                Version current;
-                if (!TryVersion(writable, path, out current) ||
-                    !shown.Equals(current) || !Contains(writable, bytes)) return null;
-                return new PreviewEdit(path, current, bytes, bom, crlf);
+                var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete);
+                writable = true;
+                return stream;
             }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
-        catch (IOException) { return null; }
-        catch (UnauthorizedAccessException) { return null; }
+        writable = false;
+        return new FileStream(path, FileMode.Open, FileAccess.Read, Shared);
+    }
+
+    internal static PreviewEdit TryCreate(string path, Version version, byte[] bytes, bool bom, bool crlf)
+    {
+        if (version.Links != 1 || (version.Attributes & FileAttributes.ReadOnly) != 0 ||
+            ((ulong)version.SizeHigh << 32 | version.SizeLow) != (ulong)bytes.Length) return null;
+        return new PreviewEdit(path, version, bytes, bom, crlf);
     }
 
     internal string Save(string body)
@@ -181,10 +184,9 @@ internal sealed class PreviewEdit
             MatchesPath(handle, path) && !IsRedirected(path);
     }
 
-    internal static bool IsLocalHandle(FileStream stream, string path)
+    internal static bool IsLocalHandle(FileStream stream, string path, out Version version)
     {
         var handle = stream.SafeFileHandle;
-        Version version;
         return GetFileInformationByHandle(handle, out version) &&
             (version.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device |
                 FileAttributes.Offline | (FileAttributes)0x00440000)) == 0 && MatchesPath(handle, path);
@@ -205,7 +207,7 @@ internal sealed class PreviewEdit
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct Version
+    internal struct Version
     {
         internal FileAttributes Attributes;
         internal uint CreatedLow, CreatedHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;

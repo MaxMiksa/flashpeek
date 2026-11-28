@@ -2,7 +2,7 @@ import { cleanup, List, Scroll, signal, View } from "nsh";
 import type { Bounds } from "nsh";
 import { Editor, TextView } from "nsh/base";
 import type { TextViewCustomNode, TextViewStyles } from "nsh/base";
-import { plainBlockName, plainBlockText, planMarkdownPreview, sectionSize } from "./markdown-preview-plan";
+import { markdownOptions, plainBlockName, plainBlockText, planMarkdownPreview, sectionSize } from "./markdown-preview-plan";
 import { chrome, palette, space } from "./ui/preview-theme";
 
 const viewport = { flex: 1, minHeight: 0 };
@@ -64,8 +64,13 @@ export function MarkdownPreview(props: { body: string; styles: TextViewStyles; o
     if (showSource() || plan.kind === "source")
       return <View style={{ ...viewport, paddingTop: chrome.height + space.xs, paddingHorizontal: space.sm }}>
         <Editor value={source} style={{ ...viewport, backgroundColor: palette.canvas }} onLayout={ready}
-          readOnly softWrap activeLine={false} scrollBeyondLastLine={false}/>
+          readOnly softWrap highlighting={false} activeLine={false} scrollBeyondLastLine={false}/>
       </View>;
+    if (plan.kind === "short")
+      return <Scroll style={viewport} contentStyle={{ ...verticalInsets, paddingHorizontal: readingInset, alignItems: "center" }}>
+        <TextView markdown={source} options={markdownOptions} links="open" selectable style={column}
+          styles={props.styles} onLayout={ready}/>
+      </Scroll>;
     const renderCustom = plan.plainBlocks.length ? renderPlainBlock : undefined;
     if (!plan.virtualize)
       return <Scroll style={viewport} contentStyle={{ ...verticalInsets, paddingHorizontal: readingInset, alignItems: "center" }}>

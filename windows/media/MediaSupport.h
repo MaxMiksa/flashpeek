@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string_view>
+#include <memory>
 
 namespace preview_media {
 using Microsoft::WRL::ComPtr;
@@ -39,13 +40,28 @@ inline Size bounded(Size source, bool wide = false) {
         std::max(1u, static_cast<UINT>(source.h * scale))};
 }
 
-struct Result { Size full, output; UINT pageCount = 0; };
+struct Result { Size full, output; const char* format; UINT pageCount = 0; };
 struct DecodedRaster {
     ComPtr<IWICBitmapSource> bitmap;
     Size size;
     Orientation orientation = Orientation::normal;
 };
-struct PdfRaster { DecodedRaster raster; UINT pageCount; };
+struct PdfRaster { Size full, target; std::unique_ptr<BYTE[]> pixels; UINT pageCount; };
+
+struct BitmapWrite {
+    ComPtr<IWICBitmap> bitmap;
+    ComPtr<IWICBitmapLock> lock;
+    UINT stride = 0, length = 0;
+    BYTE* bytes = nullptr;
+
+    BitmapWrite(IWICImagingFactory* wic, Size size, REFWICPixelFormatGUID format) {
+        check(wic->CreateBitmap(size.w, size.h, format, WICBitmapCacheOnLoad, &bitmap));
+        const WICRect rect{0, 0, static_cast<INT>(size.w), static_cast<INT>(size.h)};
+        check(bitmap->Lock(&rect, WICBitmapLockWrite, &lock));
+        check(lock->GetStride(&stride));
+        check(lock->GetDataPointer(&length, &bytes));
+    }
+};
 
 struct File {
     HANDLE handle;
@@ -92,11 +108,11 @@ inline UINT bigEndian(const BYTE* bytes) {
 }
 
 HANDLE openLocalDisk(const wchar_t* path, ULONGLONG& length);
-HANDLE startLimits(bool capMemory);
+HANDLE startLimits(SIZE_T memory);
 void limitMemory(HANDLE job, SIZE_T bytes);
 void publish(IStream* bytes, const wchar_t* output);
 ComPtr<IWICBitmapSource> jpegReduced(IWICImagingFactory* wic, IWICBitmapFrameDecode* frame, Size full, Size target);
 bool extendedMode(std::wstring_view mode);
 DecodedRaster decodeExtended(IWICImagingFactory* wic, IStream* source, ULONGLONG length, std::wstring_view mode);
-PdfRaster renderPdf(IWICImagingFactory* wic, IStream* source, ULONGLONG length);
+PdfRaster renderPdf(IStream* source);
 }

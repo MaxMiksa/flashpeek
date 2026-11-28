@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <string>
 #include <string_view>
 
@@ -63,6 +64,16 @@ struct Handle {
     Handle& operator=(const Handle&) = delete;
 };
 
+struct Change {
+    HANDLE value;
+    explicit Change(const std::wstring& folder, bool watch = true) : value(watch ?
+        FindFirstChangeNotificationW(folder.c_str(), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME |
+            FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE) : INVALID_HANDLE_VALUE) {}
+    ~Change() { if (value != INVALID_HANDLE_VALUE) FindCloseChangeNotification(value); }
+    Change(const Change&) = delete;
+    Change& operator=(const Change&) = delete;
+};
+
 std::wstring roaming() {
     PWSTR value = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &value))) return {};
@@ -71,25 +82,41 @@ std::wstring roaming() {
     return path;
 }
 
-struct WindowSearch { const std::wstring& runner; HWND window{}; };
-BOOL CALLBACK findPreview(HWND window, LPARAM parameter) {
-    wchar_t name[32];
-    if (!IsWindowVisible(window) || !GetClassNameW(window, name, ARRAYSIZE(name)) || wcscmp(name, L"NshWindow"))
-        return TRUE;
-    auto& search = *reinterpret_cast<WindowSearch*>(parameter);
-    DWORD processId = 0;
-    GetWindowThreadProcessId(window, &processId);
-    if (!processId) return TRUE;
+bool isRunner(DWORD processId, const std::wstring& runner) {
+    if (!processId) return false;
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
-    if (!process) return TRUE;
-    std::wstring path(search.runner.size() + 1, L'\0');
+    if (!process) return false;
+    std::wstring path(runner.size() + 1, L'\0');
     DWORD count = static_cast<DWORD>(path.size());
-    bool matches = QueryFullProcessImageNameW(process, 0, path.data(), &count) && count == search.runner.size() &&
-        !_wcsicmp(path.c_str(), search.runner.c_str());
+    bool matches = QueryFullProcessImageNameW(process, 0, path.data(), &count) && count == runner.size() &&
+        !_wcsicmp(path.c_str(), runner.c_str());
     CloseHandle(process);
-    if (!matches) return TRUE;
-    search.window = window;
-    return FALSE;
+    return matches;
+}
+
+HWND findPreview(const std::wstring& runner, bool visible) {
+    for (HWND window = nullptr; (window = FindWindowExW(nullptr, window, L"NshWindow", nullptr));) {
+        if (visible && !IsWindowVisible(window)) continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(window, &pid);
+        if (isRunner(pid, runner)) return window;
+    }
+    return nullptr;
+}
+
+bool running(const std::wstring& runner) {
+    if (findPreview(runner, false)) return true;
+    // A starting runner may not have created its window yet.
+    Handle processes(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    if (processes.value == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (!Process32FirstW(processes.value, &entry)) return false;
+    do {
+        if (!_wcsicmp(entry.szExeFile, L"BetterCodexPreview.Runner.exe") && isRunner(entry.th32ProcessID, runner))
+            return true;
+    } while (Process32NextW(processes.value, &entry));
+    return false;
 }
 
 bool canSignal(HWND source) {
@@ -102,18 +129,18 @@ bool canSignal(HWND source) {
 }
 
 void activate(const std::wstring& runner, const std::wstring& folder, HWND source, bool staged) {
+    Change changes(folder);
     bool alreadyRecycling = exists(folder + L"recycle");
     auto ended = [&] {
         return GetForegroundWindow() != source || terminal(folder, alreadyRecycling);
     };
-    const auto started = GetTickCount64();
-    while (GetTickCount64() - started < (staged ? 3600ull : 1800ull)) {
+    const auto deadline = GetTickCount64() + (staged ? 3600ull : 1800ull);
+    for (;;) {
         if (ended()) return;
         if (exists(folder + L"presented")) {
-            WindowSearch target{runner};
-            EnumWindows(findPreview, reinterpret_cast<LPARAM>(&target));
-            if (target.window) {
-                if (ended() || !IsWindowVisible(target.window) || SetForegroundWindow(target.window)) return;
+            const auto target = findPreview(runner, true);
+            if (target) {
+                if (ended() || !IsWindowVisible(target) || SetForegroundWindow(target)) return;
                 // Keep the existing foreground handoff when Windows denies the direct request.
                 // Never try again after the user moves to a different window.
                 if (!source || !canSignal(source)) return;
@@ -129,14 +156,15 @@ void activate(const std::wstring& runner, const std::wstring& folder, HWND sourc
                     if (sent) SendInput(1, keys + 2, sizeof(INPUT));
                     return;
                 }
-                for (int i = 0; i < 4 && !ended() && IsWindowVisible(target.window); ++i) {
-                    if (SetForegroundWindow(target.window)) return;
-                    Sleep(15);
-                }
+                if (changes.value != INVALID_HANDLE_VALUE) WaitForSingleObject(changes.value, 24);
+                if (!ended() && IsWindowVisible(target)) SetForegroundWindow(target);
                 return;
             }
         }
-        Sleep(15);
+        const auto now = GetTickCount64();
+        if (now >= deadline || changes.value == INVALID_HANDLE_VALUE ||
+            WaitForSingleObject(changes.value, static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0 ||
+            !FindNextChangeNotification(changes.value)) return;
     }
 }
 #endif
@@ -176,11 +204,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
     // start, in a per-launch file independent of any cancellable request directory.
     const auto launch = std::to_wstring(GetCurrentProcessId());
     const auto pidFile = root + L"\\runner-" + launch;
-    Handle pid(request.dismiss ? INVALID_HANDLE_VALUE :
+    Handle pid(request.dismiss || running(runner) ? INVALID_HANDLE_VALUE :
         CreateFileW(pidFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
             FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
     SetEnvironmentVariableW(L"BETTER_CODEX_PREVIEW_LAUNCH", pid.value != INVALID_HANDLE_VALUE ? launch.c_str() : nullptr);
-    const auto started = GetTickCount64();
+    const auto deadline = GetTickCount64() + 3600;
     if (!CreateProcessW(runner.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr,
         installed.c_str(), &startup, &child)) return 1;
     Handle process(child.hProcess), thread(child.hThread);
@@ -189,14 +217,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
         DWORD written = 0;
         WriteFile(pid.value, value.data(), static_cast<DWORD>(value.size()), &written, nullptr);
     }
+    Change pidChanges(root, pid.value != INVALID_HANDLE_VALUE);
     if (ResumeThread(thread.value) == static_cast<DWORD>(-1)) {
         TerminateProcess(process.value, 1);
         return 1;
     }
     if (handoff) activate(runner, folder, source, exists(folder + L"preparing"));
     // A focus change can end activation before a cold runner has read its PID.
-    while (pid.value != INVALID_HANDLE_VALUE && exists(pidFile) && GetTickCount64() - started < 3600 &&
-        WaitForSingleObject(process.value, 15) == WAIT_TIMEOUT) {}
+    if (pid.value != INVALID_HANDLE_VALUE) {
+        const HANDLE signals[] = {process.value, pidChanges.value};
+        while (exists(pidFile)) {
+            const auto now = GetTickCount64();
+            if (now >= deadline || WaitForMultipleObjects(pidChanges.value == INVALID_HANDLE_VALUE ? 1 : 2,
+                signals, FALSE, static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0 + 1 ||
+                !FindNextChangeNotification(pidChanges.value)) break;
+        }
+    }
     return 0;
 } catch (...) { return 1; }
 #endif

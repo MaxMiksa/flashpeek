@@ -24,7 +24,7 @@ struct Apartment {
     ~Apartment() { winrt::uninit_apartment(); }
 };
 
-ComPtr<IWICBitmap> renderPage(IWICImagingFactory* wic, const PdfPage& page, Size target) {
+std::unique_ptr<BYTE[]> renderPage(const PdfPage& page, Size target) {
     // Render into an explicitly sized software surface. RenderToStreamAsync
     // takes DIPs and can create a larger bitmap under Windows display scaling.
     ComPtr<ID3D11Device> device;
@@ -54,30 +54,29 @@ ComPtr<IWICBitmap> renderPage(IWICImagingFactory* wic, const PdfPage& page, Size
     ComPtr<ID3D11Texture2D> staging;
     check(device->CreateTexture2D(&desc, nullptr, &staging));
     context->CopyResource(staging.Get(), texture.Get());
+    auto pixels = std::make_unique<BYTE[]>(target.w * target.h * 3);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
-    ComPtr<IWICBitmap> bitmap;
-    const HRESULT hr = wic->CreateBitmapFromMemory(target.w, target.h, GUID_WICPixelFormat32bppBGR,
-        mapped.RowPitch, mapped.RowPitch * (target.h - 1) + target.w * 4,
-        static_cast<BYTE*>(mapped.pData), &bitmap);
+    for (UINT y = 0; y < target.h; ++y) {
+        const auto* src = static_cast<const BYTE*>(mapped.pData) + y * mapped.RowPitch;
+        auto* dst = pixels.get() + y * target.w * 3;
+        for (UINT x = 0; x < target.w; ++x)
+            std::copy_n(src + x * 4, 3, dst + x * 3);
+    }
     context->Unmap(staging.Get(), 0);
-    check(hr);
-    return bitmap;
+    return pixels;
 }
 }
 
-PdfRaster renderPdf(IWICImagingFactory* wic, IStream* source, ULONGLONG length) try {
-    require(length <= maxImageBytes);
+PdfRaster renderPdf(IStream* source) try {
     BYTE header[5];
     readExact(source, header, sizeof(header));
     require(!std::memcmp(header, "%PDF-", sizeof(header)));
-    // The file is read only through the validated handle. WinRT receives a
-    // seekable snapshot, not a path, URL, or a stream it can use to reopen it.
-    const auto snapshot = copyPrefix(source, length);
-    seek(snapshot.Get());
+    seek(source);
 
     Apartment apartment;
-    const auto doc = PdfDocument::LoadFromStreamAsync(randomAccess(snapshot.Get())).get();
+    // The adapter can clone independent cursors, never reopen the file.
+    const auto doc = PdfDocument::LoadFromStreamAsync(randomAccess(source)).get();
     const UINT pageCount = doc.PageCount();
     require(pageCount != 0 && pageCount <= INT_MAX);
     const auto page = doc.GetPage(0);
@@ -85,9 +84,10 @@ PdfRaster renderPdf(IWICImagingFactory* wic, IStream* source, ULONGLONG length) 
     require(logical.Width > 0 && logical.Height > 0);
     if (logical.Width > maxSourceSide || logical.Height > maxSourceSide) throw Limit::Pixels;
     const Size full{static_cast<UINT>(std::ceil(logical.Width)), static_cast<UINT>(std::ceil(logical.Height))};
-    auto bitmap = renderPage(wic, page, bounded(full, true));
+    const Size target = bounded(full, true);
+    auto pixels = renderPage(page, target);
     page.Close();
-    return {{bitmap, full}, pageCount};
+    return {full, target, std::move(pixels), pageCount};
 } catch (const winrt::hresult_error& error) {
     throw static_cast<HRESULT>(error.code());
 }

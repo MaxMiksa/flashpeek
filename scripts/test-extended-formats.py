@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import random
+import statistics
 import struct
 import subprocess
 import tempfile
@@ -129,10 +130,26 @@ def fixtures(root):
     rgba.save(root / "animated.png", save_all=True, append_images=[last], duration=100)
     rgba.save(root / "pages.tiff", save_all=True, append_images=[last], tiffinfo={274: 6},
               compression="tiff_deflate")
+    opaque = pattern((96, 64))
+    opaque.save(root / "opaque.webp", lossless=True)
+    opaque.save(root / "opaque.gif")
+    opaque.save(root / "opaque.tiff")
+    opaque.resize((96, 96)).save(root / "opaque.ico", sizes=[(96, 96)])
+    large_png = pattern((4000, 3000))
+    # Some detail alongside predictable corners; use the same raster for A/B.
+    large_png.paste(Image.frombytes("L", (1800, 1500), noise), (1100, 750))
+    large_png.convert("RGB").save(root / "rgb-12mp.png")
+    pattern((4000, 3000)).save(root / "opaque-rgba-12mp.png")
+    pattern((4000, 3000), alpha=True).save(root / "alpha-12mp.png")
+    # A single transparent source pixel must not be discarded even if downsampling rounds it to 255.
+    large_png.putpixel((2000, 1500), (50, 60, 70, 254))
+    large_png.save(root / "tiny-alpha-12mp.png")
 
     pattern((2400, 1500)).convert("RGB").save(root / "single.pdf", resolution=96)
     page = pattern((2200, 2000)).convert("RGB")
     page.save(root / "multiple.pdf", save_all=True, append_images=[last.convert("RGB")], resolution=96)
+    noise_pixels = random.Random(44).randbytes(1920 * 1440 * 3)
+    Image.frombytes("RGB", (1920, 1440), noise_pixels).save(root / "scan.pdf", resolution=96, quality=95)
     (root / "broken.pdf").write_bytes(b"%PDF-1.7\r\ninvalid content\r\n")
     oversized = root / "too-big.pdf"
     oversized.write_bytes((root / "single.pdf").read_bytes())
@@ -154,11 +171,13 @@ def near_pixel(image, x, y, expected, tolerance):
     )
 
 
-def check(worker, root, mode, file, size, *, rotation=False, alpha=None, output_size=None, pages=None, memory_limit=160):
+def check(worker, root, mode, file, size, *, rotation=False, alpha=None, output_size=None, pages=None,
+          memory_limit=160, format="png", pixels=True):
     output = root / "preview.tmp"
     rc, stdout, stderr, peak, elapsed = run(worker, mode, root / file, output, memory_limit)
     assert rc == 0, (file, rc, stderr)
     record = json.loads(stdout)
+    assert record["format"] == format, (file, record)
     expected = size[::-1] if rotation else size
     assert (record["width"], record["height"]) == expected, (file, record)
     assert record.get("pageCount") == pages, (file, record)
@@ -167,7 +186,9 @@ def check(worker, root, mode, file, size, *, rotation=False, alpha=None, output_
     assert output_size is None or (dw, dh) == output_size, (file, record)
     assert 0 < output.stat().st_size <= 12 * MIB
     with Image.open(output) as encoded:
-        assert encoded.format == ("JPEG" if mode in ("jpeg", "poster") else "PNG"), file
+        assert encoded.format == {"jpg": "JPEG", "png": "PNG"}[format], file
+        if mode == "pdf" and format == "png":
+            assert encoded.mode == "RGB" and output.stat().st_size <= 2 * MIB, (file, encoded.mode)
         assert getattr(encoded, "n_frames", 1) == 1 and encoded.size == (dw, dh)
         image = encoded.convert("RGBA")
     output.unlink()
@@ -179,16 +200,17 @@ def check(worker, root, mode, file, size, *, rotation=False, alpha=None, output_
             x, y = 1 - y, x
         near_pixel(image, x, y, color, tolerance)
 
-    pixel(.32, .26, RED, 12)
-    pixel(.74, .26, (*GREEN[:3], 112) if alpha == "rgba" else GREEN, 12)
-    pixel(.26, .74, BLUE, 12)
-    if alpha is not None:
-        if alpha != "opaque":
-            pixel(.07, .08, (0, 0, 0, 0), 0)
-        if alpha == "offset":
-            near_pixel(image, .04, .04, (0, 0, 0, 0), 0)
-    else:
-        pixel(.64, .58, YELLOW, 12)
+    if pixels:
+        pixel(.32, .26, RED, 12)
+        pixel(.74, .26, (*GREEN[:3], 112) if alpha == "rgba" else GREEN, 12)
+        pixel(.26, .74, BLUE, 12)
+        if alpha is not None:
+            if alpha != "opaque":
+                pixel(.07, .08, (0, 0, 0, 0), 0)
+            if alpha == "offset":
+                near_pixel(image, .04, .04, (0, 0, 0, 0), 0)
+        else:
+            pixel(.64, .58, YELLOW, 12)
     print(f"PASS {file:<20} {dw:4}x{dh:<4}  {peak:6.2f} MiB peak private commit  {elapsed:7.1f} ms")
     return peak
 
@@ -235,30 +257,58 @@ def security_checks(worker, root):
     print("PASS rejection and cleanup: limits, malformed files, animation, URL, junction, offline, existing output")
 
 
-def suite(worker, root):
+def compare(baseline, worker, root):
+    for mode, name, memory in (
+        ("png", "rgb-12mp.png", 160), ("png", "alpha-12mp.png", 160),
+        ("jpeg", "large.jpg", 160), ("jpeg", "progressive-50mp.jpg", 384),
+        ("pdf", "single.pdf", 160), ("pdf", "scan.pdf", 160),
+    ):
+        output = root / "sample.tmp"
+        measurements = [[], []]
+        for iteration in range(3):
+            for i in ((0, 1) if iteration % 2 == 0 else (1, 0)):
+                rc, stdout, stderr, peak, elapsed = run((baseline, worker)[i], mode, root / name, output, memory)
+                assert rc == 0 and json.loads(stdout)["imageWidth"] > 0, (name, rc, stderr)
+                measurements[i].append((peak, elapsed, output.stat().st_size / MIB))
+                output.unlink()
+        old, new = [[statistics.median(column) for column in zip(*runs)] for runs in measurements]
+        print(f"A/B {name:<22} {old[0]:6.2f} -> {new[0]:6.2f} MiB peak; "
+              f"{old[1]:6.1f} -> {new[1]:6.1f} ms; {old[2]:.2f} -> {new[2]:.2f} MiB output (3-run medians)")
+
+
+def suite(worker, root, baseline=None):
     fixtures(root)
-    jpeg = check(worker, root, "jpeg", "large.jpg", (6000, 4000), output_size=(2048, 1365))
+    jpeg = check(worker, root, "jpeg", "large.jpg", (6000, 4000), output_size=(2048, 1365), format="jpg")
     assert jpeg < 72, f"24 MP JPEG used {jpeg:.2f} MiB; check for full-resolution intermediates"
-    check(worker, root, "jpeg", "progressive.jpg", (6000, 4000), rotation=True, output_size=(1365, 2048))
-    check(worker, root, "jpeg", "near-limit.jpg", (10001, 4801), output_size=bounded(10001, 4801))
+    check(worker, root, "jpeg", "progressive.jpg", (6000, 4000), rotation=True, output_size=(1365, 2048), format="jpg")
+    check(worker, root, "jpeg", "near-limit.jpg", (10001, 4801), output_size=bounded(10001, 4801), format="jpg")
     check(worker, root, "jpeg", "progressive-50mp.jpg", (10000, 5000), rotation=True,
-          output_size=(1024, 2048), memory_limit=384)
+          output_size=(1024, 2048), memory_limit=384, format="jpg")
     check(worker, root, "webp", "alpha.webp", (96, 64), alpha="rgba", output_size=(96, 64))
     check(worker, root, "webp", "orientation.webp", (96, 64), rotation=True, alpha="rgba", output_size=(64, 96))
-    check(worker, root, "bmp", "small.bmp", (96, 64), alpha="opaque")
+    check(worker, root, "bmp", "small.bmp", (96, 64), alpha="opaque", format="jpg")
     check(worker, root, "bmp", "alpha.bmp", (96, 64), alpha="rgba")
     assert (root / "large.bmp").stat().st_size > 12 * MIB
-    check(worker, root, "bmp", "large.bmp", (3500, 3000), output_size=bounded(3500, 3000))
+    check(worker, root, "bmp", "large.bmp", (3500, 3000), output_size=bounded(3500, 3000), format="jpg")
     check(worker, root, "gif", "animated.gif", (96, 64), alpha="gif")
     check(worker, root, "gif", "broken-second.gif", (96, 64), alpha="gif")
     check(worker, root, "gif", "offset.gif", (128, 96), alpha="offset")
     check(worker, root, "ico", "alpha.ico", (96, 96), alpha="rgba")
     check(worker, root, "tiff", "pages.tiff", (96, 64), rotation=True, alpha="rgba", output_size=(64, 96))
     check(worker, root, "png", "alpha.png", (96, 64), alpha="rgba")
-    check(worker, root, "poster", "poster.mp4", (96, 64), output_size=(96, 64))
+    for mode in ("webp", "gif", "tiff", "ico"):
+        check(worker, root, mode, f"opaque.{mode}", (96, 96) if mode == "ico" else (96, 64), format="jpg")
+    check(worker, root, "png", "rgb-12mp.png", (4000, 3000), format="jpg", pixels=False)
+    check(worker, root, "png", "opaque-rgba-12mp.png", (4000, 3000), format="jpg")
+    check(worker, root, "png", "alpha-12mp.png", (4000, 3000), alpha="rgba")
+    check(worker, root, "png", "tiny-alpha-12mp.png", (4000, 3000), pixels=False)
+    check(worker, root, "poster", "poster.mp4", (96, 64), output_size=(96, 64), format="jpg")
     check(worker, root, "pdf", "single.pdf", (2400, 1500), pages=1, output_size=bounded(2400, 1500))
     check(worker, root, "pdf", "multiple.pdf", (2200, 2000), pages=2, output_size=bounded(2200, 2000))
+    check(worker, root, "pdf", "scan.pdf", (1920, 1440), pages=1, format="jpg", pixels=False)
     security_checks(worker, root)
+    if baseline:
+        compare(baseline, worker, root)
 
 
 if __name__ == "__main__":
@@ -274,6 +324,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", nargs="?", type=lambda path: Path(path).resolve(strict=True),
                         help="test a packaged worker instead of building one")
+    parser.add_argument("--baseline", type=lambda path: Path(path).resolve(strict=True),
+                        help="compare peak private memory, elapsed time and output size against an older worker")
     args = parser.parse_args()
     build = Path(__file__).resolve().with_name("Build-PreviewMedia.ps1")
     with tempfile.TemporaryDirectory(prefix="preview-extended-") as directory:
@@ -282,4 +334,4 @@ if __name__ == "__main__":
         if args.exe is None:
             subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(build),
                             "-OutputFile", str(worker)], check=True)
-        suite(worker, root)
+        suite(worker, root, args.baseline)

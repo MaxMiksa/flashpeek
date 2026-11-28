@@ -12,6 +12,8 @@ internal unsafe sealed class PreviewRequestHost
     private static readonly int[] Modifiers = { 0x10, 0x11, 0x12, 0x5B, 0x5C };
     private readonly string viewer, mediaWorker;
     private readonly EventWaitHandle wake, stop;
+    private readonly WaitHandle[] signals;
+    private readonly ShellSelection selection = new ShellSelection();
     private readonly PreviewImages images = new PreviewImages();
     private readonly Shared* shared;
     private PreviewRequest pending, active;
@@ -30,7 +32,7 @@ internal unsafe sealed class PreviewRequestHost
         internal IntPtr Root, View, Focus;
         internal int Key, Scan;
         internal IntPtr DismissView;
-        internal int Warmup;
+        internal int Warmup, WatchFocus;
     }
 
     private IntPtr DismissView
@@ -52,6 +54,7 @@ internal unsafe sealed class PreviewRequestHost
         this.shared = shared;
         this.wake = wake;
         this.stop = stop;
+        signals = new WaitHandle[] { stop, wake };
         string folder = AppDomain.CurrentDomain.BaseDirectory;
         viewer = Path.Combine(folder, "BetterCodexPreview.exe");
         mediaWorker = Path.Combine(folder, "PreviewMedia.exe");
@@ -110,7 +113,8 @@ internal unsafe sealed class PreviewRequestHost
 
     private void Work()
     {
-        WaitHandle[] signals = { stop, wake };
+        Input deferred = null, lastSpace = null;
+        long deferredDue = 0, lastSpaceAt = 0;
         try
         {
             // A key-down can start this process; don't touch any selection until key-up.
@@ -124,8 +128,30 @@ internal unsafe sealed class PreviewRequestHost
                     var next = TakeLatest();
                     if (next != null)
                     {
+                        long now = clock.ElapsedMilliseconds;
+                        bool burst = next.Key == Space && lastSpace != null && now - lastSpaceAt < 150 &&
+                            next.View.Root == lastSpace.View.Root && next.View.View == lastSpace.View.View &&
+                            next.View.Focus == lastSpace.View.Focus;
+                        lastSpace = next.Key == Space ? next : null;
+                        lastSpaceAt = now;
+                        if (burst)
+                        {
+                            if (deferred == null) deferredDue = now + 40;
+                            deferred = next;
+                        }
+                        else
+                        {
+                            deferred = null;
+                            StartRequest(next);
+                            continue; // A worker may have consumed the wake for a newer ticket.
+                        }
+                    }
+                    if (deferred != null && clock.ElapsedMilliseconds >= deferredDue)
+                    {
+                        next = deferred;
+                        deferred = null;
                         StartRequest(next);
-                        CheckReplies();
+                        continue;
                     }
                 }
                 catch (Exception error)
@@ -133,7 +159,7 @@ internal unsafe sealed class PreviewRequestHost
                     if (!Expected(error)) throw;
                     if (pending != null) DropPending();
                 }
-                if (active == null && pending == null && recycling == null)
+                if (active == null && pending == null && recycling == null && deferred == null)
                 {
                     // The native listener handles a gesture racing this exit.
                     if (!wake.WaitOne(0)) return;
@@ -141,7 +167,14 @@ internal unsafe sealed class PreviewRequestHost
                 }
                 var waitSignals = recycling != null && recycling.ProcessExit != null
                     ? new[] { stop, wake, recycling.ProcessExit } : signals;
-                int wait = recycling != null ? recycling.Remaining(clock.ElapsedMilliseconds) : 500;
+                long time = clock.ElapsedMilliseconds;
+                int wait = recycling != null ? recycling.Remaining(time) :
+                    pending != null ? (int)Math.Max(0, started + 10000 - time) : Timeout.Infinite;
+                if (deferred != null)
+                {
+                    int untilDeferred = (int)Math.Max(0, deferredDue - time);
+                    wait = wait == Timeout.Infinite ? untilDeferred : Math.Min(wait, untilDeferred);
+                }
                 if (WaitHandle.WaitAny(waitSignals, wait) == 0) return;
             }
         }
@@ -152,6 +185,7 @@ internal unsafe sealed class PreviewRequestHost
             if (active != null) active.Dispose();
             if (recycling != null) recycling.Dispose();
             images.Dispose();
+            selection.Dispose();
         }
     }
 
@@ -161,7 +195,7 @@ internal unsafe sealed class PreviewRequestHost
 
     private bool Authorized(Input input, string selected)
     {
-        return Focused(input) && String.Equals(ShellSelection.Read(input.View), selected, StringComparison.OrdinalIgnoreCase)
+        return Focused(input) && String.Equals(selection.Read(input.View), selected, StringComparison.OrdinalIgnoreCase)
             && Focused(input);
     }
 
@@ -174,7 +208,7 @@ internal unsafe sealed class PreviewRequestHost
         try
         {
             if (!Current(input) || !view.StillFocused()) return;
-            string selected = ShellSelection.Read(view);
+            string selected = selection.Read(view);
             if (!Current(input) || !view.StillFocused()) return;
             if (active != null && view.View == DismissView &&
                 String.Equals(selected, active.Original, StringComparison.OrdinalIgnoreCase) &&
@@ -196,8 +230,13 @@ internal unsafe sealed class PreviewRequestHost
                     try { candidate.Launch(viewer); startedEarly = true; }
                     catch (Exception error) { if (!Expected(error)) throw; } // Retry with a complete payload.
                 }) : null;
-            request = PreviewRequest.Stage(selected, worker: mediaWorker,
-                current: () => Focused(input), begin: begin, publish: () => Authorized(input, selected), cache: images);
+            Volatile.Write(ref shared->WatchFocus, 1);
+            try
+            {
+                request = PreviewRequest.Stage(selected, worker: mediaWorker, current: () => Focused(input),
+                    begin: begin, publish: () => Authorized(input, selected), cache: images, cancellationSignals: signals);
+            }
+            finally { Volatile.Write(ref shared->WatchFocus, 0); }
             if (request == null) return;
             if (!startedEarly && !Focused(input)) return;
             SetPending(request, input, startedEarly);
@@ -312,7 +351,7 @@ internal unsafe sealed class PreviewRequestHost
             }
         }
         else if (pending.Has("failed") || pending.Has("blocked") || pending.Has("closed") ||
-            clock.ElapsedMilliseconds - started > 10000)
+            now - started >= 10000)
         {
             DropPending();
         }

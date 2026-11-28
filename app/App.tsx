@@ -8,7 +8,6 @@ import { dirname, join } from "path";
 import process from "process";
 import { pathToFileURL } from "url";
 import { MarkdownPreview } from "./MarkdownPreview";
-import { validConfig } from "./config-syntax.mjs";
 import { ImageBudget, skipHighlighting, validPixels } from "./load-budget";
 import { minWindow, previewWindowSize } from "./preview-layout";
 import { isNotice, noticeReason, type Notice } from "./preview-notice";
@@ -239,6 +238,7 @@ function App() {
       batch(() => {
         markdownBody.set(edit.value);
         markdownSource.set(false);
+        if (!edit.pending && edit.value === edit.saved) markdownEditorMounted.set(false);
       });
     } else {
       batch(() => {
@@ -302,14 +302,23 @@ function App() {
     }
     // Shell requests are validated here before writing the payload. Other hosts own their validation.
     const relative = edit.item.request.replace(/\\/g, "/").slice(requestPrefix.length);
-    if (relative.startsWith("windows/") && !validConfig(extension(edit.item), body)) {
-      setStatus(edit, "invalid");
-      return Promise.resolve(false);
-    }
     setStatus(edit, "saving");
-    const task = send(edit, body).catch((): SaveStatus => "error").then(status => {
+    const submit = async (): Promise<SaveStatus> => {
+      if (relative.startsWith("windows/")) {
+        const ext = extension(edit.item);
+        if (ext === "json") {
+          try { JSON.parse(body); } catch { return "invalid"; }
+        } else if (ext === "jsonc" || ext === "yaml" || ext === "yml" || ext === "toml" || ext === "ini") {
+          const { validConfig } = await import("./config-syntax.mjs");
+          if (!validConfig(ext, body)) return "invalid";
+        }
+      }
+      return draft === edit ? send(edit, body) : "error";
+    };
+    const task = submit().catch((): SaveStatus => "error").then(status => {
       edit.pending = undefined;
       if (status === "saved") edit.saved = body;
+      if (draft === edit && !markdownSource() && edit.value === edit.saved) markdownEditorMounted.set(false);
       const newer = edit.value !== body;
       setStatus(edit, status === "conflict" || !newer ? status : edit.value === edit.saved
         ? "saved" : edit.item.saveMode === "manual" ? "dirty" : "saving");
@@ -552,7 +561,7 @@ function App() {
         ref={markdown ? ref => { if (item() === f) markdownEditor = ref; } : undefined}
         onFocus={f.editable && !markdown ? () => { if (item() === f) editorFocused.set(true); } : undefined}
         onBlur={f.editable && !markdown ? () => { if (item() === f) editorFocused.set(false); } : undefined}
-        defaultValue={f.editable ? f.body ?? "" : undefined}
+        defaultValue={f.editable ? draft?.value ?? f.body ?? "" : undefined}
         value={f.editable ? undefined : f.body ?? ""} language={plainSource ? undefined : ext || f.name}
         onChange={f.editable ? event => changed(f, event.value) : undefined}
         readOnly={!f.editable} autoClose={!f.editable} activeLine={false} scrollBeyondLastLine={false}

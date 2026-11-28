@@ -6,21 +6,6 @@ namespace {
 UINT le16(const BYTE* p) { return p[0] | (UINT(p[1]) << 8); }
 UINT le32(const BYTE* p) { return le16(p) | (le16(p + 2) << 16); }
 
-struct BitmapWrite {
-    ComPtr<IWICBitmap> bitmap;
-    ComPtr<IWICBitmapLock> lock;
-    UINT stride = 0, length = 0;
-    BYTE* bytes = nullptr;
-
-    BitmapWrite(IWICImagingFactory* wic, Size size, REFWICPixelFormatGUID format) {
-        check(wic->CreateBitmap(size.w, size.h, format, WICBitmapCacheOnLoad, &bitmap));
-        const WICRect rect{0, 0, static_cast<INT>(size.w), static_cast<INT>(size.h)};
-        check(bitmap->Lock(&rect, WICBitmapLockWrite, &lock));
-        check(lock->GetStride(&stride));
-        check(lock->GetDataPointer(&length, &bytes));
-    }
-};
-
 Orientation tiffOrientation(IWICBitmapFrameDecode* frame) {
     ComPtr<IWICMetadataQueryReader> reader;
     if (FAILED(frame->GetMetadataQueryReader(&reader))) return Orientation::normal;

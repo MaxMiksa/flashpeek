@@ -12,8 +12,8 @@ internal sealed class PreviewImages : IDisposable
     internal static readonly Regex NamePattern = new Regex(@"\Aimage-[0-9a-f]{64}\.(jpg|png)\z");
     private readonly byte[] key = new byte[32];
     private readonly Dictionary<string, Asset> assets = new Dictionary<string, Asset>();
-    private readonly Dictionary<string, LinkedListNode<Derivative>> derivatives =
-        new Dictionary<string, LinkedListNode<Derivative>>();
+    private readonly Dictionary<Key, LinkedListNode<Derivative>> derivatives =
+        new Dictionary<Key, LinkedListNode<Derivative>>();
     private readonly LinkedList<Derivative> recent = new LinkedList<Derivative>();
     private readonly bool keepDerivatives;
     private int cachedBytes;
@@ -30,9 +30,39 @@ internal sealed class PreviewImages : IDisposable
         internal int References, Bytes;
     }
 
+    internal struct Key : IEquatable<Key>
+    {
+        private readonly uint volume;
+        private readonly ulong index, size, writeTime;
+        private readonly string mode;
+
+        internal Key(PreviewEdit.Version file, string mode)
+        {
+            volume = file.Volume;
+            index = ((ulong)file.IndexHigh << 32) | file.IndexLow;
+            size = ((ulong)file.SizeHigh << 32) | file.SizeLow;
+            writeTime = ((ulong)file.WriteHigh << 32) | file.WriteLow;
+            this.mode = mode;
+        }
+
+        public bool Equals(Key other)
+        {
+            return volume == other.volume && index == other.index && size == other.size &&
+                writeTime == other.writeTime && mode == other.mode;
+        }
+
+        public override bool Equals(object other) { return other is Key && Equals((Key)other); }
+
+        public override int GetHashCode()
+        {
+            unchecked { return (((int)volume * 397 ^ index.GetHashCode()) * 397 ^ size.GetHashCode()) *
+                397 ^ writeTime.GetHashCode() ^ (mode == null ? 0 : mode.GetHashCode()); }
+        }
+    }
+
     private sealed class Derivative
     {
-        internal string Key;
+        internal Key Key;
         internal Lease Image;
         internal int Width, Height, ImageWidth, ImageHeight, PageCount;
     }
@@ -52,7 +82,7 @@ internal sealed class PreviewImages : IDisposable
         }
     }
 
-    internal string Digest(Stream stream)
+    private string Digest(Stream stream)
     {
         using (var hash = new HMACSHA256(key)) return Hex(hash.ComputeHash(stream));
     }
@@ -102,10 +132,10 @@ internal sealed class PreviewImages : IDisposable
         });
     }
 
-    internal Lease Find(string root, string key, Dictionary<string, object> data)
+    internal Lease Find(string root, Key key, Dictionary<string, object> data)
     {
         LinkedListNode<Derivative> entry;
-        if (key == null || !derivatives.TryGetValue(key, out entry)) return null;
+        if (!derivatives.TryGetValue(key, out entry)) return null;
         var cached = entry.Value;
         string path = Path.Combine(root, cached.Image.Name);
         if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
@@ -118,9 +148,9 @@ internal sealed class PreviewImages : IDisposable
         return Retain(assets[path]);
     }
 
-    internal void Remember(string root, string key, Lease image, Dictionary<string, object> data)
+    internal void Remember(string root, Key key, Lease image, Dictionary<string, object> data)
     {
-        if (!keepDerivatives || key == null) return;
+        if (!keepDerivatives) return;
         LinkedListNode<Derivative> older;
         if (derivatives.TryGetValue(key, out older)) Remove(older);
         object pages;
