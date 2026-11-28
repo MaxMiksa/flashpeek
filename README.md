@@ -1,3 +1,11 @@
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/icons/preview-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/icons/preview-light.svg">
+    <img src="assets/icons/preview-light.svg" alt="Preview Logo" width="56" height="56">
+  </picture>
+</p>
+
 # Preview
 
 A fast, self-contained file and folder previewer for Windows. Select an item in File Explorer or on the desktop and press **Space**, invoke `preview <path>` from the command line, or connect any external app via the [host protocol](docs/host-protocol.md). Preview opens in the center of the screen's usable area and takes keyboard focus. Press **Esc** to close, or **Space** again when not editing.
