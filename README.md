@@ -32,6 +32,8 @@ If Windows keeps focus in the original file list, **Esc** and **Space** still wo
 
 Long Markdown previews render the sections near the viewport as you scroll. Expensive blocks and very large source views use plain text; this does not change which files you can edit or save. To select or copy the entire Markdown source, switch to **Edit** when available or open the original file. See the [performance measurements and loading strategy](docs/preview-performance.md).
 
+To reproduce the comparison against QuickLook and PowerToys Peek, see the [Windows preview benchmark](docs/windows-preview-benchmark.md).
+
 ## Edit text
 
 Editable Markdown opens in **Preview** mode. Click the **Edit** or **Preview** icon, or press **Ctrl+E** to switch between formatted Markdown and its source. Click the text of other editable files to edit them. **Ctrl+Z** undoes and **Ctrl+Y** redoes changes until you close Preview. If the file changes on disk, Preview keeps your draft instead of overwriting the other changes.
