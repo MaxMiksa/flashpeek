@@ -24,7 +24,9 @@ Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 
 
 ## Use the preview window
 
-Images open at their aspect ratio when it fits; documents open at a comfortable reading width. By default the title bar is hidden. Move the pointer into the top quarter of the window to reveal the file name, size, and its Open or Show file action without moving the content. The **More actions** menu is always available, including by keyboard, and also contains the file action. Uncheck **Auto-hide top bar** there to keep the bar visible. Preview remembers the choice across entry points.
+Images open at their aspect ratio when it fits. Documents open at a width based on their text, usually 400–1,100 points and less on smaller displays. When you resize the window, the text uses the available width instead of staying in a fixed-width column.
+
+By default the title bar is hidden. Move the pointer into the top quarter to reveal the file name and size. The action icons remain visible: hover over one to see its name and shortcut. Use **Ctrl+Shift+O** to open or show the original file, and **Ctrl+Shift+H** to pin or auto-hide the bar. Preview remembers the choice across entry points.
 
 If Windows keeps focus in the original file list, **Esc** and **Space** still work on the same selected file. Preview does not take focus back after you switch apps. The window process exits on close. Only the lightweight shortcut listener stays in the background if enabled; it does not replace the built-in Explorer preview pane or preload files.
 
@@ -32,7 +34,7 @@ Long Markdown previews render the sections near the viewport as you scroll. Expe
 
 ## Edit text
 
-Editable Markdown opens in **Preview** mode. Choose **Edit** or **Preview** in **More actions**, or press **Ctrl+E** to switch between formatted Markdown and its source. Click the text of other editable files to edit them. **Ctrl+Z** undoes and **Ctrl+Y** redoes changes until you close Preview. If the file changes on disk, Preview keeps your draft instead of overwriting the other changes.
+Editable Markdown opens in **Preview** mode. Click the **Edit** or **Preview** icon, or press **Ctrl+E** to switch between formatted Markdown and its source. Click the text of other editable files to edit them. **Ctrl+Z** undoes and **Ctrl+Y** redoes changes until you close Preview. If the file changes on disk, Preview keeps your draft instead of overwriting the other changes.
 
 File Explorer, the desktop, and the Better-Codex workspace tree use the same save modes for complete, writable UTF-8 files up to 160 KiB:
 

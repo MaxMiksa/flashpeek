@@ -14,7 +14,6 @@ export const palette = {
   hover: "#414349",
   pressed: "#52555c",
   focus: "#a5caff",
-  shadow: "0 5px 16px #00000055",
   notice: "#26282c",
   warning: "#ffdc9e",
   warningSurface: "#332a1c",
@@ -23,8 +22,13 @@ export const palette = {
 };
 
 export const space = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, reading: 44 };
-export const radius = { control: 6, popup: 9 };
+export const radius = { control: 6 };
 export const type = { small: 12, chrome: 13, body: 15, h3: 19, h2: 24, h1: 32 };
 export const chrome = { height: 44, control: 30, nativeClose: 46, blur: 15 };
-export const motion = { reveal: 170, hide: 125, frameMargin: 34, menu: 120, grace: 160, tooltip: 600,
+export const motion = { reveal: 170, hide: 125, frameMargin: 34, grace: 160,
   easeIn: "ease-in", easeOut: "ease-out" } as const;
+export const shortcuts = {
+  edit: { key: "mod+e", label: "Ctrl+E" },
+  file: { key: "mod+shift+o", label: "Ctrl+Shift+O" },
+  autoHide: { key: "mod+shift+h", label: "Ctrl+Shift+H" },
+} as const;

@@ -10,9 +10,9 @@ import { pathToFileURL } from "url";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { validConfig } from "./config-syntax.mjs";
 import { ImageBudget, skipHighlighting, validPixels } from "./load-budget";
-import { minWindow, previewWindowSize } from "./preview-layout";
+import { maxImageWindow, minWindow, previewWindowSize } from "./preview-layout";
 import { PreviewChrome, PreviewNotice } from "./ui/PreviewChrome";
-import { chrome, motion, palette, space, type } from "./ui/preview-theme";
+import { chrome, motion, palette, shortcuts, space, type } from "./ui/preview-theme";
 
 type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
@@ -65,6 +65,10 @@ function isMarkdown(f: Item) {
   return ["md", "markdown"].includes(extension(f)) || /\.(?:md|markdown)$/i.test(f.name);
 }
 
+function editorHasLineNumbers(ext: string) {
+  return Boolean(ext && !["txt", "md", "markdown", "log"].includes(ext));
+}
+
 const markdownStyles = {
   root:{fontSize:type.body,lineHeight:24,color:palette.fg},
   heading1:{fontSize:type.h1,lineHeight:40},
@@ -110,11 +114,9 @@ function App() {
   const plainMarkdown = signal(false);
   const autoHide = signal(true);
   const hoverTop = signal(false);
-  const menuOpen = signal(false);
-  const menuFocused = signal(false);
   const actionFocused = signal(false);
   const showSaved = signal(false);
-  const chromeVisible = computed(() => !autoHide() || hoverTop() || menuOpen() || actionFocused());
+  const chromeVisible = computed(() => !autoHide() || hoverTop());
   const preferenceReady = readAutoHide().then(value => autoHide.set(value));
   let preferenceWrite = Promise.resolve();
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -132,6 +134,7 @@ function App() {
   let paintedRequest = "";
   const dismissing = signal(false);
   function toggleAutoHide() {
+    if (!item() || dismissing()) return;
     const enabled = !autoHide();
     batch(() => {
       autoHide.set(enabled);
@@ -167,8 +170,6 @@ function App() {
     clearHover();
     clearTimeout(savedTimer);
     showSaved.set(false);
-    menuOpen.set(false);
-    menuFocused.set(false);
     actionFocused.set(false);
   }
   function arm(delay = 500) {
@@ -227,10 +228,10 @@ function App() {
     }
   }
   function toggleMarkdownSource() {
-    if (draft && isMarkdown(draft.item) && !dismissing()) {
-      menuOpen.set(false);
-      setMarkdownSource(!markdownSource());
-    }
+    setMarkdownSource(!markdownSource());
+  }
+  function openFile() {
+    if (item()) void dismiss(true).catch(() => {});
   }
   function schedule(edit: Draft) {
     clearTimeout(edit.timer);
@@ -432,9 +433,10 @@ function App() {
       const state = win.state();
       const screens = displays();
       const display = state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
-      const kind = next.image ? {width:next.width!,height:next.height!} : isMarkdown(next) ? "reading" : "source";
-      win.setBounds({ size: previewWindowSize(kind, display?.visibleBounds.size) });
-      win.set({ title: next.name + " — Better Codex Preview" });
+      const content = next.image ? {width:next.width!,height:next.height!} :
+        {body:next.body!,markdown:isMarkdown(next),lineNumbers:editorHasLineNumbers(extension(next))};
+      win.set({ title: next.name + " — Better Codex Preview", maxSize:next.image ? maxImageWindow : null });
+      win.setBounds({ size: previewWindowSize(content, display?.visibleBounds.size) });
       win.center();
       win.show();
       requestAnimationFrame(() => {
@@ -459,10 +461,6 @@ function App() {
     }
     const request = requestPath(arg.slice(dismissArg.length));
     if (!request || request !== item()?.request) return;
-    if (menuOpen()) {
-      if (args[1] !== "--space") menuOpen.set(false);
-      return;
-    }
     if (args[1] !== "--space" || !editing()) void dismiss().catch(() => {});
   });
   Application.on("quit", async () => {
@@ -473,18 +471,25 @@ function App() {
   win.on("closePress", () => { void dismiss().catch(() => {}); });
   win.on("focusChange", ({focused}) => { if (!focused) clearHover(); });
   effect(() => {
-    if (!item() || dismissing() || menuOpen()) return;
+    if (!item() || dismissing()) return;
     return keymap.bind("escape", () => { void dismiss().catch(() => {}); },
       { when: "always", overFocused: true });
   });
   effect(() => {
-    if (!item() || editing() || dismissing() || menuOpen() || menuFocused() || actionFocused()) return;
-    return keymap.bind("space", () => { if (item() && !editing() && !menuOpen() && !menuFocused() && !actionFocused())
+    if (!item() || editing() || dismissing() || actionFocused()) return;
+    return keymap.bind("space", () => { if (item() && !editing() && !actionFocused())
       void dismiss().catch(() => {}); },
       { when: "always", forFocus: true, overFocused: true });
   });
   keymap.bind("mod+s", () => { if (draft && !dismissing()) void save(draft); }, { when: "always", overFocused: true });
-  keymap.bind("mod+e", toggleMarkdownSource, { when: "always", overFocused: true });
+  effect(() => {
+    if (!item() || dismissing()) return;
+    return keymap.bind({
+      [shortcuts.edit.key]: toggleMarkdownSource,
+      [shortcuts.file.key]: openFile,
+      [shortcuts.autoHide.key]: toggleAutoHide,
+    }, { when: "always", overFocused: true });
+  });
   if (!reading) arm();
 
   return <View style={{flex:1,overflow:"hidden",backgroundColor:palette.canvas}}
@@ -520,15 +525,15 @@ function App() {
         value={f.editable ? undefined : f.body ?? ""} language={plainSource ? undefined : ext || f.name}
         onChange={f.editable ? event => changed(f, event.value) : undefined}
         readOnly={!f.editable} autoClose={!f.editable} activeLine={false} scrollBeyondLastLine={false}
-        lineNumbers={Boolean(ext && !["txt","md","markdown","log"].includes(ext))} softWrap/>
+        lineNumbers={editorHasLineNumbers(ext)} softWrap/>
       </View>;
       return <View style={{flex:1,minHeight:0}}>
         <PreviewChrome name={f.name} size={sizeLabel(f.size)} zh={f.zh} image={Boolean(f.image)}
           openable={f.openable} visible={chromeVisible()} captionRight={win.titleBar().right || chrome.nativeClose}
-          autoHide={autoHide()} menuOpen={menuOpen()} markdownEditable={markdown && Boolean(f.editable)} source={markdownSource()}
-          onMenuOpen={menuOpen.set} onMenuFocus={menuFocused.set} onActionFocus={actionFocused.set}
+          autoHide={autoHide()} markdownEditable={markdown && Boolean(f.editable)} source={markdownSource()}
+          onActionFocus={actionFocused.set}
           onToggleAutoHide={toggleAutoHide} onToggleSource={toggleMarkdownSource}
-          onFileAction={() => { void dismiss(true).catch(() => {}); }}/>
+          onFileAction={openFile}/>
         {f.image ? <View style={{flex:1,minHeight:0,backgroundColor:palette.imageCanvas}}>
           <Image src={pathToFileURL(join(dirname(dirname(f.request)),f.image)).href}
             style={{width:"100%",height:"100%",objectFit:"contain"}}
