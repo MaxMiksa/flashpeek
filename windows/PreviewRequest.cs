@@ -17,7 +17,7 @@ internal sealed class PreviewRequest : IDisposable
     private static readonly HashSet<string> TextNames = new HashSet<string>(
         new[] { "readme", "license", "dockerfile", "makefile", ".gitignore", ".gitattributes", ".env.example" },
         StringComparer.OrdinalIgnoreCase);
-    private static readonly string[] Markers = { "request.bcpreview", "ready", "ready.tmp", "failed", "open", "closed",
+    private static readonly string[] Markers = { "request.bcpreview", "presented", "ready", "ready.tmp", "failed", "open", "closed",
         "recycle", "blocked", "save.json", "save.tmp", "save-result.json", "save-result.tmp" };
 
     private readonly string directory;
@@ -247,9 +247,12 @@ internal sealed class PreviewRequest : IDisposable
             File.ReadAllText(ready) == "dismiss-v1";
     }
 
-    internal void Launch(string viewer)
+    internal void Launch(string viewer, bool dismiss = false, bool space = false)
     {
-        using (Process.Start(new ProcessStartInfo(viewer, "\"" + Path.Combine(directory, "request.bcpreview") + "\"")
+        string request = Path.Combine(directory, "request.bcpreview");
+        string command = "\"" + (dismiss ? "--dismiss-preview=" : "") + request + "\"" +
+            (dismiss && space ? " --space" : "");
+        using (Process.Start(new ProcessStartInfo(viewer, command)
         {
             UseShellExecute = true,
             WorkingDirectory = Path.GetDirectoryName(viewer)

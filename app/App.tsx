@@ -1,4 +1,4 @@
-import { Image, Text, View, batch, keymap, mount, signal } from "nsh";
+import { Image, Text, View, batch, effect, keymap, mount, signal } from "nsh";
 import { AlertDialog, Button, Editor, Tab, Tabs } from "nsh/base";
 import type { EditorRef } from "nsh/base";
 import { Application, currentWindow } from "nsh/desktop";
@@ -52,7 +52,7 @@ function requestPath(input: string) {
   return join(requestRoot, ...relative.split("/"));
 }
 
-function mark(request: string, kind: "ready" | "failed" | "open" | "closed" | "recycle" | "blocked") {
+function mark(request: string, kind: "presented" | "ready" | "failed" | "open" | "closed" | "recycle" | "blocked") {
   const dir = dirname(request);
   if (kind !== "ready") return writeFile(join(dir, kind), "").catch(() => {});
   const tmp = join(dir, "ready.tmp");
@@ -125,8 +125,10 @@ function App() {
   let recycle = "";
   let draft: Draft | undefined;
   let markdownEditor: EditorRef | undefined;
+  const editorFocused = signal(false);
+  const editing = () => markdownSource() || editorFocused();
   let paintedRequest = "";
-  let dismissing = false;
+  const dismissing = signal(false);
   function arm() {
     clearTimeout(timer);
     timer = setTimeout(() => Application.quit(), idleMs);
@@ -140,6 +142,7 @@ function App() {
     win.hide();
     batch(() => {
       item.set(null);
+      editorFocused.set(false);
       markdownBody.set("");
       markdownSource.set(false);
       markdownEditorMounted.set(false);
@@ -153,7 +156,7 @@ function App() {
   }
   function setMarkdownSource(source: boolean) {
     const edit = draft;
-    if (dismissing || !edit || !isMarkdown(edit.item) || markdownSource() === source) return;
+    if (dismissing() || !edit || !isMarkdown(edit.item) || markdownSource() === source) return;
     if (!source) {
       markdownEditor?.blur();
       batch(() => {
@@ -181,7 +184,7 @@ function App() {
     edit.value = value;
     if (!edit.pending && edit.status !== "conflict")
       setStatus(edit, value === edit.saved ? "saved" : edit.item.saveMode === "manual" ? "dirty" : "saving");
-    if (!edit.pending && !dismissing) schedule(edit);
+    if (!edit.pending && !dismissing()) schedule(edit);
   }
   async function send(edit: Draft, body: string): Promise<SaveStatus> {
     const revision = ++edit.revision;
@@ -227,15 +230,15 @@ function App() {
       const newer = edit.value !== body;
       setStatus(edit, status === "conflict" || !newer ? status : edit.value === edit.saved
         ? "saved" : edit.item.saveMode === "manual" ? "dirty" : "saving");
-      if (!dismissing && draft === edit && newer) schedule(edit);
+      if (!dismissing() && draft === edit && newer) schedule(edit);
       return status === "saved";
     });
     edit.pending = task;
     return task;
   }
   async function dismiss(open = false) {
-    if (dismissing) return;
-    dismissing = true;
+    if (dismissing()) return;
+    dismissing.set(true);
     try {
       const edit = draft;
       if (edit) {
@@ -259,7 +262,7 @@ function App() {
       }
       hide(open);
     } finally {
-      dismissing = false;
+      dismissing.set(false);
     }
   }
   function painted(f: Item) {
@@ -290,7 +293,7 @@ function App() {
           !Number.isSafeInteger(data.size) || data.size < 0 ||
           (data.image !== undefined ? typeof data.image !== "string" || !validImage.test(data.image) :
             typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
-      if (dismissing || draft && (draft.pending || draft.value !== draft.saved)) {
+      if (dismissing() || draft && (draft.pending || draft.value !== draft.saved)) {
         void mark(request, "blocked");
         return;
       }
@@ -315,6 +318,7 @@ function App() {
       markdownEditor = undefined;
       batch(() => {
         item.set(next);
+        editorFocused.set(false);
         saveStatus.set("editable");
         markdownSource.set(false);
         markdownEditorMounted.set(false);
@@ -323,11 +327,10 @@ function App() {
       if (old && old !== request) void mark(old, "closed");
       win.set({ title: next.name + " — Better Codex Preview" });
       win.show();
-      win.focus();
       requestAnimationFrame(() => {
         if (item() !== next) return;
-        // The first show may still be committing the native window state.
-        if (!dismissing && !win.state()?.focused) win.focus();
+        // The shared native launcher owns the foreground handoff for this request.
+        void mark(request, "presented");
         if (!next.image && !isMarkdown(next)) painted(next);
       });
     } catch {
@@ -345,18 +348,29 @@ function App() {
       return;
     }
     const request = requestPath(arg.slice(dismissArg.length));
-    if (request && request === item()?.request) void dismiss().catch(() => {});
+    if (request && request === item()?.request && (args[1] !== "--space" || !editing())) {
+      void dismiss().catch(() => {});
+    }
   });
   Application.on("quit", () => {
     if (recycle) return mark(recycle, "recycle");
     const request = item()?.request;
     if (request) return mark(request, "closed");
   });
-  win.set({ closeOnPress: false });
+  win.set({ closeOnPress: false, activate: false });
   win.on("closePress", () => { void dismiss().catch(() => {}); });
-  keymap.bind("escape", () => { void dismiss().catch(() => {}); });
-  keymap.bind("space", () => { void dismiss().catch(() => {}); }, { when: "notEditing" });
-  keymap.bind("mod+s", () => { if (draft && !dismissing) void save(draft); }, { when: "always", overFocused: true });
+  effect(() => {
+    if (!item() || dismissing()) return;
+    return keymap.bind("escape", () => { void dismiss().catch(() => {}); },
+      { when: "always", overFocused: true });
+  });
+  effect(() => {
+    if (!item() || editing() || dismissing()) return;
+    // Read-only editors and focused buttons are still in preview mode.
+    return keymap.bind("space", () => { if (item() && !editing()) void dismiss().catch(() => {}); },
+      { when: "always", forFocus: true, overFocused: true });
+  });
+  keymap.bind("mod+s", () => { if (draft && !dismissing()) void save(draft); }, { when: "always", overFocused: true });
   keymap.bind("mod+e", () => setMarkdownSource(!markdownSource()), { when: "always", overFocused: true });
   arm();
 
@@ -375,6 +389,8 @@ function App() {
       ].filter(Boolean).join(" · ");
       const textEditor = () => <Editor style={{flex:1,backgroundColor:palette.canvas}}
         ref={markdown ? ref => { if (item() === f) markdownEditor = ref; } : undefined}
+        onFocus={f.editable && !markdown ? () => { if (item() === f) editorFocused.set(true); } : undefined}
+        onBlur={f.editable && !markdown ? () => { if (item() === f) editorFocused.set(false); } : undefined}
         defaultValue={f.editable ? f.body ?? "" : undefined}
         value={f.editable ? undefined : f.body ?? ""} language={ext || f.name}
         onChange={f.editable ? event => changed(f, event.value) : undefined}

@@ -28,6 +28,12 @@ try {
     & $nshCommand package --target windows -o $nshOutput
     if ($LASTEXITCODE -ne 0) { throw 'NSH packaging failed.' }
     $nshProduct = Join-Path $nshOutput 'BetterCodexPreview'
+    $previewEntry = Join-Path $nshProduct 'BetterCodexPreview.exe'
+    $previewRunner = Join-Path $nshProduct 'BetterCodexPreview.Runner.exe'
+    Move-Item -LiteralPath $previewEntry -Destination $previewRunner
+    $previewLauncherSource = Join-Path $PSScriptRoot '..\windows\launch\PreviewLauncher.cs'
+    & $previewCompiler /nologo /warnaserror /optimize+ /target:winexe /platform:x64 "/out:$previewEntry" $previewLauncherSource
+    if ($LASTEXITCODE -ne 0) { throw 'Preview launcher compilation failed.' }
     $previewHotkey = Join-Path $nshProduct 'PreviewHotkey.exe'
     & $previewCompiler /nologo /warnaserror /optimize+ /codepage:65001 /target:winexe /platform:x64 /reference:System.Web.Extensions.dll "/out:$previewHotkey" $previewWindowsSources
     if ($LASTEXITCODE -ne 0) { throw 'PreviewHotkey compilation failed.' }
@@ -40,8 +46,13 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $nshZip = [IO.Compression.ZipFile]::Open((Join-Path $nshOutput 'BetterCodexPreview.zip'), [IO.Compression.ZipArchiveMode]::Update)
     try {
-        $nshPrefix = ($nshZip.Entries | Where-Object Name -eq 'BetterCodexPreview.exe' | Select-Object -First 1).FullName
+        $nshOldEntry = $nshZip.Entries | Where-Object Name -eq 'BetterCodexPreview.exe' | Select-Object -First 1
+        $nshPrefix = $nshOldEntry.FullName
         $nshPrefix = $nshPrefix.Substring(0,$nshPrefix.Length - 'BetterCodexPreview.exe'.Length)
+        $nshOldEntry.Delete()
+        foreach ($previewProgram in 'BetterCodexPreview.exe','BetterCodexPreview.Runner.exe') {
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $previewProgram),$nshPrefix+$previewProgram) | Out-Null
+        }
         foreach ($nshDoc in 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','PreviewHotkey.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $nshDoc),$nshPrefix+$nshDoc) | Out-Null
         }

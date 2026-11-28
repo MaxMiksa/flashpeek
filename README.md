@@ -1,6 +1,6 @@
 # Preview
 
-A quick file preview for Windows. Select a file in File Explorer, on the desktop, or in the [Better-Codex](https://github.com/MaxMiksa/better-codex) workspace tree and press **Space**. Press **Esc** to close, or **Space** again when not editing.
+A quick file preview for Windows. Select a file in File Explorer, on the desktop, or in the [Better-Codex](https://github.com/MaxMiksa/better-codex) workspace tree and press **Space**. Preview takes keyboard focus when it opens. Press **Esc** to close, or **Space** again when not editing. While editing, **Space** types normally and **Esc** follows the normal save and discard checks.
 
 ## Download
 
@@ -18,11 +18,11 @@ Set `workspaceTreePreviewPath` to the absolute path to `BetterCodexPreview.exe` 
 
 ### Update an existing installation
 
-Close the preview and wait for it to exit. Stop the background shortcut with `.\PreviewHotkey.exe --stop` if it was running, then replace the whole folder (including `nsh`) and start the shortcut again. Better-Codex does not need to reload if the viewer's path stays the same.
+Close the preview and wait for it to exit. Stop the background shortcut with `.\PreviewHotkey.exe --stop` if it was running, then replace the whole folder (including `BetterCodexPreview.Runner.exe` and `nsh`) and start the shortcut again. The Better-Codex preview path stays the same.
 
 Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 text, and highlighted source. Markdown headings, lists, tables, and code blocks are formatted in place. Embedded Markdown images show their alt text instead of loading, and only HTTP(S) links can open in the browser.
 
-The preview window process exits about five seconds after closing. The optional shortcut listener stays in the background; it does not replace the built-in Explorer preview pane.
+If Windows keeps focus in the original file list, **Esc** and **Space** still work on the same selected file. Preview does not take focus back after you switch apps. The window process exits about five seconds after closing; the optional shortcut listener stays in the background and does not replace the built-in Explorer preview pane.
 
 Long Markdown previews render the sections near the viewport as you scroll. To select or copy the entire source, switch to **Edit** when available or open the original file. See the [performance measurements and loading strategy](docs/preview-performance.md).
 

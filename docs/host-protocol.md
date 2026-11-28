@@ -4,7 +4,7 @@ Preview is a separate process. The host selects and validates original files and
 
 ## Deliver a preview
 
-Create a random UUID directory under `%APPDATA%\dev.bettercodex.workspace-preview\requests`. Write a UTF-8 JSON file named `request.bcpreview` there. Complete all writes before launching `BetterCodexPreview.exe`, passing the request's absolute path as its only argument. The same command forwards a second request to a running instance. All request paths and marker files are local.
+Create a random UUID directory under `%APPDATA%\dev.bettercodex.workspace-preview\requests`. Write a UTF-8 JSON file named `request.bcpreview` there. Complete all writes before launching `BetterCodexPreview.exe` in response to the user's gesture, passing the request's absolute path as its only argument. Use this entry point, not its internal runner: it hands keyboard focus to the preview and stops trying if the user switches windows. The same command forwards a second request to a running instance. All request paths and marker files are local.
 
 Common fields: `name` (display name, at most 255 characters), `size` (original byte count), `openable` (show Open rather than Locate), and `zh` (use Simplified Chinese instead of English for labels).
 
@@ -20,6 +20,7 @@ Markdown uses the same text request. An `ext` of `md` or `markdown`, or a matchi
 Preview creates marker files beside the request:
 
 - `ready`: the preview accepted and rendered the request. This marker is empty in older builds; `dismiss-v1` advertises the optional keyboard fallback below.
+- `presented`: the window has been shown for this request. This is an internal activation marker; hosts should clean it up but still use `ready` to determine whether rendering succeeded.
 - `failed`: it rejected the request or could not load the image. The host may fall back to another viewer on failure or timeout.
 - `open`: the user clicked Open or Locate. Reauthorize the original host selection before acting; this marker grants no authority by itself.
 - `closed`: the request was dismissed or replaced.
@@ -32,7 +33,7 @@ The bundled Windows shortcut listener uses an isolated `requests/windows` direct
 
 ## Optional keyboard fallback
 
-Windows can leave keyboard focus in the host even when the preview window is visible. If the host still receives Esc or a second Space on the same file selection, it can launch `BetterCodexPreview.exe` with `--dismiss-preview=<absolute request path>` as its only argument. Send this only for the current request whose `ready` marker contains exactly `dismiss-v1`. The running viewer dismisses only that request and applies the same save and discard checks as its own Esc shortcut. No global keyboard shortcut is needed.
+Windows can leave keyboard focus in the host even when the preview window is visible. If the host still receives Esc or a second Space on the same file selection, it can launch `BetterCodexPreview.exe` with `--dismiss-preview=<absolute request path>`. Add `--space` as a second argument for Space, which leaves the preview open while editing. Send this only for the current request whose `ready` marker contains exactly `dismiss-v1`. The running viewer dismisses only that request and applies its usual save and discard checks. No global keyboard shortcut is needed.
 
 ## Optional text write-back
 

@@ -8,7 +8,7 @@ using Microsoft.Win32;
 
 internal sealed class PreviewHotkey
 {
-    private const int Space = 0x20, KeyDown = 0x0100, KeyUp = 0x0101, Quit = 0x0012;
+    private const int Space = 0x20, Escape = 0x1B, KeyDown = 0x0100, KeyUp = 0x0101, Quit = 0x0012;
     private const string Instance = @"Local\BetterCodexPreview.Hotkey";
     private const string StopEvent = Instance + ".Stop";
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -18,9 +18,10 @@ internal sealed class PreviewHotkey
     private readonly string viewer;
     private readonly AutoResetEvent wake = new AutoResetEvent(false);
     private readonly Hook callback;
-    private FileView capturedView, queuedView;
-    private int capturedScan, queuedScan, busy;
-    private bool pressed, captured;
+    private FileView capturedView, queuedView, pendingView;
+    private int capturedScan, capturedKey, queuedScan, queuedKey, busy;
+    private bool spaceHeld, escapeHeld;
+    private IntPtr dismissView;
 
     private PreviewRequest pending, active;
     private long started;
@@ -122,32 +123,42 @@ internal sealed class PreviewHotkey
 
     private IntPtr OnKeyboard(int code, IntPtr message, IntPtr data)
     {
-        if (code != 0 || Marshal.ReadInt32(data) != Space || (Marshal.ReadInt32(data, 8) & 0x10) != 0)
+        if (code != 0 || (Marshal.ReadInt32(data, 8) & 0x10) != 0)
             return CallNextHookEx(IntPtr.Zero, code, message, data); // Ignore injected input.
 
+        int key = Marshal.ReadInt32(data);
+        if (key != Space && key != Escape) return CallNextHookEx(IntPtr.Zero, code, message, data);
         int kind = message.ToInt32();
         if (kind == KeyDown || kind == 0x0104)
         {
-            if (!pressed)
+            bool held = key == Space ? spaceHeld : escapeHeld;
+            if (key == Space) spaceHeld = true;
+            else escapeHeld = true;
+            if (!held && capturedKey == 0)
             {
-                pressed = true;
                 // Only the scoped focus check belongs on the hook thread, never COM or disk I/O.
-                captured = Volatile.Read(ref busy) == 0 && !HasModifiers() &&
-                    (Marshal.ReadInt32(data, 8) & 0x20) == 0 && FileView.TryCapture(out capturedView);
-                capturedScan = Marshal.ReadInt32(data, 4);
+                if (Volatile.Read(ref busy) == 0 && !HasModifiers() &&
+                    (Marshal.ReadInt32(data, 8) & 0x20) == 0 && FileView.TryCapture(out capturedView) &&
+                    (key == Space || capturedView.View == Volatile.Read(ref dismissView)))
+                {
+                    capturedKey = key;
+                    capturedScan = Marshal.ReadInt32(data, 4);
+                }
             }
-            if (captured) return new IntPtr(1);
+            if (capturedKey == key) return new IntPtr(1);
         }
         else if (kind == KeyUp || kind == 0x0105)
         {
-            pressed = false;
-            if (captured)
+            if (key == Space) spaceHeld = false;
+            else escapeHeld = false;
+            if (capturedKey == key)
             {
-                captured = false;
+                capturedKey = 0;
                 if (capturedView.StillFocused() && !HasModifiers())
                 {
                     queuedView = capturedView;
                     queuedScan = capturedScan;
+                    queuedKey = key;
                     Volatile.Write(ref busy, 1);
                     wake.Set();
                 }
@@ -165,7 +176,7 @@ internal sealed class PreviewHotkey
         while (true)
         {
             if (wake.WaitOne(active != null || pending != null ? 180 : Timeout.Infinite))
-                StartRequest(queuedView, queuedScan);
+                StartRequest(queuedView, queuedScan, queuedKey);
             try { CheckReplies(); }
             catch (Exception error)
             {
@@ -175,17 +186,29 @@ internal sealed class PreviewHotkey
         }
     }
 
-    private void StartRequest(FileView view, int scan)
+    private void StartRequest(FileView view, int scan, int key)
     {
         bool sent = false;
         PreviewRequest request = null;
         try
         {
             if (!view.StillFocused()) return;
-            request = PreviewRequest.Stage(ShellSelection.Read(view));
+            string selected = ShellSelection.Read(view);
+            if (!view.StillFocused()) return;
+            if (active != null && view.View == Volatile.Read(ref dismissView) &&
+                String.Equals(selected, active.Original, StringComparison.OrdinalIgnoreCase) &&
+                active.CanDismiss())
+            {
+                active.Launch(viewer, true, key == Space);
+                sent = true;
+                return;
+            }
+            if (key == Escape) return;
+            request = PreviewRequest.Stage(selected);
             if (request == null || !view.StillFocused()) return;
             request.Launch(viewer);
             pending = request;
+            pendingView = view;
             started = clock.ElapsedMilliseconds;
             recycled = false;
             sent = true;
@@ -199,15 +222,15 @@ internal sealed class PreviewHotkey
             if (!sent)
             {
                 if (request != null) request.Dispose();
-                Volatile.Write(ref busy, 0);
                 if (!HasModifiers() && view.StillFocused())
                 {
-                    // Restore the ordinary Space action only to the still-focused file view.
-                    int key = 1 | ((scan & 0xFF) << 16);
-                    PostMessage(view.Focus, KeyDown, new IntPtr(Space), new IntPtr(key));
-                    PostMessage(view.Focus, KeyUp, new IntPtr(Space), new IntPtr(unchecked((int)0xC0000000) | key));
+                    // Restore the ordinary action only to the still-focused file view.
+                    int detail = 1 | ((scan & 0xFF) << 16);
+                    PostMessage(view.Focus, KeyDown, new IntPtr(key), new IntPtr(detail));
+                    PostMessage(view.Focus, KeyUp, new IntPtr(key), new IntPtr(unchecked((int)0xC0000000) | detail));
                 }
             }
+            if (pending == null) Volatile.Write(ref busy, 0);
         }
     }
 
@@ -217,6 +240,7 @@ internal sealed class PreviewHotkey
         {
             var done = active;
             active = null;
+            Volatile.Write(ref dismissView, IntPtr.Zero);
             using (done)
                 if (done.Has("open")) ShellSelection.Locate(done.Original);
         }
@@ -225,8 +249,10 @@ internal sealed class PreviewHotkey
         if (pending.Has("ready"))
         {
             if (active != null) active.Dispose();
+            bool canDismiss = pending.CanDismiss();
             active = pending;
             pending = null;
+            Volatile.Write(ref dismissView, canDismiss ? pendingView.View : IntPtr.Zero);
             Volatile.Write(ref busy, 0);
         }
         else if (pending.Has("failed") || pending.Has("blocked") || pending.Has("closed") ||
@@ -238,7 +264,10 @@ internal sealed class PreviewHotkey
         {
             recycled = true;
             Thread.Sleep(160); // The viewer writes recycle while its single instance is exiting.
-            pending.Launch(viewer);
+            if (pendingView.StillFocused() && !HasModifiers() &&
+                String.Equals(ShellSelection.Read(pendingView), pending.Original, StringComparison.OrdinalIgnoreCase) &&
+                pendingView.StillFocused()) pending.Launch(viewer);
+            else DropPending();
         }
     }
 
