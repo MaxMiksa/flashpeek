@@ -1,16 +1,28 @@
 # Preview
 
-An on-demand native Windows file-preview window for desktop apps. The first integration is [Better-Codex](https://github.com/MaxMiksa/better-codex): open its workspace tree, select a file, and press **Space**.
+A quick file preview for Windows. Select a file in File Explorer, on the desktop, or in the [Better-Codex](https://github.com/MaxMiksa/better-codex) workspace tree and press **Space**. Press **Esc** to close, or **Space** again when not editing.
 
 ## Download
 
-Download the [Windows x64 ZIP](https://github.com/MaxMiksa/preview/releases/latest/download/BetterCodexPreview.zip) and extract the whole `BetterCodexPreview` folder. In Better-Codex, set `workspaceTreePreviewPath` to the absolute path to `BetterCodexPreview.exe` and reload its enhancement controller.
+Download the [Windows x64 ZIP](https://github.com/MaxMiksa/preview/releases/latest/download/BetterCodexPreview.zip) and extract the whole `BetterCodexPreview` folder.
 
-To update an existing installation, close Preview, wait for the process to exit, and replace the entire contents of the installation folder, including the `nsh` subfolder. Replacing just the EXE leaves the old renderer in place. If the EXE path stays the same, Better-Codex does not need to reload.
+### File Explorer and the desktop
 
-Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 text, and highlighted source. Markdown headings, lists, tables, and code blocks are formatted in place. Images show their alt text instead of loading, and only HTTP(S) links can open in the browser. Use **Open** in the toolbar to view the original file.
+Double-click `PreviewHotkey.exe` to enable previews for this Windows session. To start it now and automatically at Windows sign-in, run `.\PreviewHotkey.exe --enable` from the extracted folder in PowerShell. Run `.\PreviewHotkey.exe --disable` to stop it and turn off automatic startup. If QuickLook or PowerToys Peek also uses plain **Space**, disable or change that shortcut in the other app.
 
-Press **Esc** to dismiss, or **Space** when not editing. The process exits after about five seconds of being hidden. Preview is a companion app: it does not register a global shortcut, take over Explorer's preview, or open arbitrary files passed to the EXE. Other apps can integrate using the [host protocol](docs/host-protocol.md).
+Select one local file in the file list or on the desktop. Markdown, UTF-8 text and source files, and static JPEG/PNG images open read-only; the toolbar can locate the original in Explorer. The shortcut does not apply to folders, file dialogs, search boxes, or rename fields.
+
+### Better-Codex
+
+Set `workspaceTreePreviewPath` to the absolute path to `BetterCodexPreview.exe` and reload the enhancement controller. This integration does not require `PreviewHotkey.exe`. Other apps can integrate using the [host protocol](docs/host-protocol.md).
+
+### Update an existing installation
+
+Close the preview and wait for it to exit. Stop the background shortcut with `.\PreviewHotkey.exe --stop` if it was running, then replace the whole folder (including `nsh`) and start the shortcut again. Better-Codex does not need to reload if the viewer's path stays the same.
+
+Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 text, and highlighted source. Markdown headings, lists, tables, and code blocks are formatted in place. Embedded Markdown images show their alt text instead of loading, and only HTTP(S) links can open in the browser.
+
+The preview window process exits about five seconds after closing. The optional shortcut listener stays in the background; it does not replace the built-in Explorer preview pane.
 
 ## Edit text
 
@@ -31,6 +43,6 @@ Better-Codex supports two save modes for complete, writable UTF-8 files up to 16
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Preview.ps1 -NshExe 'C:\path\to\nsh\bin\nsh.exe' -OutputDir .\dist
 ```
 
-This uses the official prebuilt Windows runtime: no local Rust compilation, Node.js, or Better-Codex checkout is required. The build produces `BetterCodexPreview.zip` and an unpacked folder. The executable name, app ID, and request protocol are retained for compatibility with existing hosts.
+This uses the official prebuilt Windows runtime and the Windows .NET Framework C# compiler bundled with the OS. No local Rust compilation, Node.js, or Better-Codex checkout is required. The build produces `BetterCodexPreview.zip` and an unpacked folder. The viewer's executable name, app ID, and request protocol are retained for compatibility with existing hosts.
 
 Preview source is [MIT-licensed](LICENSE). The archive includes the license and notices for NSH's prebuilt runner (Apache-2.0).

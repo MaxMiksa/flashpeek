@@ -9,6 +9,10 @@ $nshRunner = Join-Path (Split-Path (Split-Path $nshCommand)) 'runtime\windows\ns
 if (!(Test-Path -LiteralPath $nshRunner -PathType Leaf)) { throw 'The official prebuilt Windows runner must be present.' }
 $nshLicense = Join-Path (Split-Path (Split-Path $nshCommand)) 'LICENSE-APACHE'
 if (!(Test-Path -LiteralPath $nshLicense -PathType Leaf)) { throw 'The official NSH license file must be present.' }
+$previewCompiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (!(Test-Path -LiteralPath $previewCompiler -PathType Leaf)) { throw 'The Windows .NET Framework C# compiler must be present.' }
+$previewWindowsSources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '..\windows') -Filter '*.cs' -File |
+    ForEach-Object FullName)
 $nshOutput = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 if (Test-Path -LiteralPath $nshOutput) { throw 'Choose a new output directory.' }
 $nshSource = Join-Path $PSScriptRoot '..\app'
@@ -24,6 +28,9 @@ try {
     & $nshCommand package --target windows -o $nshOutput
     if ($LASTEXITCODE -ne 0) { throw 'NSH packaging failed.' }
     $nshProduct = Join-Path $nshOutput 'BetterCodexPreview'
+    $previewHotkey = Join-Path $nshProduct 'PreviewHotkey.exe'
+    & $previewCompiler /nologo /warnaserror /optimize+ /codepage:65001 /target:winexe /platform:x64 /reference:System.Web.Extensions.dll "/out:$previewHotkey" $previewWindowsSources
+    if ($LASTEXITCODE -ne 0) { throw 'PreviewHotkey compilation failed.' }
     Copy-Item -LiteralPath $nshLicense -Destination (Join-Path $nshProduct 'NSH-LICENSE-APACHE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $nshProduct 'LICENSE.txt')
     'Better Codex Preview bundles the prebuilt Windows runner from NSH v0.7.2 (Longbridge, Apache-2.0). Source: https://github.com/longbridge/nsh/tree/v0.7.2' |
@@ -34,7 +41,7 @@ try {
     try {
         $nshPrefix = ($nshZip.Entries | Where-Object Name -eq 'BetterCodexPreview.exe' | Select-Object -First 1).FullName
         $nshPrefix = $nshPrefix.Substring(0,$nshPrefix.Length - 'BetterCodexPreview.exe'.Length)
-        foreach ($nshDoc in 'NSH-LICENSE-APACHE.txt','LICENSE.txt','THIRD-PARTY-NOTICE.txt') {
+        foreach ($nshDoc in 'NSH-LICENSE-APACHE.txt','LICENSE.txt','THIRD-PARTY-NOTICE.txt','PreviewHotkey.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $nshDoc),$nshPrefix+$nshDoc) | Out-Null
         }
     } finally { $nshZip.Dispose() }

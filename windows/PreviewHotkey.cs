@@ -1,0 +1,295 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32;
+
+internal sealed class PreviewHotkey
+{
+    private const int Space = 0x20, KeyDown = 0x0100, KeyUp = 0x0101, Quit = 0x0012;
+    private const string Instance = @"Local\BetterCodexPreview.Hotkey";
+    private const string StopEvent = Instance + ".Stop";
+    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunName = "PreviewHotkey";
+    private static readonly int[] Modifiers = { 0x10, 0x11, 0x12, 0x5B, 0x5C }; // Shift, Ctrl, Alt, Win.
+
+    private readonly string viewer;
+    private readonly AutoResetEvent wake = new AutoResetEvent(false);
+    private readonly Hook callback;
+    private FileView capturedView, queuedView;
+    private int capturedScan, queuedScan, busy;
+    private bool pressed, captured;
+
+    private PreviewRequest pending, active;
+    private long started;
+    private bool recycled;
+    private readonly Stopwatch clock = Stopwatch.StartNew();
+
+    private PreviewHotkey(string viewer)
+    {
+        this.viewer = viewer;
+        callback = OnKeyboard;
+    }
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        try
+        {
+            string exe = typeof(PreviewHotkey).Assembly.Location;
+            string viewer = Path.Combine(Path.GetDirectoryName(exe), "BetterCodexPreview.exe");
+            if (args.Length == 0) return File.Exists(viewer) ? new PreviewHotkey(viewer).Run() : 2;
+            if (args.Length != 1) return 2;
+            switch (args[0])
+            {
+                case "--status": return SignalListener(false) ? 0 : 1;
+                case "--stop":
+                    SignalListener(true);
+                    return 0;
+                case "--disable":
+                    using (var key = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                        if (key != null) key.DeleteValue(RunName, false);
+                    SignalListener(true);
+                    return 0;
+                case "--enable":
+                    if (!File.Exists(viewer)) return 2;
+                    if (!SignalListener(false))
+                    {
+                        using (Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false })) { }
+                        for (int i = 0; i < 40 && !SignalListener(false); i++) Thread.Sleep(50);
+                        if (!SignalListener(false)) return 1;
+                    }
+                    using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
+                        key.SetValue(RunName, "\"" + exe + "\"", RegistryValueKind.String);
+                    return 0;
+                default: return 2;
+            }
+        }
+        catch (Exception) { return 1; }
+    }
+
+    private static bool SignalListener(bool stop)
+    {
+        EventWaitHandle signal;
+        if (!EventWaitHandle.TryOpenExisting(StopEvent, out signal)) return false;
+        using (signal) return !stop || signal.Set();
+    }
+
+    private int Run()
+    {
+        bool owns;
+        using (var instance = new Mutex(true, Instance, out owns))
+        {
+            if (!owns) return 0;
+            var worker = new Thread(Work) { IsBackground = true, Name = "Preview Shell requests" };
+            worker.SetApartmentState(ApartmentState.STA);
+            Message message;
+            PeekMessage(out message, IntPtr.Zero, 0, 0, 0); // Create the queue before exposing StopEvent.
+            uint thread = GetCurrentThreadId();
+            IntPtr hook = SetWindowsHookEx(13, callback, GetModuleHandle(null), 0); // WH_KEYBOARD_LL
+            if (hook == IntPtr.Zero) return 1;
+            try
+            {
+                worker.Start();
+                using (var stop = new EventWaitHandle(false, EventResetMode.ManualReset, StopEvent))
+                {
+                    var registration = ThreadPool.RegisterWaitForSingleObject(stop,
+                        (ignored, timedOut) => PostThreadMessage(thread, Quit, IntPtr.Zero, IntPtr.Zero),
+                        null, Timeout.Infinite, true);
+                    try
+                    {
+                        int result;
+                        while ((result = GetMessage(out message, IntPtr.Zero, 0, 0)) > 0)
+                        {
+                            TranslateMessage(ref message);
+                            DispatchMessage(ref message);
+                        }
+                        return result < 0 ? 1 : 0;
+                    }
+                    finally { registration.Unregister(null); }
+                }
+            }
+            finally
+            {
+                UnhookWindowsHookEx(hook);
+                GC.KeepAlive(callback);
+                instance.ReleaseMutex();
+            }
+        }
+    }
+
+    private IntPtr OnKeyboard(int code, IntPtr message, IntPtr data)
+    {
+        if (code != 0 || Marshal.ReadInt32(data) != Space || (Marshal.ReadInt32(data, 8) & 0x10) != 0)
+            return CallNextHookEx(IntPtr.Zero, code, message, data); // Ignore injected input.
+
+        int kind = message.ToInt32();
+        if (kind == KeyDown || kind == 0x0104)
+        {
+            if (!pressed)
+            {
+                pressed = true;
+                // Only the scoped focus check belongs on the hook thread, never COM or disk I/O.
+                captured = Volatile.Read(ref busy) == 0 && !HasModifiers() &&
+                    (Marshal.ReadInt32(data, 8) & 0x20) == 0 && FileView.TryCapture(out capturedView);
+                capturedScan = Marshal.ReadInt32(data, 4);
+            }
+            if (captured) return new IntPtr(1);
+        }
+        else if (kind == KeyUp || kind == 0x0105)
+        {
+            pressed = false;
+            if (captured)
+            {
+                captured = false;
+                if (capturedView.StillFocused() && !HasModifiers())
+                {
+                    queuedView = capturedView;
+                    queuedScan = capturedScan;
+                    Volatile.Write(ref busy, 1);
+                    wake.Set();
+                }
+                return new IntPtr(1);
+            }
+        }
+        return CallNextHookEx(IntPtr.Zero, code, message, data);
+    }
+
+    private void Work()
+    {
+        try { PreviewRequest.Prune(); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        while (true)
+        {
+            if (wake.WaitOne(active != null || pending != null ? 180 : Timeout.Infinite))
+                StartRequest(queuedView, queuedScan);
+            try { CheckReplies(); }
+            catch (Exception error)
+            {
+                if (!Expected(error)) throw;
+                if (pending != null) DropPending();
+            }
+        }
+    }
+
+    private void StartRequest(FileView view, int scan)
+    {
+        bool sent = false;
+        PreviewRequest request = null;
+        try
+        {
+            if (!view.StillFocused()) return;
+            request = PreviewRequest.Stage(ShellSelection.Read(view));
+            if (request == null || !view.StillFocused()) return;
+            request.Launch(viewer);
+            pending = request;
+            started = clock.ElapsedMilliseconds;
+            recycled = false;
+            sent = true;
+        }
+        catch (Exception error)
+        {
+            if (!Expected(error)) throw;
+        }
+        finally
+        {
+            if (!sent)
+            {
+                if (request != null) request.Dispose();
+                Volatile.Write(ref busy, 0);
+                if (!HasModifiers() && view.StillFocused())
+                {
+                    // Restore the ordinary Space action only to the still-focused file view.
+                    int key = 1 | ((scan & 0xFF) << 16);
+                    PostMessage(view.Focus, KeyDown, new IntPtr(Space), new IntPtr(key));
+                    PostMessage(view.Focus, KeyUp, new IntPtr(Space), new IntPtr(unchecked((int)0xC0000000) | key));
+                }
+            }
+        }
+    }
+
+    private void CheckReplies()
+    {
+        if (active != null && (active.Has("open") || active.Has("closed") || active.Has("failed")))
+        {
+            var done = active;
+            active = null;
+            using (done)
+                if (done.Has("open")) ShellSelection.Locate(done.Original);
+        }
+        if (pending == null) return;
+        if (pending.Has("ready"))
+        {
+            if (active != null) active.Dispose();
+            active = pending;
+            pending = null;
+            Volatile.Write(ref busy, 0);
+        }
+        else if (pending.Has("failed") || pending.Has("blocked") || pending.Has("closed") ||
+            clock.ElapsedMilliseconds - started > 10000)
+        {
+            DropPending();
+        }
+        else if (!recycled && pending.Has("recycle"))
+        {
+            recycled = true;
+            Thread.Sleep(160); // The viewer writes recycle while its single instance is exiting.
+            pending.Launch(viewer);
+        }
+    }
+
+    private void DropPending()
+    {
+        pending.Dispose();
+        pending = null;
+        Volatile.Write(ref busy, 0);
+    }
+
+    private static bool Expected(Exception error)
+    {
+        return error is IOException || error is UnauthorizedAccessException || error is COMException ||
+            error is Win32Exception || error is ArgumentException || error is InvalidOperationException ||
+            error is InvalidCastException ||
+            error is NotSupportedException;
+    }
+
+    private static bool HasModifiers()
+    {
+        foreach (int key in Modifiers)
+            if (GetAsyncKeyState(key) < 0) return true;
+        return false;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Message
+    {
+        internal IntPtr Window;
+        internal uint Id;
+        internal IntPtr WParam, LParam;
+        internal uint Time;
+        internal int X, Y, Private;
+    }
+
+    private delegate IntPtr Hook(int code, IntPtr message, IntPtr data);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SetWindowsHookEx(int kind, Hook callback, IntPtr module, uint thread);
+    [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostThreadMessage(uint thread, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PeekMessage(out Message message, IntPtr window, uint first, uint last, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetMessage(out Message message, IntPtr window, uint first, uint last);
+    [DllImport("user32.dll")] private static extern bool TranslateMessage(ref Message message);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr DispatchMessage(ref Message message);
+}

@@ -20,7 +20,7 @@ type Draft = {
 const saveDelay = 450;
 const textLimit = 160 * 1024;
 const idleMs = 5000;
-const validRequest = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/request\.bcpreview$/;
+const validRequest = /^(?:windows\/)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/request\.bcpreview$/;
 const validImage = /^image-[0-9a-f]{64}\.(?:jpg|png)$/;
 const palette = {
   toolbar: "#191c21", canvas: "#101216", line: "#373d45",

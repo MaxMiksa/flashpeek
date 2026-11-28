@@ -28,6 +28,8 @@ Preview creates empty marker files beside the request:
 
 The host owns cleanup. Keep the staged image available while it is being displayed (resizing can trigger another decode); remove completed requests and no-longer-used image files on close or replacement, and prune abandoned copies on later use. The viewer accepts no original-path payload and needs no inbound network listener.
 
+The bundled Windows shortcut listener uses an isolated `requests/windows` directory for both its request folders and image assets so that host cleanup does not touch its files. Its requests are read-only, and its Open/Locate reply only selects the original file in Explorer. External hosts should keep using the `requests` layout above.
+
 ## Optional text write-back
 
 Set `editable: true` for automatic saving, or `saveMode: "manual"` for saving only after Ctrl+S. **Omit `editable` for manual requests** so old viewers do not autosave them. Send either form only for a complete, writable text document the host can safely save. Better-Codex limits editing to supported UTF-8 documents under the preview limits, preserves a UTF-8 BOM and uniform LF/CRLF line endings, and does not allow editing redirected or hard-linked files. Requests with neither field stay read-only; older viewers ignore `saveMode` and show manual requests as read-only.
