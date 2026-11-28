@@ -20,7 +20,9 @@ Set `workspaceTreePreviewPath` to the absolute path to `BetterCodexPreview.exe` 
 
 Close the preview and wait for it to exit. Stop the background shortcut with `.\PreviewHotkey.exe --stop` if it was running, then replace the whole folder (including `BetterCodexPreview.Runner.exe`, `PreviewRequestHost.exe`, `PreviewMedia.exe`, and `nsh`) and start the shortcut again. The Better-Codex preview path stays the same.
 
-Preview displays rendered Markdown (`.md`, `.markdown`), static JPEG/PNG, UTF-8 text, and highlighted source. Large static images are reduced before display. Supported local MP4/H.264 files show one cover frame, without audio or playback. Embedded Markdown images show their alt text instead of loading, and only HTTP(S) links can open in the browser.
+Preview displays rendered Markdown (`.md`, `.markdown`), static images (JPEG up to 50 MP, PNG, WebP, BMP, first-frame GIF, ICO, TIFF), single-page PDF previews (showing page 1 and total page count), UTF-8 text, and highlighted source. Large static images and PDFs are reduced before display. Supported local MP4/H.264 files show one cover frame, without audio or playback. Embedded Markdown images show their alt text instead of loading, and only HTTP(S) links can open in the browser.
+
+Preview is self-contained across Explorer, the desktop, and Better-Codex and does not fall back to external preview apps. When a local file is unsupported, exceeds current preview limits, or fails to load, Preview opens a compact status card explaining why and offering the standard Open or Locate action.
 
 ## Use the preview window
 
