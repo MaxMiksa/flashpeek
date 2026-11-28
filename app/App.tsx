@@ -20,6 +20,7 @@ type Draft = {
 const saveDelay = 450;
 const textLimit = 160 * 1024;
 const idleMs = 5000;
+const dismissArg = "--dismiss-preview=";
 const validRequest = /^(?:windows\/)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/request\.bcpreview$/;
 const validImage = /^image-[0-9a-f]{64}\.(?:jpg|png)$/;
 const palette = {
@@ -48,7 +49,10 @@ function requestPath(input: string) {
 }
 
 function mark(request: string, kind: "ready" | "failed" | "open" | "closed" | "recycle" | "blocked") {
-  return writeFile(join(dirname(request), kind), "").catch(() => {});
+  const dir = dirname(request);
+  if (kind !== "ready") return writeFile(join(dir, kind), "").catch(() => {});
+  const tmp = join(dir, "ready.tmp");
+  return writeFile(tmp, "dismiss-v1").then(() => rename(tmp, join(dir, kind))).catch(() => {});
 }
 
 function sizeLabel(size: number) {
@@ -123,6 +127,7 @@ function App() {
   let recycle = "";
   let draft: Draft | undefined;
   let markdownEditor: EditorRef | undefined;
+  let paintedRequest = "";
   let dismissing = false;
   function arm() {
     clearTimeout(timer);
@@ -247,7 +252,9 @@ function App() {
     }
   }
   function painted(f: Item) {
-    if (item()?.request === f.request) void mark(f.request, "ready");
+    if (item() !== f || paintedRequest === f.request) return;
+    paintedRequest = f.request;
+    void mark(f.request, "ready");
   }
   function failed(f: Item) {
     if (item()?.request !== f.request) return;
@@ -302,7 +309,12 @@ function App() {
       win.set({ title: next.name + " — Better Codex Preview" });
       win.show();
       win.focus();
-      if (!next.image) requestAnimationFrame(() => painted(next));
+      requestAnimationFrame(() => {
+        if (item() !== next) return;
+        // The first show may still be committing the native window state.
+        if (!dismissing && !win.state()?.focused) win.focus();
+        if (!next.image) painted(next);
+      });
     } catch {
       if (ticket !== serial) return;
       if (!item()) arm();
@@ -310,7 +322,16 @@ function App() {
     }
   }
   Application.on("openFiles", ({ paths }) => { if (paths[0]) void receive(paths[0]); });
-  Application.on("secondInstance", ({ args }) => { if (args[0]) void receive(args[0]); });
+  Application.on("secondInstance", ({ args }) => {
+    const arg = args[0];
+    if (!arg) return;
+    if (!arg.startsWith(dismissArg)) {
+      void receive(arg);
+      return;
+    }
+    const request = requestPath(arg.slice(dismissArg.length));
+    if (request && request === item()?.request) void dismiss().catch(() => {});
+  });
   Application.on("quit", () => {
     if (recycle) return mark(recycle, "recycle");
     const request = item()?.request;
