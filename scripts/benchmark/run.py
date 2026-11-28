@@ -549,7 +549,7 @@ def summary(path):
         m["title_n"] = sum(r.get("title_ms") is not None for r in rows)
         m["rejected_n"] = sum(r.get("status") == "rejected" for r in rows)
         m["recycle_n"] = sum(r.get("preview_recycled") is True for r in rows)
-        m["outcomes"] = dict(Counter(r["status"] for r in rows))
+        m["outcomes"] = dict(Counter(r["status"] for r in rows if r.get("status") is not None))
         m["notices"] = dict(Counter(r["notice"]["kind"] for r in rows if r.get("notice")))
         m["failures"] = dict(Counter(f"{r.get('failure_stage') or 'unknown'}:{r['failure_reason']}"
                                      for r in rows if r.get("failure_reason")))
