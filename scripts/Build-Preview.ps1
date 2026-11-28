@@ -33,6 +33,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'PreviewHotkey compilation failed.' }
     Copy-Item -LiteralPath $nshLicense -Destination (Join-Path $nshProduct 'NSH-LICENSE-APACHE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $nshProduct 'LICENSE.txt')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../docs/CONFIG-PARSER-LICENSES.txt') -Destination $nshProduct
     'Better Codex Preview bundles the prebuilt Windows runner from NSH v0.7.2 (Longbridge, Apache-2.0). Source: https://github.com/longbridge/nsh/tree/v0.7.2' |
         Set-Content -LiteralPath (Join-Path $nshProduct 'THIRD-PARTY-NOTICE.txt') -Encoding UTF8
     Add-Type -AssemblyName System.IO.Compression
@@ -41,7 +42,7 @@ try {
     try {
         $nshPrefix = ($nshZip.Entries | Where-Object Name -eq 'BetterCodexPreview.exe' | Select-Object -First 1).FullName
         $nshPrefix = $nshPrefix.Substring(0,$nshPrefix.Length - 'BetterCodexPreview.exe'.Length)
-        foreach ($nshDoc in 'NSH-LICENSE-APACHE.txt','LICENSE.txt','THIRD-PARTY-NOTICE.txt','PreviewHotkey.exe') {
+        foreach ($nshDoc in 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','PreviewHotkey.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $nshDoc),$nshPrefix+$nshDoc) | Out-Null
         }
     } finally { $nshZip.Dispose() }

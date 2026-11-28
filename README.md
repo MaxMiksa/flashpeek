@@ -10,7 +10,7 @@ Download the [Windows x64 ZIP](https://github.com/MaxMiksa/preview/releases/late
 
 Double-click `PreviewHotkey.exe` to enable previews for this Windows session. To start it now and automatically at Windows sign-in, run `.\PreviewHotkey.exe --enable` from the extracted folder in PowerShell. Run `.\PreviewHotkey.exe --disable` to stop it and turn off automatic startup. If QuickLook or PowerToys Peek also uses plain **Space**, disable or change that shortcut in the other app.
 
-Select one local file in the file list or on the desktop. Markdown, UTF-8 text and source files, and static JPEG/PNG images open read-only; the toolbar can locate the original in Explorer. The shortcut does not apply to folders, file dialogs, search boxes, or rename fields.
+Select one local file in the file list or on the desktop. Supported text files can be edited in Preview, just as in the Better-Codex workspace tree. The toolbar can locate the original in Explorer. The shortcut does not apply to folders, file dialogs, search boxes, or rename fields.
 
 ### Better-Codex
 
@@ -30,11 +30,11 @@ Long Markdown previews render the sections near the viewport as you scroll. To s
 
 Editable Markdown opens in **Preview** mode. Use **Preview / Edit** in the toolbar or press **Ctrl+E** to switch between formatted Markdown and its source. Click the text of other editable files to edit them. **Ctrl+Z** undoes and **Ctrl+Y** redoes changes until you close Preview. If the file changes on disk, Preview keeps your draft instead of overwriting the other changes.
 
-Better-Codex supports two save modes for complete, writable UTF-8 files up to 160 KiB:
+File Explorer, the desktop, and the Better-Codex workspace tree use the same save modes for complete, writable UTF-8 files up to 160 KiB:
 
-- **Autosave:** Markdown, TXT, RST, AsciiDoc, Org, LOG, CSV, TSV, extensionless README and LICENSE, JSON, JSONC, YAML, TOML, INI, `.gitignore`, `.gitattributes`, and `.env.example`. Structured configs with invalid syntax stay in the editor without being written to disk.
+- **Autosave:** `.md`, `.markdown`, `.txt`, `.text`, `.rst`, `.adoc`, `.org`, `.log`, `.csv`, `.tsv`, extensionless `README` and `LICENSE`, `.json`, `.jsonc`, `.yaml`, `.yml`, `.toml`, `.ini`, `.gitignore`, `.gitattributes`, and `.env.example`. Structured configs with invalid syntax stay in the editor without being written to disk.
 - **Ctrl+S only:** `.js`, `.ts`, `.py`, `.sh`, `.ps1`, `Dockerfile`, and `Makefile`. Closing the preview never saves a manual draft on your behalf.
-- Other source files, actual `.env` variants, images, and truncated previews are not editable. See [local memory measurements](docs/text-autosave.md).
+- Other source files, actual `.env` variants, images, truncated previews, and redirected or hard-linked files are not editable. Files with mixed line endings stay read-only so Preview doesn't silently change their format. See [local memory measurements](docs/text-autosave.md).
 
 ## Build on Windows
 
@@ -47,4 +47,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Preview.ps1 
 
 This uses the official prebuilt Windows runtime and the Windows .NET Framework C# compiler bundled with the OS. No local Rust compilation, Node.js, or Better-Codex checkout is required. The build produces `BetterCodexPreview.zip` and an unpacked folder. The viewer's executable name, app ID, and request protocol are retained for compatibility with existing hosts.
 
-Preview source is [MIT-licensed](LICENSE). The archive includes the license and notices for NSH's prebuilt runner (Apache-2.0).
+Preview source is [MIT-licensed](LICENSE). The archive includes notices for NSH's prebuilt runner (Apache-2.0) and the [bundled configuration parsers](docs/CONFIG-PARSER-LICENSES.txt).

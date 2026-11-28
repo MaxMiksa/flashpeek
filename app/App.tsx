@@ -7,6 +7,7 @@ import { dirname, join } from "path";
 import process from "process";
 import { pathToFileURL } from "url";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { validConfig } from "./config-syntax.mjs";
 
 type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
@@ -211,6 +212,12 @@ function App() {
     const body = edit.value;
     if (body.length > textLimit) {
       setStatus(edit, "limit");
+      return Promise.resolve(false);
+    }
+    // Shell requests are validated here before writing the payload. Other hosts own their validation.
+    const relative = edit.item.request.replace(/\\/g, "/").slice(requestPrefix.length);
+    if (relative.startsWith("windows/") && !validConfig(extension(edit.item), body)) {
+      setStatus(edit, "invalid");
       return Promise.resolve(false);
     }
     setStatus(edit, "saving");

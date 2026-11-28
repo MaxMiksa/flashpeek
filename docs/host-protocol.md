@@ -28,7 +28,7 @@ Preview creates marker files beside the request:
 
 The host owns cleanup. Keep the staged image available while it is being displayed (resizing can trigger another decode); remove completed requests and no-longer-used image files on close or replacement, and prune abandoned copies on later use. The viewer accepts no original-path payload and needs no inbound network listener.
 
-The bundled Windows shortcut listener uses an isolated `requests/windows` directory for both its request folders and image assets so that host cleanup does not touch its files. Its requests are read-only, and its Open/Locate reply only selects the original file in Explorer. External hosts should keep using the `requests` layout above.
+The bundled Windows shortcut listener uses an isolated `requests/windows` directory for both its request folders and image assets so that host cleanup does not touch its files. It uses the same save modes as Better-Codex and handles write-back to the selected file; its Open/Locate reply only selects the original in Explorer. External hosts should keep using the `requests` layout above.
 
 ## Optional keyboard fallback
 
@@ -36,8 +36,10 @@ Windows can leave keyboard focus in the host even when the preview window is vis
 
 ## Optional text write-back
 
-Set `editable: true` for automatic saving, or `saveMode: "manual"` for saving only after Ctrl+S. **Omit `editable` for manual requests** so old viewers do not autosave them. Send either form only for a complete, writable text document the host can safely save. Better-Codex limits editing to supported UTF-8 documents under the preview limits, preserves a UTF-8 BOM and uniform LF/CRLF line endings, and does not allow editing redirected or hard-linked files. Requests with neither field stay read-only; older viewers ignore `saveMode` and show manual requests as read-only.
+Set `editable: true` for automatic saving, or `saveMode: "manual"` for saving only after Ctrl+S. **Omit `editable` for manual requests** so old viewers do not autosave them. Send either form only for a complete, writable text document the host can safely save. The built-in Windows listener and Better-Codex limit editing to supported UTF-8 documents under the preview limits, preserve a UTF-8 BOM and uniform LF/CRLF line endings, and do not allow editing redirected or hard-linked files. Requests with neither field stay read-only; older viewers ignore `saveMode` and show manual requests as read-only.
 
 1. After a short idle delay for autosave, or upon Ctrl+S for manual saving, Preview writes `save.tmp` in the request directory and renames it to `save.json`. The UTF-8 JSON holds only `revision` (an increasing positive integer) and `body` (the complete text, with LF line endings). Preview waits for the reply before sending the next revision.
 2. The host consumes `save.json`, validates its bounds and current request authority, checks that the selected original has not changed, and replaces it. There is no destination path in the save request.
 3. The host publishes `save-result.json` via a rename from `save-result.tmp`. Its fields are `revision` and `status`: `saved`, `conflict` (the original or authorization changed), `limit` (unsupported content or too large), `invalid` (config syntax check failed; keep the draft), or `error`. Keep only the latest reply, and remove save payloads, replies and temporary files with the request.
+
+For the bundled Windows listener, Preview checks structured configuration syntax before publishing a save payload. Better-Codex checks it in the host before replacing the file. Both use the same parser versions and keep invalid changes in the editor. The Windows listener still validates payload bounds and original file identity independently of the viewer.

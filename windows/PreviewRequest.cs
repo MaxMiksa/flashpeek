@@ -8,7 +8,7 @@ using System.Web.Script.Serialization;
 
 internal sealed class PreviewRequest : IDisposable
 {
-    private const int TextLimit = 160 * 1024, ImageLimit = 12 * 1024 * 1024;
+    private const int ImageLimit = 12 * 1024 * 1024, SavePayloadLimit = 6 * PreviewEdit.TextLimit + 128;
     private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly HashSet<string> TextExtensions = new HashSet<string>(
         ("txt text md markdown rst adoc org log csv tsv json jsonc yaml yml toml ini xml sql css scss less " +
@@ -17,15 +17,19 @@ internal sealed class PreviewRequest : IDisposable
     private static readonly HashSet<string> TextNames = new HashSet<string>(
         new[] { "readme", "license", "dockerfile", "makefile", ".gitignore", ".gitattributes", ".env.example" },
         StringComparer.OrdinalIgnoreCase);
-    private static readonly string[] Markers = { "request.bcpreview", "ready", "failed", "open", "closed", "recycle", "blocked" };
+    private static readonly string[] Markers = { "request.bcpreview", "ready", "ready.tmp", "failed", "open", "closed",
+        "recycle", "blocked", "save.json", "save.tmp", "save-result.json", "save-result.tmp" };
 
     private readonly string directory;
+    private readonly PreviewEdit edit;
     internal readonly string Original;
+    private long lastRevision;
 
-    private PreviewRequest(string directory, string original)
+    private PreviewRequest(string directory, string original, PreviewEdit edit = null)
     {
         this.directory = directory;
         Original = original;
+        this.edit = edit;
     }
 
     internal static PreviewRequest Stage(string source, string root = null)
@@ -51,13 +55,14 @@ internal sealed class PreviewRequest : IDisposable
             { "zh", CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh" }
         };
         byte[] image = null;
+        PreviewEdit edit = null;
         using (var stream = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         {
             long size = stream.Length;
             data["size"] = size;
             if (imageKind == null)
             {
-                if (!ReadText(stream, size, ext, data)) return null;
+                if (!ReadText(stream, size, source, name, ext, data, out edit)) return null;
             }
             else
             {
@@ -77,7 +82,7 @@ internal sealed class PreviewRequest : IDisposable
         root = root ?? EnsureRoot();
         var directory = Path.Combine(root, id.ToString("D"));
         Directory.CreateDirectory(directory);
-        var request = new PreviewRequest(directory, source);
+        var request = new PreviewRequest(directory, source, edit);
         try
         {
             if (image != null)
@@ -97,11 +102,13 @@ internal sealed class PreviewRequest : IDisposable
         }
     }
 
-    private static bool ReadText(Stream stream, long size, string ext, Dictionary<string, object> data)
+    private static bool ReadText(FileStream stream, long size, string path, string name, string ext,
+        Dictionary<string, object> data, out PreviewEdit edit)
     {
-        var bytes = new byte[(int)Math.Min(size, TextLimit)];
+        edit = null;
+        var bytes = new byte[(int)Math.Min(size, PreviewEdit.TextLimit)];
         int count = Read(stream, bytes);
-        bool truncated = size > count || stream.Length > count;
+        bool truncated = size != count || stream.Length != count;
         int bom = count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
         var chars = new char[count - bom];
         int length;
@@ -113,22 +120,30 @@ internal sealed class PreviewRequest : IDisposable
             char c = chars[i];
             if (c < ' ' && c != '\t' && c != '\r' && c != '\n') return false;
         }
-        var lines = new string(chars, 0, length).Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-        int lineCount = Math.Min(lines.Length, 4000);
+        var source = new string(chars, 0, length);
+        var lines = source.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        int lineCount = Math.Min(lines.Length, PreviewEdit.LineLimit);
         truncated |= lines.Length > lineCount;
         for (int i = 0; i < lineCount; i++)
         {
-            if (lines[i].Length <= 8192) continue;
-            lines[i] = lines[i].Substring(0, Char.IsHighSurrogate(lines[i][8191]) ? 8191 : 8192);
+            if (lines[i].Length <= PreviewEdit.ColumnLimit) continue;
+            int limit = PreviewEdit.ColumnLimit;
+            lines[i] = lines[i].Substring(0, Char.IsHighSurrogate(lines[i][limit - 1]) ? limit - 1 : limit);
             truncated = true;
         }
         data["ext"] = ext;
         data["truncated"] = truncated;
         data["body"] = String.Join("\n", lines, 0, lineCount);
+        var mode = PreviewEdit.Mode(name, ext);
+        if (!truncated && mode != null && (edit = PreviewEdit.TryCreate(path, stream, bytes, source, bom != 0)) != null)
+        {
+            if (mode == "manual") data["saveMode"] = "manual";
+            else data["editable"] = true;
+        }
         return true;
     }
 
-    private static int Read(Stream stream, byte[] buffer)
+    internal static int Read(Stream stream, byte[] buffer)
     {
         int total = 0, count;
         while (total < buffer.Length && (count = stream.Read(buffer, total, buffer.Length - total)) > 0)
@@ -182,6 +197,55 @@ internal sealed class PreviewRequest : IDisposable
     }
 
     internal bool Has(string marker) { return File.Exists(Path.Combine(directory, marker)); }
+
+    internal void CheckSave()
+    {
+        if (edit == null) return;
+        string payload = Path.Combine(directory, "save.json");
+        if (!File.Exists(payload)) return;
+        var serializer = new JavaScriptSerializer { MaxJsonLength = SavePayloadLimit, RecursionLimit = 4 };
+        Dictionary<string, object> data;
+        try
+        {
+            if ((File.GetAttributes(payload) & FileAttributes.ReparsePoint) != 0) return;
+            using (var stream = new FileStream(payload, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            {
+                if (stream.Length > SavePayloadLimit) return;
+                var bytes = new byte[(int)stream.Length];
+                if (Read(stream, bytes) != bytes.Length || stream.Length != bytes.Length) return;
+                data = serializer.Deserialize<Dictionary<string, object>>(Utf8.GetString(bytes));
+            }
+        }
+        catch (ArgumentException) { return; }
+        catch (InvalidOperationException) { return; }
+        finally { File.Delete(payload); }
+
+        object number, value;
+        if (data == null || data.Count != 2 || !data.TryGetValue("revision", out number) ||
+            (!(number is int) && !(number is long)) || !data.TryGetValue("body", out value) || !(value is string)) return;
+        long revision = Convert.ToInt64(number);
+        if (revision <= lastRevision || revision > 9007199254740991L) return;
+        lastRevision = revision;
+        var status = Has("closed") || Has("open") || Has("failed") ? "conflict" : edit.Save((string)value);
+        var result = Path.Combine(directory, "save-result.json");
+        var temporary = Path.Combine(directory, "save-result.tmp");
+        File.Delete(temporary);
+        using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            var bytes = Utf8.GetBytes(serializer.Serialize(new { revision, status }));
+            stream.Write(bytes, 0, bytes.Length);
+        }
+        if (File.Exists(result)) File.Replace(temporary, result, null);
+        else File.Move(temporary, result);
+    }
+
+    internal bool CanDismiss()
+    {
+        string ready = Path.Combine(directory, "ready");
+        var info = new FileInfo(ready);
+        return !Has("closed") && !Has("open") && !Has("failed") && info.Exists && info.Length == 10 &&
+            File.ReadAllText(ready) == "dismiss-v1";
+    }
 
     internal void Launch(string viewer)
     {

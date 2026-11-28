@@ -220,6 +220,7 @@ internal sealed class PreviewHotkey
             using (done)
                 if (done.Has("open")) ShellSelection.Locate(done.Original);
         }
+        if (active != null) active.CheckSave();
         if (pending == null) return;
         if (pending.Has("ready"))
         {
