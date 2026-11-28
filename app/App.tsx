@@ -19,7 +19,7 @@ import { chrome, motion, palette, shortcuts, space, type } from "./ui/preview-th
 type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
   image?: string; width?: number; height?: number; body?: string; ext?: string; truncated?: boolean;
-  imageWidth?: number; imageHeight?: number; poster?: boolean;
+  imageWidth?: number; imageHeight?: number; poster?: boolean; pageCount?: number;
   editable?: boolean; saveMode?: "manual"; notice?: Notice;
 };
 type SaveStatus = "editable" | "dirty" | "saving" | "saved" | "conflict" | "limit" | "invalid" | "error";
@@ -407,11 +407,14 @@ function App() {
       const data = JSON.parse(payload);
       if (typeof data.name !== "string" || data.name.length > 255 ||
           !Number.isSafeInteger(data.size) || data.size < 0 ||
+          (data.pageCount !== undefined &&
+            (!data.image || data.poster === true || !Number.isSafeInteger(data.pageCount) || data.pageCount < 1)) ||
           (data.notice !== undefined ? !isNotice(data.notice) || data.body !== undefined || data.image !== undefined :
           data.image !== undefined ? typeof data.image !== "string" || !validImage.test(data.image) ||
             !validPixels(data.width, data.height) ||
-            ((data.imageWidth !== undefined || data.imageHeight !== undefined) &&
-              (!validPixels(data.imageWidth, data.imageHeight) || data.imageWidth > data.width || data.imageHeight > data.height)) :
+            (data.imageWidth !== undefined || data.imageHeight !== undefined
+              ? !validPixels(data.imageWidth, data.imageHeight, true) || data.imageWidth > data.width || data.imageHeight > data.height
+              : !validPixels(data.width, data.height, true)) :
             typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
       await preferenceReady;
       const manual = data.saveMode === "manual";
@@ -536,6 +539,8 @@ function App() {
         }
         const info = [
           f.poster === true ? (f.zh ? "视频封面" : "Video poster") : null,
+          f.pageCount === undefined ? null : f.pageCount === 1 ? "PDF" :
+            (f.zh ? `PDF · 第 1/${f.pageCount} 页` : `PDF · Page 1 of ${f.pageCount}`),
           f.truncated ? (f.zh ? "仅预览开头" : "Partial preview") : null,
           (!markdown || markdownSource() ? plainSource : plainMarkdown()) ? (f.zh ? "纯文本" : "Plain text") : null,
         ].filter(Boolean).join(" · ");

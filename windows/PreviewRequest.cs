@@ -9,6 +9,7 @@ using System.Web.Script.Serialization;
 internal sealed class PreviewRequest : IDisposable
 {
     private const int SavePayloadLimit = 6 * PreviewEdit.TextLimit + 128;
+    private const int JpegProbeLimit = 128 * 1024;
     private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly HashSet<string> TextExtensions = new HashSet<string>(
         ("txt text md markdown rst adoc org log csv tsv json jsonc yaml yml toml ini xml sql css scss less " +
@@ -78,8 +79,7 @@ internal sealed class PreviewRequest : IDisposable
             var data = new Dictionary<string, object>(request.metadata);
             var name = (string)data["name"];
             var ext = Path.GetExtension(name).TrimStart('.').ToLowerInvariant();
-            var imageKind = ext == "png" ? "png" : ext == "jpg" || ext == "jpeg" ? "jpg" : null;
-            bool video = ext == "mp4";
+            var mode = MediaWorker.Mode(ext);
             string failure;
             Action start = begin == null ? (Action)null : () => {
                 if (!current() || publish != null && !publish()) return;
@@ -93,18 +93,18 @@ internal sealed class PreviewRequest : IDisposable
                 var attributes = File.GetAttributes(source);
                 if ((attributes & Cloud) != 0) failure = "cloud-only";
                 else if ((attributes & NonFile) != 0 || PreviewEdit.IsRedirected(source)) failure = "file-unavailable";
-                else if (video ? worker == null : imageKind == null && !TextExtensions.Contains(ext) && !TextNames.Contains(name))
+                else if (mode == null && !TextExtensions.Contains(ext) && !TextNames.Contains(name))
                     failure = "unsupported-type";
                 else
                 {
-                    var share = video || imageKind != null ? FileShare.Read : FileShare.ReadWrite | FileShare.Delete;
+                    var share = mode != null ? FileShare.Read : FileShare.ReadWrite | FileShare.Delete;
                     using (var stream = new FileStream(source, FileMode.Open, FileAccess.Read, share))
                     {
                         data["size"] = request.metadata["size"] = stream.Length;
                         if (!current()) return null;
                         if (!PreviewEdit.IsLocalHandle(stream, source)) failure = "file-unavailable";
-                        else if (video || imageKind != null)
-                            failure = request.PrepareImage(stream, root, worker, imageKind, video, cache, current, start, data);
+                        else if (mode != null)
+                            failure = request.PrepareImage(stream, root, worker, mode, cache, current, start, data);
                         else
                             failure = ReadText(stream, stream.Length, source, name, ext, data, out request.edit) ? null : "invalid-text";
                     }
@@ -114,7 +114,7 @@ internal sealed class PreviewRequest : IDisposable
             {
                 if (!(error is IOException || error is UnauthorizedAccessException ||
                       error is System.ComponentModel.Win32Exception || error is InvalidOperationException)) throw;
-                failure = video ? "media-failed" : imageKind != null ? "invalid-image" : "file-unavailable";
+                failure = mode != null ? MediaWorker.Failure(mode) : "file-unavailable";
             }
 
             if (failure != null)
@@ -139,28 +139,32 @@ internal sealed class PreviewRequest : IDisposable
         }
     }
 
-    private string PrepareImage(FileStream source, string root, string worker, string kind, bool video,
+    private string PrepareImage(FileStream source, string root, string worker, string mode,
         PreviewImages cache, Func<bool> current, Action start, Dictionary<string, object> data)
     {
         long size = source.Length;
-        if (!video && size > PreviewImages.ByteLimit) return "too-large";
-        bool derivative = video;
-        kind = video ? "jpg" : kind;
-        if (!video)
+        bool video = mode == "poster";
+        if (!video && size > MediaWorker.SourceByteLimit) return "too-large";
+        if (video && size < 12) return "media-failed";
+        bool derivative = true;
+        string kind = MediaWorker.OutputKind(mode);
+        if (mode == "jpeg" || mode == "png")
         {
             uint width, height;
             bool exif, animated;
             bool valid = ImageDimensions(source, size, kind, current, out width, out height, out exif, out animated);
             if (animated) return "unsupported-type";
-            if (!valid || width == 0 || height == 0) return "invalid-image";
-            if (width > 8192 || height > 8192 || width * height > 12000000) return "too-many-pixels";
-            data["width"] = width;
-            data["height"] = height;
-            derivative = width > 2048 || height > 2048 || width * height > 3000000 || exif;
-            // In an incomplete package, keep the existing bounded original-image path.
-            if (worker == null) derivative = false;
+            if (valid && width != 0 && height != 0)
+            {
+                if (!MediaWorker.WithinSourcePixels(mode, width, height)) return "too-many-pixels";
+                data["width"] = width;
+                data["height"] = height;
+                derivative = size > PreviewImages.ByteLimit || width > 2048 || height > 2048 || width * height > 3000000 || exif;
+            }
+            // A JPEG with a long metadata prefix may put its first frame
+            // beyond the probe. Let the worker validate it before staging.
+            else if (mode != "jpeg" || size <= JpegProbeLimit) return "invalid-image";
         }
-        else if (size < 12) return "media-failed";
         if (!current()) return "file-unavailable";
 
         source.Position = 0;
@@ -168,12 +172,12 @@ internal sealed class PreviewRequest : IDisposable
         {
             // For bounded stills, hash the source to skip the worker on a repeated selection.
             // Do not read entire MP4s for hashing; only their staged poster bytes are keyed.
-            string key = video ? null : cache.Digest(source);
+            string key = video ? null : mode + ":" + cache.Digest(source);
             image = cache.Find(root, key, data);
             if (image == null)
             {
                 string temp = Path.Combine(directory, "media.tmp");
-                string failure = MediaWorker.Prepare(worker, video ? "poster" : kind == "jpg" ? "jpeg" : "png",
+                string failure = MediaWorker.Prepare(worker, mode,
                     Original, temp, () => {
                         if (current()) return true;
                         Cancel();
@@ -219,8 +223,7 @@ internal sealed class PreviewRequest : IDisposable
         bool staged = false;
         try
         {
-            string code = String.Equals(Path.GetExtension(Original), ".mp4", StringComparison.OrdinalIgnoreCase) ?
-                "media-failed" : "invalid-image";
+            string code = MediaWorker.Failure(MediaWorker.Mode(Path.GetExtension(Original).TrimStart('.').ToLowerInvariant()));
             staged = request.Publish(request.Notice("failed", code), current);
             return staged ? request : null;
         }
@@ -302,7 +305,7 @@ internal sealed class PreviewRequest : IDisposable
             ((uint)bytes[offset + 2] << 8) | bytes[offset + 3];
     }
 
-    private static bool ImageDimensions(Stream stream, long length, string kind, Func<bool> current,
+    internal static bool ImageDimensions(Stream stream, long length, string kind, Func<bool> current,
         out uint width, out uint height, out bool exif, out bool animated)
     {
         width = height = 0;
@@ -330,13 +333,14 @@ internal sealed class PreviewRequest : IDisposable
         }
 
         if (stream.ReadByte() != 0xFF || stream.ReadByte() != 0xD8) return false;
-        while (stream.Position <= Math.Min(length, 128 * 1024) - 4 && current())
+        while (stream.Position <= Math.Min(length, JpegProbeLimit) - 4 && current())
         {
             if (stream.ReadByte() != 0xFF) return false;
             int marker;
             do { marker = stream.ReadByte(); } while (marker == 0xFF);
             long start = stream.Position;
-            if (marker < 0 || marker == 0xDA || marker == 0xD9) return width != 0 && height != 0;
+            if (marker < 0 || marker == 0xD9) return false;
+            if (marker == 0xDA) return width != 0 && height != 0;
             if (Read(stream, bytes, 2) != 2) return false;
             int segment = (bytes[0] << 8) | bytes[1];
             if (segment < 2 || segment > length - start) return false;
@@ -351,6 +355,9 @@ internal sealed class PreviewRequest : IDisposable
             }
             stream.Position = start + segment;
         }
+        // A long metadata prefix can hide EXIF beyond the header scan; only
+        // the worker may stage this JPEG if we haven't reached the scan data.
+        exif = true;
         return width != 0 && height != 0;
     }
 

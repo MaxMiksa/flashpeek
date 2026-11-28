@@ -6,11 +6,39 @@ using System.Web.Script.Serialization;
 
 internal static class MediaWorker
 {
+    internal const int SourceByteLimit = 32 * 1024 * 1024;
+
+    internal static string Mode(string ext)
+    {
+        switch (ext)
+        {
+            case "jpg": case "jpeg": return "jpeg";
+            case "tif": case "tiff": return "tiff";
+            case "mp4": return "poster";
+            case "png": case "webp": case "bmp": case "gif": case "ico": case "pdf": return ext;
+            default: return null;
+        }
+    }
+
+    internal static string OutputKind(string mode) { return mode == "jpeg" || mode == "poster" ? "jpg" : "png"; }
+
+    internal static bool WithinSourcePixels(string mode, uint width, uint height)
+    {
+        bool wide = mode == "jpeg" || mode == "pdf";
+        uint side = wide ? 12000u : 8192u;
+        return width <= side && height <= side && width * height <= (wide ? 50000000u : 12000000u);
+    }
+
+    internal static string Failure(string mode)
+    {
+        return mode == "poster" ? "media-failed" : mode == "pdf" ? "invalid-pdf" : "invalid-image";
+    }
+
     // Null denotes success; otherwise return a short status code without any path or decoder text.
     internal static string Prepare(string worker, string mode, string source, string output,
         Func<bool> current, Dictionary<string, object> data, Action started = null)
     {
-        string failed = mode == "poster" ? "media-failed" : "invalid-image";
+        string failed = Failure(mode);
         if (worker == null || !File.Exists(worker) || !current()) return failed;
         using (var job = Process.Start(new ProcessStartInfo(worker, mode + " \"" + source + "\" \"" + output + "\"")
         {
@@ -31,30 +59,43 @@ internal static class MediaWorker
                 if (!current()) return failed;
                 if (job.ExitCode == 3) return "too-many-pixels";
                 if (job.ExitCode == 4) return "too-large";
+                if (job.ExitCode == 5) return "unsupported-type";
+                if (job.ExitCode == 1460) return "timeout";
                 if (job.ExitCode != 0) return failed;
-                Dictionary<string, int> result;
-                try { result = new JavaScriptSerializer().Deserialize<Dictionary<string, int>>(job.StandardOutput.ReadToEnd()); }
+                Dictionary<string, object> result;
+                try { result = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(job.StandardOutput.ReadToEnd()); }
                 catch (ArgumentException) { return failed; }
-                int w, h, dw, dh;
-                if (result == null || !result.TryGetValue("width", out w) || !result.TryGetValue("height", out h) ||
-                    !result.TryGetValue("imageWidth", out dw) || !result.TryGetValue("imageHeight", out dh) ||
-                    w < 1 || h < 1 || w > 8192 || h > 8192 || (long)w * h > 12000000 ||
-                    dw < 1 || dh < 1 || dw > w || dh > h || dw > 2048 || dh > 2048 || dw * dh > 3000000)
+                int w = PositiveInt(result, "width"), h = PositiveInt(result, "height"),
+                    dw = PositiveInt(result, "imageWidth"), dh = PositiveInt(result, "imageHeight");
+                int pages = mode == "pdf" ? PositiveInt(result, "pageCount") : 0;
+                if (w == 0 || h == 0 || dw == 0 || dh == 0 || dw > w || dh > h || (mode == "pdf" && pages == 0))
                     return failed;
+                if (!WithinSourcePixels(mode, (uint)w, (uint)h) || dw > 2048 || dh > 2048 || dw * dh > 3000000)
+                    return "too-many-pixels";
                 if ((File.GetAttributes(output) & FileAttributes.ReparsePoint) != 0) return failed;
                 using (var stream = File.OpenRead(output))
                 {
                     if (stream.Length > PreviewImages.ByteLimit) return "too-large";
-                    if (stream.Length < 4 || mode != "png" && (stream.ReadByte() != 0xff || stream.ReadByte() != 0xd8))
+                    uint actualWidth, actualHeight;
+                    bool exif, animated;
+                    if (!PreviewRequest.ImageDimensions(stream, stream.Length, OutputKind(mode), current,
+                        out actualWidth, out actualHeight, out exif, out animated) || actualWidth != dw || actualHeight != dh)
                         return failed;
                 }
                 data["width"] = w; data["height"] = h;
                 data["imageWidth"] = dw; data["imageHeight"] = dh;
                 if (mode == "poster") data["poster"] = true;
+                if (pages > 0) data["pageCount"] = pages;
                 return null;
             }
             finally { if (!job.HasExited) Stop(job); }
         }
+    }
+
+    private static int PositiveInt(Dictionary<string, object> result, string key)
+    {
+        object value;
+        return result != null && result.TryGetValue(key, out value) && value is int && (int)value > 0 ? (int)value : 0;
     }
 
     private static void Stop(Process job)

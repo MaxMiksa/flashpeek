@@ -190,13 +190,13 @@ internal unsafe sealed class PreviewRequestHost
             fileTarget = PreviewRequest.IsLocalFile(selected);
             if (!fileTarget) return;
             bool startedEarly = false;
-            string worker = File.Exists(mediaWorker) ? mediaWorker : null;
-            Action<PreviewRequest> begin = recycling == null && worker != null
+            // Stage only calls begin when a format actually starts a worker.
+            Action<PreviewRequest> begin = recycling == null
                 ? (Action<PreviewRequest>)(candidate => {
                     try { candidate.Launch(viewer); startedEarly = true; }
                     catch (Exception error) { if (!Expected(error)) throw; } // Retry with a complete payload.
                 }) : null;
-            request = PreviewRequest.Stage(selected, worker: worker,
+            request = PreviewRequest.Stage(selected, worker: mediaWorker,
                 current: () => Focused(input), begin: begin, publish: () => Authorized(input, selected), cache: images);
             if (request == null) return;
             if (!startedEarly && !Focused(input)) return;

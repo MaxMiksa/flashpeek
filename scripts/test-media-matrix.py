@@ -68,6 +68,22 @@ def video(ffmpeg, image, output):
         "-c:v", "libx264", "-threads", "4", "-preset", "fast", "-pix_fmt", "yuv420p", output)
 
 
+def jpeg_matrix(exe, root, sizes):
+    passed = 0
+    for size in sizes:
+        image = pattern(size)
+        for subsampling in (0, 2):  # 4:4:4 and 4:2:0
+            for orientation in range(1, 9):
+                src = root / f"jpeg-{size[0]}x{size[1]}-{subsampling}-{orientation}.jpg"
+                exif = Image.Exif()
+                exif[274] = orientation
+                image.save(src, exif=exif, subsampling=subsampling, quality=95)
+                check_output(exe, "jpeg", src, root / "preview.jpg", size, orientation)
+                src.unlink()
+                passed += 1
+    return passed
+
+
 def rotate(ffmpeg, ffprobe, src, output, degrees):
     run(ffmpeg, "-v", "error", "-display_rotation", str(degrees), "-i", src, "-c", "copy", output)
     info = json.loads(run(ffprobe, "-v", "error", "-select_streams", "v:0",
@@ -144,19 +160,8 @@ def main():
         root = Path(directory)
         sizes = [(640, 480), (641, 480), (640, 481), (641, 481),
                  (2049, 1366), (2048, 1537), (3001, 1999), (4000, 3000)]
-        passed = 0
-        for size in sizes:
-            image = pattern(size)
-            for subsampling in (0, 2):  # 4:4:4 and 4:2:0
-                for orientation in range(1, 9):
-                    src = root / f"jpeg-{size[0]}x{size[1]}-{subsampling}-{orientation}.jpg"
-                    exif = Image.Exif()
-                    exif[274] = orientation
-                    image.save(src, exif=exif, subsampling=subsampling, quality=95)
-                    check_output(args.exe, "jpeg", src, root / "preview.jpg", size, orientation)
-                    src.unlink()
-                    passed += 1
-        print(f"JPEG pixel matrix: {passed}/{passed}", flush=True)
+        print(f"JPEG pixel matrix: {jpeg_matrix(args.exe, root, sizes)}/{16 * len(sizes)}", flush=True)
+        print(f"24MP+ JPEG pixel matrix: {jpeg_matrix(args.exe, root, [(6001, 4001)])}/16", flush=True)
 
         png = root / "alpha.png"
         image = Image.new("RGBA", (2401, 1601), (20, 104, 230, 128))

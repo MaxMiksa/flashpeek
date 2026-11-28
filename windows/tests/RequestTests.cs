@@ -21,7 +21,7 @@ internal static class RequestTests
         var md = Path.Combine(fixtures, "Markdown.md");
         var png = Path.Combine(fixtures, "image.png");
         var jpg = Path.Combine(fixtures, "image.jpg");
-        var unknown = Path.Combine(fixtures, "document.pdf");
+        var unknown = Path.Combine(fixtures, "document.bin");
         var config = Path.Combine(fixtures, "config.toml");
         var script = Path.Combine(fixtures, "script.ps1");
         var env = Path.Combine(fixtures, ".env.toml");
@@ -158,6 +158,7 @@ internal static class RequestTests
                     Require((string)ReadRequest(root)["image"] != derivative, "different sessions use independent keys");
             }
             Require(!Directory.EnumerateFileSystemEntries(root).Any(), "session close releases derivative leases");
+            CheckExtendedMedia(fixtures, root, worker, png, jpg);
 
             File.WriteAllBytes(broken, new byte[16]);
             bool began = false;
@@ -177,7 +178,7 @@ internal static class RequestTests
             bytes[16] = 0x10;
             File.WriteAllBytes(png, bytes);
             using (PreviewRequest.Stage(png, root)) RequireNotice(ReadRequest(root), "limit", "too-many-pixels");
-            using (var file = File.OpenWrite(png)) file.SetLength(PreviewImages.ByteLimit + 1);
+            using (var file = File.OpenWrite(png)) file.SetLength(MediaWorker.SourceByteLimit + 1L);
             using (PreviewRequest.Stage(png, root)) RequireNotice(ReadRequest(root), "limit", "too-large");
             Console.WriteLine("Windows preview request tests passed.");
         }
@@ -188,6 +189,149 @@ internal static class RequestTests
             if (Directory.Exists(root) && !Directory.EnumerateFileSystemEntries(root).Any()) Directory.Delete(root);
             if (!Directory.EnumerateFileSystemEntries(fixtures).Any()) Directory.Delete(fixtures);
         }
+    }
+
+    private static void CheckExtendedMedia(string fixtures, string root, string worker, string png, string jpg)
+    {
+        var media = Path.Combine(fixtures, "media");
+        Directory.CreateDirectory(media);
+        try
+        {
+            var webp = Path.Combine(media, "sample.webp");
+            var bmp = Path.Combine(media, "sample.bmp");
+            var gif = Path.Combine(media, "sample.gif");
+            var ico = Path.Combine(media, "sample.ico");
+            var tif = Path.Combine(media, "sample.tif");
+            var tiff = Path.Combine(media, "sample.tiff");
+            var jpeg = Path.Combine(media, "photo.jpeg");
+            var pdf = Path.Combine(media, "document.pdf");
+            File.WriteAllBytes(webp, Convert.FromBase64String("UklGRhwAAABXRUJQVlA4TA8AAAAvAkAAAAcQ/Y/+ByKi/wEA"));
+            using (var bitmap = new Bitmap(3, 2))
+            {
+                bitmap.Save(bmp, ImageFormat.Bmp);
+                bitmap.Save(gif, ImageFormat.Gif);
+                bitmap.Save(tif, ImageFormat.Tiff);
+            }
+            File.Copy(tif, tiff);
+            var iconFrame = File.ReadAllBytes(png);
+            using (var icon = new BinaryWriter(File.Create(ico)))
+            {
+                icon.Write(new byte[] { 0, 0, 1, 0, 1, 0, 3, 2, 0, 0, 1, 0, 32, 0 });
+                icon.Write(iconFrame.Length);
+                icon.Write(22);
+                icon.Write(iconFrame);
+            }
+            foreach (var image in new[] { webp, bmp, gif, ico, tif, tiff })
+            {
+                bool began = false;
+                using (PreviewRequest.Stage(image, root, worker, begin: _ => { CheckPlaceholder(root); began = true; }))
+                {
+                    var data = ReadRequest(root);
+                    Require(began && ((string)data["image"]).EndsWith(".png") && (int)data["width"] == 3 &&
+                        (int)data["height"] == 2 && (int)data["imageWidth"] == 3 && !data.ContainsKey("pageCount"),
+                        Path.GetExtension(image) + " always stages a worker PNG with the shared prelaunch protocol");
+                }
+            }
+            using (var bitmap = new Bitmap(2600, 1800, PixelFormat.Format24bppRgb))
+                bitmap.Save(bmp, ImageFormat.Bmp);
+            Require(new FileInfo(bmp).Length > PreviewImages.ByteLimit, "large BMP exercises the independent source cap");
+            using (PreviewRequest.Stage(bmp, root, worker))
+            {
+                var data = ReadRequest(root);
+                Require((int)data["width"] == 2600 && (int)data["imageWidth"] <= 2048,
+                    "a source beyond the staged byte cap still renders within the raster cap");
+            }
+
+            using (var bitmap = new Bitmap(6000, 4000)) bitmap.Save(jpeg, ImageFormat.Jpeg);
+            using (PreviewRequest.Stage(jpeg, root, worker))
+            {
+                var data = ReadRequest(root);
+                Require(((string)data["image"]).EndsWith(".jpg") && (int)data["width"] == 6000 &&
+                    (int)data["height"] == 4000 && (int)data["imageWidth"] == 2048 && (int)data["imageHeight"] == 1365,
+                    "24 MP JPEG is reduced without clamping its display dimensions");
+            }
+            var smallJpeg = File.ReadAllBytes(jpg);
+            using (var stream = File.Create(jpeg))
+            {
+                stream.Write(smallJpeg, 0, 2);
+                var app = new byte[65537];
+                app[0] = 0xff; app[1] = 0xef; app[2] = 0xff; app[3] = 0xff;
+                stream.Write(app, 0, app.Length);
+                stream.Write(app, 0, app.Length);
+                stream.Write(smallJpeg, 2, smallJpeg.Length - 2);
+            }
+            using (PreviewRequest.Stage(jpeg, root, worker))
+            {
+                var data = ReadRequest(root);
+                Require((int)data["imageWidth"] == 3 && (int)data["imageHeight"] == 2,
+                    "JPEG with a frame beyond the header probe routes through the worker instead of direct copy");
+            }
+
+            WritePdf(pdf, 3375);
+            bool pdfBegan = false;
+            using (var cache = new PreviewImages())
+            {
+                string name;
+                using (PreviewRequest.Stage(pdf, root, worker, cache: cache, begin: _ => {
+                    CheckPlaceholder(root); pdfBegan = true;
+                }))
+                {
+                    var data = ReadRequest(root);
+                    name = (string)data["image"];
+                    Require(pdfBegan && name.EndsWith(".png") && (int)data["pageCount"] == 2 &&
+                        (int)data["width"] == 4500 && (int)data["height"] == 3000 &&
+                        (int)data["imageWidth"] == 2048 && (int)data["imageHeight"] == 1365,
+                        "first PDF page renders to a bounded PNG, retaining display DIPs and page count");
+                }
+                using (PreviewRequest.Stage(pdf, root, cache: cache))
+                {
+                    var data = ReadRequest(root);
+                    Require((string)data["image"] == name && (int)data["pageCount"] == 2,
+                        "cached PDF retains page count without launching a worker");
+                }
+                File.Copy(pdf, bmp, true);
+                using (PreviewRequest.Stage(bmp, root, worker, cache: cache))
+                    RequireNotice(ReadRequest(root), "failed", "invalid-image");
+            }
+            WritePdf(pdf, 9001);
+            using (PreviewRequest.Stage(pdf, root, worker)) RequireNotice(ReadRequest(root), "limit", "too-many-pixels");
+            File.WriteAllText(pdf, "%PDF-1.7\ninvalid document", Encoding.ASCII);
+            pdfBegan = false;
+            using (PreviewRequest.Stage(pdf, root, worker, begin: _ => { CheckPlaceholder(root); pdfBegan = true; }))
+            {
+                Require(pdfBegan, "corrupt PDF published a prelaunch placeholder");
+                RequireNotice(ReadRequest(root), "failed", "invalid-pdf");
+            }
+            using (var stream = File.OpenWrite(pdf)) stream.SetLength(MediaWorker.SourceByteLimit + 1L);
+            using (PreviewRequest.Stage(pdf, root, worker, begin: _ => Require(false, "oversize PDF prelaunched")))
+                RequireNotice(ReadRequest(root), "limit", "too-large");
+            Require(!Directory.EnumerateFileSystemEntries(root).Any(), "extended media leaves no staging files");
+        }
+        finally
+        {
+            foreach (var file in Directory.EnumerateFiles(media)) File.Delete(file);
+            Directory.Delete(media);
+        }
+    }
+
+    private static void WritePdf(string file, int pageWidth)
+    {
+        var objects = new[] {
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + pageWidth + " 2250] /Resources << >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << >> >>"
+        };
+        var pdf = new StringBuilder("%PDF-1.4\n");
+        var xref = new StringBuilder("xref\n0 5\n0000000000 65535 f \n");
+        for (int i = 0; i < objects.Length; i++)
+        {
+            xref.Append(pdf.Length.ToString("D10")).Append(" 00000 n \n");
+            pdf.Append(i + 1).Append(" 0 obj\n").Append(objects[i]).Append("\nendobj\n");
+        }
+        int startXref = pdf.Length;
+        pdf.Append(xref).Append("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n").Append(startXref).Append("\n%%EOF\n");
+        File.WriteAllText(file, pdf.ToString(), Encoding.ASCII);
     }
 
     private static Dictionary<string, object> ReadRequest(string root)

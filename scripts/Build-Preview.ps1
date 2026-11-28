@@ -16,33 +16,7 @@ $previewWindowsSources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '
 $nshOutput = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 if (Test-Path -LiteralPath $nshOutput) { throw 'Choose a new output directory.' }
 $nshSource = Join-Path $PSScriptRoot '..\app'
-$previewVsWhere = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vswhere.exe'
-if (!(Test-Path -LiteralPath $previewVsWhere -PathType Leaf)) { throw 'Install the Visual Studio C++ Build Tools and Windows SDK.' }
-$previewVs = & $previewVsWhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-if (!$previewVs) { throw 'Visual Studio C++ x64 Build Tools are required.' }
-$previewVcVersion = (Get-Content -Raw -LiteralPath (Join-Path $previewVs 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt')).Trim()
-$previewVc = Join-Path $previewVs "VC\Tools\MSVC\$previewVcVersion"
-$previewCl = Join-Path $previewVc 'bin\Hostx64\x64\cl.exe'
-$previewSdk = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
-$previewSdkVersion = Get-ChildItem -LiteralPath (Join-Path $previewSdk 'Include') -Directory |
-    Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' -and
-        (Test-Path -LiteralPath (Join-Path $_.FullName 'um\mfreadwrite.h')) -and
-        (Test-Path -LiteralPath (Join-Path $previewSdk "Lib\$($_.Name)\um\x64\mfreadwrite.lib")) } |
-    Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1 -ExpandProperty Name
-if (!$previewSdkVersion) { throw 'A Windows SDK with x64 Media Foundation libraries is required.' }
-$previewIncludes = @("/I$previewVc\include") + @('ucrt','shared','um','winrt' | ForEach-Object { "/I$previewSdk\Include\$previewSdkVersion\$_" })
-$previewLibraries = @("/LIBPATH:$previewVc\lib\x64","/LIBPATH:$previewSdk\Lib\$previewSdkVersion\ucrt\x64",
-    "/LIBPATH:$previewSdk\Lib\$previewSdkVersion\um\x64")
-function Build-NativePreview([string]$Name, [string]$Source, [string]$Subsystem, [string[]]$Libraries) {
-    $previewObject = Join-Path $nshOutput "$Name.obj"
-    $previewBinary = Join-Path $nshProduct "$Name.exe"
-    $previewNativeArgs = @('/nologo','/std:c++17','/O2','/MT','/EHsc','/W4','/WX') + $previewIncludes +
-        @("/Fo$previewObject","/Fe$previewBinary",(Join-Path $PSScriptRoot "..\windows\$Source"),'/link',"/SUBSYSTEM:$Subsystem") +
-        $previewLibraries + $Libraries
-    & $previewCl @previewNativeArgs
-    if ($LASTEXITCODE -ne 0) { throw "$Name compilation failed." }
-    Remove-Item -LiteralPath $previewObject
-}
+. (Join-Path $PSScriptRoot 'PreviewNativeBuild.ps1')
 $nshOldPath = $env:Path
 Push-Location -LiteralPath $nshSource
 try {
@@ -58,12 +32,12 @@ try {
     $previewEntry = Join-Path $nshProduct 'BetterCodexPreview.exe'
     $previewRunner = Join-Path $nshProduct 'BetterCodexPreview.Runner.exe'
     Move-Item -LiteralPath $previewEntry -Destination $previewRunner
-    Build-NativePreview 'BetterCodexPreview' 'launch\PreviewLauncher.cpp' 'WINDOWS' @('user32.lib','shell32.lib','ole32.lib','uuid.lib')
-    Build-NativePreview 'PreviewHotkey' 'hotkey\PreviewHotkey.cpp' 'WINDOWS' @('user32.lib','advapi32.lib')
+    Build-PreviewNative -OutputFile $previewEntry -Sources 'launch\PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib')
+    Build-PreviewNative -OutputFile (Join-Path $nshProduct 'PreviewHotkey.exe') -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib')
     $previewHost = Join-Path $nshProduct 'PreviewRequestHost.exe'
     & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:winexe /platform:x64 /reference:System.Web.Extensions.dll "/out:$previewHost" $previewWindowsSources
     if ($LASTEXITCODE -ne 0) { throw 'PreviewRequestHost compilation failed.' }
-    Build-NativePreview 'PreviewMedia' 'media\PreviewMedia.cpp' 'CONSOLE' @('ole32.lib','oleaut32.lib','uuid.lib','windowscodecs.lib','mfplat.lib','mfreadwrite.lib','mfuuid.lib')
+    & (Join-Path $PSScriptRoot 'Build-PreviewMedia.ps1') -OutputFile (Join-Path $nshProduct 'PreviewMedia.exe')
     Copy-Item -LiteralPath $nshLicense -Destination (Join-Path $nshProduct 'NSH-LICENSE-APACHE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $nshProduct 'LICENSE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../docs/CONFIG-PARSER-LICENSES.txt') -Destination $nshProduct

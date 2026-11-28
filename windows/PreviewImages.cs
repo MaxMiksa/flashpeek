@@ -34,7 +34,7 @@ internal sealed class PreviewImages : IDisposable
     {
         internal string Key;
         internal Lease Image;
-        internal int Width, Height, ImageWidth, ImageHeight;
+        internal int Width, Height, ImageWidth, ImageHeight, PageCount;
     }
 
     internal sealed class Lease : IDisposable
@@ -114,6 +114,7 @@ internal sealed class PreviewImages : IDisposable
         recent.AddFirst(entry);
         data["width"] = cached.Width; data["height"] = cached.Height;
         data["imageWidth"] = cached.ImageWidth; data["imageHeight"] = cached.ImageHeight;
+        if (cached.PageCount > 0) data["pageCount"] = cached.PageCount;
         return Retain(assets[path]);
     }
 
@@ -122,10 +123,12 @@ internal sealed class PreviewImages : IDisposable
         if (!keepDerivatives || key == null) return;
         LinkedListNode<Derivative> older;
         if (derivatives.TryGetValue(key, out older)) Remove(older);
+        object pages;
         var derivative = new Derivative {
             Key = key, Image = Retain(assets[Path.Combine(root, image.Name)]),
             Width = (int)data["width"], Height = (int)data["height"],
-            ImageWidth = (int)data["imageWidth"], ImageHeight = (int)data["imageHeight"]
+            ImageWidth = (int)data["imageWidth"], ImageHeight = (int)data["imageHeight"],
+            PageCount = data.TryGetValue("pageCount", out pages) ? (int)pages : 0
         };
         derivatives.Add(key, recent.AddFirst(derivative));
         cachedBytes += image.Bytes;

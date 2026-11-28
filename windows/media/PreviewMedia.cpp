@@ -1,33 +1,17 @@
-#define NOMINMAX
-#include <windows.h>
-#include <wincodec.h>
+#include "MediaSupport.h"
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
-#include <wrl/client.h>
-#include <algorithm>
-#include <cmath>
 #include <cstdio>
-#include <cwchar>
-#include <string>
 #include <vector>
 
-using Microsoft::WRL::ComPtr;
+using namespace preview_media;
 namespace {
-constexpr UINT maxSide = 2048, maxPixels = 3000000, maxSourcePixels = 12000000;
-constexpr ULONGLONG maxImageBytes = 12ull << 20, maxVideoRead = 48ull << 20;
-
-void check(HRESULT hr) { if (FAILED(hr)) throw hr; }
-void require(bool condition) { if (!condition) throw E_INVALIDARG; }
-enum class Limit { Pixels = 3, Bytes = 4 };
-
-struct File {
-    HANDLE handle;
-    explicit File(HANDLE value) : handle(value) {}
-    ~File() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
-    File(const File&) = delete;
-    File& operator=(const File&) = delete;
+constexpr ULONGLONG maxVideoRead = 48ull << 20;
+struct ComApartment {
+    ComApartment() { check(CoInitializeEx(nullptr, COINIT_MULTITHREADED)); }
+    ~ComApartment() { CoUninitialize(); }
 };
 
 // Media Foundation gets a seekable handle, not a URL it can reopen or resolve.
@@ -98,45 +82,14 @@ public:
 };
 
 ComPtr<Source> openLocal(const wchar_t* path, ULONGLONG budget) {
-    const std::wstring input(path);
-    require(input.size() >= 4 && input[1] == L':' && input[2] == L'\\' &&
-        input.find(L':', 2) == std::wstring::npos);
-    const auto drive = GetDriveTypeW(input.substr(0, 3).c_str());
-    require(drive == DRIVE_FIXED || drive == DRIVE_REMOVABLE || drive == DRIVE_CDROM || drive == DRIVE_RAMDISK);
-    const DWORD attributes = GetFileAttributesW(path);
-    constexpr DWORD rejected = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT |
-        FILE_ATTRIBUTE_OFFLINE | 0x00440000;
-    require(attributes != INVALID_FILE_ATTRIBUTES && !(attributes & rejected));
-    File file(CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-        FILE_FLAG_RANDOM_ACCESS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-    require(file.handle != INVALID_HANDLE_VALUE && GetFileType(file.handle) == FILE_TYPE_DISK);
-    BY_HANDLE_FILE_INFORMATION info{};
-    require(GetFileInformationByHandle(file.handle, &info) && !(info.dwFileAttributes & rejected));
-    std::vector<wchar_t> resolved(input.size() + 6);
-    const DWORD len = GetFinalPathNameByHandleW(file.handle, resolved.data(),
-        static_cast<DWORD>(resolved.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    require(len == input.size() + 4 && _wcsnicmp(resolved.data(), L"\\\\?\\", 4) == 0 &&
-        _wcsicmp(resolved.data() + 4, path) == 0);
-    LARGE_INTEGER length{};
-    require(GetFileSizeEx(file.handle, &length) && length.QuadPart > 0);
+    ULONGLONG length = 0;
+    File file(openLocalDisk(path, length));
     ComPtr<Source> source;
-    source.Attach(new Source(file.handle, static_cast<ULONGLONG>(length.QuadPart), budget));
+    source.Attach(new Source(file.handle, length, budget));
     file.handle = INVALID_HANDLE_VALUE;
     return source;
 }
 
-struct Size { UINT w, h; };
-Size bounded(Size source) {
-    require(source.w && source.h);
-    if (source.w > 8192 || source.h > 8192 || source.w * source.h > maxSourcePixels) throw Limit::Pixels;
-    const double scale = std::min({1., double(maxSide) / std::max(source.w, source.h),
-        std::sqrt(double(maxPixels) / (source.w * source.h))});
-    return {std::max(1u, static_cast<UINT>(source.w * scale)),
-        std::max(1u, static_cast<UINT>(source.h * scale))};
-}
-
-// EXIF describes where stored pixels belong in display coordinates.
-enum class Orientation { normal = 1, mirror, halfTurn, flip, transpose, clockwise, transverse, counterclockwise };
 bool swapsAxes(Orientation orientation) { return orientation >= Orientation::transpose; }
 
 Orientation jpegOrientation(IWICBitmapFrameDecode* frame) {
@@ -146,7 +99,7 @@ Orientation jpegOrientation(IWICBitmapFrameDecode* frame) {
     const HRESULT hr = reader->GetMetadataByName(L"/app1/ifd/{ushort=274}", &value);
     const USHORT orientation = SUCCEEDED(hr) && value.vt == VT_UI2 ? value.uiVal : 1;
     PropVariantClear(&value);
-    return orientation >= 1 && orientation <= 8 ? static_cast<Orientation>(orientation) : Orientation::normal;
+    return exifOrientation(orientation);
 }
 
 struct Raster {
@@ -205,16 +158,13 @@ ComPtr<IWICBitmapSource> jpegFast(IWICImagingFactory* wic, IWICBitmapFrameDecode
     return decoded;
 }
 
-void encode(IWICImagingFactory* wic, Raster& raster, Size full, const wchar_t* output,
+Result encode(IWICImagingFactory* wic, Raster& raster, Size full, IStream* output,
     bool jpeg, Orientation orientation) {
     if (swapsAxes(orientation)) std::swap(full.w, full.h);
     const Size target = raster.size;
-    ComPtr<IWICStream> stream;
-    check(wic->CreateStream(&stream));
-    check(stream->InitializeFromFilename(output, GENERIC_WRITE));
     ComPtr<IWICBitmapEncoder> encoder;
     check(wic->CreateEncoder(jpeg ? GUID_ContainerFormatJpeg : GUID_ContainerFormatPng, nullptr, &encoder));
-    check(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache));
+    check(encoder->Initialize(output, WICBitmapEncoderNoCache));
     ComPtr<IWICBitmapFrameEncode> frame;
     ComPtr<IPropertyBag2> properties;
     check(encoder->CreateNewFrame(&frame, &properties));
@@ -235,12 +185,7 @@ void encode(IWICImagingFactory* wic, Raster& raster, Size full, const wchar_t* o
     check(frame->WritePixels(target.h, raster.stride, static_cast<UINT>(raster.pixels.size()), raster.pixels.data()));
     check(frame->Commit());
     check(encoder->Commit());
-    std::printf("{\"width\":%u,\"height\":%u,\"imageWidth\":%u,\"imageHeight\":%u}\n",
-        full.w, full.h, target.w, target.h);
-}
-
-UINT bigEndian(const BYTE* bytes) {
-    return (UINT(bytes[0]) << 24) | (UINT(bytes[1]) << 16) | (UINT(bytes[2]) << 8) | bytes[3];
+    return {full, target};
 }
 
 void staticPng(Source* source) {
@@ -258,7 +203,8 @@ void staticPng(Source* source) {
         check(source->Read(header, 8, &n));
         require(n == 8);
         const UINT size = bigEndian(header), type = bigEndian(header + 4);
-        require(size <= length - at - 12 && type != 0x6163544c && type != 0x6663544c && type != 0x66644154);
+        require(size <= length - at - 12);
+        if (type == 0x6163544c || type == 0x6663544c || type == 0x66644154) throw Limit::Unsupported;
         at += 12ull + size;
         if (type == 0x49454e44) {
             require(size == 0 && at == length);
@@ -306,9 +252,23 @@ Raster imageRaster(IWICImagingFactory* wic, ComPtr<IWICBitmapSource> bitmap, Siz
     return result;
 }
 
-void image(IWICImagingFactory* wic, const wchar_t* path, const wchar_t* output, bool jpeg) {
+Result image(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std::wstring_view mode, HANDLE job) {
     auto source = openLocal(path, maxImageBytes * 4);
     if (source->Length() > maxImageBytes) throw Limit::Bytes;
+    if (mode == L"pdf") {
+        const auto pdf = renderPdf(wic, source.Get(), source->Length());
+        const auto& page = pdf.raster;
+        auto pixels = imageRaster(wic, page.bitmap, bounded(page.size, true), false, page.orientation);
+        auto result = encode(wic, pixels, page.size, output, false, page.orientation);
+        result.pageCount = pdf.pageCount;
+        return result;
+    }
+    if (extendedMode(mode)) {
+        const auto decoded = decodeExtended(wic, source.Get(), source->Length(), mode);
+        auto pixels = imageRaster(wic, decoded.bitmap, bounded(decoded.size), false, decoded.orientation);
+        return encode(wic, pixels, decoded.size, output, false, decoded.orientation);
+    }
+    const bool jpeg = mode == L"jpeg";
     if (!jpeg) staticPng(source.Get());
     ComPtr<IWICBitmapDecoder> decoder;
     check(CoCreateInstance(jpeg ? CLSID_WICJpegDecoder : CLSID_WICPngDecoder, nullptr, CLSCTX_INPROC_SERVER,
@@ -321,18 +281,34 @@ void image(IWICImagingFactory* wic, const wchar_t* path, const wchar_t* output, 
     check(decoder->GetFrame(0, &frame));
     Size full{};
     check(frame->GetSize(&full.w, &full.h));
-    Size target = bounded(full);
+    Size target = bounded(full, jpeg);
     const auto orientation = jpeg ? jpegOrientation(frame.Get()) : Orientation::normal;
-    auto bitmap = jpeg && (target.w != full.w || target.h != full.h) ?
-        jpegFast(wic, frame.Get(), full, target) : ComPtr<IWICBitmapSource>();
-    if (bitmap) {
+    ComPtr<IWICBitmapSource> bitmap;
+    if (jpeg && !conventionalRaster(full)) {
+        // Never fall back to full-raster decode above the conventional limit.
+        // Non-interleaved scans can still require full-size DCT coefficients,
+        // even when the decoded raster is downsampled. Allow those buffers only
+        // after validating the dimensions and recognizing the scan type.
+        ComPtr<IWICJpegFrameDecode> jpegFrame;
+        WICJpegFrameHeader header{};
+        if (SUCCEEDED(frame.As(&jpegFrame)) && SUCCEEDED(jpegFrame->GetFrameHeader(&header)) &&
+            header.ScanType != WICJpegScanTypeInterleaved && header.cComponents >= 1 && header.cComponents <= 4) {
+            const SIZE_T blocks = SIZE_T((full.w + 31) & ~31u) * ((full.h + 31) & ~31u);
+            limitMemory(job, std::max<SIZE_T>(160ull << 20, (64ull << 20) + blocks * header.cComponents * 2));
+        }
+        bitmap = jpegReduced(wic, frame.Get(), full, target);
+        require(bool(bitmap));
+    } else if (jpeg && (target.w != full.w || target.h != full.h)) {
+        bitmap = jpegFast(wic, frame.Get(), full, target);
+    }
+    if (bitmap && conventionalRaster(full)) {
         Size native{};
         check(bitmap->GetSize(&native.w, &native.h));
         if ((native.w < target.w || native.h < target.h) &&
             native.w <= maxSide && native.h <= maxSide && native.w * native.h <= maxPixels) target = native;
-    } else bitmap = frame;
+    } else if (!bitmap) bitmap = frame;
     auto raster = imageRaster(wic, bitmap, target, jpeg, orientation);
-    encode(wic, raster, full, output, jpeg, orientation);
+    return encode(wic, raster, full, output, jpeg, orientation);
 }
 
 struct Foundation {
@@ -446,7 +422,7 @@ Raster videoRaster(IMFMediaBuffer* buffer, IMFMediaType* type, Size full, WICRec
     return result;
 }
 
-void poster(IWICImagingFactory* wic, const wchar_t* path, const wchar_t* output) {
+Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output) {
     auto source = openLocal(path, maxVideoRead);
     BYTE header[12]{};
     check(source->Read(header, sizeof(header), nullptr));
@@ -512,34 +488,40 @@ void poster(IWICImagingFactory* wic, const wchar_t* path, const wchar_t* output)
     buffer.Reset();
     sample.Reset();
     reader.Reset();
-    encode(wic, raster, visible, output, true, orientation);
+    return encode(wic, raster, visible, output, true, orientation);
 }
 }
 
 int wmain(int argc, wchar_t** argv) {
     if (argc != 4) return 2;
-    const std::wstring mode(argv[1]);
-    if (mode != L"jpeg" && mode != L"png" && mode != L"poster") return 2;
-    // The host creates a unique local request directory before starting us.
-    // Never overwrite a file when invoked directly, even on a successful decode.
-    File reservation(CreateFileW(argv[3], GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (reservation.handle == INVALID_HANDLE_VALUE) return 2;
-    CloseHandle(reservation.handle);
-    reservation.handle = INVALID_HANDLE_VALUE;
-    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) { DeleteFileW(argv[3]); return 1; }
-    int result = 0;
+    const std::wstring_view mode(argv[1]);
+    if (mode != L"jpeg" && mode != L"png" && mode != L"poster" && mode != L"pdf" && !extendedMode(mode)) return 2;
     try {
-        ComPtr<IWICImagingFactory> wic;
-        check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
-        if (mode == L"poster") poster(wic.Get(), argv[2], argv[3]);
-        else image(wic.Get(), argv[2], argv[3], mode == L"jpeg");
+        // Media Foundation keeps its existing read/pixel bounds and the same
+        // watchdog, without imposing the still-image job cap on H.264 decoding.
+        const File job(startLimits(mode != L"poster"));
+        ComApartment apartment;
+        ComPtr<IStream> bytes;
+        check(CreateStreamOnHGlobal(nullptr, TRUE, &bytes));
+        Result result{};
+        {
+            ComPtr<IWICImagingFactory> wic;
+            check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
+            result = mode == L"poster" ? poster(wic.Get(), argv[2], bytes.Get()) :
+                image(wic.Get(), argv[2], bytes.Get(), mode, job.handle);
+        }
+        // Codecs are released before publishing. A stopped worker cannot leave a partial file.
+        publish(bytes.Get(), argv[3]);
+        std::printf("{\"width\":%u,\"height\":%u,\"imageWidth\":%u,\"imageHeight\":%u",
+            result.full.w, result.full.h, result.output.w, result.output.h);
+        if (result.pageCount) std::printf(",\"pageCount\":%u", result.pageCount);
+        std::printf("}\n");
+        return 0;
     } catch (Limit limit) {
-        result = static_cast<int>(limit);
+        return static_cast<int>(limit);
     } catch (HRESULT hr) {
         std::fprintf(stderr, "Preview media error %08lx\n", static_cast<unsigned long>(hr));
-        result = hr == STG_E_READFAULT ? static_cast<int>(Limit::Bytes) : 1;
-    } catch (...) { result = 1; }
-    CoUninitialize();
-    if (result) DeleteFileW(argv[3]);
-    return result;
+        if (hr == STG_E_READFAULT) return static_cast<int>(Limit::Bytes);
+    } catch (...) {}
+    return 1;
 }
