@@ -28,8 +28,12 @@ bool requestPath(std::wstring& path, const std::wstring& root) {
     for (auto& c : path) if (c == L'/') c = L'\\';
     if (path.size() < root.size() || _wcsnicmp(path.c_str(), root.c_str(), root.size())) return false;
     auto relative = std::wstring_view(path).substr(root.size());
-    if (begins(relative, L"windows\\")) relative.remove_prefix(8);
-    else if (begins(relative, L"cli\\")) relative.remove_prefix(4);
+    for (auto host : {std::wstring_view(L"windows\\"), std::wstring_view(L"cli\\")}) {
+        if (!begins(relative, host)) continue;
+        relative.remove_prefix(host.size());
+        if (begins(relative, L"v2\\")) relative.remove_prefix(3);
+        break;
+    }
     if (relative.size() < 36 || relative.substr(36) != L"\\request.previewreq") return false;
     for (size_t i = 0; i < 36; ++i) {
         const auto c = relative[i];
@@ -219,10 +223,9 @@ int wmain(int count, wchar_t** args) try {
         count > 1 ? args[1] : L"", count > 2 ? args[2] : L"", count - 1, request);
     if (!valid || !plainDirectory(app) || !plainDirectory(root)) return 2;
     auto folder = request.path.substr(0, request.path.rfind(L'\\') + 1);
-    if ((begins(std::wstring_view(folder).substr(root.size() + 1), L"windows\\") &&
-        !plainDirectory(root + L"\\windows")) || (begins(std::wstring_view(folder).substr(root.size() + 1), L"cli\\") &&
-        !plainDirectory(root + L"\\cli")) || !plainDirectory(folder.substr(0, folder.size() - 1)) ||
-        terminal(folder, true) || !exists(request.path)) return 2;
+    for (auto end = folder.find(L'\\', root.size() + 1); end != std::wstring::npos; end = folder.find(L'\\', end + 1))
+        if (!plainDirectory(folder.substr(0, end))) return 2;
+    if (terminal(folder, true) || !exists(request.path)) return 2;
     const auto runner = installed + L"Preview.Runner.exe";
     const HWND source = GetForegroundWindow();
     const bool handoff = !request.dismiss && !exists(folder + L"presented");

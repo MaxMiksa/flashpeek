@@ -36,7 +36,7 @@ type Draft = {
 const saveDelay = 450;
 const textLimit = 160 * 1024;
 const dismissArg = "--dismiss-preview=";
-const validRequest = /^(?:(?:windows|cli)\/)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/request\.previewreq$/;
+const validRequest = /^(?:(?:windows|cli)\/(?:v2\/)?)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/request\.previewreq$/;
 const requestRoot = process.dataDir ? join(process.dataDir, "requests") : "";
 const requestPrefix = requestRoot && requestRoot.replace(/\\/g, "/").toLowerCase() + "/";
 const topBarPreference = process.dataDir ? join(process.dataDir, "top-bar.preference") : "";

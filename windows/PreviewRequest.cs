@@ -315,7 +315,7 @@ internal sealed partial class PreviewRequest : IDisposable
             if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Device | Cloud)) != 0)
                 throw new IOException("Unsafe Preview request lease.");
         }
-        catch (FileNotFoundException) { } // New requests and legacy directories have no lease yet.
+        catch (FileNotFoundException) { } // New requests and abandoned directories have no lease yet.
         // No inherited handle: Windows releases the lease on broker exit, even after a crash.
         return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
     }
@@ -601,10 +601,11 @@ internal sealed partial class PreviewRequest : IDisposable
 
     internal static string EnsureRoot(bool cli = false, string roaming = null)
     {
-        // Keep the shell and CLI separate from each other and from external hosts.
+        // Older hosts did not pin shared rasters and may not pin requests.
+        // Never sweep their namespaces, even when those requests look stale.
         string path = roaming ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         if (String.IsNullOrEmpty(path)) throw new IOException("Could not locate roaming AppData.");
-        foreach (string name in new[] { "dev.preview.windows", "requests", cli ? "cli" : "windows" })
+        foreach (string name in new[] { "dev.preview.windows", "requests", cli ? "cli" : "windows", "v2" })
         {
             path = Path.Combine(path, name);
             if ((Directory.CreateDirectory(path).Attributes & FileAttributes.ReparsePoint) != 0)
@@ -652,7 +653,12 @@ internal sealed partial class PreviewRequest : IDisposable
                 catch (IOException) { } // A live broker (or another pruner) still owns the directory.
                 catch (UnauthorizedAccessException) { } // Without a lease, leave the directory untouched.
             }
-            else if (entry is FileInfo && PreviewImages.NamePattern.IsMatch(entry.Name)) entry.Delete();
+            else if (entry is FileInfo && PreviewImages.NamePattern.IsMatch(entry.Name))
+            {
+                try { entry.Delete(); }
+                catch (IOException) { } // A live raster pin denies deletion. Continue sweeping other entries.
+                catch (UnauthorizedAccessException) { }
+            }
         }
     }
 

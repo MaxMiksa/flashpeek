@@ -27,6 +27,7 @@ internal sealed class PreviewImages : IDisposable
     private sealed class Asset
     {
         internal string Path;
+        internal FileStream Pin;
         internal int References, Bytes;
     }
 
@@ -114,7 +115,10 @@ internal sealed class PreviewImages : IDisposable
             if (temp != null) File.Move(temp, path);
             else using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 stream.Write(bytes, 0, bytes.Length);
-            assets.Add(path, asset = new Asset { Path = path, Bytes = length });
+            // Keep all request and LRU references readable, but deny cross-process
+            // deletion until the last reference is gone or the host exits.
+            var pin = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
+            assets.Add(path, asset = new Asset { Path = path, Bytes = length, Pin = pin });
         }
         else if (temp != null) File.Delete(temp);
         return Retain(asset);
@@ -126,6 +130,7 @@ internal sealed class PreviewImages : IDisposable
         return new Lease(Path.GetFileName(asset.Path), asset.Bytes, () => {
             if (--asset.References != 0) return;
             assets.Remove(asset.Path);
+            asset.Pin.Dispose();
             try { File.Delete(asset.Path); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }

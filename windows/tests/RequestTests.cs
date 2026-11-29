@@ -16,6 +16,7 @@ internal static class RequestTests
     {
         if (args.Length == 1 && args[0] == "--wait") { Console.ReadLine(); return; }
         if (args.Length == 2 && args[0] == "--prune-cli") { PreviewRequest.Prune(cli: true, roaming: args[1]); return; }
+        if (args.Length == 4 && args[0] == "--hold-pdf") { HoldPdf(args[1], args[2], args[3]); return; }
         if (args.Length == 3) { RunWorkerFixture(args); return; }
         string fixtures = Path.Combine(Path.GetFullPath(args[0]), Guid.NewGuid().ToString("N"));
         string worker = Path.GetFullPath(args[1]);
@@ -36,7 +37,7 @@ internal static class RequestTests
         try
         {
             File.WriteAllText(md, "# 中文 😀\r\n\r\nHello", Encoding.UTF8);
-            CheckCli(fixtures, md);
+            CheckCli(fixtures, md, worker);
             CatalogTests.Run(fixtures, root);
             using (var request = PreviewRequest.Stage(md, root))
             {
@@ -1000,7 +1001,7 @@ internal static class RequestTests
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.U1)]
     private static extern bool CreateSymbolicLink(string link, string existing, int flags);
 
-    private static void CheckCli(string fixtures, string original)
+    private static void CheckCli(string fixtures, string original, string worker)
     {
         var options = PreviewCli.Parse(new[] { "--read-only", "--path", original, "--wait", "--lang", "zh" });
         Require(options.ReadOnly && options.Wait && options.Target == original && options.Language == "zh", "CLI options");
@@ -1027,8 +1028,9 @@ internal static class RequestTests
         string roaming = Path.Combine(fixtures, "appdata");
         string cli = PreviewRequest.EnsureRoot(cli: true, roaming: roaming);
         string windows = PreviewRequest.EnsureRoot(roaming: roaming);
-        Require(cli == Path.Combine(roaming, "dev.preview.windows", "requests", "cli") &&
-            windows == Path.Combine(Path.GetDirectoryName(cli), "windows"), "CLI staging isolation");
+        string requests = Path.Combine(roaming, "dev.preview.windows", "requests");
+        Require(cli == Path.Combine(requests, "cli", "v2") && windows == Path.Combine(requests, "windows", "v2"),
+            "CLI and Explorer have separate versioned staging roots");
         string before = File.ReadAllText(original);
         using (var request = PreviewRequest.Stage(original, cli, readOnly: true, language: options.Language, strictAccess: true))
         {
@@ -1054,7 +1056,13 @@ internal static class RequestTests
             return dir;
         };
         string expiredCli = pdfRequest(cli, true), recentCli = pdfRequest(cli, false);
-        string expiredShell = pdfRequest(windows, true), expiredExternal = pdfRequest(Path.GetDirectoryName(cli), true);
+        string expiredShell = pdfRequest(windows, true), expiredExternal = pdfRequest(requests, true);
+        string legacyRoot = Path.GetDirectoryName(cli), legacyCli = pdfRequest(legacyRoot, false);
+        string legacySave = Path.Combine(legacyCli, "save.json"), legacyImage = Path.Combine(legacyRoot, "image-" + new string('b', 64) + ".png");
+        File.WriteAllText(legacySave, "Legacy draft");
+        File.WriteAllText(legacyImage, "");
+        Directory.SetLastWriteTimeUtc(legacyCli, stale);
+        File.SetLastWriteTimeUtc(legacyImage, stale);
         string staleImage = Path.Combine(cli, "image-" + new string('a', 64) + ".png"), unknown = Path.Combine(cli, "unrelated.tmp");
         foreach (string file in new[] { staleImage, unknown })
         {
@@ -1067,9 +1075,7 @@ internal static class RequestTests
         {
             activeCli = Path.GetDirectoryName(request.RequestPath);
             Directory.SetLastWriteTimeUtc(activeCli, stale);
-            using (var pruner = Process.Start(new ProcessStartInfo(typeof(RequestTests).Assembly.Location,
-                "--prune-cli \"" + roaming + "\"") { UseShellExecute = false, CreateNoWindow = true }))
-                Require(pruner.WaitForExit(5000) && pruner.ExitCode == 0, "separate CLI process finishes pruning");
+            PruneCliInChild(roaming);
             Require(Directory.Exists(activeCli) && File.Exists(request.RequestPath) &&
                 Directory.GetLastWriteTimeUtc(activeCli) < DateTime.UtcNow.AddDays(-1), "CLI pruning leaves the expired active request untouched");
             Require(Save(request, 1, "Saved after pruning") == "saved" && File.ReadAllText(editable) == "Saved after pruning",
@@ -1079,6 +1085,81 @@ internal static class RequestTests
         Require(!Directory.Exists(expiredCli) && !File.Exists(staleImage), "CLI prunes expired staging and PDF text artifacts");
         Require(Directory.Exists(recentCli) && File.Exists(unknown) && Directory.Exists(expiredShell) &&
             Directory.Exists(expiredExternal), "CLI pruning preserves recent, unrelated and other namespaces' files");
+        Require(File.ReadAllText(legacySave) == "Legacy draft" && File.Exists(legacyImage) &&
+            !File.Exists(Path.Combine(legacyCli, PreviewRequest.DirectoryLeaseName)), "CLI pruning cannot touch unleased legacy requests or their rasters");
+        CheckCrashedPdf(fixtures, roaming, cli, worker, stale);
+    }
+
+    private static void PruneCliInChild(string roaming)
+    {
+        using (var pruner = Process.Start(new ProcessStartInfo(typeof(RequestTests).Assembly.Location,
+            "--prune-cli \"" + roaming + "\"") { UseShellExecute = false, CreateNoWindow = true }))
+            Require(pruner.WaitForExit(5000) && pruner.ExitCode == 0, "separate CLI process finishes pruning");
+    }
+
+    private static void HoldPdf(string roaming, string pdf, string worker)
+    {
+        using (var cache = new PreviewImages())
+        using (var request = PreviewRequest.Stage(pdf, PreviewRequest.EnsureRoot(cli: true, roaming: roaming), worker, cache: cache))
+        {
+            var directory = Path.GetDirectoryName(request.RequestPath);
+            File.WriteAllText(Path.Combine(directory, "ready"), "");
+            Console.WriteLine(Path.GetFileName(directory));
+            while (Console.ReadLine() != null)
+            {
+                request.CheckPdfPage();
+                Console.WriteLine("checked");
+            }
+        }
+    }
+
+    private static string ReadChildLine(Process child)
+    {
+        var line = child.StandardOutput.ReadLineAsync();
+        Require(line.Wait(5000) && line.Result != null, "PDF lease holder acknowledges the request");
+        return line.Result;
+    }
+
+    private static void CheckCrashedPdf(string fixtures, string roaming, string cli, string worker, DateTime stale)
+    {
+        string pdf = Path.Combine(fixtures, "idle-cli.pdf");
+        WritePdf(pdf, 96);
+        string directory, first, second;
+        using (var holder = Process.Start(new ProcessStartInfo(typeof(RequestTests).Assembly.Location,
+            "--hold-pdf \"" + roaming + "\" \"" + pdf + "\" \"" + worker + "\"")
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true }))
+        {
+            try
+            {
+                directory = Path.Combine(cli, ReadChildLine(holder));
+                first = Path.Combine(cli, (string)ReadRequestDirectory(directory)["image"]);
+                var serializer = new JavaScriptSerializer();
+                Func<int, int, string> pageImage = (revision, page) => {
+                    File.WriteAllText(Path.Combine(directory, "pdf-page.json"), serializer.Serialize(new { revision, page }));
+                    holder.StandardInput.WriteLine("page");
+                    Require(ReadChildLine(holder) == "checked", "PDF holder processes the next page command");
+                    var reply = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(directory, "pdf-page-result.json")));
+                    Require((string)reply["status"] == "ok" && (int)reply["revision"] == revision, "PDF paging still succeeds");
+                    return Path.Combine(cli, (string)reply["image"]);
+                };
+                second = pageImage(1, 2);
+                Require(first != second, "PDF pages have distinct rasters");
+                File.SetLastWriteTimeUtc(first, stale);
+                File.SetLastWriteTimeUtc(second, stale);
+                Directory.SetLastWriteTimeUtc(directory, stale);
+                PruneCliInChild(roaming);
+                Require(File.Exists(first) && File.Exists(second), "pruning does not delete either live PDF raster");
+                Require(pageImage(2, 1) == first, "the PDF host can return to the same cached raster after pruning");
+                File.WriteAllText(Path.Combine(directory, "pdf-text-result.tmp"), "");
+                Directory.SetLastWriteTimeUtc(directory, stale);
+                holder.Kill();
+                Require(holder.WaitForExit(5000), "Windows releases all lease handles when the host is killed");
+            }
+            finally { if (!holder.HasExited) { holder.Kill(); holder.WaitForExit(5000); } }
+        }
+        PruneCliInChild(roaming);
+        Require(!Directory.Exists(directory) && !File.Exists(first) && !File.Exists(second),
+            "the next prune reclaims the killed host's stale request and both unused rasters");
     }
 
     private static void Reject(Action action, string label)

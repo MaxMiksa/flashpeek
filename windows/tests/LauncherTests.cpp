@@ -26,6 +26,8 @@ int main() {
     const auto file = root + id + L"\\request.previewreq";
     const auto shell = root + L"windows\\" + id + L"\\request.previewreq";
     const auto cliRequest = root + L"cli\\" + id + L"\\request.previewreq";
+    const auto shellV2 = root + L"windows\\v2\\" + id + L"\\request.previewreq";
+    const auto cliV2 = root + L"cli\\v2\\" + id + L"\\request.previewreq";
     auto slash = shell;
     for (auto& c : slash) if (c == L'\\') c = L'/';
     const auto dismiss = std::wstring(dismissFlag);
@@ -35,6 +37,10 @@ int main() {
         parse(root, dismiss + file, L"", 1, out) && out.dismiss && !out.space &&
         parse(root, dismiss + shell, L"--space", 2, out) && out.path == shell && out.dismiss && out.space &&
         parse(root, cliRequest, L"", 1, out) && out.path == cliRequest && !out.dismiss && !out.space &&
+        parse(root, cliV2, L"", 1, out) && out.path == cliV2 && !out.dismiss && !out.space &&
+        parse(root, dismiss + shellV2, L"--space", 2, out) && out.path == shellV2 && out.dismiss && out.space &&
+        !parse(root, root + L"v2\\" + id + L"\\request.previewreq", L"", 1, out) &&
+        !parse(root, root + L"cli\\v3\\" + id + L"\\request.previewreq", L"", 1, out) &&
         !parse(root, root + L"cli\\windows\\" + id + L"\\request.previewreq", L"", 1, out) &&
         !parse(root, file, L"--space", 2, out) && !parse(root, dismiss + file, L"--unknown", 2, out) &&
         !parse(root, L"", L"", 0, out) && !parse(root, root + L"..\\" + id + L"\\request.previewreq", L"", 1, out) &&
