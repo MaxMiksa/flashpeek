@@ -14,7 +14,13 @@ RT_ICON, RT_GROUP_ICON = 3, 14
 IDI_APP_ICON = 101
 ICO_ENTRY = struct.Struct("<BBBBHHII")
 GROUP_ENTRY = struct.Struct("<BBBBHHIH")
+DIB_HEADER = struct.Struct("<IiiHHIIiiII")
 SIZES = {16, 24, 32, 48, 64, 128, 256}
+TRAY_SIZES = {16, 20, 24, 32}
+TRAY_ICONS = (
+    (102, "preview-tray.ico", (0x1C, 0x27, 0x4C)),
+    (103, "preview-tray-dark.ico", (0xDC, 0xE4, 0xF7)),
+)
 NATIVE = ("Preview.exe", "PreviewHotkey.exe", "PreviewMedia.exe")
 MANAGED = ("PreviewRequestHost.exe", "PreviewUpdater.exe")
 
@@ -29,7 +35,10 @@ def frames_from_ico(data):
     require(reserved == 0 and kind == 1 and count > 0, "Invalid ICO header")
     frames = {}
     for i in range(count):
-        w, h, _, _, _, _, length, offset = ICO_ENTRY.unpack_from(data, 6 + i * ICO_ENTRY.size)
+        w, h, colors, reserved, planes, bpp, length, offset = ICO_ENTRY.unpack_from(data, 6 + i * ICO_ENTRY.size)
+        require((colors, reserved, planes, bpp) == (0, 0, 1, 32), "Expected a 32-bit ICO frame")
+        require(6 + count * ICO_ENTRY.size <= offset and 0 < length <= len(data) - offset,
+                "ICO frame extends outside the image data")
         frames[w or 256, h or 256] = data[offset:offset + length]
     require(len(frames) == count, "Duplicate ICO dimensions")
     return frames
@@ -54,6 +63,35 @@ def verify_transparent_frame(data, size, label):
                 _, peak = alpha.crop((x, y, x + w // 4, y + h // 4)).getextrema()
                 require(0 < peak <= 128 and (w != 256 or peak == 128),
                         f"{label}: expected a 50%-opacity bracket")
+
+
+def verify_tray_frame(data, size, rgb, label):
+    w, h = size
+    stride = ((w + 31) // 32) * 4
+    mask_offset = DIB_HEADER.size + w * h * 4
+    require(len(data) == mask_offset + stride * h, f"{label}: invalid DIB or AND mask length")
+    header_size, width, height, planes, bits, compression, *_ = DIB_HEADER.unpack_from(data)
+    require((header_size, width, height, planes, bits, compression) == (40, w, 2 * h, 1, 32, 0),
+            f"{label}: expected an uncompressed 32-bit DIB")
+    alphas = bytearray()
+    for y in range(h):
+        row = h - 1 - y
+        for x in range(w):
+            offset = DIB_HEADER.size + (row * w + x) * 4
+            b, g, r, a = data[offset:offset + 4]
+            masked = bool(data[mask_offset + row * stride + x // 8] & (0x80 >> (x % 8)))
+            require(masked == (a == 0), f"{label}: AND mask does not match alpha")
+            require((r, g, b) == (rgb if a else (0, 0, 0)), f"{label}: unexpected background or ink color")
+            alphas.append(a)
+    alpha = Image.frombytes("L", size, bytes(alphas))
+    corners = ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1))
+    require(all(alpha.getpixel(point) == 0 for point in corners), f"{label}: corners are not transparent")
+    require(alpha.getextrema() == (0, 255), f"{label}: expected transparent background and opaque eye")
+    for x in (0, w * 3 // 4):
+        for y in (0, h * 3 // 4):
+            _, peak = alpha.crop((x, y, x + w // 4, y + h // 4)).getextrema()
+            require(0 < peak <= 128, f"{label}: bracket exceeds 50% opacity or is missing")
+    return bytes(alphas)
 
 
 def frame_groups(exe, group_id=None):
@@ -116,7 +154,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="Build-Preview.ps1 output directory")
     args = parser.parse_args()
-    assets = Path(__file__).resolve().parents[1] / "assets" / "icons"
+    root = Path(__file__).resolve().parents[1]
+    assets = root / "assets" / "icons"
     product = args.output / "Preview"
     ico = (assets / "preview.ico").read_bytes()
     frames = frames_from_ico(ico)
@@ -125,6 +164,21 @@ def main():
         verify_transparent_frame(data, size, f"preview.ico {size[0]}px")
     require(frames[256, 256] == (assets / "preview-256.png").read_bytes(), "256px PNG differs from ICO")
     print("Standalone PNG and all seven ICO frames: transparent corners and opaque #1C274C verified")
+
+    tray_alphas = {}
+    for group_id, filename, rgb in TRAY_ICONS:
+        tray = frames_from_ico((root / "windows" / "hotkey" / filename).read_bytes())
+        require(set(tray) == {(size, size) for size in TRAY_SIZES}, f"{filename}: unexpected tray dimensions")
+        for size, data in tray.items():
+            label = f"{filename} {size[0]}px"
+            alpha = verify_tray_frame(data, size, rgb, label)
+            if size in frames:
+                with Image.open(BytesIO(frames[size])) as image:
+                    require(alpha == image.getchannel("A").tobytes(), f"{label}: differs from the eye-scan silhouette")
+            require(alpha == tray_alphas.setdefault(size, alpha), f"{label}: tray silhouettes differ by theme")
+        require(frame_groups(product / "PreviewHotkey.exe", group_id) == [tray],
+                f"PreviewHotkey.exe: embedded icon {group_id} differs from {filename}")
+        print(f"{filename}: four transparent DIB frames and embedded resource {group_id} verified")
 
     runner = "Preview.Runner.exe"
     runner_icon = (product / "nsh" / "icon.ico").read_bytes()

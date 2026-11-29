@@ -2,9 +2,11 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
 $iconDir = Join-Path $PSScriptRoot '..\assets\icons'
+$trayDir = Join-Path $PSScriptRoot '..\windows\hotkey'
 $light = '#1C274C'
 $dark = '#DCE4F7'
 $sizes = 16,24,32,48,64,128,256
+$traySizes = 16,20,24,32
 $culture = [Globalization.CultureInfo]::InvariantCulture
 $utf8 = [Text.UTF8Encoding]::new($false)
 
@@ -40,7 +42,6 @@ function New-IconFrame([int]$size) {
     $frame = [Drawing.Bitmap]::new($size, $size, 'Format32bppArgb')
     $graphics = [Drawing.Graphics]::FromImage($canvas)
     $resampler = [Drawing.Graphics]::FromImage($frame)
-    $stream = [IO.MemoryStream]::new()
     try {
         $graphics.Clear([Drawing.Color]::Transparent)
         $graphics.SmoothingMode = 'AntiAlias'
@@ -52,15 +53,68 @@ function New-IconFrame([int]$size) {
         $resampler.InterpolationMode = 'HighQualityBilinear'
         $resampler.PixelOffsetMode = 'Half'
         $resampler.DrawImage($canvas, 0, 0, $size, $size)
-        $frame.Save($stream, [Drawing.Imaging.ImageFormat]::Png)
-        return ,$stream.ToArray()
+        return $frame
+    } catch {
+        $frame.Dispose()
+        throw
     } finally {
-        $stream.Dispose()
         $resampler.Dispose()
         $graphics.Dispose()
-        $frame.Dispose()
         $canvas.Dispose()
     }
+}
+
+function ConvertTo-TrayDib([Drawing.Bitmap]$frame, [Drawing.Color]$color) {
+    $size = $frame.Width
+    $maskStride = [int][Math]::Ceiling($size / 32) * 4
+    $stream = [IO.MemoryStream]::new()
+    $dib = [IO.BinaryWriter]::new($stream)
+    try {
+        $dib.Write([uint32]40)            # BITMAPINFOHEADER
+        $dib.Write([int]$size)
+        $dib.Write([int](2 * $size))      # Combined XOR and AND heights
+        $dib.Write([uint16]1)
+        $dib.Write([uint16]32)
+        $dib.Write([byte[]]::new(24))     # BI_RGB and unused header fields
+        $mask = [byte[]]::new($maskStride * $size)
+        for ($row = 0; $row -lt $size; $row++) {
+            for ($x = 0; $x -lt $size; $x++) {
+                $alpha = $frame.GetPixel($x, $size - 1 - $row).A
+                if ($alpha -eq 0) {
+                    $dib.Write([uint32]0)
+                    $i = $row * $maskStride + ($x -shr 3)
+                    $mask[$i] = $mask[$i] -bor (0x80 -shr ($x -band 7))
+                } else {
+                    $dib.Write($color.B)
+                    $dib.Write($color.G)
+                    $dib.Write($color.R)
+                    $dib.Write($alpha)
+                }
+            }
+        }
+        $dib.Write($mask)
+        return ,$stream.ToArray()
+    } finally { $dib.Dispose() }
+}
+
+function Write-Ico([string]$path, [int[]]$dimensions, [hashtable]$frames) {
+    $ico = [IO.BinaryWriter]::new([IO.File]::Create($path))
+    try {
+        $ico.Write([uint16]0)             # Reserved
+        $ico.Write([uint16]1)             # ICO, not CUR
+        $ico.Write([uint16]$dimensions.Count)
+        $offset = 6 + 16 * $dimensions.Count
+        foreach ($size in $dimensions) {
+            $dimension = [byte]($size % 256)
+            $ico.Write([byte[]]@($dimension, $dimension, 0, 0))
+            $ico.Write([uint16]1)         # Color planes
+            $ico.Write([uint16]32)        # RGBA
+            $ico.Write([uint32]$frames[$size].Length)
+            $ico.Write([uint32]$offset)
+            $offset += $frames[$size].Length
+        }
+        foreach ($size in $dimensions) { $ico.Write([byte[]]$frames[$size]) }
+    } finally { $ico.Dispose() }
 }
 
 $svg = [IO.File]::ReadAllText((Join-Path $iconDir 'preview-light.svg')).Replace("`r`n", "`n")
@@ -79,25 +133,29 @@ try {
     Write-Svg 'preview-adaptive.svg' ($svg.Replace('<svg ', '<svg class="preview-adaptive-logo" ').Replace("`n$symbol", "`n$css`n$symbol"))
 
     $frames = @{}
-    foreach ($size in $sizes) { $frames[$size] = New-IconFrame $size }
+    $trayLightFrames = @{}
+    $trayDarkFrames = @{}
+    $darkInk = [Drawing.ColorTranslator]::FromHtml($dark)
+    foreach ($size in ($sizes + $traySizes | Sort-Object -Unique)) {
+        $frame = New-IconFrame $size
+        try {
+            if ($size -in $sizes) {
+                $stream = [IO.MemoryStream]::new()
+                try {
+                    $frame.Save($stream, [Drawing.Imaging.ImageFormat]::Png)
+                    $frames[$size] = $stream.ToArray()
+                } finally { $stream.Dispose() }
+            }
+            if ($size -in $traySizes) {
+                $trayLightFrames[$size] = ConvertTo-TrayDib $frame $ink
+                $trayDarkFrames[$size] = ConvertTo-TrayDib $frame $darkInk
+            }
+        } finally { $frame.Dispose() }
+    }
     [IO.File]::WriteAllBytes((Join-Path $iconDir 'preview-256.png'), $frames[256])
-    $ico = [IO.BinaryWriter]::new([IO.File]::Create((Join-Path $iconDir 'preview.ico')))
-    try {
-        $ico.Write([uint16]0)             # Reserved
-        $ico.Write([uint16]1)             # ICO, not CUR
-        $ico.Write([uint16]$sizes.Count)
-        $offset = 6 + 16 * $sizes.Count
-        foreach ($size in $sizes) {
-            $dimension = [byte]($size % 256)
-            $ico.Write([byte[]]@($dimension, $dimension, 0, 0))
-            $ico.Write([uint16]1)         # Color planes
-            $ico.Write([uint16]32)        # RGBA
-            $ico.Write([uint32]$frames[$size].Length)
-            $ico.Write([uint32]$offset)
-            $offset += $frames[$size].Length
-        }
-        foreach ($size in $sizes) { $ico.Write([byte[]]$frames[$size]) }
-    } finally { $ico.Dispose() }
+    Write-Ico (Join-Path $iconDir 'preview.ico') $sizes $frames
+    Write-Ico (Join-Path $trayDir 'preview-tray.ico') $traySizes $trayLightFrames
+    Write-Ico (Join-Path $trayDir 'preview-tray-dark.ico') $traySizes $trayDarkFrames
 } finally {
     foreach ($item in ($cornerPaths + $eyePaths + @($cornerBrush, $eyeBrush))) {
         $item.Dispose()

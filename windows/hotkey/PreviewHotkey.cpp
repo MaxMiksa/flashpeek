@@ -23,7 +23,7 @@ constexpr wchar_t trayClass[] = L"Preview.Hotkey.Tray";
 #endif
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runName[] = L"PreviewHotkey";
-constexpr UINT trayCallback = WM_APP + 1, duplicateNotice = WM_APP + 2, iconDpiChanged = WM_APP + 3;
+constexpr UINT trayCallback = WM_APP + 1, duplicateNotice = WM_APP + 2, iconAppearanceChanged = WM_APP + 3;
 
 struct Handle {
     HANDLE value{};
@@ -154,6 +154,12 @@ bool autostart(const std::wstring& exe) {
         size == (command.size() + 1) * sizeof(wchar_t) && !_wcsicmp(stored.c_str(), command.c_str());
 }
 
+bool taskbarUsesLightTheme() {
+    DWORD light = 0, size = sizeof(light);
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size) != ERROR_SUCCESS || light != 0;
+}
+
 struct Tray {
     enum class Action { None, Background, Check, Update };
     enum : UINT { ToggleStartup = 1, ToggleFont, CheckUpdate, Exit, UpdateTimer, IconRetry };
@@ -167,7 +173,7 @@ struct Tray {
     HICON icon{};
     UINT taskbarCreated{}, iconDpi{};
     DWORD rightButtonTime{};
-    bool added{}, version4{}, installed{}, sawRightButton{};
+    bool added{}, version4{}, installed{}, sawRightButton{}, iconLightTheme{};
     tray_menu::Popup* activeMenu{};
     Action action = Action::None;
     Handle child;
@@ -211,12 +217,14 @@ struct Tray {
                 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
         const UINT dpi = tray_menu::windowDpi(window);
-        if (icon && dpi == iconDpi) return;
+        const bool lightTheme = taskbarUsesLightTheme();
+        if (icon && dpi == iconDpi && lightTheme == iconLightTheme) return;
         static const auto metrics = tray_menu::entryPoint<decltype(&GetSystemMetricsForDpi)>(
             GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi");
         const int width = metrics ? metrics(SM_CXSMICON, dpi) : GetSystemMetrics(SM_CXSMICON);
         const int height = metrics ? metrics(SM_CYSMICON, dpi) : GetSystemMetrics(SM_CYSMICON);
-        auto next = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(102), IMAGE_ICON, width, height, 0));
+        auto next = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(lightTheme ? 102 : 103),
+            IMAGE_ICON, width, height, 0));
         if (!next) next = CopyIcon(LoadIcon(nullptr, IDI_APPLICATION));
         if (!next) return;
         if (added) {
@@ -228,6 +236,7 @@ struct Tray {
         if (icon) DestroyIcon(icon);
         icon = next;
         iconDpi = dpi;
+        iconLightTheme = lightTheme;
     }
 
     void addIcon() {
@@ -402,9 +411,11 @@ struct Tray {
                 self->syncIconDpi();
             }
         } else if (message == WM_CANCELMODE && self->activeMenu) self->activeMenu->cancel();
-        else if (message == WM_DPICHANGED || message == WM_DISPLAYCHANGE || message == WM_SETTINGCHANGE) {
-            PostMessageW(window, iconDpiChanged, 0, 0);
-        } else if (message == iconDpiChanged) {
+        else if (message == WM_DPICHANGED || message == WM_DISPLAYCHANGE ||
+            (message == WM_SETTINGCHANGE && (!lParam ||
+                wcscmp(reinterpret_cast<const wchar_t*>(lParam), L"ImmersiveColorSet") == 0))) {
+            PostMessageW(window, iconAppearanceChanged, 0, 0);
+        } else if (message == iconAppearanceChanged) {
             self->syncIconDpi();
         } else if (message == WM_CLOSE) SetEvent(self->stop);
         else return DefWindowProcW(window, message, wParam, lParam);
