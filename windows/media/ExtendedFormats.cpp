@@ -1,4 +1,5 @@
 #include "MediaSupport.h"
+#include <mferror.h>
 #include <cstring>
 
 namespace preview_media {
@@ -221,11 +222,13 @@ ComPtr<IWICBitmapSource> jpegReduced(IWICImagingFactory* wic, IWICBitmapFrameDec
 }
 
 bool extendedMode(std::wstring_view mode) {
-    return mode == L"webp" || mode == L"bmp" || mode == L"gif" || mode == L"ico" || mode == L"tiff";
+    return mode == L"webp" || mode == L"bmp" || mode == L"gif" || mode == L"ico" || mode == L"tiff" ||
+        mode == L"heic" || mode == L"heif" || mode == L"avif";
 }
 
 DecodedRaster decodeExtended(IWICImagingFactory* wic, IStream* source, ULONGLONG length, std::wstring_view mode) {
-    const CLSID& clsid = mode == L"bmp" ? CLSID_WICBmpDecoder : mode == L"gif" ? CLSID_WICGifDecoder :
+    const bool modern = mode == L"heic" || mode == L"heif" || mode == L"avif";
+    const CLSID& clsid = modern ? CLSID_WICHeifDecoder : mode == L"bmp" ? CLSID_WICBmpDecoder : mode == L"gif" ? CLSID_WICGifDecoder :
         mode == L"ico" ? CLSID_WICIcoDecoder : mode == L"tiff" ? CLSID_WICTiffDecoder : CLSID_WICWebpDecoder;
     GifFirst gif{};
     UINT index = 0;
@@ -234,10 +237,17 @@ DecodedRaster decodeExtended(IWICImagingFactory* wic, IStream* source, ULONGLONG
     if (mode == L"ico") index = largestIcon(source, length);
     if (mode == L"webp") orientation = staticWebp(source, length);
     ComPtr<IWICBitmapDecoder> decoder;
-    check(CoCreateInstance(clsid, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&decoder)));
-    check(decoder->Initialize(gif.stream ? gif.stream.Get() : source, WICDecodeMetadataCacheOnDemand));
     ComPtr<IWICBitmapFrameDecode> frame;
-    check(decoder->GetFrame(index, &frame));
+    const auto checkCodec = [modern](HRESULT hr) {
+        if (modern && (hr == REGDB_E_CLASSNOTREG || hr == WINCODEC_ERR_COMPONENTNOTFOUND ||
+            hr == WINCODEC_ERR_UNKNOWNIMAGEFORMAT || hr == WINCODEC_ERR_UNSUPPORTEDOPERATION ||
+            hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || hr == MF_E_TOPO_CODEC_NOT_FOUND))
+            throw Limit::Codec;
+        check(hr);
+    };
+    checkCodec(CoCreateInstance(clsid, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&decoder)));
+    checkCodec(decoder->Initialize(gif.stream ? gif.stream.Get() : source, WICDecodeMetadataCacheOnDemand));
+    checkCodec(decoder->GetFrame(index, &frame));
     Size full{};
     check(frame->GetSize(&full.w, &full.h));
     bounded(full);

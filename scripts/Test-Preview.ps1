@@ -1,7 +1,8 @@
 [CmdletBinding(DefaultParameterSetName = 'NSH')]
 param(
     [Parameter(Mandatory, ParameterSetName = 'NSH')][string]$NshExe,
-    [Parameter(Mandatory, ParameterSetName = 'Package')][string]$PackageDir
+    [Parameter(Mandatory, ParameterSetName = 'Package')][string]$PackageDir,
+    [switch]$ProductRegressionsOnly
 )
 $ErrorActionPreference = 'Stop'
 $previewCompiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -9,12 +10,14 @@ $windows = Join-Path $PSScriptRoot '..\windows'
 $updater = Join-Path $PSScriptRoot '..\updater'
 $testRoot = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('preview-tests-' + [guid]::NewGuid().ToString('N')))).FullName
 if ($PSCmdlet.ParameterSetName -eq 'NSH') {
-    $nsh = (Get-Item -LiteralPath $NshExe).FullName
-    Push-Location -LiteralPath (Join-Path $PSScriptRoot '..\app')
-    try {
-        & $nsh check
-        if ($LASTEXITCODE -ne 0) { throw 'NSH check failed.' }
-    } finally { Pop-Location }
+    if (!$ProductRegressionsOnly) {
+        $nsh = (Get-Item -LiteralPath $NshExe).FullName
+        Push-Location -LiteralPath (Join-Path $PSScriptRoot '..\app')
+        try {
+            & $nsh check
+            if ($LASTEXITCODE -ne 0) { throw 'NSH check failed.' }
+        } finally { Pop-Location }
+    }
     $media = Join-Path $testRoot 'PreviewMedia.exe'
     & (Join-Path $PSScriptRoot 'Build-PreviewMedia.ps1') -OutputFile $media
 } else {
@@ -26,21 +29,33 @@ $version = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\app\nsh.j
 if ($version -cnotmatch '^[0-9A-Za-z.+-]+$') { throw 'Invalid Preview version.' }
 "internal static class PreviewBuild { internal const string Version = `"$version`"; }" |
     Set-Content -LiteralPath $versionSource -Encoding Ascii
-. (Join-Path $PSScriptRoot 'PreviewNativeBuild.ps1')
-$launcher = Join-Path $testRoot 'LauncherTests.exe'
-Build-PreviewNative -OutputFile $launcher -Sources 'tests\LauncherTests.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib')
-& $launcher
-if ($LASTEXITCODE -ne 0) { throw 'LauncherTests failed.' }
+if (!$ProductRegressionsOnly) {
+    . (Join-Path $PSScriptRoot 'PreviewNativeBuild.ps1')
+    $launcher = Join-Path $testRoot 'LauncherTests.exe'
+    Build-PreviewNative -OutputFile $launcher -Sources 'tests\LauncherTests.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib')
+    & $launcher
+    if ($LASTEXITCODE -ne 0) { throw 'LauncherTests failed.' }
+    if ($PSCmdlet.ParameterSetName -eq 'NSH') {
+        Build-PreviewNative -OutputFile (Join-Path $testRoot 'Preview.exe') -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
+        Build-PreviewNative -OutputFile (Join-Path $testRoot 'PreviewHotkey.exe') -AppIcon -IconResource 'hotkey\PreviewTray.rc' -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib')
+        $hostSources = @(Get-ChildItem -LiteralPath $windows -Filter '*.cs' -File | ForEach-Object FullName)
+        $hostOutput = Join-Path $testRoot 'PreviewRequestHost.exe'
+        & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll "/out:$hostOutput" $hostSources $versionSource
+        if ($LASTEXITCODE -ne 0) { throw 'PreviewRequestHost compilation failed.' }
+    }
+}
 foreach ($suite in @(
-    @{ Main = 'RequestTests'; Directory = $windows; Source = 'tests\RequestTests.cs'; Extra = @($versionSource, (Join-Path $windows 'tests\CatalogTests.cs')); Args = @($testRoot, $media) }
+    @{ Main = 'RequestTests'; Directory = $windows; Source = 'tests\RequestTests.cs'; Extra = @($versionSource, (Join-Path $windows 'tests\CatalogTests.cs'), (Join-Path $windows 'tests\ProductRegressions.cs')); Args = @($testRoot, $media) }
     @{ Main = 'UpdaterTests'; Directory = $updater; Source = 'tests\UpdaterTests.cs'; Extra = @(); Args = @($testRoot) }
 )) {
+    if ($ProductRegressionsOnly -and $suite.Main -ne 'RequestTests') { continue }
     $exe = Join-Path $testRoot ($suite.Main + '.exe')
     $sources = @(Get-ChildItem -LiteralPath $suite.Directory -Filter '*.cs' -File | ForEach-Object FullName)
     $sources += @(Join-Path $suite.Directory $suite.Source) + $suite.Extra
     & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.Drawing.dll /reference:System.IO.Compression.dll "/main:$($suite.Main)" "/out:$exe" $sources
     if ($LASTEXITCODE -ne 0) { throw "$($suite.Main) compilation failed." }
     $testArgs = $suite.Args
+    if ($ProductRegressionsOnly) { $testArgs = @('--product-regressions') + $testArgs }
     & $exe @testArgs
     if ($LASTEXITCODE -ne 0) { throw "$($suite.Main) failed." }
 }

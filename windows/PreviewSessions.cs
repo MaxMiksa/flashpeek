@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Web.Script.Serialization;
 
@@ -13,8 +14,8 @@ internal sealed partial class PreviewRequest
     private string playbackAsset;
     internal const string PdfTextCommand = "pdf-text.json";
     internal const int PdfTextLimit = 16000, PdfTextReplyLimit = 96 * 1024;
-    private const int PdfCommandLimit = 256;
-    private const long PdfMaxRevision = 9007199254740991L;
+    private const int CommandLimit = 256;
+    private const long MaxRevision = 9007199254740991L;
     private const string PdfTextScratch = "pdf-text-data.tmp";
     private static readonly string[] PdfMarkers = { "pdf-page.json", "pdf-page.tmp", "pdf-page-result.json", "pdf-page-result.tmp",
         PdfTextCommand, "pdf-text.tmp", "pdf-text-result.json", "pdf-text-result.tmp", PdfTextScratch,
@@ -55,37 +56,63 @@ internal sealed partial class PreviewRequest
         }
     }
 
-    private string PreparePlayback(FileStream source, string worker, string ext, string kind,
-        Func<bool> current, Action start, Dictionary<string, object> data, WaitHandle[] cancellation)
+    private string PreparePlayback(FileStream source, string decoderPath, PreviewEdit.Version version, string worker, string ext, string kind,
+        Func<bool> current, Dictionary<string, object> data, WaitHandle[] cancellation)
     {
         long length = source.Length;
         if (length > MediaWorker.PlaybackByteLimit) return "too-large";
         if (length < 16) return "media-failed";
-        if (start != null) start();
         string staged = Path.Combine(directory, "media." + ext);
-        string status;
         try
         {
-            var clock = Stopwatch.StartNew();
-            using (var output = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            string status;
+            try { status = MediaWorker.Probe(worker, decoderPath, ext, kind, current, data, cancellation); }
+            catch (IOException) { return "media-failed"; }
+            catch (System.ComponentModel.Win32Exception) { return "media-failed"; }
+            catch (InvalidOperationException) { return "media-failed"; }
+            if (status != null) return status;
+            if (!current()) return "media-failed";
+
+            // Keep the legacy asset name without exposing the user's path or sending
+            // a reparse point to the viewer. The validated source is pinned read-only.
+            bool linked = false;
+            try
             {
-                var buffer = new byte[256 * 1024];
-                for (long left = length; left > 0;)
+                if ((version.Attributes & FileAttributes.ReadOnly) == 0)
+                    using (PreviewOverview.PinParents(decoderPath))
+                    using (PreviewOverview.Pin(directory))
+                        linked = CreateHardLink(staged, decoderPath, IntPtr.Zero);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            if (!linked)
+            {
+                // Cross-volume or a filesystem without hard links. Don't publish
+                // a preparing request while this bounded, cancellable copy runs.
+                var clock = Stopwatch.StartNew();
+                const int copyMilliseconds = 30000;
+                source.Position = 0;
+                using (var output = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    if (!current() || clock.ElapsedMilliseconds >= 1000) return "timeout";
-                    int count = (int)Math.Min(left, buffer.Length);
-                    if (Read(source, buffer, count) != count) return "media-failed";
-                    output.Write(buffer, 0, count);
-                    left -= count;
+                    var buffer = new byte[256 * 1024];
+                    for (long left = length; left > 0;)
+                    {
+                        if (!current()) return "media-failed";
+                        if (clock.ElapsedMilliseconds >= copyMilliseconds) return "timeout";
+                        int count = (int)Math.Min(left, buffer.Length);
+                        if (Read(source, buffer, count) != count) return "media-failed";
+                        output.Write(buffer, 0, count);
+                        left -= count;
+                    }
                 }
             }
             var input = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
             try
             {
                 PreviewEdit.Version stagedVersion;
-                if (!PreviewEdit.IsLocalHandle(input, staged, out stagedVersion) || input.Length != length) return "media-failed";
-                status = MediaWorker.Probe(worker, staged, ext, kind, current, data, cancellation);
-                if (status != null) return status;
+                if (!PreviewEdit.IsLocalHandle(input, staged, out stagedVersion) || input.Length != length ||
+                    linked && (version.Volume != stagedVersion.Volume || version.IndexHigh != stagedVersion.IndexHigh ||
+                        version.IndexLow != stagedVersion.IndexLow)) return "media-failed";
                 playbackAsset = staged;
                 playbackLease = input;
                 input = null;
@@ -93,8 +120,21 @@ internal sealed partial class PreviewRequest
             finally { if (input != null) input.Dispose(); }
             return null;
         }
-        finally { if (playbackLease == null) File.Delete(staged); }
+        catch (IOException) { return "media-failed"; }
+        catch (UnauthorizedAccessException) { return "media-failed"; }
+        finally
+        {
+            if (playbackLease == null)
+            {
+                data.Remove("media");
+                // Cleanup retries after the source lease is closed.
+                if (File.Exists(staged)) playbackAsset = staged;
+            }
+        }
     }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern bool CreateHardLink(string alias, string source, IntPtr reserved);
 
     private static void DeletePlayback(string path)
     {
@@ -107,16 +147,16 @@ internal sealed partial class PreviewRequest
         }
     }
 
-    private bool LivePdf()
+    private bool LiveSession()
     {
-        return Has("ready") && !Has("closed") && !Has("open") && !Has("failed") && !Has("cancelled");
+        return Has("ready") && !Has("closed") && !Has("open") && !Has("locate") && !Has("failed") && !Has("cancelled");
     }
 
     // Generic host protocol: one in-flight revision, no original path in either
     // direction. Publish the complete page snapshot only after its image exists.
     internal void CheckPdfPage(Func<bool> keepRendering = null, WaitHandle[] cancellation = null)
     {
-        if (pdf == null || !LivePdf()) return;
+        if (pdf == null || !LiveSession()) return;
         string path = Path.Combine(directory, "pdf-page.json");
         if (!File.Exists(path))
         {
@@ -124,7 +164,7 @@ internal sealed partial class PreviewRequest
             return;
         }
         long revision;
-        var command = TakePdfCommand(path, out revision);
+        var command = TakeCommand(path, out revision);
         object pageValue;
         if (command == null || command.Count != 2 || revision <= pdf.Revision ||
             !command.TryGetValue("page", out pageValue)) return;
@@ -138,7 +178,7 @@ internal sealed partial class PreviewRequest
             {
                 var rendered = new Dictionary<string, object>();
                 string root = Path.GetDirectoryName(directory), temporary = Path.Combine(directory, "media.tmp");
-                Func<bool> current = () => LivePdf() && (keepRendering == null || keepRendering());
+                Func<bool> current = () => LiveSession() && (keepRendering == null || keepRendering());
                 try
                 {
                     string decoderPath;
@@ -170,7 +210,7 @@ internal sealed partial class PreviewRequest
                     reply["image"] = next.Name;
                 }
             }
-            if (!LivePdf()) return;
+            if (!LiveSession()) return;
             string result = Path.Combine(directory, "pdf-page-result.json"), temp = Path.Combine(directory, "pdf-page-result.tmp");
             File.Delete(temp);
             using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -191,13 +231,18 @@ internal sealed partial class PreviewRequest
 
     private IDisposable OpenPdf(PdfSession session, out string decoderPath)
     {
-        if (session.LinkedPath != null)
+        return OpenSnapshot(session.Version, session.LinkedPath, out decoderPath);
+    }
+
+    private IDisposable OpenSnapshot(PreviewEdit.Version expected, string linkedPath, out string decoderPath)
+    {
+        if (linkedPath != null)
         {
             var linked = PreviewLinkedFile.TryOpen(Original);
             if (linked != null)
             {
-                if (String.Equals(linked.ResolvedPath, session.LinkedPath, StringComparison.OrdinalIgnoreCase) &&
-                    linked.Version.Equals(session.Version))
+                if (String.Equals(linked.ResolvedPath, linkedPath, StringComparison.OrdinalIgnoreCase) &&
+                    linked.Version.Equals(expected))
                 {
                     decoderPath = linked.ResolvedPath;
                     return linked;
@@ -209,11 +254,11 @@ internal sealed partial class PreviewRequest
 
         decoderPath = Original;
         if (PreviewEdit.IsRedirected(Original)) throw new IOException();
-        var source = new FileStream(Original, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var source = PreviewLinkedFile.OpenLocal(Original, FileAccess.Read, FileShare.Read);
         PreviewEdit.Version version;
         try
         {
-            if (PreviewEdit.IsLocalHandle(source, Original, out version) && version.Equals(session.Version)) return source;
+            if (PreviewEdit.IsLocalHandle(source, Original, out version) && version.Equals(expected)) return source;
         }
         catch { source.Dispose(); throw; }
         source.Dispose();
@@ -229,19 +274,22 @@ internal sealed partial class PreviewRequest
         {
             if (session.TextThread != null || session.TextCancelled) return;
             long revision;
-            var data = TakePdfCommand(command, out revision);
+            var data = TakeCommand(command, out revision);
             if (data == null || revision <= session.TextRevision) return;
             session.TextRevision = revision;
+            object value;
+            int page = data.Count == 1 ? 0 : data.Count == 2 && data.TryGetValue("page", out value) &&
+                value is int && (int)value > 0 && (int)value <= session.Count ? (int)value : -1;
             // A single background extraction per session; leave any newer
             // command pending until this revision has finished publishing.
             var stop = new ManualResetEvent(false);
             session.TextStop = stop;
-            session.TextThread = new Thread(() => ExtractPdfText(session, revision, data.Count == 1, stop)) { IsBackground = true };
+            session.TextThread = new Thread(() => ExtractPdfText(session, revision, page, stop)) { IsBackground = true };
             session.TextThread.Start();
         }
     }
 
-    private Dictionary<string, object> TakePdfCommand(string command, out long revision)
+    private Dictionary<string, object> TakeCommand(string command, out long revision)
     {
         revision = 0;
         Dictionary<string, object> data = null;
@@ -251,11 +299,11 @@ internal sealed partial class PreviewRequest
             if ((File.GetAttributes(command) & FileAttributes.ReparsePoint) == 0)
                 using (var input = new FileStream(command, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    if (input.Length >= 1 && input.Length <= PdfCommandLimit)
+                    if (input.Length >= 1 && input.Length <= CommandLimit)
                     {
                         var bytes = new byte[(int)input.Length];
                         if (Read(input, bytes) == bytes.Length)
-                            data = new JavaScriptSerializer { MaxJsonLength = PdfCommandLimit, RecursionLimit = 4 }
+                            data = new JavaScriptSerializer { MaxJsonLength = CommandLimit, RecursionLimit = 4 }
                                 .Deserialize<Dictionary<string, object>>(Utf8.GetString(bytes));
                     }
                 }
@@ -270,23 +318,23 @@ internal sealed partial class PreviewRequest
         object value;
         if (data == null || !data.TryGetValue("revision", out value) || (!(value is int) && !(value is long))) return null;
         revision = Convert.ToInt64(value);
-        return revision >= 1 && revision <= PdfMaxRevision ? data : null;
+        return revision >= 1 && revision <= MaxRevision ? data : null;
     }
 
-    private void ExtractPdfText(PdfSession session, long revision, bool valid, ManualResetEvent stop)
+    private void ExtractPdfText(PdfSession session, long revision, int page, ManualResetEvent stop)
     {
         string scratch = Path.Combine(directory, PdfTextScratch);
-        Func<bool> current = () => !session.TextCancelled && LivePdf();
-        string status = valid ? "failed" : "invalid", body = null;
+        Func<bool> current = () => !session.TextCancelled && LiveSession();
+        string status = page >= 0 ? "failed" : "invalid", body = null;
         IDisposable source = null;
         string temporary = Path.Combine(directory, "pdf-text-result.tmp"), result = Path.Combine(directory, "pdf-text-result.json");
         try
         {
-            if (valid && current() && !PreviewEdit.IsRedirected(directory))
+            if (page >= 0 && current() && !PreviewEdit.IsRedirected(directory))
             {
                 string decoderPath;
                 source = OpenPdf(session, out decoderPath);
-                status = MediaWorker.PdfText(session.Worker, decoderPath, scratch, current, stop);
+                status = MediaWorker.PdfText(session.Worker, decoderPath, scratch, current, stop, page);
                 if (status == "ok" || status == "truncated") body = ReadPdfText(scratch);
                 else if (status != "empty" && status != "timeout") status = "failed";
             }
@@ -303,6 +351,7 @@ internal sealed partial class PreviewRequest
             {
                 if (!current() || PreviewEdit.IsRedirected(directory)) return;
                 var reply = new Dictionary<string, object> { { "revision", revision }, { "status", status } };
+                if (page > 0) reply["page"] = page;
                 if (body != null) reply["text"] = body;
                 var bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(reply));
                 if (bytes.Length > PdfTextReplyLimit) return;

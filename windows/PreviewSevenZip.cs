@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -35,18 +36,21 @@ internal static class PreviewSevenZip
         if (PreviewRequest.Read(source, catalog) != catalog.Length ||
             PreviewOverview.Crc(catalog, 0, catalog.Length) != BitConverter.ToUInt32(header, 28)) throw new InvalidDataException();
 
+        return List(path, current, false, out summary);
+    }
+
+    internal static string List(string path, Func<bool> current, bool tarFamily, out PreviewOverview.Summary summary)
+    {
+        summary = null;
         string system = Environment.SystemDirectory;
         string tar = Path.Combine(system, "tar.exe");
         if (!File.Exists(tar)) return "archive-unavailable";
         if (!current()) throw new TimeoutException();
         // The caller holds the validated local file open without write/delete sharing. Never use
         // a shell, inherited stdin, PATH lookup, archive names as arguments, or an extraction mode.
-        var start = new ProcessStartInfo(tar, "-tvf \"" + path + "\"") {
-            WorkingDirectory = system, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
-        };
-        start.EnvironmentVariables["PATH"] = system;
+        var start = TarStart(tar, "--numeric-owner -tvf \"" + path + "\"");
         var clock = Stopwatch.StartNew();
+        int milliseconds = tarFamily ? 2500 : 900;
         try
         {
             using (var job = MakeJob())
@@ -60,17 +64,25 @@ internal static class PreviewSevenZip
                         if (!AssignProcessToJobObject(job, process.Handle) && !process.HasExited)
                             return "archive-unavailable";
                         process.StandardInput.Close();
-                        var output = Drain(process.StandardOutput.BaseStream, OutputLimit, true);
+                        var output = Drain(process.StandardOutput.BaseStream, OutputLimit, true, tarFamily ? PreviewOverview.RowLimit + 1 : 0);
                         var errors = Drain(process.StandardError.BaseStream, ErrorLimit, false);
                         while (!process.HasExited || !output.IsCompleted || !errors.IsCompleted)
                         {
-                            if (!current() || clock.ElapsedMilliseconds >= 900) throw new TimeoutException();
+                            if (!current() || clock.ElapsedMilliseconds >= milliseconds) throw new TimeoutException();
                             if (output.IsFaulted) output.GetAwaiter().GetResult();
                             if (errors.IsFaulted) errors.GetAwaiter().GetResult();
+                            if (tarFamily && output.Status == TaskStatus.RanToCompletion &&
+                                HasCatalogPrefix(output.Result)) break;
                             if (process.HasExited) System.Threading.Thread.Sleep(5);
                             else process.WaitForExit(10);
                         }
                         string listing = output.GetAwaiter().GetResult();
+                        if (tarFamily && HasCatalogPrefix(listing))
+                        {
+                            summary = ParseListing(listing, current);
+                            summary.truncated = true;
+                            return null;
+                        }
                         string diagnostic = errors.GetAwaiter().GetResult();
                         if (process.ExitCode != 0)
                         {
@@ -83,7 +95,7 @@ internal static class PreviewSevenZip
                                 return "archive-unavailable";
                             return "invalid-archive";
                         }
-                        summary = ParseListing(listing, () => current() && clock.ElapsedMilliseconds < 900);
+                        summary = ParseListing(listing, () => current() && clock.ElapsedMilliseconds < milliseconds);
                         return null;
                     }
                     finally
@@ -99,9 +111,29 @@ internal static class PreviewSevenZip
         catch (RegexMatchTimeoutException) { return "archive-limit"; }
     }
 
+    private static bool HasCatalogPrefix(string listing)
+    {
+        int lines = 0;
+        foreach (char c in listing)
+            if (c == '\n' && ++lines > PreviewOverview.RowLimit) return true;
+        return false;
+    }
+
+    private static ProcessStartInfo TarStart(string tar, string arguments)
+    {
+        var system = Environment.SystemDirectory;
+        var start = new ProcessStartInfo(tar, arguments) {
+            WorkingDirectory = system, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        start.EnvironmentVariables["PATH"] = system;
+        return start;
+    }
+
     internal static PreviewOverview.Summary ParseListing(string listing, Func<bool> current)
     {
         var result = new PreviewOverview.Summary("7z");
+        var unique = new Dictionary<string, PreviewOverview.Row>(StringComparer.Ordinal);
         using (var reader = new StringReader(listing))
         for (string line; (line = reader.ReadLine()) != null;)
         {
@@ -113,13 +145,28 @@ internal static class PreviewSevenZip
             long size = 0;
             if (mode != 'b' && mode != 'c' && !Int64.TryParse(match.Groups["size"].Value,
                 NumberStyles.None, CultureInfo.InvariantCulture, out size)) throw new InvalidDataException();
-            result.AddArchive(new PreviewOverview.Row { directory = mode == 'd',
-                name = PreviewOverview.DisplayName(match.Groups["name"].Value), size = size });
+            string name = match.Groups["name"].Value;
+            var row = new PreviewOverview.Row { directory = mode == 'd', name = PreviewOverview.DisplayName(name), size = size };
+            var normalized = name;
+            while (normalized.StartsWith("./", StringComparison.Ordinal)) normalized = normalized.Substring(2);
+            int link = normalized.IndexOf(mode == 'l' ? " -> " : " link to ", StringComparison.Ordinal);
+            if (link >= 0) normalized = normalized.Substring(0, link);
+            normalized = normalized.TrimEnd('/');
+            PreviewOverview.Row previous;
+            if (unique.TryGetValue(normalized, out previous)) previous.Selector = null;
+            else
+            {
+                unique.Add(normalized, row);
+                if (mode == '-' && link < 0 && size <= PreviewRequest.ArchiveEntryLimit &&
+                    name.IndexOfAny(new[] { '*', '?', '[', ']', '\\' }) < 0 && PreviewRequest.SafeEntryName(normalized))
+                    row.Selector = name;
+            }
+            result.AddArchive(row);
         }
         return result;
     }
 
-    private static async Task<string> Drain(Stream pipe, int byteLimit, bool listing)
+    private static async Task<string> Drain(Stream pipe, int byteLimit, bool listing, int linePrefix = 0)
     {
         using (var data = new MemoryStream())
         {
@@ -136,6 +183,11 @@ internal static class PreviewSevenZip
                         {
                             if (++lines > PreviewOverview.CatalogEntryLimit) throw new NotSupportedException();
                             width = 0;
+                            if (lines == linePrefix)
+                            {
+                                data.Write(chunk, 0, i + 1);
+                                return Encoding.Default.GetString(data.GetBuffer(), 0, (int)data.Length);
+                            }
                         }
                         else if (++width > LineLimit) throw new NotSupportedException();
                     }
@@ -145,6 +197,77 @@ internal static class PreviewSevenZip
             // Windows bsdtar emits its listing in the system ANSI code page.
             return Encoding.Default.GetString(data.GetBuffer(), 0, (int)data.Length);
         }
+    }
+
+    internal static bool Extract(string path, string selector, Stream destination, long size, Func<bool> current)
+    {
+        var tar = Path.Combine(Environment.SystemDirectory, "tar.exe");
+        if (!File.Exists(tar)) return false;
+        // -O forces stdout, never a filesystem extraction. Only immutable catalog
+        // selectors may enter this path; the viewer never supplies a filename.
+        return StreamEntry(TarStart(tar, "-xOf \"" + path + "\" -- \"" + selector + "\""), destination, size, true, current);
+    }
+
+    internal static bool ExtractRaw(string worker, string path, string format, Stream destination, Func<bool> current)
+    {
+        if (worker == null || !File.Exists(worker)) return false;
+        return StreamEntry(TarStart(worker, "archive-raw \"" + path + "\" " + format),
+            destination, PreviewRequest.ArchiveEntryLimit, false, current);
+    }
+
+    private static bool StreamEntry(ProcessStartInfo start, Stream destination, long limit, bool exact, Func<bool> current)
+    {
+        using (var job = MakeJob())
+        using (var process = job == null ? null : Process.Start(start))
+        {
+            if (process == null) return false;
+            Task<bool> output = null;
+            try
+            {
+                if (!AssignProcessToJobObject(job, process.Handle) && !process.HasExited) return false;
+                process.StandardInput.Close();
+                var clock = Stopwatch.StartNew();
+                var errors = Drain(process.StandardError.BaseStream, ErrorLimit, false);
+                output = CopyEntry(process.StandardOutput.BaseStream, destination, limit, exact, current);
+                while (!process.HasExited || !output.IsCompleted || !errors.IsCompleted)
+                {
+                    if (!current() || clock.ElapsedMilliseconds >= 3500) throw new TimeoutException();
+                    if (output.IsCompleted && !output.GetAwaiter().GetResult()) return false;
+                    if (errors.IsFaulted) errors.GetAwaiter().GetResult();
+                    if (process.HasExited) System.Threading.Thread.Sleep(5);
+                    else process.WaitForExit(10);
+                }
+                return process.ExitCode == 0 && output.GetAwaiter().GetResult() && errors.GetAwaiter().GetResult().Length == 0;
+            }
+            finally
+            {
+                if (!process.HasExited)
+                {
+                    try { process.Kill(); }
+                    catch (InvalidOperationException) { }
+                }
+                if (output != null)
+                {
+                    process.StandardOutput.BaseStream.Dispose();
+                    try { output.GetAwaiter().GetResult(); }
+                    catch (IOException) { }
+                    catch (ObjectDisposedException) { }
+                }
+            }
+        }
+    }
+
+    private static async Task<bool> CopyEntry(Stream input, Stream destination, long size, bool exact, Func<bool> current)
+    {
+        var buffer = new byte[65536];
+        int count;
+        while ((count = await input.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+        {
+            if (count > size || !current()) return false;
+            destination.Write(buffer, 0, count);
+            size -= count;
+        }
+        return !exact || size == 0;
     }
 
     private static SafeFileHandle MakeJob()

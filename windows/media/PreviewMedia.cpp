@@ -1,4 +1,6 @@
 #include "MediaSupport.h"
+#include <fcntl.h>
+#include <io.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -562,18 +564,20 @@ Raster videoRaster(IMFMediaBuffer* buffer, IMFMediaType* type, Size full, WICRec
     return result;
 }
 
-Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output) {
+const wchar_t* mediaMime(Source* source, std::wstring_view ext);
+
+Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std::wstring_view ext) {
     auto source = openLocal(path, maxVideoRead);
-    BYTE header[12]{};
-    check(source->Read(header, sizeof(header), nullptr));
-    require(header[4] == 'f' && header[5] == 't' && header[6] == 'y' && header[7] == 'p');
-    check(source->Seek({}, STREAM_SEEK_SET, nullptr));
+    require(ext == L"mp4" || ext == L"m4v" || ext == L"mov" || ext == L"webm" || ext == L"mkv");
+    const auto mime = mediaMime(source.Get(), ext);
     Foundation media;
     ComPtr<IMFByteStream> bytes;
     check(MFCreateMFByteStreamOnStreamEx(source.Get(), &bytes));
     ComPtr<IMFAttributes> streamInfo;
-    if (SUCCEEDED(bytes.As(&streamInfo)))
-        check(streamInfo->SetString(MF_BYTESTREAM_CONTENT_TYPE, L"video/mp4"));
+    check(bytes.As(&streamInfo));
+    const auto hint = std::wstring(L"media.") + std::wstring(ext);
+    check(streamInfo->SetString(MF_BYTESTREAM_ORIGIN_NAME, hint.c_str()));
+    check(streamInfo->SetString(MF_BYTESTREAM_CONTENT_TYPE, mime));
     ComPtr<IMFAttributes> options;
     check(MFCreateAttributes(&options, 2));
     check(options->SetUINT32(MF_LOW_LATENCY, TRUE));
@@ -585,9 +589,6 @@ Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output) {
     check(reader->SetStreamSelection(video, TRUE));
     ComPtr<IMFMediaType> native;
     check(reader->GetNativeMediaType(video, 0, &native));
-    GUID subtype{};
-    check(native->GetGUID(MF_MT_SUBTYPE, &subtype));
-    require(subtype == MFVideoFormat_H264 || subtype == MFVideoFormat_H264_ES);
     Size full{};
     check(MFGetAttributeSize(native.Get(), MF_MT_FRAME_SIZE, &full.w, &full.h));
     bounded(full); // Reject oversized video before enabling the decoder.
@@ -694,19 +695,15 @@ void localTracks(Source* source, ULONGLONG at, ULONGLONG end, int depth, int& bu
     }
 }
 
-void probe(const wchar_t* path, std::wstring_view ext) {
-    constexpr ULONGLONG playbackLimit = 128ull << 20;
-    auto source = openLocal(path, maxVideoRead);
-    if (source->Length() > playbackLimit) throw Limit::Bytes;
+const wchar_t* mediaMime(Source* source, std::wstring_view ext) {
     BYTE header[16];
-    readAt(source.Get(), 0, header, sizeof(header));
+    readAt(source, 0, header, sizeof(header));
     const wchar_t* mime = nullptr;
-    const bool video = ext == L"mp4" || ext == L"m4v" || ext == L"mov" || ext == L"webm" || ext == L"mkv";
     if (ext == L"mp4" || ext == L"m4v" || ext == L"mov" || ext == L"m4a") {
-        require(!std::memcmp(header + 4, "ftyp", 4));
+        require(ext == L"mov" || !std::memcmp(header + 4, "ftyp", 4));
         int budget = 4096;
         bool selfContained = false;
-        localTracks(source.Get(), 0, source->Length(), 0, budget, selfContained);
+        localTracks(source, 0, source->Length(), 0, budget, selfContained);
         require(selfContained);
         mime = ext == L"m4a" ? L"audio/mp4" : ext == L"mov" ? L"video/quicktime" : L"video/mp4";
     } else if (ext == L"webm" || ext == L"mkv") {
@@ -718,7 +715,7 @@ void probe(const wchar_t* path, std::wstring_view ext) {
             require(!(0x80 & (header[6] | header[7] | header[8] | header[9])));
             start = 10ull + ((DWORD(header[6]) << 21) | (DWORD(header[7]) << 14) | (DWORD(header[8]) << 7) | header[9]);
             if (header[5] & 0x10) start += 10;
-            readAt(source.Get(), start, header, 2);
+            readAt(source, start, header, 2);
         }
         require(header[0] == 0xff && (ext == L"mp3" ? (header[1] & 0xe6) == 0xe2 : (header[1] & 0xf6) == 0xf0));
         mime = ext == L"mp3" ? L"audio/mpeg" : L"audio/aac";
@@ -737,6 +734,15 @@ void probe(const wchar_t* path, std::wstring_view ext) {
         mime = L"audio/x-ms-wma";
     } else require(false);
     check(source->Seek({}, STREAM_SEEK_SET, nullptr));
+    return mime;
+}
+
+void probe(const wchar_t* path, std::wstring_view ext) {
+    constexpr ULONGLONG playbackLimit = 128ull << 20;
+    auto source = openLocal(path, maxVideoRead);
+    if (source->Length() > playbackLimit) throw Limit::Bytes;
+    const auto mime = mediaMime(source.Get(), ext);
+    const bool video = ext == L"mp4" || ext == L"m4v" || ext == L"mov" || ext == L"webm" || ext == L"mkv";
 
     Foundation media;
     ComPtr<IMFByteStream> bytes;
@@ -757,6 +763,12 @@ void probe(const wchar_t* path, std::wstring_view ext) {
         if (!dimensions.w || !dimensions.h || dimensions.w > 2048 || dimensions.h > 2048 ||
             dimensions.w * dimensions.h > 3000000) throw Limit::Pixels;
     }
+    // A native track alone doesn't establish that a decoder is present.
+    ComPtr<IMFMediaType> decoded;
+    check(MFCreateMediaType(&decoded));
+    check(decoded->SetGUID(MF_MT_MAJOR_TYPE, video ? MFMediaType_Video : MFMediaType_Audio));
+    check(decoded->SetGUID(MF_MT_SUBTYPE, video ? MFVideoFormat_NV12 : MFAudioFormat_PCM));
+    check(reader->SetCurrentMediaType(stream, nullptr, decoded.Get()));
     PROPVARIANT value{};
     check(reader->GetPresentationAttribute(static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE), MF_PD_DURATION, &value));
     const auto duration = value.vt == VT_UI8 ? value.uhVal.QuadPart : 0;
@@ -764,16 +776,78 @@ void probe(const wchar_t* path, std::wstring_view ext) {
     require(duration >= 10000 && duration <= 7ull * 24 * 60 * 60 * 10000000);
     std::printf("{\"durationMs\":%llu,\"width\":%u,\"height\":%u}\n", duration / 10000, dimensions.w, dimensions.h);
 }
+
+// System bsdtar uses this same inbox library, but its CLI does not enable the
+// raw format. Enable only the known compression filter and a single raw entry.
+struct RawArchiveInput { IStream* source; BYTE bytes[65536]; };
+ptrdiff_t readArchiveBytes(void*, void* context, const void** buffer) {
+    auto& input = *static_cast<RawArchiveInput*>(context);
+    ULONG count = 0;
+    if (FAILED(input.source->Read(input.bytes, sizeof(input.bytes), &count))) return -1;
+    *buffer = input.bytes;
+    return count;
+}
+
+template<class T> T archiveExport(HMODULE module, const char* symbol) {
+    const auto address = GetProcAddress(module, symbol);
+    require(address != nullptr);
+    T function;
+    static_assert(sizeof(function) == sizeof(address));
+    std::memcpy(&function, &address, sizeof(address));
+    return function;
+}
+
+void rawArchive(const wchar_t* path, std::wstring_view format) {
+    const char* filter = format == L"gz" ? "archive_read_support_filter_gzip" :
+        format == L"bz2" ? "archive_read_support_filter_bzip2" :
+        format == L"xz" ? "archive_read_support_filter_xz" : nullptr;
+    require(filter != nullptr);
+    const auto module = LoadLibraryExW(L"archiveint.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!module) throw Limit::Unsupported;
+    using Unary = int(*)(void*);
+    const auto create = archiveExport<void*(*)()>(module, "archive_read_new");
+    const auto finish = archiveExport<Unary>(module, "archive_read_free");
+    const auto open = archiveExport<int(*)(void*, void*, void*, decltype(&readArchiveBytes), void*)>(module, "archive_read_open");
+    const auto next = archiveExport<int(*)(void*, void**)>(module, "archive_read_next_header");
+    const auto read = archiveExport<ptrdiff_t(*)(void*, void*, size_t)>(module, "archive_read_data");
+    auto source = openLocal(path, maxImageBytes);
+    RawArchiveInput input{source.Get(), {}};
+    const std::unique_ptr<void, Unary> archive(create(), finish);
+    require(bool(archive));
+    require(archiveExport<Unary>(module, filter)(archive.get()) == 0);
+    require(archiveExport<Unary>(module, "archive_read_support_format_raw")(archive.get()) == 0);
+    require(archiveExport<Unary>(module, "archive_read_support_format_empty")(archive.get()) == 0);
+    require(open(archive.get(), &input, nullptr, readArchiveBytes, nullptr) == 0);
+    require(archiveExport<Unary>(module, "archive_filter_count")(archive.get()) == 2);
+    void* row = nullptr;
+    const int header = next(archive.get(), &row);
+    if (header == 1) return; // ARCHIVE_EOF: empty input after decompression.
+    require(header == 0);
+    checkWin(_setmode(_fileno(stdout), _O_BINARY) != -1);
+    BYTE bytes[65536];
+    size_t total = 0;
+    for (;;) {
+        const auto count = read(archive.get(), bytes, sizeof(bytes));
+        require(count >= 0 && static_cast<size_t>(count) <= sizeof(bytes));
+        if (!count) break;
+        total += static_cast<size_t>(count);
+        if (total > maxImageBytes) throw Limit::Bytes;
+        require(std::fwrite(bytes, 1, static_cast<size_t>(count), stdout) == static_cast<size_t>(count));
+    }
+    require(next(archive.get(), &row) == 1 && std::fflush(stdout) == 0);
+}
 }
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 4) return 2;
     const std::wstring_view mode(argv[1]);
     if (mode != L"jpeg" && mode != L"png" && mode != L"poster" && mode != L"pdf" &&
-        mode != L"pdf-text" && mode != L"probe" && !extendedMode(mode)) return 2;
-    UINT page = 1;
-    if (argc != 4) {
-        if (mode != L"pdf" || argc != 6 || std::wstring_view(argv[4]) != L"--page") return 2;
+        mode != L"pdf-text" && mode != L"probe" && mode != L"archive-raw" && !extendedMode(mode)) return 2;
+    UINT page = mode == L"pdf-text" ? 0 : 1;
+    std::wstring_view posterExt = L"mp4"; // Original standalone helper invocation.
+    if (mode == L"poster" && argc == 6 && std::wstring_view(argv[4]) == L"--ext") posterExt = argv[5];
+    else if (argc != 4) {
+        if ((mode != L"pdf" && mode != L"pdf-text") || argc != 6 || std::wstring_view(argv[4]) != L"--page") return 2;
         page = 0;
         for (const auto c : std::wstring_view(argv[5])) {
             if (c < L'0' || c > L'9' || page > (static_cast<UINT>(INT_MAX) - (c - L'0')) / 10) return 2;
@@ -788,10 +862,14 @@ int wmain(int argc, wchar_t** argv) {
             probe(argv[2], argv[3]);
             return 0;
         }
+        if (mode == L"archive-raw") {
+            rawArchive(argv[2], argv[3]);
+            return 0;
+        }
         if (mode == L"pdf-text") {
             auto source = openLocal(argv[2], maxImageBytes * 4);
             if (source->Length() > maxImageBytes) throw Limit::Bytes;
-            const auto status = extractPdfText(source.Get(), argv[3]);
+            const auto status = extractPdfText(source.Get(), argv[3], page);
             std::printf("{\"status\":\"%s\"}\n", status);
             return 0;
         }
@@ -801,7 +879,7 @@ int wmain(int argc, wchar_t** argv) {
         {
             ComPtr<IWICImagingFactory> wic;
             check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
-            result = mode == L"poster" ? poster(wic.Get(), argv[2], bytes.Get()) :
+            result = mode == L"poster" ? poster(wic.Get(), argv[2], bytes.Get(), posterExt) :
                 image(wic.Get(), argv[2], bytes.Get(), mode, job.handle, page);
         }
         // Codecs are released before publishing. A stopped worker cannot leave a partial file.

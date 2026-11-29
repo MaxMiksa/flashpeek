@@ -10,7 +10,7 @@ internal sealed class PreviewCli
 {
     private const string RunnerChannel = "nsh.app.dev.preview.windows.v2";
     internal string Target, Language, Command;
-    internal bool ReadOnly, Wait;
+    internal bool ReadOnly, Wait, Neighbors;
 
     internal static PreviewCli Parse(string[] args, int start = 0)
     {
@@ -36,6 +36,9 @@ internal sealed class PreviewCli
                 case "--wait":
                     if (options.Wait) throw new ArgumentException("Duplicate --wait.");
                     options.Wait = true; break;
+                case "--neighbors":
+                    if (options.Neighbors) throw new ArgumentException("Duplicate --neighbors.");
+                    options.Neighbors = true; break;
                 case "--lang":
                     if (options.Language != null || ++i >= args.Length || (args[i] != "zh" && args[i] != "en"))
                         throw new ArgumentException("Use --lang zh or --lang en once.");
@@ -53,6 +56,8 @@ internal sealed class PreviewCli
             }
         }
         if (options.Target == null) throw new ArgumentException("Specify a local file or folder. See preview --help.");
+        if (options.Neighbors && (options.ReadOnly || options.Wait || options.Language != null))
+            throw new ArgumentException("Use --neighbors with a path only.");
         return options;
     }
 
@@ -70,7 +75,20 @@ internal sealed class PreviewCli
             (colon != 1 || path.Length < 3 || path[2] != '\\' || path.IndexOf(':', 2) >= 0))
             throw new ArgumentException("Use a local file or folder (not a network path, device, or alternate stream).");
         path = Path.GetFullPath(path);
-        if (!PreviewRequest.IsLocalTarget(path)) throw new IOException("Not a local file or folder: " + path);
+        if (!PreviewRequest.IsLocalPath(path)) throw new ArgumentException("Not a local file or folder: " + path);
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.Device) != 0)
+                throw new ArgumentException("Use a local file or folder, not a device.");
+        }
+        catch (FileNotFoundException) { throw; }
+        catch (DirectoryNotFoundException) { throw; }
+        catch (UnauthorizedAccessException) { } // Let the shared request path produce a status card.
+        catch (IOException error)
+        {
+            int code = error.HResult & 0xffff;
+            if (code == 2 || code == 3 || code == 123 || code == 161 || code == 267 || error is PathTooLongException) throw;
+        }
         if (path.Length > 3) path = path.TrimEnd('\\');
         return path;
     }
@@ -85,6 +103,7 @@ internal sealed class PreviewCli
                 case "help":
                     Console.WriteLine("Usage: preview <file-or-folder> [--read-only] [--wait] [--lang zh|en]\n" +
                         "       preview --close | --help | --version\n" +
+                        "       preview --neighbors <file-or-folder>  List adjacent previewable items as JSON\n" +
                         "  --read-only   Preview without writing to the file\n" +
                         "  --wait        Wait until this preview closes\n" +
                         "  --lang zh|en  Override the preview language\n" +
@@ -96,6 +115,12 @@ internal sealed class PreviewCli
                 case "close": ClosePreview(); return 0;
             }
             options.Target = LocalPath(options.Target);
+            if (options.Neighbors)
+            {
+                Console.OutputEncoding = new UTF8Encoding(false);
+                Console.WriteLine(new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(PreviewRequest.Neighbors(options.Target)));
+                return 0;
+            }
             return options.StartWorker();
         }
         catch (Exception error)
@@ -139,7 +164,7 @@ internal sealed class PreviewCli
         try
         {
             options = Parse(args, 1);
-            if (options.Target == null) return 2;
+            if (options.Target == null || options.Neighbors) return 2;
             options.Target = LocalPath(options.Target);
             return options.Show(() => { Report("ready"); reported = true; });
         }
@@ -170,7 +195,7 @@ internal sealed class PreviewCli
         string root = PreviewRequest.EnsureRoot(cli: true);
         PreviewRequest.SchedulePrune(cli: true);
         var request = PreviewRequest.Stage(Target, root,
-            Path.Combine(folder, "PreviewMedia.exe"), readOnly: ReadOnly, language: Language, strictAccess: true);
+            Path.Combine(folder, "PreviewMedia.exe"), readOnly: ReadOnly, language: Language, cliActions: true);
         if (request == null) throw new IOException("Could not stage the local file.");
         try
         {
@@ -223,9 +248,9 @@ internal sealed class PreviewCli
             {
                 for (;;)
                 {
-                    if (request.Has("closed") || request.Has("open"))
+                    if (request.Has("closed") || request.Has("open") || request.Has("locate"))
                     {
-                        if (request.Has("open")) ShellSelection.Locate(request.Original);
+                        if (request.Has("open") || request.Has("locate")) request.HandleFileAction();
                         if (!ready) opened();
                         return true;
                     }
@@ -243,6 +268,7 @@ internal sealed class PreviewCli
                         request.CheckSave();
                         if (runner == null || runner.HasExited) throw new IOException("The preview window's process exited unexpectedly.");
                         if (request.HasPdf) request.CheckPdfPage(() => !runner.HasExited, new WaitHandle[] { changed });
+                        request.CheckArchiveEntry(() => !runner.HasExited);
                     }
                     else if (launch.HasExited && launch.ExitCode != 0 || clock.ElapsedMilliseconds >= 10000)
                         throw new IOException("Preview did not open the file.");
@@ -251,6 +277,16 @@ internal sealed class PreviewCli
             }
             finally { if (runner != null) runner.Dispose(); }
         }
+    }
+
+    // Shell "open" can execute, rather than edit, script and executable formats.
+    internal static bool CanOpenDefault(string ext)
+    {
+        return ext.Length != 0 && ext.IndexOf(' ') < 0 &&
+            (" txt text md markdown rst adoc org log csv tsv json jsonc yaml yml toml ini xml sql css scss less " +
+             "c h cpp hpp cs java go rs swift kt vue svelte ts tsx jsx html htm svg jpg jpeg png webp bmp gif ico " +
+             "tif tiff heic heif avif pdf doc docx xls xlsx ppt pptx zip rar 7z tar gz tgz bz2 xz " +
+             "mp3 wav m4a flac ogg aac wma mp4 m4v mov webm mkv ").Contains(" " + ext + " ");
     }
 
     private static void ClosePreview()

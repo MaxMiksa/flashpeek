@@ -74,11 +74,26 @@ internal sealed class PreviewLinkedFile : IDisposable
 
     private static FileStream OpenRead(string path)
     {
-        var handle = CreateFile(path, GenericRead, FileShare.Read, IntPtr.Zero, OpenExisting, NoFollow | NoRecall, IntPtr.Zero);
+        return OpenLocal(path, FileAccess.Read, FileShare.Read);
+    }
+
+    internal static FileStream OpenLocal(string path, FileAccess access, FileShare share)
+    {
+        const uint GenericWrite = 0x40000000;
+        var handle = CreateFile(path, GenericRead | (access == FileAccess.ReadWrite ? GenericWrite : 0), share,
+            IntPtr.Zero, OpenExisting, NoFollow | NoRecall, IntPtr.Zero);
         try
         {
-            if (handle.IsInvalid || GetFileType(handle) != 1) throw new IOException("Not a local disk file.");
-            return new FileStream(handle, FileAccess.Read);
+            if (handle.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                if (error == 2) throw new FileNotFoundException();
+                if (error == 3) throw new DirectoryNotFoundException();
+                if (error == 5) throw new UnauthorizedAccessException();
+                throw new IOException("Local disk file is unavailable.");
+            }
+            if (GetFileType(handle) != 1) throw new IOException("Not a local disk file.");
+            return new FileStream(handle, access);
         }
         catch { handle.Dispose(); throw; }
     }

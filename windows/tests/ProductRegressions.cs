@@ -1,0 +1,253 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Web.Script.Serialization;
+
+internal static partial class RequestTests
+{
+    private static void CheckProductRegressions(string workspace, string worker)
+    {
+        string fixture = Directory.CreateDirectory(Path.Combine(workspace, "product-" + Guid.NewGuid().ToString("N"))).FullName;
+        string root = Path.Combine(fixture, "requests");
+        try
+        {
+            CheckTextAndActions(fixture, root);
+            CheckTopLevel(fixture, root);
+            CheckArchiveEntries(fixture, root, worker);
+            CheckCurrentPdfPage(fixture, root, worker);
+            Require(EmptyStaging(root), "all product regression requests cleaned up");
+            Console.WriteLine("Backend product regressions passed.");
+        }
+        finally { Directory.Delete(fixture, true); }
+    }
+
+    private static void CheckTextAndActions(string fixture, string root)
+    {
+        string text = Path.Combine(fixture, "notes.txt");
+        foreach (var encoding in new[] { new UnicodeEncoding(false, true), new UnicodeEncoding(true, true),
+            new UnicodeEncoding(false, false), new UnicodeEncoding(true, false), Encoding.GetEncoding(54936) })
+        {
+            const string content = "preview example: 中文文本\r\n";
+            File.WriteAllText(text, content, encoding);
+            using (var request = PreviewRequest.Stage(text, root, cliActions: true))
+            {
+                var data = ReadRequest(root);
+                Require((string)data["body"] == content.Replace("\r", "") && ReadOnlyReason(data) == "non-utf8" &&
+                    (bool)data["openable"] && (bool)data["locatable"], "legacy encoding displays read-only with both CLI actions");
+            }
+        }
+        foreach (var sample in new[] { new { Body = "a\rb\n", Reason = "mixed-line-endings" }, new { Body = "a\rb\r", Reason = "cr-line-endings" },
+            new { Body = new string('a', 8193), Reason = "truncated" } })
+        {
+            File.WriteAllText(text, sample.Body);
+            using (PreviewRequest.Stage(text, root)) Require(ReadOnlyReason(ReadRequest(root)) == sample.Reason, "newline/truncation reason");
+        }
+        string hard = Path.Combine(fixture, "hard.txt");
+        File.WriteAllText(text, "stable");
+        Require(CreateHardLink(hard, text, IntPtr.Zero), "hard link fixture");
+        using (PreviewRequest.Stage(text, root)) Require(ReadOnlyReason(ReadRequest(root)) == "hard-link", "hard link reason");
+        File.Delete(hard);
+        using (PreviewRequest.Stage(text, root, readOnly: true))
+            Require(ReadOnlyReason(ReadRequest(root)) == "requested-read-only", "requested read-only reason");
+
+        foreach (var example in new[] { new { Ext = "json", Body = "{\"value\":1}" }, new { Ext = "jsonc", Body = "{ /* value */ \"value\":1, }" },
+            new { Ext = "yaml", Body = "value: 1" }, new { Ext = "toml", Body = "value = 1" }, new { Ext = "ini", Body = "[test]\nvalue=1" } })
+            foreach (bool cli in new[] { false, true })
+            {
+                string path = Path.Combine(fixture, "config." + example.Ext);
+                File.WriteAllText(path, example.Body, Encoding.UTF8);
+                using (var request = PreviewRequest.Stage(path, root, cliActions: cli))
+                    Require((bool)ReadRequest(root)["editable"] && Save(request, 1, example.Body.Replace('1', '2')) == "saved" &&
+                        File.ReadAllText(path) == example.Body.Replace('1', '2'), "structured write-back shares the same broker");
+            }
+
+        foreach (string ext in "tsx jsx html css scss less xml sql rs go java cs cpp c h hpp bat cmd vue svelte".Split(' '))
+        {
+            string path = Path.Combine(fixture, "manual." + ext);
+            File.WriteAllText(path, "manual preview");
+            using (PreviewRequest.Stage(path, root, cliActions: true))
+            {
+                var data = ReadRequest(root);
+                Require((string)data["saveMode"] == "manual", "manual whitelist: " + ext);
+                if (ext == "bat" || ext == "cmd") Require(!(bool)data["openable"], "CLI never launches command scripts");
+            }
+        }
+        string svg = Path.Combine(fixture, "image.svg");
+        File.WriteAllText(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\" />");
+        using (PreviewRequest.Stage(svg, root))
+        {
+            var data = ReadRequest(root);
+            Require(ReadOnlyReason(data) == "unsupported-extension" && data.ContainsKey("visualSource") &&
+                !data.ContainsKey("image"), "SVG stays inert and opts into a future sanitized image lane");
+        }
+        File.SetAttributes(text, FileAttributes.Offline);
+        using (PreviewRequest.Stage(text, root, cliActions: true)) RequireNotice(ReadRequest(root), "limit", "cloud-only");
+        File.SetAttributes(text, FileAttributes.Normal);
+        var originalAcl = File.GetAccessControl(text);
+        var denied = File.GetAccessControl(text);
+        using (var identity = WindowsIdentity.GetCurrent())
+            denied.AddAccessRule(new FileSystemAccessRule(identity.User, FileSystemRights.ReadData, AccessControlType.Deny));
+        try
+        {
+            File.SetAccessControl(text, denied);
+            Require(PreviewCli.LocalPath(text) == text, "denied read permission is not a CLI path error");
+            using (PreviewRequest.Stage(text, root, cliActions: true))
+                RequireNotice(ReadRequest(root), "failed", "file-unavailable");
+        }
+        finally { File.SetAccessControl(text, originalAcl); }
+    }
+
+    private static string ReadOnlyReason(Dictionary<string, object> data)
+    {
+        Require(!data.ContainsKey("editable") && !data.ContainsKey("saveMode"), "reason is only published for noneditable text");
+        return (string)((Dictionary<string, object>)data["readOnly"])["readOnlyReason"];
+    }
+
+    private static void CheckTopLevel(string fixture, string root)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(fixture, "folder")).FullName;
+        string big = Directory.CreateDirectory(Path.Combine(folder, ".git")).FullName;
+        for (int i = 0; i < 520; i++) File.WriteAllText(Path.Combine(folder, "top-" + i.ToString("D3") + ".txt"), "7 bytes");
+        for (int i = 0; i < 12; i++) File.WriteAllText(Path.Combine(big, "child-" + i + ".txt"), "subdir");
+        string cloud = Path.Combine(folder, "cloud.txt");
+        File.WriteAllText(cloud, "cloud");
+        File.SetAttributes(cloud, FileAttributes.Offline);
+        var overview = PreviewOverview.Folder(folder, () => true, 2, 1);
+        Require(overview.truncated && overview.TopEntries.Count == 522 && overview.TopEntries[1].cloud &&
+            overview.TopEntries.Last().size == 7 && overview.TopEntries.Last().modified > 0,
+            "top-level listing survives exhausted recursive budget and shows cloud metadata");
+        using (var request = PreviewRequest.Stage(folder, root))
+        {
+            var data = ReadRequest(root);
+            var pages = (Dictionary<string, object>)data["folderPages"];
+            string json = File.ReadAllText(Path.Combine(Path.GetDirectoryName(request.RequestPath), "folder-page-2.json"));
+            Require((int)pages["count"] == 2 && (int)pages["total"] == 522 &&
+                new JavaScriptSerializer().Deserialize<ArrayList>(json).Count == 22, "legacy first 500 rows plus complete paged top-level listing");
+        }
+        File.SetAttributes(cloud, FileAttributes.Normal);
+        string adjacent = Directory.CreateDirectory(Path.Combine(fixture, "neighbors")).FullName;
+        foreach (string name in new[] { "item2.txt", "item3.txt", "item9.bin", "item10.txt", "item11.txt" })
+            File.WriteAllText(Path.Combine(adjacent, name), name);
+        File.SetAttributes(Path.Combine(adjacent, "item3.txt"), FileAttributes.Hidden);
+        var result = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+            new JavaScriptSerializer().Serialize(PreviewRequest.Neighbors(Path.Combine(adjacent, "item10.txt"))));
+        Require((string)result["previous"] == Path.Combine(adjacent, "item2.txt") &&
+            (string)result["next"] == Path.Combine(adjacent, "item11.txt"), "natural sort skips hidden and unsupported siblings");
+    }
+
+    private static Dictionary<string, object> ExtractEntry(PreviewRequest request, long revision, int index)
+    {
+        string dir = Path.GetDirectoryName(request.RequestPath);
+        File.WriteAllText(Path.Combine(dir, "ready"), "");
+        File.WriteAllText(Path.Combine(dir, "archive-entry.json"), "{\"revision\":" + revision + ",\"index\":" + index + "}");
+        request.CheckArchiveEntry(() => true);
+        return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(dir, "archive-entry-result.json")));
+    }
+
+    private static void CheckArchiveEntries(string fixture, string root, string worker)
+    {
+        string archive = Path.Combine(fixture, "gbk.zip");
+        using (var zip = new ZipArchive(File.Create(archive), ZipArchiveMode.Create, false, Encoding.GetEncoding(936)))
+        {
+            using (var content = new StreamWriter(zip.CreateEntry("资料/中文.txt").Open())) content.Write("selected text");
+            using (var content = new StreamWriter(zip.CreateEntry("../outside.txt").Open())) content.Write("outside");
+            using (var content = zip.CreateEntry("oversized.txt").Open())
+            {
+                var bytes = new byte[64 * 1024];
+                for (int i = 0; i <= PreviewRequest.ArchiveEntryLimit / bytes.Length; i++) content.Write(bytes, 0, bytes.Length);
+            }
+        }
+        using (var request = PreviewRequest.Stage(archive, root, worker))
+        {
+            var payload = ReadRequest(root);
+            var overview = (Dictionary<string, object>)payload["overview"];
+            var rows = (ArrayList)overview["entries"];
+            Require((string)((Dictionary<string, object>)rows[0])["name"] == "资料/中文.txt", "ZIP entries without UTF-8 bit decode as GBK");
+            Require((string)ExtractEntry(request, 1, 1)["status"] == "invalid" &&
+                (string)ExtractEntry(request, 2, 2)["status"] == "invalid", "archive rejection of traversal and oversized entries");
+            var reply = ExtractEntry(request, 3, 0);
+            string dir = Path.GetDirectoryName(request.RequestPath);
+            Require((string)reply["status"] == "ok" && (string)reply["name"] == "中文.txt" &&
+                File.ReadAllText(Path.Combine(dir, (string)reply["asset"])) == "selected text", "ZIP extraction is bounded, ordinal and staged");
+            File.SetLastWriteTimeUtc(archive, File.GetLastWriteTimeUtc(archive).AddMinutes(1));
+            Require((string)ExtractEntry(request, 4, 0)["status"] == "failed", "reject archive extraction from a changed original");
+        }
+
+        string tar = Path.Combine(Environment.SystemDirectory, "tar.exe");
+        if (File.Exists(tar))
+        {
+            File.WriteAllText(Path.Combine(fixture, "member.txt"), "tar member");
+            foreach (string suffix in new[] { "tar", "tar.gz", "tgz", "tar.bz2", "tar.xz" })
+            {
+                string path = Path.Combine(fixture, "package." + suffix);
+                using (var process = Process.Start(new ProcessStartInfo(tar, "-acf \"" + path + "\" -C \"" + fixture + "\" member.txt") {
+                    UseShellExecute = false, CreateNoWindow = true
+                }))
+                {
+                    Require(process.WaitForExit(5000) && process.ExitCode == 0, "system tar creates " + suffix);
+                }
+                using (var request = PreviewRequest.Stage(path, root, worker))
+                {
+                    var data = ReadRequest(root);
+                    Require((string)data["archiveFormat"] == suffix.Split('.').Last() && (bool)data["archiveEntry"], "read-only archive format " + suffix);
+                    var reply = ExtractEntry(request, 1, 0);
+                    Require((string)reply["status"] == "ok" &&
+                        File.ReadAllText(Path.Combine(Path.GetDirectoryName(request.RequestPath), (string)reply["asset"])) == "tar member",
+                        "stream-extract only selected member from " + suffix);
+                }
+            }
+        }
+        if (!File.Exists(Path.Combine(Environment.SystemDirectory, "archiveint.dll"))) return;
+        string[] formats = { "gz", "bz2", "xz" };
+        string[] encoded = { "H4sIAAi6C2sC/ysoSi3LTC1XKEosVyguKUpNzOXlAgDUvuLRFAAAAA==",
+            "QlpoOTFBWSZTWea3ReEAAAXRgAASQAAiIl2AIAAiJozRpPQgGgBwmB5aNlf6iw0XckU4UJDmt0Xh",
+            "/Td6WFoAAATm1rRGAgAhARYAAAB0L+WjAQATcHJldmlldyByYXcgc3RyZWFtDQoAZCxZJIa/e78AASwU+AptAx+2830BAAAAAARZWg==" };
+        for (int i = 0; i < formats.Length; i++)
+        {
+            string path = Path.Combine(fixture, "raw.txt." + formats[i]);
+            File.WriteAllBytes(path, Convert.FromBase64String(encoded[i]));
+            using (var request = PreviewRequest.Stage(path, root, worker))
+            {
+                Require((string)ReadRequest(root)["archiveFormat"] == formats[i], "standalone compressed stream");
+                var reply = ExtractEntry(request, 1, 0);
+                Require((string)reply["status"] == "ok" &&
+                    File.ReadAllText(Path.Combine(Path.GetDirectoryName(request.RequestPath), (string)reply["asset"])) == "preview raw stream\r\n",
+                    "bounded standalone decompression: " + formats[i]);
+            }
+        }
+    }
+
+    private static void CheckCurrentPdfPage(string fixture, string root, string worker)
+    {
+        string path = Path.Combine(fixture, "pages.pdf");
+        string prefix = String.Join("\n", Enumerable.Range(0, 200).Select(i => "(This first page is deliberately longer than 16000 code units. " +
+            "Here is more text to ensure it is long enough. " + i + ") Tj T*"));
+        const string page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 720 2250] /Resources << /Font << /F1 9 0 R >> >> /Contents ";
+        WritePdfObjects(path, new[] { "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] >>",
+            page + "6 0 R >>", page + "7 0 R >>", page + "8 0 R >>", PdfStream("BT /F1 8 Tf 10 TL 16 2100 Td\n" + prefix + "\nET"),
+            PdfStream(""), PdfStream("BT /F1 12 Tf 16 50 Td (The requested third page.) Tj ET"),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>" });
+        using (var request = PreviewRequest.Stage(path, root, worker))
+        {
+            Require((bool)ReadRequest(root)["pdfTextPage"], "page-text capability advertised independently of legacy text");
+            string dir = Path.GetDirectoryName(request.RequestPath);
+            File.WriteAllText(Path.Combine(dir, "ready"), "");
+            File.WriteAllText(Path.Combine(dir, "pdf-text.json"), "{\"revision\":1,\"page\":3}");
+            request.CheckPdfPage();
+            var reply = WaitPdfText(dir, 1);
+            Require((int)reply["page"] == 3 && (string)reply["status"] == "ok" &&
+                ((string)reply["text"]).Trim() == "The requested third page.", "select a later page after a long and a blank page");
+            File.WriteAllText(Path.Combine(dir, "pdf-text.json"), "{\"revision\":2,\"page\":2}");
+            request.CheckPdfPage();
+            reply = WaitPdfText(dir, 2);
+            Require((int)reply["page"] == 2 && (string)reply["status"] == "empty", "blank PDF page remains empty");
+        }
+    }
+}

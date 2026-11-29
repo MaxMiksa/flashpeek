@@ -178,6 +178,11 @@ internal sealed class ShellSelection : IDisposable
         finally { Marshal.FreeCoTaskMem(pidl); }
     }
 
+    internal static bool OpenDefault(string file)
+    {
+        return ShellExecute(IntPtr.Zero, "open", file, null, System.IO.Path.GetDirectoryName(file), 1).ToInt64() > 32;
+    }
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr ShellExecute(IntPtr window, string operation, string file, string parameters, string directory, int show);
 

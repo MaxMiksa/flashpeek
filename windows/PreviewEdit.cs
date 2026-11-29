@@ -11,7 +11,7 @@ internal sealed class PreviewEdit
     internal const int LineLimit = 4000, ColumnLimit = 8192;
     private const string AutoExtensions = " txt text md markdown rst adoc org log csv tsv json jsonc yaml yml toml ini ";
     private const string AutoNames = " readme license .gitignore .gitattributes .env.example ";
-    private const string ManualExtensions = " js ts py sh ps1 ";
+    private const string ManualExtensions = " js ts py sh ps1 tsx jsx html css scss less xml sql rs go java cs cpp c h hpp bat cmd vue svelte ";
     private const string ManualNames = " dockerfile makefile ";
     private const FileShare Shared = FileShare.ReadWrite | FileShare.Delete;
     private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -51,7 +51,7 @@ internal sealed class PreviewEdit
             // Capture a stable snapshot on the same handle that proves data-write access.
             try
             {
-                var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete);
+                var stream = PreviewLinkedFile.OpenLocal(path, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete);
                 writable = true;
                 return stream;
             }
@@ -59,7 +59,7 @@ internal sealed class PreviewEdit
             catch (UnauthorizedAccessException) { }
         }
         writable = false;
-        return new FileStream(path, FileMode.Open, FileAccess.Read, Shared);
+        return PreviewLinkedFile.OpenLocal(path, FileAccess.Read, Shared);
     }
 
     internal static PreviewEdit TryCreate(string path, Version version, byte[] bytes, bool bom, bool crlf)
@@ -76,7 +76,7 @@ internal sealed class PreviewEdit
         foreach (char ch in body)
         {
             if (ch == '\n') { if (++lines > LineLimit) return "limit"; column = 0; }
-            else if ((ch < ' ' && ch != '\t') || ++column > ColumnLimit) return "limit";
+            else if (Char.IsControl(ch) && ch != '\t' || ch == '\uFFFE' || ch == '\uFFFF' || ++column > ColumnLimit) return "limit";
         }
 
         byte[] bytes;
@@ -84,10 +84,15 @@ internal sealed class PreviewEdit
         catch (EncoderFallbackException) { return "limit"; }
         if (bytes.Length > TextLimit) return "limit";
 
+        PreviewOverview.DirectoryPins pins;
+        try { pins = PreviewOverview.PinParents(path); }
+        catch (IOException) { return "conflict"; }
+        catch (UnauthorizedAccessException) { return "error"; }
         try
         {
             // Deny data writers while comparing and replacing. Share Delete so ReplaceFile can operate.
-            using (var existing = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            using (pins)
+            using (var existing = PreviewLinkedFile.OpenLocal(path, FileAccess.Read, FileShare.Read | FileShare.Delete))
             {
                 Version current;
                 if (!TryVersion(existing, path, out current) || !version.Equals(current) ||
@@ -95,7 +100,7 @@ internal sealed class PreviewEdit
                 if (Same(bytes, original)) return "saved";
 
                 var access = existing.GetAccessControl();
-                string temporary = Path.Combine(Path.GetDirectoryName(path), ".bc-preview-" + Guid.NewGuid().ToString("N") + ".tmp");
+                string temporary = Path.Combine(Path.GetDirectoryName(path), ".preview-" + Guid.NewGuid().ToString("N") + ".tmp");
                 try
                 {
                     // Apply the source's access rules as the temporary file is created, before writing any content.
@@ -105,7 +110,7 @@ internal sealed class PreviewEdit
                         output.Write(bytes, 0, bytes.Length);
                         output.Flush(true);
                     }
-                    using (var latest = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                    using (var latest = PreviewLinkedFile.OpenLocal(path, FileAccess.Read, FileShare.Read | FileShare.Delete))
                         if (!TryVersion(latest, path, out current) || !version.Equals(current) ||
                             !Contains(latest, original)) return "conflict";
                     Replace(temporary);
@@ -121,7 +126,7 @@ internal sealed class PreviewEdit
         // The write succeeded. If an external writer now wins the race, don't adopt its version.
         try
         {
-            using (var replacement = new FileStream(path, FileMode.Open, FileAccess.Read, Shared))
+            using (var replacement = PreviewLinkedFile.OpenLocal(path, FileAccess.Read, Shared))
             {
                 Version current;
                 if (TryVersion(replacement, path, out current) && Contains(replacement, bytes))

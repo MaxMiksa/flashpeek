@@ -28,8 +28,9 @@ internal static class MediaWorker
         {
             case "jpg": case "jpeg": return "jpeg";
             case "tif": case "tiff": return "tiff";
-            case "mp4": return "poster";
-            case "png": case "webp": case "bmp": case "gif": case "ico": case "pdf": return ext;
+            case "mp4": case "m4v": case "mov": case "mkv": case "webm": return "poster";
+            case "png": case "webp": case "bmp": case "gif": case "ico": case "pdf":
+            case "heic": case "heif": case "avif": return ext;
             default: return null;
         }
     }
@@ -57,8 +58,9 @@ internal static class MediaWorker
         string failed = Failure(mode);
         Dictionary<string, object> result;
         string status = Run(worker, mode + " \"" + source + "\" \"" + output + "\"" +
-            (mode == "pdf" && page != 1 ? " --page " + page.ToString(CultureInfo.InvariantCulture) : ""),
-            failed, current, out result, started, cancellation);
+            (mode == "pdf" && page != 1 ? " --page " + page.ToString(CultureInfo.InvariantCulture) :
+            mode == "poster" ? " --ext " + Path.GetExtension(source).TrimStart('.').ToLowerInvariant() : ""),
+            failed, current, out result, started, cancellation, mode == "poster" ? 4500 : 1800);
         if (status != null) return status;
         object format;
         if (result != null && result.TryGetValue("format", out format))
@@ -91,24 +93,25 @@ internal static class MediaWorker
         return null;
     }
 
-    internal static string Probe(string worker, string staged, string ext, string kind, Func<bool> current,
+    internal static string Probe(string worker, string source, string ext, string kind, Func<bool> current,
         Dictionary<string, object> data, WaitHandle[] cancellation)
     {
         Dictionary<string, object> result;
-        string status = Run(worker, "probe \"" + staged + "\" " + ext, "media-failed", current,
-            out result, null, cancellation);
+        string status = Run(worker, "probe \"" + source + "\" " + ext, "media-failed", current,
+            out result, null, cancellation, 4500);
         if (status != null) return status;
         int duration = PositiveInt(result, "durationMs"), w = PositiveInt(result, "width"), h = PositiveInt(result, "height");
         if (duration == 0 || duration > 604800000 || kind == "video" &&
             (w == 0 || h == 0 || w > 2048 || h > 2048 || w * h > 3000000)) return "media-failed";
-        data["media"] = new { kind, asset = Path.GetFileName(staged), durationMs = duration, width = w, height = h };
+        data["media"] = new { kind, asset = "media." + ext, durationMs = duration, width = w, height = h };
         return null;
     }
 
-    internal static string PdfText(string worker, string source, string temporary, Func<bool> current, WaitHandle stop)
+    internal static string PdfText(string worker, string source, string temporary, Func<bool> current, WaitHandle stop, int page)
     {
         Dictionary<string, object> result;
-        string failure = Run(worker, "pdf-text \"" + source + "\" \"" + temporary + "\"", "failed", current,
+        string failure = Run(worker, "pdf-text \"" + source + "\" \"" + temporary + "\"" +
+            (page > 0 ? " --page " + page.ToString(CultureInfo.InvariantCulture) : ""), "failed", current,
             out result, null, new[] { stop });
         if (failure != null) return failure == "timeout" ? "timeout" : "failed";
         object status;
@@ -116,7 +119,7 @@ internal static class MediaWorker
     }
 
     private static string Run(string worker, string arguments, string failed, Func<bool> current,
-        out Dictionary<string, object> result, Action started, WaitHandle[] cancellation)
+        out Dictionary<string, object> result, Action started, WaitHandle[] cancellation, int milliseconds = 1800)
     {
         result = null;
         if (worker == null || !File.Exists(worker) || !current()) return failed;
@@ -140,7 +143,7 @@ internal static class MediaWorker
                     if (cancellation != null) Array.Copy(cancellation, 0, signals, 1, cancellation.Length);
                     while (current())
                     {
-                        int signal = WaitHandle.WaitAny(signals, (int)Math.Max(0, 1800 - clock.ElapsedMilliseconds));
+                        int signal = WaitHandle.WaitAny(signals, (int)Math.Max(0, milliseconds - clock.ElapsedMilliseconds));
                         if (signal == 0) break;
                         if (signal == WaitHandle.WaitTimeout) return "timeout";
                     }
@@ -149,6 +152,7 @@ internal static class MediaWorker
                 if (job.ExitCode == 3) return "too-many-pixels";
                 if (job.ExitCode == 4) return "too-large";
                 if (job.ExitCode == 5) return "unsupported-type";
+                if (job.ExitCode == 6) return "image-codec-unavailable";
                 if (job.ExitCode == 1460) return "timeout";
                 if (job.ExitCode != 0) return failed;
                 try { result = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(job.StandardOutput.ReadToEnd()); }

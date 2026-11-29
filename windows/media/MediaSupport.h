@@ -20,7 +20,7 @@ inline void check(HRESULT hr) { if (FAILED(hr)) throw hr; }
 inline void require(bool condition) { if (!condition) throw E_INVALIDARG; }
 inline void checkWin(BOOL ok) { if (!ok) throw HRESULT_FROM_WIN32(GetLastError()); }
 
-enum class Limit { Pixels = 3, Bytes = 4, Unsupported = 5 };
+enum class Limit { Pixels = 3, Bytes = 4, Unsupported = 5, Codec = 6 };
 enum class Orientation { normal = 1, mirror, halfTurn, flip, transpose, clockwise, transverse, counterclockwise };
 inline Orientation exifOrientation(UINT value) {
     return value >= 1 && value <= 8 ? static_cast<Orientation>(value) : Orientation::normal;
@@ -115,5 +115,5 @@ ComPtr<IWICBitmapSource> jpegReduced(IWICImagingFactory* wic, IWICBitmapFrameDec
 bool extendedMode(std::wstring_view mode);
 DecodedRaster decodeExtended(IWICImagingFactory* wic, IStream* source, ULONGLONG length, std::wstring_view mode);
 PdfRaster renderPdf(IStream* source, UINT pageNumber);
-const char* extractPdfText(IStream* source, const wchar_t* output);
+const char* extractPdfText(IStream* source, const wchar_t* output, UINT page);
 }

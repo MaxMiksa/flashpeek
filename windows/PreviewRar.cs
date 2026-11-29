@@ -191,8 +191,11 @@ internal static class PreviewRar
     {
         if (name.Length == 0 || size > Int64.MaxValue || packed > Int64.MaxValue) throw new InvalidDataException();
         result.truncated |= split;
+        string path = name.Replace('\\', '/');
         result.AddArchive(new PreviewOverview.Row { name = PreviewOverview.DisplayName(name),
-            directory = directory, encrypted = encrypted, size = (long)size, packed = (long)packed });
+            directory = directory, encrypted = encrypted, size = (long)size, packed = (long)packed,
+            Selector = !directory && !encrypted && !split && size <= PreviewRequest.ArchiveEntryLimit &&
+                name.Length < 255 && PreviewRequest.SafeEntryName(path) ? path : null });
     }
 
     private static bool CheckBudget(Func<bool> current, Stopwatch clock, int blocks, int bytes, PreviewOverview.Summary result)

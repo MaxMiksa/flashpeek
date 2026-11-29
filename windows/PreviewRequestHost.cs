@@ -288,19 +288,20 @@ internal unsafe sealed class PreviewRequestHost
 
     private void CheckReplies()
     {
-        if (active != null && (active.Has("open") || active.Has("closed") || active.Has("failed")))
+        if (active != null && (active.Has("open") || active.Has("locate") || active.Has("closed") || active.Has("failed")))
         {
             var done = active;
             active = null;
             DismissView = IntPtr.Zero;
             using (done)
-                if (done.Has("open")) ShellSelection.Locate(done.Original);
+                if (done.Has("open") || done.Has("locate")) done.HandleFileAction();
         }
         if (active != null)
         {
             active.CheckSave();
             int sequence = Volatile.Read(ref shared->Sequence);
             if (active.HasPdf) active.CheckPdfPage(() => sequence == Volatile.Read(ref shared->Sequence), pageSignals);
+            active.CheckArchiveEntry(() => sequence == Volatile.Read(ref shared->Sequence));
         }
         long now = clock.ElapsedMilliseconds;
         if (recycling != null)

@@ -10,16 +10,45 @@ using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 
-internal static class RequestTests
+internal static partial class RequestTests
 {
     public static void Main(string[] args)
     {
+        try { Run(args); }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error.GetType().Name + ": " + error.Message);
+            Environment.ExitCode = 1;
+        }
+    }
+
+    private static void Run(string[] args)
+    {
+        if (args.Length == 4 && args[0] == "--inspect") {
+            using (var request = PreviewRequest.Stage(args[1], args[2], args[3]))
+            {
+                var data = ReadRequestDirectory(Path.GetDirectoryName(request.RequestPath));
+                object visual;
+                if (data.TryGetValue("visualSource", out visual))
+                {
+                    var source = (Dictionary<string, object>)visual;
+                    object asset;
+                    if (source.TryGetValue("asset", out asset))
+                        Require(File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(request.RequestPath), (string)asset))
+                            .SequenceEqual(File.ReadAllBytes(args[1])), "animation source is staged byte-for-byte");
+                }
+                Console.WriteLine(File.ReadAllText(request.RequestPath));
+            }
+            return;
+        }
+        if (args.Length == 3 && args[0] == "--product-regressions") { CheckProductRegressions(args[1], args[2]); return; }
         if (args.Length == 1 && args[0] == "--wait") { Console.ReadLine(); return; }
         if (args.Length == 2 && args[0] == "--prune-cli") { PreviewRequest.Prune(cli: true, roaming: args[1]); return; }
         if (args.Length == 4 && args[0] == "--hold-pdf") { HoldPdf(args[1], args[2], args[3]); return; }
         if (args.Length == 3) { RunWorkerFixture(args); return; }
         string fixtures = Path.Combine(Path.GetFullPath(args[0]), Guid.NewGuid().ToString("N"));
         string worker = Path.GetFullPath(args[1]);
+        CheckProductRegressions(args[0], worker);
         string root = Path.Combine(fixtures, "windows");
         Directory.CreateDirectory(fixtures);
         var md = Path.Combine(fixtures, "Markdown.md");
@@ -180,8 +209,8 @@ internal static class RequestTests
             bool began = false;
             using (PreviewRequest.Stage(broken, root, worker, begin: candidate => { CheckPlaceholder(root); began = true; }))
             {
-                Require(began && !File.Exists(Path.Combine(RequestDirectories(root).Single(), "request.tmp")),
-                    "failed prelaunch atomically replaces its placeholder");
+                Require(!began && !File.Exists(Path.Combine(RequestDirectories(root).Single(), "request.tmp")),
+                    "playback and poster negotiation publishes a complete request, not a short-lived placeholder");
                 RequireNotice(ReadRequest(root), "failed", "media-failed");
             }
             CheckCancelled(large, root, worker, false);
@@ -239,9 +268,9 @@ internal static class RequestTests
                     "folder totals recurse and skip junctions; visible rows are sorted top-level entries");
             }
             var limited = PreviewOverview.Folder(folder, () => true, 1, 400);
-            Require(limited.truncated && !limited.timedOut && limited.total == 1, "folder item cap");
+            Require(limited.truncated && !limited.timedOut && limited.total == 2 && limited.entries.Count == 2, "folder item cap applies only after top level");
             var timed = PreviewOverview.Folder(folder, () => true, 5000, 0);
-            Require(timed.truncated && timed.timedOut && timed.total == 0, "folder time cap");
+            Require(timed.truncated && timed.timedOut && timed.total == 2 && timed.entries.Count == 2, "folder time cap applies only after top level");
             using (PreviewRequest.Stage(link, root)) RequireNotice(ReadRequest(root), "failed", "file-unavailable");
             using (PreviewRequest.Stage(Path.Combine(link, "child"), root))
                 RequireNotice(ReadRequest(root), "failed", "file-unavailable");
@@ -454,10 +483,11 @@ internal static class RequestTests
                         (int)media["width"] == (isVideo ? 64 : 0) && !data.ContainsKey("path") &&
                         !data.ContainsKey("editable") && File.ReadAllBytes(asset).SequenceEqual(File.ReadAllBytes(source)),
                         "playback request exposes only a bounded read-only staging asset and metadata");
-                    using (File.Open(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                    Reject(() => { using (File.OpenWrite(source)) { } }, "same-volume zero-copy playback pins the original stream");
                     Reject(() => { using (File.OpenWrite(asset)) { } }, "hold the staged file read-only for playback");
                 }
                 Require(!File.Exists(asset), "closed playback releases and removes the staging file");
+                using (File.Open(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
             }
             string kind;
             var metadata = new Dictionary<string, object>();
@@ -590,7 +620,7 @@ internal static class RequestTests
                 "return only revision, status and PDF content, not metadata or raster OCR");
             Require(!File.Exists(command) && !File.Exists(Path.Combine(directory, "pdf-text-result.tmp")),
                 "publish the completed text atomically");
-            File.WriteAllText(command, "{\"revision\":2,\"page\":1}");
+            File.WriteAllText(command, "{\"revision\":2,\"page\":2}");
             request.CheckPdfPage();
             reply = WaitPdfText(directory, 2);
             Require((string)reply["status"] == "invalid" && reply.Count == 2, "reject a malformed command with a usable revision");
@@ -1060,7 +1090,12 @@ internal static class RequestTests
         using (PreviewRequest.Stage(original, cli, language: "en", strictAccess: true))
             Require(!(bool)ReadRequest(cli)["zh"] && !ReadOnly(cli), "CLI English retains shell edit rules");
         using (File.Open(original, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
             Reject(() => PreviewRequest.Stage(original, cli, strictAccess: true), "CLI inaccessible target");
+            Require(PreviewCli.LocalPath(original) == original, "CLI path validation does not open the file");
+            using (PreviewRequest.Stage(original, cli, cliActions: true))
+                RequireNotice(ReadRequest(cli), "failed", "file-unavailable");
+        }
 
         var stale = DateTime.UtcNow.AddDays(-2);
         Func<string, bool, string> pdfRequest = (parent, expired) => {

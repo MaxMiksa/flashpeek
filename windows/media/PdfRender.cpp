@@ -97,11 +97,20 @@ PdfRaster renderPdf(IStream* source, UINT pageNumber) try {
     throw static_cast<HRESULT>(error.code());
 }
 
-const char* extractPdfText(IStream* source, const wchar_t* output) {
+const char* extractPdfText(IStream* source, const wchar_t* output, UINT requested) {
     char header[5];
     readExact(source, header, sizeof(header));
     require(!std::memcmp(header, "%PDF-", sizeof(header)));
     seek(source);
+    UINT pages = 0;
+    if (requested) {
+        Apartment apartment;
+        ComPtr<IStream> copy;
+        check(source->Clone(&copy));
+        using namespace winrt::Windows::Data::Pdf;
+        pages = PdfDocument::LoadFromStreamAsync(randomAccess(copy.Get())).get().PageCount();
+        require(requested <= pages && pages <= 20000);
+    }
 
     // Use the system's Reader Search Handler, never a registry-selected
     // third-party filter. It gets the same read-only, budgeted stream as raster.
@@ -134,13 +143,18 @@ const char* extractPdfText(IStream* source, const wchar_t* output) {
     constexpr size_t probeLimit = limit + 1;
     std::wstring text;
     bool ended = false;
-    for (UINT i = 0; i < 2048 && text.size() < probeLimit; ++i) {
+    UINT page = 0;
+    for (UINT i = 0; i < (requested ? pages + 128 : 2048) && (requested || text.size() < probeLimit); ++i) {
         STAT_CHUNK chunk{};
         const auto status = filter->GetChunk(&chunk);
         if (status == FILTER_E_END_OF_CHUNKS) { ended = true; break; }
         check(status);
         if (!(chunk.flags & CHUNK_TEXT) || !IsEqualGUID(chunk.attribute.guidPropSet, contents.guidPropSet) ||
             chunk.attribute.psProperty.ulKind != PRSPEC_PROPID || chunk.attribute.psProperty.propid != 19) continue;
+        // The Windows Reader filter emits one contents chunk per page, including
+        // empty chunks for blank pages. Refuse a different layout rather than
+        // returning another page's text if the installed filter changes.
+        if (requested && ++page != requested) continue;
         if (!text.empty() && chunk.breakType != CHUNK_NO_BREAK) text += L'\n';
         while (text.size() < probeLimit) {
             wchar_t buffer[1024];
@@ -159,6 +173,8 @@ const char* extractPdfText(IStream* source, const wchar_t* output) {
             if (!count || result == FILTER_S_LAST_TEXT) break;
         }
     }
+    if (requested && (!ended || page != pages)) return "failed";
+    const bool truncated = text.size() > limit || !ended;
     if (text.size() > limit) text.resize(limit);
     if (!text.empty() && text.back() >= 0xd800 && text.back() <= 0xdbff) text.pop_back();
     if (text.find_first_not_of(L" \n\t") == std::wstring::npos) return ended ? "empty" : "failed";
@@ -172,6 +188,6 @@ const char* extractPdfText(IStream* source, const wchar_t* output) {
     check(CreateStreamOnHGlobal(nullptr, TRUE, &bytes));
     check(bytes->Write(utf8.data(), static_cast<ULONG>(utf8.size()), nullptr));
     publish(bytes.Get(), output);
-    return ended ? "ok" : "truncated";
+    return truncated ? "truncated" : "ok";
 }
 }

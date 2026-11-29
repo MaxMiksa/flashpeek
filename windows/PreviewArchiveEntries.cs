@@ -1,0 +1,230 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Web.Script.Serialization;
+
+internal sealed partial class PreviewRequest
+{
+    internal const int ArchiveEntryLimit = 32 * 1024 * 1024;
+    private const string ArchiveCommand = "archive-entry.json", ArchiveReply = "archive-entry-result.json";
+    private const string ArchiveAssetPrefix = "archive-item-";
+    private static readonly string[] ArchiveMarkers = { ArchiveCommand, "archive-entry.tmp", ArchiveReply, "archive-entry-result.tmp" };
+    private ArchiveSession archiveSession;
+
+    private sealed class ArchiveSession
+    {
+        internal string Format, Worker, LinkedPath, Asset;
+        internal bool Raw;
+        internal long Revision;
+        internal PreviewEdit.Version Version;
+        internal List<PreviewOverview.Row> Rows;
+    }
+
+    internal static bool SafeEntryName(string name)
+    {
+        if (String.IsNullOrEmpty(name) || name.Length > 2048 || name.IndexOf('\\') >= 0) return false;
+        var invalid = Path.GetInvalidFileNameChars();
+        foreach (string part in name.Split('/'))
+        {
+            if (part.Length == 0 || part.Length > 255 || part == "." || part == ".." ||
+                part.EndsWith(".", StringComparison.Ordinal) || part.EndsWith(" ", StringComparison.Ordinal) ||
+                part.IndexOfAny(invalid) >= 0) return false;
+            string stem = part.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
+            if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+                stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal)) &&
+                "123456789¹²³".IndexOf(stem[3]) >= 0) return false;
+        }
+        return true;
+    }
+
+    private string StageArchive(FileStream stream, string decoderPath, string linkedPath, string ext, string worker,
+        PreviewEdit.Version version, Dictionary<string, object> data, Func<bool> current)
+    {
+        PreviewOverview.Summary overview;
+        string failure = null;
+        bool raw = false;
+        if (ext == "zip") overview = PreviewOverview.Zip(stream, current);
+        else if (ext == "rar") failure = PreviewRar.Read(stream, current, out overview);
+        else
+        {
+            using (PreviewOverview.PinParents(decoderPath))
+                failure = ext == "7z" ? PreviewSevenZip.Read(stream, decoderPath, current, out overview) :
+                    PreviewSevenZip.List(decoderPath, current, true, out overview);
+            if ((failure == "archive-unavailable" || failure == "invalid-archive") &&
+                (ext == "gz" || ext == "bz2" || ext == "xz") &&
+                !Original.EndsWith(".tar." + ext, StringComparison.OrdinalIgnoreCase) && RawSignature(stream, ext))
+            {
+                string name = Path.GetFileNameWithoutExtension(Original);
+                var row = new PreviewOverview.Row { name = PreviewOverview.DisplayName(name), sizeKnown = false };
+                if (stream.Length <= ArchiveEntryLimit && SafeEntryName(name) && worker != null && File.Exists(worker) &&
+                    File.Exists(Path.Combine(Environment.SystemDirectory, "archiveint.dll"))) row.Selector = name;
+                overview = new PreviewOverview.Summary("7z");
+                overview.AddArchive(row);
+                failure = null;
+                raw = true;
+            }
+        }
+        if (failure != null) return failure;
+        data["overview"] = overview;
+        if (ext != "zip" && ext != "rar" && ext != "7z") data["archiveFormat"] = ext;
+        if (!overview.truncated && (ext != "rar" || File.Exists(Path.Combine(Environment.SystemDirectory, "tar.exe"))))
+            foreach (var row in overview.entries) row.extractable = row.Selector != null;
+        if (overview.entries.Exists(row => row.extractable))
+        {
+            data["archiveEntry"] = true;
+            archiveSession = new ArchiveSession { Format = ext, Worker = worker, Version = version,
+                LinkedPath = linkedPath, Rows = overview.entries, Raw = raw };
+        }
+        return null;
+    }
+
+    private static bool RawSignature(FileStream stream, string ext)
+    {
+        byte[] header = new byte[6];
+        stream.Position = 0;
+        return Read(stream, header) == header.Length && (ext == "gz" ? header[0] == 31 && header[1] == 139 && header[2] == 8 :
+            ext == "bz2" ? header[0] == 'B' && header[1] == 'Z' && header[2] == 'h' && header[3] >= '1' && header[3] <= '9' :
+            header[0] == 0xfd && header[1] == '7' && header[2] == 'z' && header[3] == 'X' && header[4] == 'Z' && header[5] == 0);
+    }
+
+    internal void CheckArchiveEntry(Func<bool> keepWorking)
+    {
+        var session = archiveSession;
+        if (session == null || !LiveSession()) return;
+        string command = Path.Combine(directory, ArchiveCommand);
+        if (!File.Exists(command)) return;
+        long revision;
+        var payload = TakeCommand(command, out revision);
+        if (payload == null || revision <= session.Revision) return;
+        session.Revision = revision;
+        object entry;
+        int index = payload.Count == 2 && payload.TryGetValue("index", out entry) && entry is int ? (int)entry : -1;
+        var reply = new Dictionary<string, object> { { "revision", revision }, { "status", "invalid" } };
+        string staged = null, pending = null;
+        bool pendingCreated = false;
+        Func<bool> current = () => LiveSession() && keepWorking();
+        try
+        {
+            if (index >= 0 && index < session.Rows.Count && session.Rows[index].extractable)
+            {
+                var row = session.Rows[index];
+                string leaf = row.Selector.Substring(row.Selector.LastIndexOf('/') + 1);
+                string suffix = Path.GetExtension(leaf).ToLowerInvariant();
+                if (suffix.Length > 12 || !System.Text.RegularExpressions.Regex.IsMatch(suffix, @"^(\.[a-z0-9]+)?$")) suffix = "";
+                string asset = ArchiveAssetPrefix + Guid.NewGuid().ToString("N") + suffix;
+                pending = Path.Combine(directory, asset);
+                reply["status"] = "failed";
+                try
+                {
+                    using (PreviewOverview.PinParents(directory))
+                    using (PreviewOverview.Pin(directory))
+                    {
+                        string decoderPath;
+                        using (var opened = OpenSnapshot(session.Version, session.LinkedPath, out decoderPath))
+                        using (PreviewOverview.PinParents(decoderPath))
+                        {
+                            var source = opened is PreviewLinkedFile ? ((PreviewLinkedFile)opened).Stream : (FileStream)opened;
+                            string selector = session.Format == "rar" ? RarSelector(decoderPath, row, current) : row.Selector;
+                            bool ok;
+                            long size;
+                            using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                            {
+                                pendingCreated = true;
+                                ok = session.Raw ? PreviewSevenZip.ExtractRaw(session.Worker, decoderPath, session.Format, output, current) :
+                                    session.Format == "zip" ? ExtractZip(source, index, row, output, current) :
+                                        selector != null && PreviewSevenZip.Extract(decoderPath, selector, output, row.size, current);
+                                size = output.Length;
+                            }
+                            if (ok && current())
+                            {
+                                reply["asset"] = asset;
+                                reply["name"] = leaf;
+                                reply["size"] = size;
+                                reply["status"] = "ok";
+                                staged = pending;
+                            }
+                        }
+                    }
+                }
+                catch (TimeoutException) { reply["status"] = "timeout"; }
+                catch (IOException) { }
+                catch (InvalidDataException) { }
+                catch (UnauthorizedAccessException) { }
+                catch (Win32Exception) { }
+                catch (NotSupportedException) { }
+                catch (InvalidOperationException) { }
+            }
+            if (!current() || PreviewEdit.IsRedirected(directory)) return;
+            if (staged != null && session.Asset != null)
+            {
+                // Keep the previous result if it is still in use; don't accumulate copies.
+                try { File.Delete(session.Asset); }
+                catch (IOException)
+                {
+                    staged = null;
+                    reply = new Dictionary<string, object> { { "revision", revision }, { "status", "busy" } };
+                }
+            }
+            string result = Path.Combine(directory, ArchiveReply), temp = Path.Combine(directory, "archive-entry-result.tmp");
+            File.Delete(temp);
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                var bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(reply));
+                output.Write(bytes, 0, bytes.Length);
+            }
+            if (File.Exists(result)) File.Replace(temp, result, null);
+            else File.Move(temp, result);
+            if (staged != null) { session.Asset = staged; pending = null; }
+        }
+        finally
+        {
+            if (pendingCreated && pending != null && !PreviewEdit.IsRedirected(directory)) File.Delete(pending);
+        }
+    }
+
+    private static string RarSelector(string path, PreviewOverview.Row chosen, Func<bool> current)
+    {
+        PreviewOverview.Summary verified;
+        // Reconcile the header-only catalog with the extractor's view. It also
+        // rules out hardlinks/symlinks and ambiguous or escaped selectors.
+        if (PreviewSevenZip.List(path, current, true, out verified) != null || verified.truncated) return null;
+        var row = verified.entries.Find(x => x.Selector == chosen.Selector && x.size == chosen.size);
+        return row == null ? null : row.Selector;
+    }
+
+    private static bool ExtractZip(FileStream source, int index, PreviewOverview.Row row, Stream destination, Func<bool> current)
+    {
+        var clock = Stopwatch.StartNew();
+        Func<bool> budget = () => current() && clock.ElapsedMilliseconds < 3500;
+        var crcs = new List<uint>();
+        var flags = PreviewOverview.CentralDirectory(source, budget, crcs);
+        if (index >= flags.Count || flags[index] != 0) return false;
+        source.Position = 0;
+        using (var zip = new ZipArchive(source, ZipArchiveMode.Read, true))
+        {
+            if (zip.Entries.Count != flags.Count) return false;
+            var item = zip.Entries[index];
+            if (item.Length != row.size || item.CompressedLength != row.packed ||
+                item.Length > ArchiveEntryLimit || item.CompressedLength > ArchiveEntryLimit) return false;
+            using (var content = item.Open())
+            {
+                long remaining = item.Length;
+                uint crc = System.UInt32.MaxValue;
+                var bytes = new byte[65536];
+                int count;
+                while ((count = content.Read(bytes, 0, bytes.Length)) != 0)
+                {
+                    if (count > remaining) return false;
+                    if (!budget()) throw new TimeoutException();
+                    crc = PreviewOverview.UpdateCrc(crc, bytes, 0, count);
+                    destination.Write(bytes, 0, count);
+                    remaining -= count;
+                }
+                return remaining == 0 && ~crc == crcs[index];
+            }
+        }
+    }
+}
