@@ -11,7 +11,7 @@ internal sealed partial class PreviewRequest : IDisposable
 {
     private const int SavePayloadLimit = 6 * PreviewEdit.TextLimit + 128;
     private const int JpegProbeLimit = 128 * 1024;
-    internal const string DirectoryLeaseName = "request.lease";
+    internal const string LeaseDirectoryName = "leases";
     private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly HashSet<string> TextExtensions = new HashSet<string>(
         ("txt text md markdown rst adoc org log csv tsv json jsonc yaml yml toml ini xml sql css scss less " +
@@ -309,15 +309,23 @@ internal sealed partial class PreviewRequest : IDisposable
     private static FileStream AcquireDirectoryLease(string directory)
     {
         if (PreviewEdit.IsRedirected(directory)) throw new IOException("Redirected Preview request directory.");
-        string path = Path.Combine(directory, DirectoryLeaseName);
+        string leases = EnsureLeaseDirectory(Path.GetDirectoryName(directory));
+        string path = Path.Combine(leases, Path.GetFileName(directory) + ".lease");
         try
         {
             if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Device | Cloud)) != 0)
                 throw new IOException("Unsafe Preview request lease.");
         }
         catch (FileNotFoundException) { } // New requests and abandoned directories have no lease yet.
-        // No inherited handle: Windows releases the lease on broker exit, even after a crash.
+        // Delete-on-close must not touch the request directory's timestamp.
         return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+    }
+
+    private static string EnsureLeaseDirectory(string root)
+    {
+        string leases = Directory.CreateDirectory(Path.Combine(root, LeaseDirectoryName)).FullName;
+        if (PreviewEdit.IsRedirected(leases)) throw new IOException("Redirected Preview lease directory.");
+        return leases;
     }
 
     private Dictionary<string, object> Notice(string kind, string code)
@@ -601,16 +609,16 @@ internal sealed partial class PreviewRequest : IDisposable
 
     internal static string EnsureRoot(bool cli = false, string roaming = null)
     {
-        // Older hosts did not pin shared rasters and may not pin requests.
-        // Never sweep their namespaces, even when those requests look stale.
+        // Exclude all older namespaces, including v2 requests with inline leases.
         string path = roaming ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         if (String.IsNullOrEmpty(path)) throw new IOException("Could not locate roaming AppData.");
-        foreach (string name in new[] { "dev.preview.windows", "requests", cli ? "cli" : "windows", "v2" })
+        foreach (string name in new[] { "dev.preview.windows", "requests", cli ? "cli" : "windows", "v2", "sessions" })
         {
             path = Path.Combine(path, name);
             if ((Directory.CreateDirectory(path).Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("Redirected Preview staging directory.");
         }
+        EnsureLeaseDirectory(path);
         return path;
     }
 
@@ -687,9 +695,8 @@ internal sealed partial class PreviewRequest : IDisposable
                 if (hadPdf || Original == null) foreach (var marker in PdfMarkers) File.Delete(Path.Combine(directory, marker));
                 if (playbackAsset != null) DeletePlayback(playbackAsset);
                 else if (Original == null) foreach (string ext in PlaybackExtensions) File.Delete(Path.Combine(directory, "media." + ext));
+                Directory.Delete(directory);
             }
-            // The lease file is removed on close. Only remove the now-empty directory.
-            Directory.Delete(directory);
         }
         catch (IOException) { } // Retry abandoned copies on a later session.
         catch (UnauthorizedAccessException) { }

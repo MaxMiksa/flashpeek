@@ -1,6 +1,7 @@
 {
   "name": "Preview",
-  "id": "dev.preview.windows",
+  "id": "dev.preview.windows.v2",
+  "dataDir": "${homeDir}/dev.preview.windows",
   "version": "0.1.0",
   "entry": "App.tsx",
   "icon": "../assets/icons/preview-256.png",

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +21,18 @@ const layoutHooks = registerHooks({
 });
 const { documentExceedsTwoViewports, previewWindowSize } = await import(layoutUrl.href);
 layoutHooks.deregister();
+
+test("the packaged runner has a distinct NSH channel and retains the public host data root", async () => {
+  const read = path => readFile(new URL(path, import.meta.url), "utf8");
+  const [manifest, launcher, cli] = await Promise.all([read("./nsh.json"),
+    read("../windows/launch/PreviewLauncher.cpp"), read("../windows/PreviewCli.cs")]);
+  const {id, singleInstance, dataDir} = JSON.parse(manifest);
+  assert.equal(id, "dev.preview.windows.v2");
+  assert.equal(singleInstance, true);
+  assert.equal(dataDir, "${homeDir}/dev.preview.windows");
+  const property = `"nsh.app.${id}"`;
+  assert.ok(launcher.includes(property) && cli.includes(property), "native hosts must recognize the same channel as NSH");
+});
 
 test("opening width trades near-cap wrapping for height without stretching short notes", () => {
   const work = {width:1920,height:900};

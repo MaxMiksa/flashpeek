@@ -330,8 +330,7 @@ internal static class CatalogTests
         {
             Need(request != null, "request staged");
             var data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(request.RequestPath));
-            Need(Directory.GetFiles(Path.GetDirectoryName(request.RequestPath))
-                    .Where(file => Path.GetFileName(file) != PreviewRequest.DirectoryLeaseName).Single() == request.RequestPath &&
+            Need(Directory.GetFiles(Path.GetDirectoryName(request.RequestPath)).Single() == request.RequestPath &&
                 !data.ContainsKey("editable") && !data.ContainsKey("saveMode"),
                 "request stages only its descriptor and never has a save capability");
             return data;

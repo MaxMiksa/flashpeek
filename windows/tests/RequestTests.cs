@@ -53,7 +53,7 @@ internal static class RequestTests
                 Require(Save(request, 3, "Uncommitted draft") == "conflict" &&
                     File.ReadAllText(md) == "External change", "does not overwrite changes on disk");
             }
-            Require(!Directory.EnumerateFileSystemEntries(root).Any(), "cleans up a finished text request");
+            Require(EmptyStaging(root), "cleans up a finished text request");
 
             CheckRecycle(root, md);
 
@@ -119,7 +119,7 @@ internal static class RequestTests
                         File.ReadAllBytes(Path.Combine(root, image)).SequenceEqual(File.ReadAllBytes(file)),
                         "stages the original bounded PNG/JPEG bytes with dimensions");
                 }
-            Require(!Directory.EnumerateFileSystemEntries(root).Any(), "cleans up finished image assets");
+            Require(EmptyStaging(root), "cleans up finished image assets");
 
             using (var cache = new PreviewImages())
             {
@@ -136,7 +136,7 @@ internal static class RequestTests
                         Require(File.Exists(asset), "replacement retains the live image lease");
                         using (var notice = second.ImageFailure(() => true))
                         {
-                            var failedPath = Directory.GetDirectories(root).Single(dir => ReadRequestDirectory(dir).ContainsKey("notice"));
+                            var failedPath = RequestDirectories(root).Single(dir => ReadRequestDirectory(dir).ContainsKey("notice"));
                             RequireNotice(ReadRequestDirectory(failedPath), "failed", "invalid-image");
                         }
                     }
@@ -173,14 +173,14 @@ internal static class RequestTests
                 using (PreviewRequest.Stage(large, root, worker))
                     Require((string)ReadRequest(root)["image"] != derivative, "different sessions use independent keys");
             }
-            Require(!Directory.EnumerateFileSystemEntries(root).Any(), "session close releases derivative leases");
+            Require(EmptyStaging(root), "session close releases derivative leases");
             CheckExtendedMedia(fixtures, root, worker, png, jpg);
 
             File.WriteAllBytes(broken, new byte[16]);
             bool began = false;
             using (PreviewRequest.Stage(broken, root, worker, begin: candidate => { CheckPlaceholder(root); began = true; }))
             {
-                Require(began && !File.Exists(Path.Combine(Directory.GetDirectories(root).Single(), "request.tmp")),
+                Require(began && !File.Exists(Path.Combine(RequestDirectories(root).Single(), "request.tmp")),
                     "failed prelaunch atomically replaces its placeholder");
                 RequireNotice(ReadRequest(root), "failed", "media-failed");
             }
@@ -202,7 +202,12 @@ internal static class RequestTests
         {
             foreach (string file in new[] { md, png, jpg, unknown, config, script, env, alias, large, same, sameJpg, broken })
                 File.Delete(file);
-            if (Directory.Exists(root) && !Directory.EnumerateFileSystemEntries(root).Any()) Directory.Delete(root);
+            if (Directory.Exists(root) && EmptyStaging(root))
+            {
+                string leases = Path.Combine(root, PreviewRequest.LeaseDirectoryName);
+                if (Directory.Exists(leases)) Directory.Delete(leases);
+                Directory.Delete(root);
+            }
             if (!Directory.EnumerateFileSystemEntries(fixtures).Any()) Directory.Delete(fixtures);
         }
     }
@@ -263,8 +268,7 @@ internal static class RequestTests
                     (int)overview["folders"] == 1 && (int)overview["bytes"] == 4096 &&
                     (int)overview["packedBytes"] < 4096 && (bool)overview["listLimited"] && rows.Count == 500 &&
                     (bool)entry["encrypted"] && (string)entry["name"] == "../never-extract.txt" &&
-                    Directory.GetFiles(Directory.GetDirectories(root).Single())
-                        .Count(file => Path.GetFileName(file) != PreviewRequest.DirectoryLeaseName) == 1 &&
+                    Directory.GetFiles(RequestDirectories(root).Single()).Length == 1 &&
                     !File.Exists(Path.Combine(root, "never-extract.txt")), "ZIP central-only catalog, flags, and row bound");
             }
             File.WriteAllBytes(bad, bytes.Take(bytes.Length - 10).ToArray());
@@ -812,7 +816,7 @@ internal static class RequestTests
             using (var stream = File.OpenWrite(pdf)) stream.SetLength(MediaWorker.SourceByteLimit + 1L);
             using (PreviewRequest.Stage(pdf, root, worker, begin: _ => Require(false, "oversize PDF prelaunched")))
                 RequireNotice(ReadRequest(root), "limit", "too-large");
-            Require(!Directory.EnumerateFileSystemEntries(root).Any(), "extended media leaves no staging files");
+            Require(EmptyStaging(root), "extended media leaves no staging files");
         }
         finally
         {
@@ -893,9 +897,21 @@ internal static class RequestTests
         File.WriteAllText(file, pdf.ToString(), Encoding.ASCII);
     }
 
+    private static IEnumerable<string> RequestDirectories(string root)
+    {
+        return Directory.EnumerateDirectories(root).Where(dir => Path.GetFileName(dir) != PreviewRequest.LeaseDirectoryName);
+    }
+
+    private static bool EmptyStaging(string root)
+    {
+        var leases = Path.Combine(root, PreviewRequest.LeaseDirectoryName);
+        return !Directory.EnumerateFiles(root).Any() && !RequestDirectories(root).Any() &&
+            (!Directory.Exists(leases) || !Directory.EnumerateFileSystemEntries(leases).Any());
+    }
+
     private static Dictionary<string, object> ReadRequest(string root)
     {
-        return ReadRequestDirectory(Directory.EnumerateDirectories(root).Single());
+        return ReadRequestDirectory(RequestDirectories(root).Single());
     }
 
     private static Dictionary<string, object> ReadRequestDirectory(string directory)
@@ -915,7 +931,7 @@ internal static class RequestTests
 
     private static string CheckPlaceholder(string root)
     {
-        string dir = Directory.GetDirectories(root).Single();
+        string dir = RequestDirectories(root).Single();
         Require(File.Exists(Path.Combine(dir, "preparing")) &&
             new FileInfo(Path.Combine(dir, "request.previewreq")).Length == 0,
             "prelaunch sees only a placeholder");
@@ -937,7 +953,7 @@ internal static class RequestTests
                 if (loseFocus) current = false;
                 else focused = false;
             }) == null && early != null && early.Has("cancelled") &&
-                new FileInfo(Path.Combine(Directory.GetDirectories(root).Single(), "request.previewreq")).Length == 0,
+                new FileInfo(Path.Combine(RequestDirectories(root).Single(), "request.previewreq")).Length == 0,
                 "abandonment writes cancelled before cleanup and publishes no payload");
         }
         finally
@@ -945,7 +961,7 @@ internal static class RequestTests
             if (retain != null) retain.Dispose();
             if (early != null) early.Dispose();
         }
-        Require(!Directory.EnumerateFileSystemEntries(root).Any(), "cancelled staging is removed");
+        Require(EmptyStaging(root), "cancelled staging is removed");
     }
 
     private static void CheckRecycle(string root, string file)
@@ -955,7 +971,7 @@ internal static class RequestTests
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true
         }))
         {
-            string marker = Path.Combine(Directory.GetDirectories(root).Single(), "recycle");
+            string marker = Path.Combine(RequestDirectories(root).Single(), "recycle");
             File.WriteAllText(marker, "");
             using (var legacy = new RecycleWait(request.RecyclePid(), 0))
                 Require(!legacy.Exited(159) && legacy.Exited(160), "empty recycle marker uses the legacy pause");
@@ -1029,12 +1045,12 @@ internal static class RequestTests
         string cli = PreviewRequest.EnsureRoot(cli: true, roaming: roaming);
         string windows = PreviewRequest.EnsureRoot(roaming: roaming);
         string requests = Path.Combine(roaming, "dev.preview.windows", "requests");
-        Require(cli == Path.Combine(requests, "cli", "v2") && windows == Path.Combine(requests, "windows", "v2"),
+        Require(cli == Path.Combine(requests, "cli", "v2", "sessions") && windows == Path.Combine(requests, "windows", "v2", "sessions"),
             "CLI and Explorer have separate versioned staging roots");
         string before = File.ReadAllText(original);
         using (var request = PreviewRequest.Stage(original, cli, readOnly: true, language: options.Language, strictAccess: true))
         {
-            Require(ReadOnly(cli) && (bool)ReadRequest(cli)["zh"] && !Directory.EnumerateFileSystemEntries(windows).Any(), "CLI read-only Chinese request");
+            Require(ReadOnly(cli) && (bool)ReadRequest(cli)["zh"] && EmptyStaging(windows), "CLI read-only Chinese request");
             string requestFolder = Path.GetDirectoryName(request.RequestPath);
             string save = Path.Combine(requestFolder, "save.json");
             File.WriteAllText(save, "{\"revision\":1,\"body\":\"must not write\"}");
@@ -1057,7 +1073,8 @@ internal static class RequestTests
         };
         string expiredCli = pdfRequest(cli, true), recentCli = pdfRequest(cli, false);
         string expiredShell = pdfRequest(windows, true), expiredExternal = pdfRequest(requests, true);
-        string legacyRoot = Path.GetDirectoryName(cli), legacyCli = pdfRequest(legacyRoot, false);
+        string legacyRoot = Path.Combine(requests, "cli"), legacyCli = pdfRequest(legacyRoot, false);
+        string legacyV2 = pdfRequest(Path.Combine(legacyRoot, "v2"), true);
         string legacySave = Path.Combine(legacyCli, "save.json"), legacyImage = Path.Combine(legacyRoot, "image-" + new string('b', 64) + ".png");
         File.WriteAllText(legacySave, "Legacy draft");
         File.WriteAllText(legacyImage, "");
@@ -1085,9 +1102,21 @@ internal static class RequestTests
         Require(!Directory.Exists(expiredCli) && !File.Exists(staleImage), "CLI prunes expired staging and PDF text artifacts");
         Require(Directory.Exists(recentCli) && File.Exists(unknown) && Directory.Exists(expiredShell) &&
             Directory.Exists(expiredExternal), "CLI pruning preserves recent, unrelated and other namespaces' files");
-        Require(File.ReadAllText(legacySave) == "Legacy draft" && File.Exists(legacyImage) &&
-            !File.Exists(Path.Combine(legacyCli, PreviewRequest.DirectoryLeaseName)), "CLI pruning cannot touch unleased legacy requests or their rasters");
+        Require(File.ReadAllText(legacySave) == "Legacy draft" && File.Exists(legacyImage) && Directory.Exists(legacyV2),
+            "CLI pruning cannot touch either legacy staging format or its rasters");
         CheckCrashedPdf(fixtures, roaming, cli, worker, stale);
+
+        string leaseRoot = Path.Combine(cli, PreviewRequest.LeaseDirectoryName);
+        string redirected = Directory.CreateDirectory(Path.Combine(fixtures, "redirected-leases")).FullName;
+        Directory.Delete(leaseRoot); // All scoped leases have been released.
+        CreateJunction(leaseRoot, redirected);
+        try
+        {
+            Reject(() => PreviewRequest.Stage(original, cli), "host rejects a junction used as the lock directory");
+            Reject(() => PreviewRequest.Prune(cli: true, roaming: roaming), "pruning rejects a junction used as the lock directory");
+            Require(!Directory.EnumerateFileSystemEntries(redirected).Any(), "no leases written through a junction");
+        }
+        finally { Directory.Delete(leaseRoot); Directory.Delete(redirected); }
     }
 
     private static void PruneCliInChild(string roaming)
@@ -1152,8 +1181,13 @@ internal static class RequestTests
                 Require(pageImage(2, 1) == first, "the PDF host can return to the same cached raster after pruning");
                 File.WriteAllText(Path.Combine(directory, "pdf-text-result.tmp"), "");
                 Directory.SetLastWriteTimeUtc(directory, stale);
+                var stamp = Directory.GetLastWriteTimeUtc(directory);
+                var lease = Path.Combine(cli, PreviewRequest.LeaseDirectoryName, Path.GetFileName(directory) + ".lease");
+                Require(File.Exists(lease) && !File.Exists(Path.Combine(directory, "request.lease")), "lock is outside the live request directory");
                 holder.Kill();
                 Require(holder.WaitForExit(5000), "Windows releases all lease handles when the host is killed");
+                Require(!File.Exists(lease) && Directory.GetLastWriteTimeUtc(directory) == stamp,
+                    "delete-on-close leaves the abandoned request's timestamp unchanged");
             }
             finally { if (!holder.HasExited) { holder.Kill(); holder.WaitForExit(5000); } }
         }

@@ -41,6 +41,10 @@ $previewSource = Export-Commit $previewRepo $previewCommit 'source'
 foreach ($name in 'app/nsh.json','windows/launch/PreviewLauncher.cpp','windows/PreviewRequest.cs') {
     Set-IsolatedAppId (Join-Path $previewSource $name)
 }
+$cliSource = Join-Path $previewSource 'windows/PreviewCli.cs'
+if ((Test-Path -LiteralPath $cliSource) -and (Select-String -LiteralPath $cliSource -SimpleMatch 'nsh.app.dev.preview.windows' -Quiet)) {
+    Set-IsolatedAppId $cliSource
+}
 & (Join-Path $previewSource 'scripts/Build-Preview.ps1') -NshExe $nsh -OutputDir (Join-Path $destination 'package')
 
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

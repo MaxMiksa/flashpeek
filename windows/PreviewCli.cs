@@ -8,6 +8,7 @@ using System.Threading;
 
 internal sealed class PreviewCli
 {
+    private const string RunnerChannel = "nsh.app.dev.preview.windows.v2";
     internal string Target, Language, Command;
     internal bool ReadOnly, Wait;
 
@@ -266,7 +267,7 @@ internal sealed class PreviewCli
         window = IntPtr.Zero;
         for (var candidate = IntPtr.Zero; (candidate = FindWindowEx(IntPtr.Zero, candidate, "NshWindow", null)) != IntPtr.Zero;)
         {
-            if (!IsWindowVisible(candidate)) continue;
+            if (!IsWindowVisible(candidate) || GetProp(candidate, RunnerChannel) == IntPtr.Zero) continue;
             int pid;
             GetWindowThreadProcessId(candidate, out pid);
             Process process = null;
@@ -296,6 +297,7 @@ internal sealed class PreviewCli
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string name, string text);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetProp(IntPtr window, string name);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("kernel32.dll")] private static extern IntPtr GetStdHandle(int id);

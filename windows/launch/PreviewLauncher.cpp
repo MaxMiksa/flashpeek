@@ -11,6 +11,7 @@
 
 namespace {
 constexpr std::wstring_view dismissFlag = L"--dismiss-preview=";
+constexpr wchar_t runnerChannel[] = L"nsh.app.dev.preview.windows.v2";
 
 bool begins(std::wstring_view text, std::wstring_view prefix) {
     return text.size() >= prefix.size() && text.substr(0, prefix.size()) == prefix;
@@ -31,7 +32,10 @@ bool requestPath(std::wstring& path, const std::wstring& root) {
     for (auto host : {std::wstring_view(L"windows\\"), std::wstring_view(L"cli\\")}) {
         if (!begins(relative, host)) continue;
         relative.remove_prefix(host.size());
-        if (begins(relative, L"v2\\")) relative.remove_prefix(3);
+        if (begins(relative, L"v2\\")) {
+            relative.remove_prefix(3);
+            if (begins(relative, L"sessions\\")) relative.remove_prefix(9);
+        }
         break;
     }
     if (relative.size() < 36 || relative.substr(36) != L"\\request.previewreq") return false;
@@ -65,12 +69,28 @@ bool terminal(const std::wstring& folder, bool alreadyRecycling) {
         (!alreadyRecycling && exists(folder + L"recycle"));
 }
 
-#ifndef PREVIEW_LAUNCHER_TEST
 bool plainDirectory(const std::wstring& path) {
     const DWORD attrs = GetFileAttributesW(path.c_str());
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
 }
 
+bool launchable(const std::wstring& root, const std::wstring& path) {
+    const auto folder = path.substr(0, path.rfind(L'\\') + 1);
+    for (auto end = folder.find(L'\\', root.size() + 1); end != std::wstring::npos; end = folder.find(L'\\', end + 1))
+        if (!plainDirectory(folder.substr(0, end))) return false;
+    const auto relative = std::wstring_view(folder).substr(root.size() + 1);
+    if (begins(relative, L"cli\\v2\\sessions\\") || begins(relative, L"windows\\v2\\sessions\\")) {
+        const auto scope = folder.substr(0, folder.rfind(L'\\', folder.size() - 2));
+        if (!plainDirectory(scope + L"\\leases")) return false;
+    }
+    return !terminal(folder, true) && exists(path);
+}
+
+bool compatibleRunner(HWND window) {
+    return GetPropW(window, runnerChannel) != nullptr;
+}
+
+#ifndef PREVIEW_LAUNCHER_TEST
 struct Handle {
     HANDLE value;
     explicit Handle(HANDLE value) : value(value) {}
@@ -133,7 +153,7 @@ bool isRunner(DWORD processId, const std::wstring& runner) {
 
 HWND findPreview(const std::wstring& runner, bool visible) {
     for (HWND window = nullptr; (window = FindWindowExW(nullptr, window, L"NshWindow", nullptr));) {
-        if (visible && !IsWindowVisible(window)) continue;
+        if (!compatibleRunner(window) || (visible && !IsWindowVisible(window))) continue;
         DWORD pid = 0;
         GetWindowThreadProcessId(window, &pid);
         if (isRunner(pid, runner)) return window;
@@ -221,11 +241,8 @@ int wmain(int count, wchar_t** args) try {
     Request request{};
     const bool valid = !data.empty() && parse(root + L"\\",
         count > 1 ? args[1] : L"", count > 2 ? args[2] : L"", count - 1, request);
-    if (!valid || !plainDirectory(app) || !plainDirectory(root)) return 2;
+    if (!valid || !plainDirectory(app) || !plainDirectory(root) || !launchable(root, request.path)) return 2;
     auto folder = request.path.substr(0, request.path.rfind(L'\\') + 1);
-    for (auto end = folder.find(L'\\', root.size() + 1); end != std::wstring::npos; end = folder.find(L'\\', end + 1))
-        if (!plainDirectory(folder.substr(0, end))) return 2;
-    if (terminal(folder, true) || !exists(request.path)) return 2;
     const auto runner = installed + L"Preview.Runner.exe";
     const HWND source = GetForegroundWindow();
     const bool handoff = !request.dismiss && !exists(folder + L"presented");
@@ -243,6 +260,9 @@ int wmain(int count, wchar_t** args) try {
             FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
     SetEnvironmentVariableW(L"PREVIEW_LAUNCH", pid.value != INVALID_HANDLE_VALUE ? launch.c_str() : nullptr);
     const auto deadline = GetTickCount64() + 3600;
+    // NSH resolves its configured dataDir from this child-only anchor. Keep the
+    // public Roaming protocol root (including redirected profiles) across app IDs.
+    if (!SetEnvironmentVariableW(L"USERPROFILE", data.c_str())) return 1;
     if (!CreateProcessW(runner.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr,
         installed.c_str(), &startup, &child)) return 1;
     Handle process(child.hProcess), thread(child.hThread);
