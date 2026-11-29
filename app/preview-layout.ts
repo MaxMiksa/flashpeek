@@ -45,6 +45,7 @@ function documentMetrics(doc: Document, cap: Size) {
   let preferred = minWidth;
   let start = 0, blankRows = 0;
   let paragraph = 0, paragraphLines = 0, possibleTableHeader = "";
+  let hardBreak = false;
   let fence = "", firstCodeRow = false, tableRows = 0, tableWidth = 0;
   function flushTable() {
     if (!tableRows) return;
@@ -64,6 +65,7 @@ function documentMetrics(doc: Document, cap: Size) {
     paragraph = 0;
     paragraphLines = 0;
     possibleTableHeader = "";
+    hardBreak = false;
   }
   function tableGutters(line: string) {
     let pipes = 0;
@@ -116,6 +118,8 @@ function documentMetrics(doc: Document, cap: Size) {
       resetParagraph();
       continue;
     }
+    // Trailing spaces on the previous line can also belong to a table header.
+    if (hardBreak) flushParagraph();
     const heading = /^ {0,3}(#{1,6})\s+/.exec(line);
     const underline = paragraphLines ? /^ {0,3}(=+|-+)$/.exec(line) : null;
     if (underline) {
@@ -147,9 +151,7 @@ function documentMetrics(doc: Document, cap: Size) {
       }
       paragraphLines++;
       possibleTableHeader = raw;
-      if (raw.endsWith("  ") || line.endsWith("\\")) {
-        flushParagraph();
-      }
+      hardBreak = raw.endsWith("  ") || raw.endsWith("  \r") || line.endsWith("\\");
     }
   }
   const sampled = start < doc.body.length;

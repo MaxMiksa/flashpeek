@@ -15,6 +15,7 @@ internal static class RequestTests
     public static void Main(string[] args)
     {
         if (args.Length == 1 && args[0] == "--wait") { Console.ReadLine(); return; }
+        if (args.Length == 2 && args[0] == "--prune-cli") { PreviewRequest.Prune(cli: true, roaming: args[1]); return; }
         if (args.Length == 3) { RunWorkerFixture(args); return; }
         string fixtures = Path.Combine(Path.GetFullPath(args[0]), Guid.NewGuid().ToString("N"));
         string worker = Path.GetFullPath(args[1]);
@@ -43,12 +44,12 @@ internal static class RequestTests
                 Require((string)data["body"] == "# 中文 😀\n\nHello", "UTF-8, BOM, and line endings");
                 Require(!(bool)data["openable"] && (bool)data["editable"] &&
                     !data.ContainsKey("saveMode") && !data.ContainsKey("path"), "autosave without exposing original path");
-                Require(Save(request, root, 1, "# 已编辑 😀\n\nHello") == "saved", "first autosave");
+                Require(Save(request, 1, "# 已编辑 😀\n\nHello") == "saved", "first autosave");
                 Require(File.ReadAllBytes(md).SequenceEqual(Encoding.UTF8.GetPreamble().Concat(
                     Encoding.UTF8.GetBytes("# 已编辑 😀\r\n\r\nHello"))), "preserves the BOM and CRLF on disk");
-                Require(Save(request, root, 2, "# 又改了\n\nHello") == "saved", "updates the baseline after each save");
+                Require(Save(request, 2, "# 又改了\n\nHello") == "saved", "updates the baseline after each save");
                 File.WriteAllText(md, "External change", Encoding.UTF8);
-                Require(Save(request, root, 3, "Uncommitted draft") == "conflict" &&
+                Require(Save(request, 3, "Uncommitted draft") == "conflict" &&
                     File.ReadAllText(md) == "External change", "does not overwrite changes on disk");
             }
             Require(!Directory.EnumerateFileSystemEntries(root).Any(), "cleans up a finished text request");
@@ -59,9 +60,9 @@ internal static class RequestTests
             using (var request = PreviewRequest.Stage(config, root))
             {
                 Require((bool)ReadRequest(root)["editable"], "a complete TOML config can autosave");
-                Require(Save(request, root, 1, "mode = 'changed'\n") == "saved" &&
+                Require(Save(request, 1, "mode = 'changed'\n") == "saved" &&
                     File.ReadAllText(config) == "mode = 'changed'\n", "a TOML config writes back to its original");
-                Require(Save(request, root, 2, new string('a', 8193)) == "limit", "write side independently bounds lines");
+                Require(Save(request, 2, new string('a', 8193)) == "limit", "write side independently bounds lines");
             }
             File.WriteAllText(script, "Write-Output 'example'\n");
             using (PreviewRequest.Stage(script, root))
@@ -261,7 +262,8 @@ internal static class RequestTests
                     (int)overview["folders"] == 1 && (int)overview["bytes"] == 4096 &&
                     (int)overview["packedBytes"] < 4096 && (bool)overview["listLimited"] && rows.Count == 500 &&
                     (bool)entry["encrypted"] && (string)entry["name"] == "../never-extract.txt" &&
-                    Directory.GetFiles(Directory.GetDirectories(root).Single()).Length == 1 &&
+                    Directory.GetFiles(Directory.GetDirectories(root).Single())
+                        .Count(file => Path.GetFileName(file) != PreviewRequest.DirectoryLeaseName) == 1 &&
                     !File.Exists(Path.Combine(root, "never-extract.txt")), "ZIP central-only catalog, flags, and row bound");
             }
             File.WriteAllBytes(bad, bytes.Take(bytes.Length - 10).ToArray());
@@ -380,7 +382,7 @@ internal static class RequestTests
                 try
                 {
                     CreateJunction(child, moved);
-                    Require(Save(request, root, 1, "must not write") == "conflict" &&
+                    Require(Save(request, 1, "must not write") == "conflict" &&
                         File.ReadAllText(Path.Combine(moved, "note.md")) == "# Linked note", "save revalidates the original path");
                 }
                 finally
@@ -645,7 +647,7 @@ internal static class RequestTests
                 request.CheckPdfPage();
                 Require(SpinWait.SpinUntil(() => File.Exists(scratch), 1500), "retry starts a new extraction");
                 request.Dispose();
-                Require(!Directory.Exists(directory), "worker exit retries close-time cleanup before the host can exit");
+                Require(!Directory.Exists(directory), "close waits for worker handles before deleting the request");
             }
         }
     }
@@ -980,9 +982,9 @@ internal static class RequestTests
         return !data.ContainsKey("editable") && !data.ContainsKey("saveMode");
     }
 
-    private static string Save(PreviewRequest request, string root, int revision, string body)
+    private static string Save(PreviewRequest request, int revision, string body)
     {
-        var dir = Directory.EnumerateDirectories(root).Single();
+        var dir = Path.GetDirectoryName(request.RequestPath);
         var serializer = new JavaScriptSerializer();
         File.WriteAllText(Path.Combine(dir, "save.json"), serializer.Serialize(new { revision, body }));
         request.CheckSave();
@@ -1059,7 +1061,21 @@ internal static class RequestTests
             File.WriteAllText(file, "");
             File.SetLastWriteTimeUtc(file, stale);
         }
-        PreviewRequest.Prune(cli: true, roaming: roaming);
+        string editable = Path.Combine(fixtures, "idle-cli.md"), activeCli;
+        File.WriteAllText(editable, "Original");
+        using (var request = PreviewRequest.Stage(editable, cli, strictAccess: true))
+        {
+            activeCli = Path.GetDirectoryName(request.RequestPath);
+            Directory.SetLastWriteTimeUtc(activeCli, stale);
+            using (var pruner = Process.Start(new ProcessStartInfo(typeof(RequestTests).Assembly.Location,
+                "--prune-cli \"" + roaming + "\"") { UseShellExecute = false, CreateNoWindow = true }))
+                Require(pruner.WaitForExit(5000) && pruner.ExitCode == 0, "separate CLI process finishes pruning");
+            Require(Directory.Exists(activeCli) && File.Exists(request.RequestPath) &&
+                Directory.GetLastWriteTimeUtc(activeCli) < DateTime.UtcNow.AddDays(-1), "CLI pruning leaves the expired active request untouched");
+            Require(Save(request, 1, "Saved after pruning") == "saved" && File.ReadAllText(editable) == "Saved after pruning",
+                "the idle editor can still save after a new CLI starts");
+        }
+        Require(!Directory.Exists(activeCli), "closing an old request also releases and removes its lease");
         Require(!Directory.Exists(expiredCli) && !File.Exists(staleImage), "CLI prunes expired staging and PDF text artifacts");
         Require(Directory.Exists(recentCli) && File.Exists(unknown) && Directory.Exists(expiredShell) &&
             Directory.Exists(expiredExternal), "CLI pruning preserves recent, unrelated and other namespaces' files");

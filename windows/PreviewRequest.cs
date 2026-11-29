@@ -11,6 +11,7 @@ internal sealed partial class PreviewRequest : IDisposable
 {
     private const int SavePayloadLimit = 6 * PreviewEdit.TextLimit + 128;
     private const int JpegProbeLimit = 128 * 1024;
+    internal const string DirectoryLeaseName = "request.lease";
     private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly HashSet<string> TextExtensions = new HashSet<string>(
         ("txt text md markdown rst adoc org log csv tsv json jsonc yaml yml toml ini xml sql css scss less " +
@@ -26,6 +27,7 @@ internal sealed partial class PreviewRequest : IDisposable
     private const FileAttributes NonFile = FileAttributes.Directory | FileAttributes.Device;
 
     private readonly string directory;
+    private FileStream directoryLease;
     private PreviewEdit edit;
     private PreviewImages.Lease image;
     private Dictionary<string, object> metadata;
@@ -36,9 +38,10 @@ internal sealed partial class PreviewRequest : IDisposable
     internal readonly string Original;
     private long lastRevision;
 
-    private PreviewRequest(string directory, string original)
+    private PreviewRequest(string directory, string original, FileStream lease)
     {
         this.directory = directory;
+        directoryLease = lease;
         Original = original;
     }
 
@@ -300,7 +303,21 @@ internal sealed partial class PreviewRequest : IDisposable
             throw new IOException("Redirected Preview staging directory.");
         var directory = Path.Combine(root, Guid.NewGuid().ToString("D"));
         Directory.CreateDirectory(directory);
-        return new PreviewRequest(directory, source) { metadata = metadata };
+        return new PreviewRequest(directory, source, AcquireDirectoryLease(directory)) { metadata = metadata };
+    }
+
+    private static FileStream AcquireDirectoryLease(string directory)
+    {
+        if (PreviewEdit.IsRedirected(directory)) throw new IOException("Redirected Preview request directory.");
+        string path = Path.Combine(directory, DirectoryLeaseName);
+        try
+        {
+            if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Device | Cloud)) != 0)
+                throw new IOException("Unsafe Preview request lease.");
+        }
+        catch (FileNotFoundException) { } // New requests and legacy directories have no lease yet.
+        // No inherited handle: Windows releases the lease on broker exit, even after a crash.
+        return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
     }
 
     private Dictionary<string, object> Notice(string kind, string code)
@@ -630,7 +647,11 @@ internal sealed partial class PreviewRequest : IDisposable
             if ((entry.Attributes & FileAttributes.ReparsePoint) != 0 || entry.LastWriteTimeUtc >= cutoff) continue;
             Guid id;
             if (entry is DirectoryInfo && Guid.TryParseExact(entry.Name, "D", out id))
-                new PreviewRequest(entry.FullName, null).Dispose();
+            {
+                try { new PreviewRequest(entry.FullName, null, AcquireDirectoryLease(entry.FullName)).Dispose(); }
+                catch (IOException) { } // A live broker (or another pruner) still owns the directory.
+                catch (UnauthorizedAccessException) { } // Without a lease, leave the directory untouched.
+            }
             else if (entry is FileInfo && PreviewImages.NamePattern.IsMatch(entry.Name)) entry.Delete();
         }
     }
@@ -642,23 +663,26 @@ internal sealed partial class PreviewRequest : IDisposable
         if (image != null) { image.Dispose(); image = null; }
         if (session != null) { session.Dispose(); pdf = null; }
         if (playbackLease != null) { playbackLease.Dispose(); playbackLease = null; }
-        CleanupDirectory(session != null);
-        // The CLI and Explorer host may exit immediately on close, so let
-        // cancellation finish and the worker retry cleanup before returning.
+        // Keep the lease until the PDF worker has released all temporary files.
         if (session != null) session.DrainText();
+        CleanupDirectory(session != null);
     }
 
     private void CleanupDirectory(bool hadPdf)
     {
         try
         {
-            Guid id;
-            if (!Guid.TryParseExact(Path.GetFileName(directory), "D", out id) ||
-                PreviewEdit.IsRedirected(directory)) return;
-            foreach (var marker in Markers) File.Delete(Path.Combine(directory, marker));
-            if (hadPdf || Original == null) foreach (var marker in PdfMarkers) File.Delete(Path.Combine(directory, marker));
-            if (playbackAsset != null) DeletePlayback(playbackAsset);
-            else if (Original == null) foreach (string ext in PlaybackExtensions) File.Delete(Path.Combine(directory, "media." + ext));
+            // A second close can retry after a viewer releases a staging marker.
+            using (directoryLease ?? AcquireDirectoryLease(directory))
+            {
+                directoryLease = null;
+                if (PreviewEdit.IsRedirected(directory)) return;
+                foreach (var marker in Markers) File.Delete(Path.Combine(directory, marker));
+                if (hadPdf || Original == null) foreach (var marker in PdfMarkers) File.Delete(Path.Combine(directory, marker));
+                if (playbackAsset != null) DeletePlayback(playbackAsset);
+                else if (Original == null) foreach (string ext in PlaybackExtensions) File.Delete(Path.Combine(directory, "media." + ext));
+            }
+            // The lease file is removed on close. Only remove the now-empty directory.
             Directory.Delete(directory);
         }
         catch (IOException) { } // Retry abandoned copies on a later session.

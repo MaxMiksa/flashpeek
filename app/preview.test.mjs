@@ -56,17 +56,21 @@ test("tall embedded tables occupy at most 11 rows in the outline height estimate
   for (const [header, row] of [
     ["| A | B |\n| --- | --- |", "| Data | Value |"],
     ["Header\n:--:", "A long cell without pipes"],
+    ["Header  \n:--:", "A long cell without pipes"],
     ["Header\n:---", "A long cell without pipes"],
     ["Header\n---:", "A long cell without pipes"],
   ]) {
     const body = wrap(header + "\n" + (row + "\n").repeat(600));
     assert.equal(documentExceedsTwoViewports(doc(body), viewport), false);
+    assert.equal(documentExceedsTwoViewports(doc(body.replaceAll("\n", "\r\n")), viewport), false);
     assert.equal(documentExceedsTwoViewports(doc(body + "\n\n" + "Another paragraph.\n\n".repeat(12)), viewport), true);
   }
   for (const underline of ["---", "==="]) {
     const body = wrap(`Heading | Title\n${underline}\n` + "Long prose without table syntax.\n".repeat(600));
     assert.equal(documentExceedsTwoViewports(doc(body), viewport), true, "Setext preserves the estimated prose height");
   }
+  const prose = wrap("Short line  \n".repeat(16));
+  assert.equal(documentExceedsTwoViewports(doc(prose), viewport), true, "non-table hard breaks still occupy separate rows");
 });
 
 test("PDF text accepts only bounded replies for the current revision", () => {

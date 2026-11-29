@@ -317,10 +317,8 @@ internal sealed partial class PreviewRequest
             finally
             {
                 if (source != null) source.Dispose();
-                // Run() waits for the native process to release its handles,
-                // including when it was killed. Retry any close-time cleanup.
-                if (session.TextCancelled) CleanupDirectory(true);
-                else
+                // On close, Dispose drains this worker before removing its files under the directory lease.
+                if (!session.TextCancelled)
                 {
                     try
                     {

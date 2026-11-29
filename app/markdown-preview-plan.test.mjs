@@ -139,16 +139,28 @@ test("pipe-less alignment delimiters identify single-column tables, not Setext h
 
 test("a single-column table shares the cell budget with multi-column tables on both paths", () => {
   const wide = [Array(390).fill("h").join("|"), Array(390).fill("-").join("|"), ...Array(20).fill("x")].join("\n");
-  const single = "Header\n:--:\nValue\nValue";
-  const source = wide + "\n\n" + single; // 8,190 + 3 expanded cells.
-  assert.deepEqual(firstMarkdownFrame(source, 650), {text:source, complete:true, plain:true});
   assert.equal(firstMarkdownFrame(wide, 650).plain, false);
-  const plan = formatted(planMarkdownPreview(source, input => {
-    assert.equal(input.trimEnd().slice(0, wide.length), wide);
-    assert.ok(!input.includes(single));
-    return {blocks:[paragraph(text(input.match(/PREVIEWBLOCK\d+X0/)[0]))]};
+  assert.equal(firstMarkdownFrame(wide + "\n\nHeader\n:--:\nValue", 650).plain, false, "8,192 cells fit");
+  for (const single of ["Header\n:--:\nValue\nValue", "Header\n:--:\nA|B"]) {
+    const source = wide + "\n\n" + single; // 8,190 + 3 cells, including any excess body columns.
+    assert.deepEqual(firstMarkdownFrame(source, 650), {text:source, complete:true, plain:true});
+    const plan = formatted(planMarkdownPreview(source, input => {
+      assert.ok(input.startsWith(wide) && !input.includes(single));
+      return {blocks:[paragraph(text(input.match(/PREVIEWBLOCK\d+X0/)[0]))]};
+    }));
+    assert.deepEqual(plan.plainBlocks, [single]);
+  }
+});
+
+test("a one-column header does not hide 12,288 body cells from the parser budget", () => {
+  const row = Array(768).fill("x").join("|");
+  const table = ["Header", ":--:", ...Array(16).fill(row)].join("\n");
+  assert.equal(firstMarkdownFrame(table, 650).plain, false, "only the bounded prefix reaches first paint");
+  const plan = formatted(planMarkdownPreview(table, input => {
+    assert.match(input.trim(), /^PREVIEWBLOCK\d+X0$/);
+    return {blocks:[paragraph(text(input.trim()))]};
   }));
-  assert.deepEqual(plan.plainBlocks, [single]);
+  assert.deepEqual(plan.plainBlocks, [table]);
 });
 
 test("first paint uses a bounded prefix, then headings get exact virtualized jump targets", () => {

@@ -1,6 +1,6 @@
 import type { MarkdownOptions, TextViewBlock, TextViewDocument, TextViewFootnote, TextViewInline, TextViewTable } from "nsh/base";
 import { skipHighlighting } from "./load-budget";
-import { markdownTableColumns } from "./markdown-table";
+import { markdownTableColumns, markdownTableRowColumns } from "./markdown-table";
 
 export const markdownOptions = { html: false, images: false };
 const virtualizeAfter = 96;
@@ -9,7 +9,7 @@ const blockBudget = 384;
 const sectionBudget = 768;
 // Leave room for the editor viewport without charging for its off-screen lines.
 const plainBlockCost = 128;
-// TextView.parse pads every body row to the width of the table before TS can virtualize it.
+// TextView.parse builds each row before padding or trimming it to the header width.
 const tableCellBudget = 8192;
 export const plainBlockName = "preview-plain-block";
 export const tableBlockName = "preview-grid";
@@ -166,12 +166,14 @@ function tableRanges(lines: string[]) {
       const columns = markdownTableColumns(lines[i - 1], lines[i]);
       if (!columns) continue;
       hasTable = true;
-      const cost = columns * (end - i);
-      if (cells + cost > tableCellBudget) {
+      let nextCells = cells + columns;
+      for (let row = i + 1; row < end && nextCells <= tableCellBudget; row++)
+        nextCells += Math.max(columns, markdownTableRowColumns(lines[row]));
+      if (nextCells > tableCellBudget) {
         oversized.push({ start:i - 1, end });
         break;
       }
-      cells += cost;
+      cells = nextCells;
     }
   }
   return { oversized, hasTable };
