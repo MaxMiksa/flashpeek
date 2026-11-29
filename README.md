@@ -103,6 +103,14 @@ Measured on the same Windows 11 machine (`Preview` from the [2026-11-30 loading 
 | **Rapid 6-image burst** | Final frame **278 ms** (visible title **88 ms**), peak **253 MB** | 288 ms, peak **1,051 MB** | Not tested (CLI limitation) | Lightweight, may stall on heavy media |
 | **Resource release on close** | **0 viewer processes** (~152 ms after heavy media; ~2.6 s after light text) | Retains ~85–116 MB+ managed memory on hide | Retains PowerToys shared host & UI | Retains lightweight resident process |
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/charts/benchmark-comparison-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/charts/benchmark-comparison-light.svg">
+    <img src="assets/charts/benchmark-comparison-light.svg" alt="Windows 11 benchmark comparison: Preview vs QuickLook vs PowerToys Peek" width="100%">
+  </picture>
+</p>
+
 ## Use the preview window
 
 Preview opens on the active monitor (following File Explorer or the pointer) at no more than two thirds of that screen's width and height. Images fit without being stretched or cropped. Short documents open compactly, prose wraps to a readable width, and code and tables get more width when needed. Longer documents scroll. The opening limits do not restrict manual resizing; the text follows the window width.
