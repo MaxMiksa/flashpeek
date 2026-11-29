@@ -10,6 +10,7 @@ using System.Xml.Linq;
 internal sealed partial class PreviewOffice
 {
     private const int RowLimit = 120, ColumnLimit = 24, SheetLimit = 16, SlideLimit = 150;
+    private const int ExcelColumns = 64, ExcelCellText = 120;
 
     private void Word()
     {
@@ -114,6 +115,47 @@ internal sealed partial class PreviewOffice
         internal int Rows, Columns;
         internal bool Limited;
         internal readonly SortedDictionary<int, string[]> Cells = new SortedDictionary<int, string[]>();
+        private readonly int[,] merges = new int[RowLimit + 2, ExcelColumns + 2];
+
+        internal void Merge(string reference)
+        {
+            int left, top, right, bottom;
+            int split = reference.IndexOf(':');
+            CellAddress(split < 0 ? reference : reference.Substring(0, split), out left, out top);
+            CellAddress(split < 0 ? reference : reference.Substring(split + 1), out right, out bottom);
+            if (right < left || bottom < top) throw new InvalidDataException("Invalid worksheet merge.");
+            Rows = Math.Max(Rows, bottom);
+            Columns = Math.Max(Columns, right);
+            // Two rectangles exclude the anchor. A clipped difference grid avoids
+            // expanding giant merged ranges or walking each cell per XML node.
+            Cover(top, left + 1, top, right);
+            Cover(top + 1, left, bottom, right);
+        }
+
+        private void Cover(int top, int left, int bottom, int right)
+        {
+            bottom = Math.Min(bottom, RowLimit);
+            right = Math.Min(right, ExcelColumns);
+            if (top > bottom || left > right) return;
+            ++merges[top, left];
+            --merges[top, right + 1];
+            --merges[bottom + 1, left];
+            ++merges[bottom + 1, right + 1];
+        }
+
+        internal void ClearMergedCells()
+        {
+            for (int row = 1; row <= Math.Min(Rows, RowLimit); row++)
+            {
+                string[] values;
+                Cells.TryGetValue(row, out values);
+                for (int col = 1; col <= Math.Min(Columns, ExcelColumns); col++)
+                {
+                    merges[row, col] += merges[row - 1, col] + merges[row, col - 1] - merges[row - 1, col - 1];
+                    if (values != null && merges[row, col] > 0) values[col - 1] = null;
+                }
+            }
+        }
     }
 
     private void Excel()
@@ -194,7 +236,7 @@ internal sealed partial class PreviewOffice
                                 if (col > 16384) throw new InvalidDataException();
                                 sheet.Rows = Math.Max(sheet.Rows, row);
                                 sheet.Columns = Math.Max(sheet.Columns, col);
-                                if (row > RowLimit || col > ColumnLimit) return;
+                                if (row > RowLimit || col > ExcelColumns) return;
                                 var cell = Element(c);
                                 string t = (string)cell.Attribute("t"), value = (string)cell.Element(S + "v");
                                 if (t == "s" && value != null)
@@ -209,7 +251,7 @@ internal sealed partial class PreviewOffice
                                                 if (!Is(si, "si", S)) return;
                                                 if (shared.Count >= 50000) throw new XmlLimit();
                                                 string text = RichText(Element(si));
-                                                int cap = Math.Min(text.Length, 121);
+                                                int cap = Math.Min(text.Length, ExcelCellText + 1);
                                                 if (cap < text.Length && Char.IsHighSurrogate(text[cap - 1])) --cap;
                                                 shared.Add(text.Substring(0, cap));
                                             }));
@@ -226,12 +268,16 @@ internal sealed partial class PreviewOffice
                                 else if (t == "b") value = value == "1" ? "TRUE" : value == "0" ? "FALSE" : value;
                                 if (String.IsNullOrEmpty(value)) return;
                                 string[] rowCells;
-                                if (!sheet.Cells.TryGetValue(row, out rowCells)) sheet.Cells.Add(row, rowCells = new string[ColumnLimit]);
+                                if (!sheet.Cells.TryGetValue(row, out rowCells)) sheet.Cells.Add(row, rowCells = new string[ExcelColumns]);
                                 rowCells[col - 1] = value;
                             });
                             sheet.Rows = Math.Max(sheet.Rows, row);
                         });
                     }
+                    else if (Is(item, "mergeCells", S))
+                        Children(item, merge => {
+                            if (Is(merge, "mergeCell", S)) sheet.Merge(merge.GetAttribute("ref") ?? "");
+                        });
                 }));
             }
             catch (XmlLimit) { sheet.Limited = true; }
@@ -252,15 +298,24 @@ internal sealed partial class PreviewOffice
         bool alreadyTruncated = output.Truncated;
         output.Truncated = false;
         string name = output.Text(sheet.Name, 120);
-        int width = Math.Min(ColumnLimit, sheet.Columns);
-        foreach (var item in sheet.Cells)
+        int width = Math.Min(ExcelColumns, sheet.Columns);
+        sheet.ClearMergedCells();
+        for (int index = 1; sheet.Cells.Count != 0 && index <= Math.Min(RowLimit, sheet.Rows); index++)
         {
             var row = new string[width + 1];
-            row[0] = item.Key.ToString(CultureInfo.InvariantCulture);
-            for (int col = 0; col < width; col++) row[col + 1] = output.Text(item.Value[col] ?? "", 120);
+            row[0] = index.ToString(CultureInfo.InvariantCulture);
+            string[] values;
+            if (sheet.Cells.TryGetValue(index, out values))
+            {
+                for (int col = 0; col < width; col++) row[col + 1] = output.Text(values[col] ?? "", ExcelCellText);
+                // Punctuation may be doubled by Markdown escaping. Keep the row
+                // and its rightmost columns even if every cell needs escaping.
+                if (row.Sum(cell => cell.Length) + 3 * row.Length + 1 > PreviewEdit.ColumnLimit)
+                    for (int col = 0; col < width; col++) row[col + 1] = output.Text(values[col] ?? "", 60);
+            }
             formatted.Add(row);
         }
-        bool clipped = sheet.Rows > RowLimit || sheet.Columns > ColumnLimit || output.Truncated;
+        bool clipped = sheet.Rows > RowLimit || sheet.Columns > ExcelColumns || output.Truncated;
         output.Truncated = alreadyTruncated || sheet.Limited || clipped;
         string dimensions = sheet.Rows.ToString(CultureInfo.InvariantCulture) + " × " +
             sheet.Columns.ToString(CultureInfo.InvariantCulture);

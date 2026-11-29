@@ -769,7 +769,8 @@ void probe(const wchar_t* path, std::wstring_view ext) {
 int wmain(int argc, wchar_t** argv) {
     if (argc < 4) return 2;
     const std::wstring_view mode(argv[1]);
-    if (mode != L"jpeg" && mode != L"png" && mode != L"poster" && mode != L"pdf" && mode != L"probe" && !extendedMode(mode)) return 2;
+    if (mode != L"jpeg" && mode != L"png" && mode != L"poster" && mode != L"pdf" &&
+        mode != L"pdf-text" && mode != L"probe" && !extendedMode(mode)) return 2;
     UINT page = 1;
     if (argc != 4) {
         if (mode != L"pdf" || argc != 6 || std::wstring_view(argv[4]) != L"--page") return 2;
@@ -785,6 +786,13 @@ int wmain(int argc, wchar_t** argv) {
         ComApartment apartment;
         if (mode == L"probe") {
             probe(argv[2], argv[3]);
+            return 0;
+        }
+        if (mode == L"pdf-text") {
+            auto source = openLocal(argv[2], maxImageBytes * 4);
+            if (source->Length() > maxImageBytes) throw Limit::Bytes;
+            extractPdfText(source.Get(), argv[3]);
+            std::printf("{}\n");
             return 0;
         }
         ComPtr<IStream> bytes;

@@ -5,7 +5,12 @@
 #include <winrt/Windows.Data.Pdf.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <filter.h>
+#include <filterr.h>
+#include <shobjidl_core.h>
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace preview_media {
 namespace {
@@ -90,5 +95,77 @@ PdfRaster renderPdf(IStream* source, UINT pageNumber) try {
     return {full, target, std::move(pixels), pageCount};
 } catch (const winrt::hresult_error& error) {
     throw static_cast<HRESULT>(error.code());
+}
+
+void extractPdfText(IStream* source, const wchar_t* output) {
+    char header[5];
+    readExact(source, header, sizeof(header));
+    require(!std::memcmp(header, "%PDF-", sizeof(header)));
+    seek(source);
+
+    // Use the system's Reader Search Handler, never a registry-selected
+    // third-party filter. It gets the same read-only, budgeted stream as raster.
+    const auto systemPdf = LoadLibraryExW(L"Windows.Data.Pdf.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    checkWin(systemPdf != nullptr);
+    // The one-shot worker owns this module until exit.
+    const auto address = GetProcAddress(systemPdf, "DllGetClassObject");
+    checkWin(address != nullptr);
+    decltype(&DllGetClassObject) factoryFor;
+    static_assert(sizeof(factoryFor) == sizeof(address));
+    std::memcpy(&factoryFor, &address, sizeof(address));
+    constexpr GUID readerSearch{0x6c337b26, 0x3e38, 0x4f98, {0x81, 0x3b, 0xfb, 0xa1, 0x8b, 0xab, 0x64, 0xf5}};
+    ComPtr<IClassFactory> factory;
+    check(factoryFor(readerSearch, IID_PPV_ARGS(&factory)));
+    ComPtr<IFilter> filter;
+    check(factory->CreateInstance(nullptr, IID_PPV_ARGS(&filter)));
+    ComPtr<IInitializeWithStream> initialize;
+    if (SUCCEEDED(filter.As(&initialize))) check(initialize->Initialize(source, STGM_READ));
+    else {
+        ComPtr<IPersistStream> persist;
+        check(filter.As(&persist));
+        check(persist->Load(source));
+    }
+    constexpr FULLPROPSPEC contents{{0xb725f130, 0x47ef, 0x101a, {0xa5, 0xf1, 0x02, 0x60, 0x8c, 0x9e, 0xeb, 0xac}},
+        {PRSPEC_PROPID, {19}}}; // System.Search.Contents / PID_STG_CONTENTS.
+    ULONG flags = 0;
+    check(filter->Init(IFILTER_INIT_CANON_PARAGRAPHS | IFILTER_INIT_CANON_SPACES |
+        IFILTER_INIT_HARD_LINE_BREAKS, 1, &contents, &flags));
+    constexpr size_t limit = 16000;
+    std::wstring text;
+    for (UINT i = 0; i < 2048 && text.size() < limit; ++i) {
+        STAT_CHUNK chunk{};
+        const auto status = filter->GetChunk(&chunk);
+        if (status == FILTER_E_END_OF_CHUNKS) break;
+        check(status);
+        if (!(chunk.flags & CHUNK_TEXT) || !IsEqualGUID(chunk.attribute.guidPropSet, contents.guidPropSet) ||
+            chunk.attribute.psProperty.ulKind != PRSPEC_PROPID || chunk.attribute.psProperty.propid != 19) continue;
+        if (!text.empty() && chunk.breakType != CHUNK_NO_BREAK) text += L'\n';
+        while (text.size() < limit) {
+            wchar_t buffer[1024];
+            ULONG count = static_cast<ULONG>(std::min(std::size(buffer), limit - text.size()));
+            const auto result = filter->GetText(&count, buffer);
+            if (result == FILTER_E_NO_MORE_TEXT) break;
+            check(result);
+            require(count <= std::size(buffer) && count <= limit - text.size());
+            for (ULONG j = 0; j < count; ++j) {
+                auto c = buffer[j];
+                if (c == L'\r' || c == 0x2028 || c == 0x2029) c = L'\n';
+                if (c >= L' ' || c == L'\n' || c == L'\t') text += c;
+            }
+            if (!count || result == FILTER_S_LAST_TEXT) break;
+        }
+    }
+    if (!text.empty() && text.back() >= 0xd800 && text.back() <= 0xdbff) text.pop_back();
+    if (text.find_first_not_of(L" \n\t") == std::wstring::npos) return;
+    const auto length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(),
+        static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    checkWin(length > 0);
+    std::string utf8(length, '\0');
+    checkWin(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(),
+        static_cast<int>(text.size()), utf8.data(), length, nullptr, nullptr) == length);
+    ComPtr<IStream> bytes;
+    check(CreateStreamOnHGlobal(nullptr, TRUE, &bytes));
+    check(bytes->Write(utf8.data(), static_cast<ULONG>(utf8.size()), nullptr));
+    publish(bytes.Get(), output);
 }
 }

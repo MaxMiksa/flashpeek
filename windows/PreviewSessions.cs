@@ -11,7 +11,8 @@ internal sealed partial class PreviewRequest
     private static readonly string[] PlaybackExtensions = "mp3 wav m4a flac ogg aac wma mp4 m4v mov webm mkv".Split(' ');
     private FileStream playbackLease;
     private string playbackAsset;
-    private static readonly string[] PdfMarkers = { "pdf-page.json", "pdf-page.tmp", "pdf-page-result.json", "pdf-page-result.tmp" };
+    private static readonly string[] PdfMarkers = { "pdf-page.json", "pdf-page.tmp", "pdf-page-result.json", "pdf-page-result.tmp",
+        "pdf-text", "pdf-text.tmp", "pdf-text-result.txt", "pdf-text-result.tmp" };
     private PdfSession pdf;
     internal bool HasPdf { get { return pdf != null; } }
 
@@ -23,10 +24,14 @@ internal sealed partial class PreviewRequest
         internal bool OwnsCache;
         internal int Count;
         internal long Revision;
+        internal bool TextAttempted;
+        internal volatile bool TextCancelled;
+        internal readonly object TextPublication = new object();
         internal PreviewImages.Lease Previous;
 
         public void Dispose()
         {
+            lock (TextPublication) TextCancelled = true;
             if (Previous != null) Previous.Dispose();
             if (OwnsCache) Cache.Dispose();
         }
@@ -95,7 +100,11 @@ internal sealed partial class PreviewRequest
     {
         if (pdf == null || !LivePdf()) return;
         string path = Path.Combine(directory, "pdf-page.json");
-        if (!File.Exists(path)) return;
+        if (!File.Exists(path))
+        {
+            CheckPdfText();
+            return;
+        }
         var serializer = new JavaScriptSerializer { MaxJsonLength = 256, RecursionLimit = 4 };
         Dictionary<string, object> command;
         try
@@ -132,13 +141,9 @@ internal sealed partial class PreviewRequest
                 Func<bool> current = () => LivePdf() && (keepRendering == null || keepRendering());
                 try
                 {
-                    if (PreviewEdit.IsRedirected(Original)) throw new IOException();
-                    using (var source = new FileStream(Original, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (OpenPdf(pdf.Version))
                     {
-                        PreviewEdit.Version version;
-                        if (!PreviewEdit.IsLocalHandle(source, Original, out version) || !version.Equals(pdf.Version))
-                            throw new IOException();
-                        var key = new PreviewImages.Key(version, "pdf:" + page.ToString(CultureInfo.InvariantCulture));
+                        var key = new PreviewImages.Key(pdf.Version, "pdf:" + page.ToString(CultureInfo.InvariantCulture));
                         next = pdf.Cache.Find(root, key, rendered);
                         if (next == null)
                         {
@@ -181,5 +186,71 @@ internal sealed partial class PreviewRequest
             next = null;
         }
         finally { if (next != null) next.Dispose(); }
+    }
+
+    private FileStream OpenPdf(PreviewEdit.Version expected)
+    {
+        if (PreviewEdit.IsRedirected(Original)) throw new IOException();
+        var source = new FileStream(Original, FileMode.Open, FileAccess.Read, FileShare.Read);
+        PreviewEdit.Version version;
+        try
+        {
+            if (PreviewEdit.IsLocalHandle(source, Original, out version) && version.Equals(expected)) return source;
+        }
+        catch { source.Dispose(); throw; }
+        source.Dispose();
+        throw new IOException();
+    }
+
+    private void CheckPdfText()
+    {
+        string command = Path.Combine(directory, "pdf-text");
+        if (pdf.TextAttempted || !File.Exists(command)) return;
+        try
+        {
+            if (PreviewEdit.IsRedirected(directory) || (File.GetAttributes(command) & FileAttributes.ReparsePoint) != 0 ||
+                new FileInfo(command).Length != 0) return;
+            pdf.TextAttempted = true;
+            File.Delete(command);
+            var session = pdf;
+            // Pointer-triggered text extraction must not delay turns or new
+            // requests. Its bounded worker owns no handle from the host loop.
+            ThreadPool.QueueUserWorkItem(_ => ExtractPdfText(session));
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private void ExtractPdfText(PdfSession session)
+    {
+        string temporary = Path.Combine(directory, "pdf-text-result.tmp");
+        string result = Path.Combine(directory, "pdf-text-result.txt");
+        try
+        {
+            if (File.Exists(temporary) || File.Exists(result)) return;
+            Func<bool> current = () => !session.TextCancelled && LivePdf();
+            bool extracted = false;
+            try
+            {
+                if (current())
+                    using (OpenPdf(session.Version)) extracted = MediaWorker.PdfText(session.Worker, Original, temporary, current);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.ComponentModel.Win32Exception) { }
+            catch (InvalidOperationException) { }
+            lock (session.TextPublication)
+            {
+                if (!current() || PreviewEdit.IsRedirected(directory)) return;
+                if (!extracted || !File.Exists(temporary))
+                {
+                    File.Delete(temporary);
+                    using (new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                }
+                File.Move(temporary, result); // An empty file means no accessible text.
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 }

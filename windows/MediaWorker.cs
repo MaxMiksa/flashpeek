@@ -105,6 +105,13 @@ internal static class MediaWorker
         return null;
     }
 
+    internal static bool PdfText(string worker, string source, string temporary, Func<bool> current)
+    {
+        Dictionary<string, object> ignored;
+        return Run(worker, "pdf-text \"" + source + "\" \"" + temporary + "\"", "invalid-pdf", current,
+            out ignored, null, null) == null;
+    }
+
     private static string Run(string worker, string arguments, string failed, Func<bool> current,
         out Dictionary<string, object> result, Action started, WaitHandle[] cancellation)
     {

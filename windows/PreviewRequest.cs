@@ -156,9 +156,10 @@ internal sealed partial class PreviewRequest : IDisposable
                         {
                             failure = request.PrepareImage(stream, root, worker, mode, version, cache, current, start,
                                 data, cancellationSignals);
-                            if (failure == null && pdf && (int)data["pageCount"] > 1)
+                            if (failure == null && pdf)
                             {
                                 data["page"] = 1;
+                                if (worker != null) data["pdfText"] = true;
                                 request.pdf = new PdfSession { Worker = worker, Version = version,
                                     Cache = cache, OwnsCache = ownsCache, Count = (int)data["pageCount"] };
                                 ownsCache = false;

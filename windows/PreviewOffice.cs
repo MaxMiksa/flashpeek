@@ -328,23 +328,13 @@ internal sealed partial class PreviewOffice
 
         internal void Table(string[] heading, IEnumerable<string[]> rows)
         {
-            // Keep tables small enough for the existing Markdown renderer to lay out
-            // as grids, rather than falling back to raw source for very large blocks.
-            int blockRows = Math.Min(16, Math.Max(1, 96 / heading.Length)), row = 0;
-            var header = Row(heading) + Row(Enumerable.Repeat("---", heading.Length));
-            var block = new StringBuilder(header);
+            Add(Row(heading) + Row(Enumerable.Repeat("---", heading.Length)));
             foreach (var values in rows)
             {
-                block.Append(Row(values));
-                if (++row == blockRows)
-                {
-                    Add(block.ToString() + "\n");
-                    if (Full) return;
-                    row = 0;
-                    block.Clear().Append(header);
-                }
+                Add(Row(values));
+                if (Full) return;
             }
-            if (row != 0) Add(block.ToString() + "\n");
+            Add("\n");
         }
 
         private static string Row(IEnumerable<string> cells) { return "| " + String.Join(" | ", cells) + " |\n"; }

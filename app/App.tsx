@@ -24,6 +24,7 @@ type Item = {
   image?: string; width?: number; height?: number; body?: string; ext?: string; truncated?: boolean;
   bodyFormat?: "office-markdown";
   imageWidth?: number; imageHeight?: number; poster?: boolean; pageCount?: number; page?: number;
+  pdfText?: true;
   overview?: Overview; media?: Playback;
   editable?: boolean; saveMode?: "manual"; notice?: Notice;
 };
@@ -143,6 +144,7 @@ function App() {
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
   let viewportHeight = 0;
+  let openingSize = minWindow;
   const decoded = new ImageBudget();
   let serial = 0, lastRequest = "", timer: ReturnType<typeof setTimeout>;
   let queued: {request: string; ticket: number} | undefined;
@@ -427,6 +429,7 @@ function App() {
           Number(has("notice")) + Number(has("image")) + Number(has("body")) + Number(has("overview")) + Number(has("media")) !== 1 ||
           (has("pageCount") && (!has("image") || data.poster === true || !whole(data.pageCount, 1, 0x7fffffff))) ||
           (has("page") && (!has("pageCount") || !whole(data.page, 1, data.pageCount))) ||
+          (has("pdfText") && (data.pdfText !== true || !has("page"))) ||
           (has("notice") ? !isNotice(data.notice) : has("image") ? !isRaster(data) :
             has("overview") ? !isOverview(data.overview) : has("media") ? !isPlayback(data.media, data.size) :
               typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
@@ -464,6 +467,17 @@ function App() {
         ? {item:next, value:next.body!, saved:next.body!, revision:0, status:"editable"}
         : undefined;
       markdownEditor = undefined;
+      const state = win.state();
+      const screens = displays();
+      const display = state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
+      const content = next.notice ? {notice:true as const} : next.overview
+        ? {panel:{width:630,height:Math.min(520, 160 + next.overview.entries.length * 32)}} : next.media
+        ? {panel:next.media.kind === "audio" ? {width:460,height:300} : {width:Math.max(460, Math.min(800, next.media.width)),
+          height:Math.max(300, Math.min(600, next.media.height + 110))}} : next.image
+        ? {width:next.width!,height:next.height!,footer:next.page && next.pageCount! > 1 ? 44 : undefined} :
+        {body:next.body!,markdown:isMarkdown(next),lineNumbers:editorHasLineNumbers(extension(next))};
+      const size = previewWindowSize(content, display?.bounds.size, display?.visibleBounds.size);
+      openingSize = size;
       batch(() => {
         resetChrome();
         item.set(next);
@@ -475,16 +489,6 @@ function App() {
         markdownBody.set(!next.image && isMarkdown(next) ? next.body ?? "" : "");
       });
       if (old && old !== request) void mark(old, "closed");
-      const state = win.state();
-      const screens = displays();
-      const display = state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
-      const content = next.notice ? {notice:true as const} : next.overview
-        ? {panel:{width:630,height:Math.min(520, 160 + next.overview.entries.length * 32)}} : next.media
-        ? {panel:next.media.kind === "audio" ? {width:460,height:300} : {width:Math.max(460, Math.min(800, next.media.width)),
-          height:Math.max(300, Math.min(600, next.media.height + 110))}} : next.image
-        ? {width:next.width!,height:next.height!,footer:next.page && next.pageCount! > 1 ? 44 : undefined} :
-        {body:next.body!,markdown:isMarkdown(next),lineNumbers:editorHasLineNumbers(extension(next))};
-      const size = previewWindowSize(content, display?.bounds.size, display?.visibleBounds.size);
       win.set({ title: next.name + " — Preview",
         minSize:{width:Math.min(size.width, minWindow.width),height:Math.min(size.height, minWindow.height)} });
       win.setBounds({ size });
@@ -553,7 +557,8 @@ function App() {
       if (!f) return null;
       const ext = extension(f);
       const markdown = isMarkdown(f);
-      const plainSource = f.body !== undefined && skipHighlighting(f.body);
+      let needsPlainSource: boolean | undefined;
+      const plainSource = () => needsPlainSource ??= f.body !== undefined && skipHighlighting(f.body);
       const paging = f.page !== undefined && (f.pageCount ?? 0) > 1;
       const notice = () => {
         const status = saveStatus();
@@ -567,7 +572,7 @@ function App() {
           f.pageCount === undefined || paging ? null : f.pageCount === 1 ? "PDF" :
             (f.zh ? `PDF · 第 1/${f.pageCount} 页` : `PDF · Page 1 of ${f.pageCount}`),
           f.truncated ? (f.zh ? (isOfficeMarkdown(f) ? "部分预览" : "仅预览开头") : "Partial preview") : null,
-          (!markdown || markdownSource() ? plainSource : plainMarkdown()) ? (f.zh ? "纯文本" : "Plain text") : null,
+          (!markdown || markdownSource() ? plainSource() : plainMarkdown()) ? (f.zh ? "纯文本" : "Plain text") : null,
         ].filter(Boolean).join(" · ");
         return info ? <PreviewNotice label={info}/> : null;
       };
@@ -578,23 +583,23 @@ function App() {
         onFocus={f.editable && !markdown ? () => { if (item() === f) editorFocused.set(true); } : undefined}
         onBlur={f.editable && !markdown ? () => { if (item() === f) editorFocused.set(false); } : undefined}
         defaultValue={f.editable ? draft?.value ?? f.body ?? "" : undefined}
-        value={f.editable ? undefined : f.body ?? ""} language={plainSource ? undefined : ext || f.name}
+        value={f.editable ? undefined : f.body ?? ""} language={plainSource() ? undefined : ext || f.name}
         onChange={f.editable ? event => changed(f, event.value) : undefined}
         readOnly={!f.editable} autoClose={!f.editable} activeLine={false} scrollBeyondLastLine={false}
         lineNumbers={editorHasLineNumbers(ext)} softWrap/>
       </View>;
       return <View style={{flex:1,minHeight:0}}>
         <PreviewChrome name={f.name} size={f.overview?.kind === "folder" ? "" : sizeLabel(f.size)} zh={f.zh} image={Boolean(f.image)}
-          openable={f.openable} folder={f.overview?.kind === "folder"} visible={chromeVisible()} captionRight={win.titleBar().right || chrome.nativeClose}
+          openable={f.openable} folder={f.overview?.kind === "folder"} visible={chromeVisible()}
           autoHide={autoHide()} markdownEditable={markdown && Boolean(f.editable)} source={markdownSource()}
           onActionFocus={actionFocused.set}
           onToggleAutoHide={toggleAutoHide} onToggleSource={toggleMarkdownSource}
-          onFileAction={openFile}/>
+          onFileAction={openFile} onClose={() => { void dismiss().catch(() => {}); }}/>
         {f.notice ? <PreviewStatus name={f.name} size={sizeLabel(f.size)} reason={noticeReason(f.notice, f.zh)}/> :
           f.overview ? <OverviewPreview overview={f.overview} zh={f.zh}/> :
           f.media ? <MediaPreview media={f.media} name={f.name} size={f.size} zh={f.zh}
             src={pathToFileURL(join(dirname(f.request), f.media.asset)).href} onActionFocus={actionFocused.set}/> :
-          paging ? <PdfPreview request={f.request} count={f.pageCount!}
+          f.page !== undefined ? <PdfPreview request={f.request} count={f.pageCount!} textAvailable={f.pdfText === true}
             first={{page:f.page!,image:f.image!,width:f.width!,height:f.height!,imageWidth:f.imageWidth,imageHeight:f.imageHeight}}
             zh={f.zh} onReady={() => painted(f)} onError={() => failed(f)} onActionFocus={actionFocused.set}/> :
           f.image ? <View style={{flex:1,minHeight:0,backgroundColor:palette.imageCanvas}}>
@@ -603,7 +608,8 @@ function App() {
             onLoad={() => painted(f)} onError={() => failed(f)}/>
         </View> : markdown ? <>
           {() => !markdownSource() ? <MarkdownPreview body={markdownBody()} styles={markdownStyles}
-            office={isOfficeMarkdown(f)}
+            office={isOfficeMarkdown(f)} workbook={isOfficeMarkdown(f) && /\.xlsx$/i.test(f.name)}
+            openingSize={openingSize} zh={f.zh} onActionFocus={actionFocused.set}
             onReady={plain => { if (item() === f) plainMarkdown.set(plain); painted(f); }}/> : null}
           {() => markdownEditorMounted() ? <View accessibilityElementsHidden={!markdownSource()}
             style={{flex:1,display:markdownSource() ? "flex" : "none"}}>

@@ -70,17 +70,23 @@ internal static class CatalogTests
                 "r2", "worksheet", "/xl/worksheets/sheet2.xml"),
             "xl/sharedStrings.xml", "<sst xmlns='" + S + "'><si><r><t>Shared </t></r><r><t>string</t></r>" +
                 "<rPh sb='0' eb='1'><t>DO NOT SHOW</t></rPh></si></sst>",
-            "xl/worksheets/sheet9.xml", worksheet + "<dimension ref='A1:AA121'/>" + row +
-                "<c r='A1' t='s'><v>0</v></c><c r='C1'><f>10+20</f><v>30</v></c>" +
-                "<c r='AA1' t='inlineStr'><is><t>OUTSIDE COLUMN</t></is></c></row>" +
-                "<row r='121'><c r='A121' t='inlineStr'><is><t>OUTSIDE ROW</t></is></c></row></sheetData></worksheet>",
+            "xl/worksheets/sheet9.xml", worksheet + "<dimension ref='A1:BM121'/>" + row +
+                "<c r='A1' t='s'><v>0</v></c><c r='B1' t='s'><v>0</v></c><c r='C1'><f>10+20</f><v>30</v></c>" +
+                "<c r='AA1' t='inlineStr'><is><t>RIGHT</t></is></c>" +
+                "<c r='BM1' t='inlineStr'><is><t>OUTSIDE COLUMN</t></is></c></row>" +
+                "<row r='2'><c r='A2' t='s'><v>0</v></c><c r='C2'><v>20</v></c></row>" +
+                "<row r='121'><c r='A121' t='inlineStr'><is><t>OUTSIDE ROW</t></is></c></row></sheetData>" +
+                "<mergeCells count='1'><mergeCell ref='A1:B2'/></mergeCells></worksheet>",
             "xl/worksheets/sheet2.xml", worksheet + "<sheetData><row>" +
                 "<c r='A2' t='inlineStr'><is><t>Second sheet</t></is></c>" +
                 "<c r='B2' t='b'><v>1</v></c></row></sheetData></worksheet>");
         body = OfficeBody(Stage(excel, root, language: "zh"), true);
-        Need(body.Contains("2 张工作表") && body.Contains("121 × 27 行 × 列") && body.Contains("已截断") &&
+        Need(body.Contains("2 张工作表") && body.Contains("121 × 65 行 × 列") && body.Contains("已截断") &&
             body.IndexOf("## Budget", StringComparison.Ordinal) < body.IndexOf("## Notes", StringComparison.Ordinal) &&
-            body.Contains("| 1 | Shared string |  | 30 |") && body.Contains("| 2 | Second sheet | TRUE |") &&
+            body.Contains("| 1 | Shared string |  | 30 |") && body.Contains("| 2 |  |  | 20 |") &&
+            body.Contains("| 2 | Second sheet | TRUE |") && body.Contains("| RIGHT |") &&
+            body.Split(new[] { "Shared string" }, StringSplitOptions.None).Length == 2 &&
+            body.Split('\n').Count(line => line.StartsWith("| 行 | A |")) == 2 &&
             !body.Contains("OUTSIDE") && !body.Contains("DO NOT SHOW") && !body.Contains("10+20"),
             "Excel shows workbook order, rich shared strings, cached values and bounded grids");
         Package(excel,

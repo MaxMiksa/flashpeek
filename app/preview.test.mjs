@@ -8,8 +8,55 @@ import { ImageBudget } from "./load-budget.ts";
 import { control, isOfficeMarkdown, isOverview, isPlayback, mediaByteLimit, mediaTime, pageTarget, parsePageReply,
   transport, validOfficeFields, validPixels } from "./preview-content.ts";
 import { isNotice, noticeReason } from "./preview-notice.ts";
-import { previewWindowSize } from "./preview-layout.ts";
+import { documentExceedsTwoViewports, previewWindowSize } from "./preview-layout.ts";
+import { worksheetPreview } from "./worksheet-preview.ts";
 import { waitForRequest } from "./request-files.ts";
+
+test("opening width trades near-cap wrapping for height without stretching short notes", () => {
+  const work = {width:1920,height:900};
+  const markdown = body => ({body,markdown:true,lineNumbers:false});
+  const paragraph = "字".repeat(53);
+  const compact = previewWindowSize(markdown("# Hello\n\nA short note."), work);
+  assert.deepEqual(compact,{width:400,height:220});
+  const nearCap = Array(7).fill(paragraph).join("\n\n");
+  const size = previewWindowSize(markdown(nearCap), work);
+  assert.ok(size.width > 760 && size.width <= 920);
+  assert.ok(size.height <= 420);
+  const long = previewWindowSize(markdown(Array(65).fill(paragraph).join("\n\n")), work);
+  assert.ok(long.width > 760 && long.width < 920);
+  assert.equal(long.height, 600);
+  assert.deepEqual(previewWindowSize({panel:{width:800,height:800}},work,{width:900,height:600}),{width:600,height:400});
+});
+
+test("the outline threshold measures wrapped content at the opening width, strictly above two heights", () => {
+  const doc = body => ({body,markdown:true,lineNumbers:false});
+  const viewport = {width:650,height:300};
+  const paragraphs = n => Array(n).fill("A short paragraph.").join("\n\n");
+  assert.equal(documentExceedsTwoViewports(doc(paragraphs(14)), viewport), false);
+  assert.equal(documentExceedsTwoViewports(doc(paragraphs(15)), viewport), true);
+  const long = Array(11).fill("字".repeat(55)).join("\n\n");
+  assert.equal(documentExceedsTwoViewports(doc(long), viewport), true);
+  assert.equal(documentExceedsTwoViewports(doc(long), {...viewport,width:930}), false);
+});
+
+test("worksheet table keeps escaped cells, blank coordinates and the last column as one lazy grid", () => {
+  const source = [
+    "2 张工作表", "", "## Budget", "", "3 × 3 行 × 列", "",
+    "| 行 | A | B | C |", "| --- | --- | --- | --- |",
+    String.raw`| 1 | Title \| with a slash \\ |  |  |`,
+    "| 2 |  |  |  |", "", "| 行 | A | B | C |", "| --- | --- | --- | --- |", "| 3 |  |  | Right |", "",
+    "## Notes", "", "No cell values in the preview range.",
+  ].join("\r\n");
+  const sheets = worksheetPreview(source);
+  assert.equal(sheets.length,2);
+  assert.deepEqual(sheets[0].grid.headers,["行","A","B","C"]);
+  assert.equal(sheets[0].grid.rowCount,3);
+  assert.deepEqual(sheets[0].grid.readRow(0),["1","Title | with a slash \\","",""]);
+  assert.deepEqual(sheets[0].grid.readRow(1),["2","","",""]);
+  assert.deepEqual(sheets[0].grid.readRow(2),["3","","","Right"]);
+  assert.deepEqual(sheets[0].grid.readRow(0,{start:2,end:4}),["1","","",""]);
+  assert.equal(sheets[1].grid,undefined);
+});
 
 test("six large staged images fit; repeated content is not charged twice", () => {
   const budget = new ImageBudget();

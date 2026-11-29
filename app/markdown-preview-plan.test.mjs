@@ -10,7 +10,8 @@ const hooks = registerHooks({
     return nextResolve(budgetImport ? "./load-budget.ts" : specifier, context);
   },
 });
-const { planMarkdownPreview, plainBlockName, plainBlockText, sectionSize } = await import(planUrl.href);
+const { firstMarkdownFrame, planMarkdownPreview, plainBlockName, plainBlockText,
+  sectionSize, stageMarkdownPreview, tableBlockName } = await import(planUrl.href);
 hooks.deregister();
 
 const text = text => ({ type: "text", text });
@@ -35,7 +36,7 @@ function planFixture(markdown, document) {
   return plan;
 }
 
-test("a 600-row table degrades without losing surrounding formatting or a resolved reference", () => {
+test("a large table remains a single grid, with surrounding formatting and references intact", () => {
   const rows = Array.from({ length: 600 }, (_, i) => [String(i), "内容"]);
   const table = ["| Row | Content |", "| --- | --- |", ...rows.map(row => `| ${row.join(" | ")} |`)].join("\r\n");
   const intro = paragraph(text("Regular "), { type: "strong", content: [text("paragraph")] });
@@ -44,18 +45,53 @@ test("a 600-row table degrades without losing surrounding formatting or a resolv
     "# Document", "", "Regular **paragraph**", "", table, "",
     "After the table, see the [reference][ref].", "", "[ref]: https://example.com",
   ].join("\r\n");
-  const seen = [];
-  const plan = formatted(planMarkdownPreview(markdown, (input, options) => {
-    seen.push(input);
-    assert.deepEqual(options, { html: false, images: false });
-    assert.ok(!input.includes("| Row") && input.includes("[ref]: https://example.com"));
-    return { blocks: [heading("Document"), intro, paragraph(text(input.match(/PREVIEWBLOCK\d+X0/)[0])), outro] };
-  }));
-  assert.equal(seen.length, 1);
+  const block = { type:"table", head:["Row", "Content"].map(value => ({content:[text(value)]})),
+    rows:rows.map(row => row.map(value => ({content:[text(value)]}))) };
+  const plan = formatted(planFixture(markdown, { blocks:[heading("Document"), intro, block, outro] }));
   assert.deepEqual(plan.sections.flatMap(section => section.document.blocks),
-    [heading("Document"), intro, placeholder(0), outro]);
-  assert.equal(plan.plainBlocks.length, 1);
-  assert.equal(plainBlockText(plan.plainBlocks, 0, () => assert.fail("no AST serialization")), table + "\r\n");
+    [heading("Document"), intro, { type:"custom", name:tableBlockName, data:0 }, outro]);
+  assert.deepEqual(plan.plainBlocks, []);
+  assert.deepEqual(plan.tables, [block]);
+  assert.equal(plan.tables[0].rows.length, 600);
+});
+
+test("even a short wide table is routed to one scrollable grid", () => {
+  const headers = "ABCDEFGH".split("");
+  const markdown = `| ${headers.join(" | ")} |\n| ${headers.map(() => "---").join(" | ")} |\n| ${headers.join(" | ")} |`;
+  const head = headers.map(value => ({content:[text(value)]}));
+  const plan = formatted(planFixture(markdown, {blocks:[{type:"table",head,rows:[head]}]}));
+  assert.equal(plan.tables[0].head.length, 8);
+  assert.deepEqual(plan.sections[0].document.blocks, [{ type:"custom", name:tableBlockName, data:0 }]);
+});
+
+test("first paint uses a bounded prefix, then headings get exact virtualized jump targets", () => {
+  const headings = [heading("Root"), heading("Nested", 3), heading("A second root"), heading("Leaf", 6)];
+  const body = "Example paragraph. ".repeat(10);
+  const source = headings.map(h => "#".repeat(h.level) + " " + h.content[0].text + "\n\n" +
+    (body + "\n\n").repeat(30)).join("");
+  const first = firstMarkdownFrame(source, 450);
+  assert.equal(first.complete, false);
+  assert.ok(first.text.startsWith("# Root\n") && first.text.endsWith("\n\n") && !first.text.includes("Nested"));
+  const blocks = headings.flatMap(h => [h, ...Array.from({length:30}, () => paragraph(text(body)))]);
+  let parsed = 0;
+  const staged = stageMarkdownPreview(source, input => {
+    assert.equal(input, source);
+    parsed++;
+    return {blocks};
+  }, undefined, true);
+  assert.equal(parsed, 0, "P0 never invokes the global parser");
+  let firstSection, result;
+  for (let step = staged.next();; step = staged.next()) {
+    if (step.done) { result = formatted(step.value); break; }
+    if (step.value) firstSection ??= step.value.section;
+  }
+  assert.equal(parsed, 1);
+  assert.equal(firstSection.document.blocks[0], headings[0]);
+  assert.deepEqual(result.outline.map(entry => entry.level), [1, 3, 1, 6]);
+  assert.deepEqual(result.outline.map(entry => result.sections[entry.section].document.blocks[0]), headings);
+  assert.deepEqual(formatted(planMarkdownPreview(source, () => ({blocks}))).outline, []);
+  assert.deepEqual(formatted(planMarkdownPreview(source, () => ({blocks:[headings[0], paragraph(text(body.repeat(50)))]}),
+    undefined, true)).outline, []);
 });
 
 test("a long code line degrades even in a short document, without touching the prose", () => {
@@ -135,7 +171,6 @@ test("all oversized blocks or an unavailable parse fall back to the original sou
     "```\n" + "x".repeat(2049) + "\n```",
     "~~~\n" + "line\n".repeat(1501) + "~~~",
     "~~~\n" + ("中".repeat(300) + "\n").repeat(75) + "~~~",
-    "| Row |\n| --- |\n" + "| value |\n".repeat(120),
   ]) {
     let attempts = 0;
     assert.deepEqual(planMarkdownPreview(raw, () => { attempts++; noParse(); }), { kind: "source" });

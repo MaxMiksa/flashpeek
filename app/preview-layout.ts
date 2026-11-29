@@ -29,9 +29,9 @@ function estimatedWidth(line: string, em: number, mono: boolean, stopAt: number)
   return units * em;
 }
 
-type Block = { width: number; extraWidth: number; row: number; spacing: number };
+type Block = { width: number; extraWidth: number; row: number; spacing: number; noWrap: boolean };
 
-function layoutDocument(doc: Document, cap: Size) {
+function documentMetrics(doc: Document, cap: Size) {
   const minWidth = Math.min(minimumDocument.width, cap.width);
   const readingWidth = Math.min(760, cap.width);
   const insets = doc.markdown ? 64 : doc.lineNumbers ? 68 : 36;
@@ -42,10 +42,10 @@ function layoutDocument(doc: Document, cap: Size) {
   let start = 0, blankRows = 0;
   let paragraph = 0, paragraphLines = 0, possibleTableGutter = 0;
   let fence = "", firstCodeRow = false, table = false;
-  function add(width: number, row: number, spacing = 0, extraWidth = 0, prose = false, padding = 0) {
+  function add(width: number, row: number, spacing = 0, extraWidth = 0, prose = false, padding = 0, noWrap = false) {
     const gutters = insets + extraWidth;
     preferred = Math.max(preferred, Math.min(prose ? readingWidth : cap.width, Math.ceil(width + gutters)));
-    blocks.push({width, extraWidth:gutters, row, spacing:(blocks.length ? spacing : 0) + padding});
+    blocks.push({width, extraWidth:gutters, row, spacing:(blocks.length ? spacing : 0) + padding,noWrap});
   }
   function flushParagraph() {
     if (paragraphLines) add(paragraph, proseRow, gap, 0, true);
@@ -102,7 +102,7 @@ function layoutDocument(doc: Document, cap: Size) {
     }
     if (paragraphLines === 1 && possibleTableGutter && line.includes("|") &&
         /^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$/.test(line.trimStart())) {
-      add(paragraph, 32, gap, possibleTableGutter);
+      add(paragraph, 32, gap, possibleTableGutter, false, 0, true);
       resetParagraph();
       table = true;
       continue;
@@ -119,7 +119,7 @@ function layoutDocument(doc: Document, cap: Size) {
     // Bare URLs are visible; inline destinations and reference IDs are not.
     if (line.includes("[")) line = line.replace(/!?\[([^\[\]]*)\](?:\([^()]*\)|\[[^\[\]]*\])/g, "$1");
     if (table && cells) {
-      add(estimatedWidth(line, 15, false, extent), 32, 0, cells);
+      add(estimatedWidth(line, 15, false, extent), 32, 0, cells, false, 0, true);
       continue;
     }
     table = false;
@@ -150,40 +150,52 @@ function layoutDocument(doc: Document, cap: Size) {
     let height = doc.markdown ? 96 : 68;
     for (const block of blocks) {
       const usable = Math.max(1, width - block.extraWidth);
-      const rows = block.width <= usable ? 1 : Math.ceil(block.width / (usable * (doc.markdown ? 0.93 : 1)));
+      // Tables scroll sideways; a wide row doesn't add wrapped lines.
+      const rows = block.noWrap || block.width <= usable
+        ? 1 : Math.ceil(block.width / (usable * (doc.markdown ? 0.93 : 1)));
       height += block.spacing + block.row * rows;
     }
     return height;
   }
+  return { preferred, sampled, heightAt };
+}
 
+function layoutDocument(doc: Document, cap: Size) {
+  const { preferred, sampled, heightAt } = documentMetrics(doc, cap);
   let width = preferred;
   let height = heightAt(width);
   const wider = Math.min(cap.width, doc.markdown ? Math.max(preferred, 920) : cap.width);
-  if (height > cap.height && wider > width) {
+  if (height >= cap.height * 0.78 && wider > width) {
     const shorter = heightAt(wider);
-    if (!sampled && shorter <= cap.height) {
-      // Widen only as far as necessary to show the rest without scrolling.
+    if (height - shorter >= Math.max(sourceRow, Math.min(height, cap.height) * 0.05)) {
+      // Aim to fit without scrolling. If that isn't possible, use the first
+      // width that captures most of the wrap savings, not the full width.
+      const goal = height > cap.height && shorter <= cap.height ? cap.height :
+        Math.max(shorter, Math.min(height * 0.92, Math.max(cap.height * 0.74, shorter + (height - shorter) * 0.2)));
       let left = width + 1, right = wider;
       while (left < right) {
         const middle = Math.floor((left + right) / 2);
-        if (heightAt(middle) <= cap.height) right = middle;
+        if (heightAt(middle) <= goal) right = middle;
         else left = middle + 1;
       }
       width = right;
       height = heightAt(width);
-    } else if (shorter <= height * 0.8) {
-      // Keep the narrower reading width unless extra width saves real vertical space.
-      width = wider;
-      height = shorter;
     }
   }
   return { width, height: sampled ? cap.height : Math.min(cap.height, Math.max(minimumDocument.height, height)) };
 }
 
+export function documentExceedsTwoViewports(doc: Document, viewport: Size) {
+  // A capped search is sufficient: sampled nonblank blocks alone provide a
+  // lower bound, and every wrap estimate saturates above two viewport heights.
+  const allowance = { ...viewport, height:viewport.height * 2 };
+  return documentMetrics(doc, allowance).heightAt(viewport.width) > allowance.height;
+}
+
 export function previewWindowSize(content: Document | (Size & {footer?: number}) | {notice: true} | {panel: Size},
     screen = fallbackScreen, work = screen): Size {
-  const cap = { width: Math.max(1, Math.floor(Math.min(screen.width * 2 / 3, work.width))),
-    height: Math.max(1, Math.floor(Math.min(screen.height * 2 / 3, work.height))) };
+  const cap = { width: Math.max(1, Math.floor(Math.min(screen.width, work.width) * 2 / 3)),
+    height: Math.max(1, Math.floor(Math.min(screen.height, work.height) * 2 / 3)) };
   if ("notice" in content) return {width:Math.min(420, cap.width),height:Math.min(minWindow.height, cap.height)};
   if ("body" in content) return layoutDocument(content, cap);
   if ("panel" in content) return {width:Math.min(content.panel.width, cap.width),

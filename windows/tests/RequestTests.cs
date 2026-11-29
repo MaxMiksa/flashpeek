@@ -368,6 +368,13 @@ internal static class RequestTests
             Require(!File.Exists(result), "PDF command requires a ready request");
             File.WriteAllText(Path.Combine(directory, "ready"), "");
             var reply = send(1, 2);
+            string textRequest = Path.Combine(directory, "pdf-text");
+            string textReply = Path.Combine(directory, "pdf-text-result.txt");
+            Require(!File.Exists(textReply), "text is not extracted during raster staging or paging");
+            File.WriteAllText(textRequest, "");
+            request.CheckPdfPage();
+            Require(SpinWait.SpinUntil(() => File.Exists(textReply), 3000) && new FileInfo(textReply).Length == 0,
+                "image-only PDF has no selectable text");
             string second = (string)reply["image"];
             Require((string)reply["status"] == "ok" && (int)reply["revision"] == 1 && (int)reply["page"] == 2 &&
                 (int)reply["pageCount"] == 2 && (int)reply["width"] == 96 && second != first &&
@@ -394,6 +401,35 @@ internal static class RequestTests
             Require((int)send(6, 1)["revision"] == 5, "closed viewers cannot request PDF pages");
         }
         finally { File.Delete(direct); }
+    }
+
+    private static void CheckPdfText(string path, string root, string worker)
+    {
+        const string content = "BT /F1 12 Tf 16 30 Td (Selectable PDF text) Tj ET";
+        WritePdfObjects(path, new[] {
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 185 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            PdfStream(content)
+        });
+        using (var request = PreviewRequest.Stage(path, root, worker))
+        {
+            var data = ReadRequest(root);
+            Require((int)data["pageCount"] == 1 && (int)data["page"] == 1 && (bool)data["pdfText"],
+                "a single-page PDF can request its selectable text");
+            string directory = Path.GetDirectoryName(request.RequestPath);
+            string command = Path.Combine(directory, "pdf-text"), result = Path.Combine(directory, "pdf-text-result.txt");
+            File.WriteAllText(command, "");
+            request.CheckPdfPage();
+            Require(!File.Exists(result), "PDF text waits for a ready request");
+            File.WriteAllText(Path.Combine(directory, "ready"), "");
+            request.CheckPdfPage();
+            Require(SpinWait.SpinUntil(() => File.Exists(result), 3000) && File.ReadAllText(result).Trim() == "Selectable PDF text",
+                "return PDF content, not metadata or raster OCR");
+            Require(!File.Exists(command) && !File.Exists(Path.Combine(directory, "pdf-text-result.tmp")),
+                "publish the completed text atomically");
+        }
     }
 
     private static void RunWorkerFixture(string[] args)
@@ -535,6 +571,7 @@ internal static class RequestTests
                 File.Copy(pdf, bmp, true);
                 using (PreviewRequest.Stage(bmp, root, worker, cache: cache))
                     RequireNotice(ReadRequest(root), "failed", "invalid-image");
+                CheckPdfText(pdf, root, worker);
             }
             WritePdf(pdf, 9001);
             using (PreviewRequest.Stage(pdf, root, worker)) RequireNotice(ReadRequest(root), "limit", "too-many-pixels");
@@ -597,21 +634,35 @@ internal static class RequestTests
 
     private static void WritePdf(string file, int pageWidth)
     {
-        var objects = new[] {
+        WritePdfObjects(file, new[] {
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + pageWidth + " 2250] /Resources << >> >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << >> >>"
-        };
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + pageWidth + " 2250] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 6 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << >> >>",
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 " +
+                "/Filter /ASCIIHexDecode /Length 3 >>\nstream\n7F>\nendstream",
+            PdfStream("q 16 0 0 16 10 10 cm /Im1 Do Q"),
+        });
+    }
+
+    private static string PdfStream(string content)
+    {
+        return "<< /Length " + content.Length + " >>\nstream\n" + content + "\nendstream";
+    }
+
+    private static void WritePdfObjects(string file, string[] objects)
+    {
         var pdf = new StringBuilder("%PDF-1.4\n");
-        var xref = new StringBuilder("xref\n0 5\n0000000000 65535 f \n");
+        int entries = objects.Length + 1;
+        var xref = new StringBuilder("xref\n0 " + entries + "\n0000000000 65535 f \n");
         for (int i = 0; i < objects.Length; i++)
         {
             xref.Append(pdf.Length.ToString("D10")).Append(" 00000 n \n");
             pdf.Append(i + 1).Append(" 0 obj\n").Append(objects[i]).Append("\nendobj\n");
         }
         int startXref = pdf.Length;
-        pdf.Append(xref).Append("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n").Append(startXref).Append("\n%%EOF\n");
+        pdf.Append(xref).Append("trailer\n<< /Size ").Append(entries).Append(" /Root 1 0 R >>\nstartxref\n")
+            .Append(startXref).Append("\n%%EOF\n");
         File.WriteAllText(file, pdf.ToString(), Encoding.ASCII);
     }
 
