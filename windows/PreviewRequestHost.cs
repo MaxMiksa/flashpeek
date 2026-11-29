@@ -338,7 +338,7 @@ internal unsafe sealed class PreviewRequestHost
             pending = null;
             DismissView = active.CanDismiss() ? pendingInput.View.View : IntPtr.Zero;
             pendingInput = null;
-            if (active.HasPdf && (active.Has("pdf-page.json") || active.Has("pdf-text"))) Wake();
+            if (active.HasPdf && (active.Has("pdf-page.json") || active.Has(PreviewRequest.PdfTextCommand))) Wake();
             if (!scheduledCleanup)
             {
                 scheduledCleanup = true;

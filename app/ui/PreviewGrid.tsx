@@ -1,6 +1,7 @@
 import { signal, View } from "nsh";
 import { DataTable } from "nsh/base";
 import type { DataTableRange } from "nsh/base";
+import { gridRowHeight as rowHeight } from "../preview-layout";
 import type { Grid } from "../worksheet-preview";
 import { palette, radius, type } from "./preview-theme";
 
@@ -12,7 +13,6 @@ const parts = {
   rowHover:{ backgroundColor:palette.inlineCode }, cellSelected:{ backgroundColor:palette.hover },
   resizeHandle:{ backgroundColor:palette.line },
 };
-const rowHeight = 30;
 const columnWidth = 136;
 
 export function PreviewGrid(props: { grid: Grid; label: string; worksheet?: boolean; height?: number;
@@ -56,8 +56,4 @@ export function PreviewGrid(props: { grid: Grid; label: string; worksheet?: bool
     rowHeader={false} rowSelectable={false} columnSelectable={false} cellSelectable movableColumns={false}
     onVisibleRowsChange={visibleRows} onVisibleColumnsChange={visibleColumns}/>
   </View>;
-}
-
-export function embeddedGridHeight(rows: number) {
-  return rowHeight * Math.min(rows + 1, 11) + 16;
 }

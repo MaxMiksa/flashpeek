@@ -791,8 +791,8 @@ int wmain(int argc, wchar_t** argv) {
         if (mode == L"pdf-text") {
             auto source = openLocal(argv[2], maxImageBytes * 4);
             if (source->Length() > maxImageBytes) throw Limit::Bytes;
-            extractPdfText(source.Get(), argv[3]);
-            std::printf("{}\n");
+            const auto status = extractPdfText(source.Get(), argv[3]);
+            std::printf("{\"status\":\"%s\"}\n", status);
             return 0;
         }
         ComPtr<IStream> bytes;

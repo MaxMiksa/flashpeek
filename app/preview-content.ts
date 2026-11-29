@@ -14,6 +14,10 @@ export type Playback = {kind: "audio" | "video"; asset: string; durationMs: numb
 export type Raster = {image: string; width: number; height: number; imageWidth?: number; imageHeight?: number};
 export type PdfCommand = {revision: number; page: number};
 export type PdfFrame = Raster & {page: number};
+export const pdfTextLimit = 16_000;
+export const pdfTextReplyLimit = 96 * 1024;
+type PdfTextFailure = "empty" | "failed" | "invalid" | "timeout";
+type PdfTextReply = {status: "ok" | "truncated"; text: string} | {status: PdfTextFailure};
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -97,6 +101,19 @@ export function parsePageReply(value: unknown, command: PdfCommand, count: numbe
   if (v.status !== "ok" || page !== command.page || !whole(page, 1, count) || v.pageCount !== count ||
       !isRaster(v) || v.imageWidth === undefined || v.imageHeight === undefined) return "failed";
   return {page, image: v.image, width: v.width, height: v.height, imageWidth: v.imageWidth, imageHeight: v.imageHeight};
+}
+
+export function parsePdfTextReply(value: unknown, revision: number): PdfTextReply | null {
+  const v = record(value);
+  if (!v || !whole(revision, 1) || v.revision !== revision) return null;
+  const {status, text} = v;
+  const fields = Object.keys(v).length;
+  if ((status === "ok" || status === "truncated") && fields === 3 &&
+      typeof text === "string" && text.length <= pdfTextLimit && text.trim())
+    return {status, text};
+  if (fields === 2 && (status === "empty" || status === "failed" || status === "invalid" || status === "timeout"))
+    return {status};
+  return {status:"failed"};
 }
 
 export type Transport = {duration: number; time: number; scrubbing: number | null; playing: boolean; ended: boolean;

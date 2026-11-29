@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { ImageBudget } from "./load-budget.ts";
-import { control, isOfficeMarkdown, isOverview, isPlayback, mediaByteLimit, mediaTime, pageTarget, parsePageReply,
+import { control, isOfficeMarkdown, isOverview, isPlayback, mediaByteLimit, mediaTime, pageTarget, parsePageReply, parsePdfTextReply, pdfTextLimit,
   transport, validOfficeFields, validPixels } from "./preview-content.ts";
 import { isNotice, noticeReason } from "./preview-notice.ts";
 import { documentExceedsTwoViewports, previewWindowSize } from "./preview-layout.ts";
@@ -37,6 +37,30 @@ test("the outline threshold measures wrapped content at the opening width, stric
   const long = Array(11).fill("字".repeat(55)).join("\n\n");
   assert.equal(documentExceedsTwoViewports(doc(long), viewport), true);
   assert.equal(documentExceedsTwoViewports(doc(long), {...viewport,width:930}), false);
+});
+
+test("tall embedded tables occupy at most 11 rows in the outline height estimate", () => {
+  const table = "| A | B |\n| --- | --- |\n" + "| Data | Value |\n".repeat(600);
+  const body = "# Report\n\n" + table + "\n## Summary\n\nA short paragraph.";
+  const doc = body => ({body, markdown:true, lineNumbers:false});
+  const viewport = {width:650, height:300};
+  assert.equal(documentExceedsTwoViewports(doc(body), viewport), false);
+  assert.equal(documentExceedsTwoViewports(doc(body + "\n\n" + "Another paragraph.\n\n".repeat(12)), viewport), true);
+});
+
+test("PDF text accepts only bounded replies for the current revision", () => {
+  const revision = 2;
+  const parse = fields => parsePdfTextReply({revision, ...fields}, revision);
+  const text = "字".repeat(pdfTextLimit);
+  assert.deepEqual(parse({status:"truncated", text}), {status:"truncated", text});
+  assert.deepEqual(parse({status:"ok", text:" Line\n"}), {status:"ok", text:" Line\n"});
+  for (const status of ["empty", "failed", "invalid", "timeout"])
+    assert.deepEqual(parse({status}), {status});
+  for (const fields of [{status:"ok",text:text + "x"}, {status:"ok",text:" \n "},
+    {status:"empty",text:"no"}, {status:"ok",text:"text",page:1}, {status:"unknown"}])
+    assert.deepEqual(parse(fields), {status:"failed"});
+  assert.equal(parse({status:"ok",text:"Old text",revision:1}), null);
+  assert.equal(parsePdfTextReply({status:"ok",text:"Text",revision:0}, 0), null);
 });
 
 test("worksheet table keeps escaped cells, blank coordinates and the last column as one lazy grid", () => {

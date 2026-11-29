@@ -11,8 +11,14 @@ internal sealed partial class PreviewRequest
     private static readonly string[] PlaybackExtensions = "mp3 wav m4a flac ogg aac wma mp4 m4v mov webm mkv".Split(' ');
     private FileStream playbackLease;
     private string playbackAsset;
+    internal const string PdfTextCommand = "pdf-text.json";
+    internal const int PdfTextLimit = 16000, PdfTextReplyLimit = 96 * 1024;
+    private const int PdfCommandLimit = 256;
+    private const long PdfMaxRevision = 9007199254740991L;
+    private const string PdfTextScratch = "pdf-text-data.tmp";
     private static readonly string[] PdfMarkers = { "pdf-page.json", "pdf-page.tmp", "pdf-page-result.json", "pdf-page-result.tmp",
-        "pdf-text", "pdf-text.tmp", "pdf-text-result.txt", "pdf-text-result.tmp" };
+        PdfTextCommand, "pdf-text.tmp", "pdf-text-result.json", "pdf-text-result.tmp", PdfTextScratch,
+        "pdf-text", "pdf-text-result.txt" }; // Also prune abandoned markers from older releases.
     private PdfSession pdf;
     internal bool HasPdf { get { return pdf != null; } }
 
@@ -23,17 +29,29 @@ internal sealed partial class PreviewRequest
         internal PreviewImages Cache;
         internal bool OwnsCache;
         internal int Count;
-        internal long Revision;
-        internal bool TextAttempted;
+        internal long Revision, TextRevision;
+        internal Thread TextThread;
+        internal ManualResetEvent TextStop;
         internal volatile bool TextCancelled;
         internal readonly object TextPublication = new object();
         internal PreviewImages.Lease Previous;
 
         public void Dispose()
         {
-            lock (TextPublication) TextCancelled = true;
+            lock (TextPublication)
+            {
+                TextCancelled = true;
+                if (TextStop != null) TextStop.Set();
+            }
             if (Previous != null) Previous.Dispose();
             if (OwnsCache) Cache.Dispose();
+        }
+
+        internal void DrainText()
+        {
+            Thread worker;
+            lock (TextPublication) worker = TextThread;
+            if (worker != null) worker.Join();
         }
     }
 
@@ -105,29 +123,11 @@ internal sealed partial class PreviewRequest
             CheckPdfText();
             return;
         }
-        var serializer = new JavaScriptSerializer { MaxJsonLength = 256, RecursionLimit = 4 };
-        Dictionary<string, object> command;
-        try
-        {
-            if (PreviewEdit.IsRedirected(directory) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return;
-            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
-            {
-                if (stream.Length < 1 || stream.Length > 256) return;
-                var bytes = new byte[(int)stream.Length];
-                if (Read(stream, bytes) != bytes.Length) return;
-                command = serializer.Deserialize<Dictionary<string, object>>(Utf8.GetString(bytes));
-            }
-        }
-        catch (ArgumentException) { return; }
-        catch (InvalidOperationException) { return; }
-        catch (IOException) { return; }
-        finally { if (!PreviewEdit.IsRedirected(directory)) File.Delete(path); }
-
-        object revisionValue, pageValue;
-        if (command == null || command.Count != 2 || !command.TryGetValue("revision", out revisionValue) ||
-            (!(revisionValue is int) && !(revisionValue is long)) || !command.TryGetValue("page", out pageValue)) return;
-        long revision = Convert.ToInt64(revisionValue);
-        if (revision <= pdf.Revision || revision > 9007199254740991L) return;
+        long revision;
+        var command = TakePdfCommand(path, out revision);
+        object pageValue;
+        if (command == null || command.Count != 2 || revision <= pdf.Revision ||
+            !command.TryGetValue("page", out pageValue)) return;
         pdf.Revision = revision;
         int page = pageValue is int ? (int)pageValue : 0;
         var reply = new Dictionary<string, object> { { "revision", revision }, { "status", "invalid" } };
@@ -174,7 +174,7 @@ internal sealed partial class PreviewRequest
             File.Delete(temp);
             using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                var bytes = Utf8.GetBytes(serializer.Serialize(reply));
+                var bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(reply));
                 output.Write(bytes, 0, bytes.Length);
             }
             if (File.Exists(result)) File.Replace(temp, result, null);
@@ -204,53 +204,133 @@ internal sealed partial class PreviewRequest
 
     private void CheckPdfText()
     {
-        string command = Path.Combine(directory, "pdf-text");
-        if (pdf.TextAttempted || !File.Exists(command)) return;
-        try
+        var session = pdf;
+        string command = Path.Combine(directory, PdfTextCommand);
+        if (session.Worker == null || !File.Exists(command)) return;
+        lock (session.TextPublication)
         {
-            if (PreviewEdit.IsRedirected(directory) || (File.GetAttributes(command) & FileAttributes.ReparsePoint) != 0 ||
-                new FileInfo(command).Length != 0) return;
-            pdf.TextAttempted = true;
-            File.Delete(command);
-            var session = pdf;
-            // Pointer-triggered text extraction must not delay turns or new
-            // requests. Its bounded worker owns no handle from the host loop.
-            ThreadPool.QueueUserWorkItem(_ => ExtractPdfText(session));
+            if (session.TextThread != null || session.TextCancelled) return;
+            long revision;
+            var data = TakePdfCommand(command, out revision);
+            if (data == null || revision <= session.TextRevision) return;
+            session.TextRevision = revision;
+            // A single background extraction per session; leave any newer
+            // command pending until this revision has finished publishing.
+            var stop = new ManualResetEvent(false);
+            session.TextStop = stop;
+            session.TextThread = new Thread(() => ExtractPdfText(session, revision, data.Count == 1, stop)) { IsBackground = true };
+            session.TextThread.Start();
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
     }
 
-    private void ExtractPdfText(PdfSession session)
+    private Dictionary<string, object> TakePdfCommand(string command, out long revision)
     {
-        string temporary = Path.Combine(directory, "pdf-text-result.tmp");
-        string result = Path.Combine(directory, "pdf-text-result.txt");
+        revision = 0;
+        Dictionary<string, object> data = null;
         try
         {
-            if (File.Exists(temporary) || File.Exists(result)) return;
-            Func<bool> current = () => !session.TextCancelled && LivePdf();
-            bool extracted = false;
+            if (PreviewEdit.IsRedirected(directory)) return null;
+            if ((File.GetAttributes(command) & FileAttributes.ReparsePoint) == 0)
+                using (var input = new FileStream(command, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (input.Length >= 1 && input.Length <= PdfCommandLimit)
+                    {
+                        var bytes = new byte[(int)input.Length];
+                        if (Read(input, bytes) == bytes.Length)
+                            data = new JavaScriptSerializer { MaxJsonLength = PdfCommandLimit, RecursionLimit = 4 }
+                                .Deserialize<Dictionary<string, object>>(Utf8.GetString(bytes));
+                    }
+                }
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (ArgumentException) { }
+        catch (InvalidOperationException) { }
+        try { File.Delete(command); }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        object value;
+        if (data == null || !data.TryGetValue("revision", out value) || (!(value is int) && !(value is long))) return null;
+        revision = Convert.ToInt64(value);
+        return revision >= 1 && revision <= PdfMaxRevision ? data : null;
+    }
+
+    private void ExtractPdfText(PdfSession session, long revision, bool valid, ManualResetEvent stop)
+    {
+        string scratch = Path.Combine(directory, PdfTextScratch);
+        Func<bool> current = () => !session.TextCancelled && LivePdf();
+        string status = valid ? "failed" : "invalid", body = null;
+        FileStream source = null;
+        string temporary = Path.Combine(directory, "pdf-text-result.tmp"), result = Path.Combine(directory, "pdf-text-result.json");
+        try
+        {
+            if (valid && current() && !PreviewEdit.IsRedirected(directory))
+            {
+                source = OpenPdf(session.Version);
+                status = MediaWorker.PdfText(session.Worker, Original, scratch, current, stop);
+                if (status == "ok" || status == "truncated") body = ReadPdfText(scratch);
+                else if (status != "empty" && status != "timeout") status = "failed";
+            }
+        }
+        catch (IOException) { status = "failed"; }
+        catch (UnauthorizedAccessException) { status = "failed"; }
+        catch (System.ComponentModel.Win32Exception) { status = "failed"; }
+        catch (ArgumentException) { status = "failed"; }
+        catch (InvalidOperationException) { status = "failed"; }
+        if (body == null && (status == "ok" || status == "truncated")) status = "failed";
+        lock (session.TextPublication)
+        {
             try
             {
-                if (current())
-                    using (OpenPdf(session.Version)) extracted = MediaWorker.PdfText(session.Worker, Original, temporary, current);
+                if (!current() || PreviewEdit.IsRedirected(directory)) return;
+                var reply = new Dictionary<string, object> { { "revision", revision }, { "status", status } };
+                if (body != null) reply["text"] = body;
+                var bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(reply));
+                if (bytes.Length > PdfTextReplyLimit) return;
+                File.Delete(temporary);
+                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    output.Write(bytes, 0, bytes.Length);
+                if (File.Exists(result)) File.Replace(temporary, result, null);
+                else File.Move(temporary, result);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
-            catch (System.ComponentModel.Win32Exception) { }
-            catch (InvalidOperationException) { }
-            lock (session.TextPublication)
+            finally
             {
-                if (!current() || PreviewEdit.IsRedirected(directory)) return;
-                if (!extracted || !File.Exists(temporary))
+                if (source != null) source.Dispose();
+                // Run() waits for the native process to release its handles,
+                // including when it was killed. Retry any close-time cleanup.
+                if (session.TextCancelled) CleanupDirectory(true);
+                else
                 {
-                    File.Delete(temporary);
-                    using (new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                    try
+                    {
+                        if (!PreviewEdit.IsRedirected(directory))
+                        {
+                            File.Delete(scratch);
+                            File.Delete(temporary);
+                        }
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
                 }
-                File.Move(temporary, result); // An empty file means no accessible text.
+                session.TextStop = null;
+                session.TextThread = null;
+                stop.Dispose();
             }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+    }
+
+    private static string ReadPdfText(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return null;
+        using (var input = File.OpenRead(path))
+        {
+            if (input.Length < 1 || input.Length > PdfTextLimit * 3) return null;
+            var bytes = new byte[(int)input.Length];
+            if (Read(input, bytes) != bytes.Length) return null;
+            string text = Utf8.GetString(bytes);
+            return text.Length <= PdfTextLimit && !String.IsNullOrWhiteSpace(text) ? text : null;
+        }
     }
 }

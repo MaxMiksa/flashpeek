@@ -8,6 +8,8 @@ const blockBudget = 384;
 const sectionBudget = 768;
 // Leave room for the editor viewport without charging for its off-screen lines.
 const plainBlockCost = 128;
+// TextView.parse pads every body row to the width of the table before TS can virtualize it.
+const tableCellBudget = 8192;
 export const plainBlockName = "preview-plain-block";
 export const tableBlockName = "preview-grid";
 
@@ -111,15 +113,6 @@ function sectionDocument(entries: Entry[]): TextViewDocument {
   return { blocks, footnotes: footnotes.length ? footnotes : undefined };
 }
 
-function tableDelimiter(line: string | undefined) {
-  if (!line) return false;
-  const columns = line.trim().split("|");
-  if (columns.length < 2) return false;
-  const start = columns[0] === "" ? 1 : 0;
-  const end = columns.at(-1) === "" ? columns.length - 1 : columns.length;
-  return start < end && columns.slice(start, end).every(column => /^:?-+:?$/.test(column.trim()));
-}
-
 export function firstMarkdownFrame(source: string, height: number) {
   const lineLimit = Math.max(8, Math.min(40, Math.ceil((height - 52) / 16)));
   const limit = Math.min(source.length, 4096);
@@ -136,9 +129,9 @@ export function firstMarkdownFrame(source: string, height: number) {
     if (line.trim()) sawText = true;
     start = next + 1;
   }
-  if (start === source.length || limit === source.length && source.indexOf("\n", start) < 0)
-    return { text: source, complete: true };
-  return { text: source.slice(0, boundary || start || limit), complete: false };
+  const complete = start === source.length || limit === source.length && source.indexOf("\n", start) < 0;
+  const text = complete ? source : source.slice(0, boundary || start || limit);
+  return { text, complete, plain: tableRanges(text.split(/\r\n?|\n/)).oversized.length > 0 };
 }
 
 function oversizedUtf8(source: string, start: number, end: number) {
@@ -157,16 +150,49 @@ function oversizedUtf8(source: string, start: number, end: number) {
   return false;
 }
 
+// A conservative lexical upper bound, not a Markdown parser. Count even
+// pipe-less body lines and include candidates inside containers and fences;
+// a fence-like line inside another block need not actually open a fence.
+function tableRanges(lines: string[]) {
+  const oversized: { start: number; end: number }[] = [];
+  const delimiter = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?$/;
+  const container = /^(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)]|\[\^[^\]]+\]:)[ \t]+)+/;
+  const blank = /^[ \t]*$/;
+  const width = (line: string) => line.split("|").length - Number(line.startsWith("|")) - Number(line.endsWith("|"));
+  let hasTable = false, cells = 0;
+  for (let end = 0; end < lines.length;) {
+    const start = end++;
+    if (blank.test(lines[start])) continue;
+    while (end < lines.length && !blank.test(lines[end])) end++;
+    for (let i = start + 1; i < end; i++) {
+      const rule = lines[i].trim().replace(container, "");
+      if (!(rule.includes("|") || lines[i - 1].includes("|")) || !delimiter.test(rule)) continue;
+      hasTable = true;
+      // Count raw delimiters (including escaped pipes in the header) so the
+      // estimate never depends on TextView's inline escape rules.
+      const header = lines[i - 1].trim().replace(container, "");
+      const cost = Math.max(width(header), width(rule)) * (end - i);
+      if (cells + cost > tableCellBudget) {
+        oversized.push({ start:i - 1, end });
+        break;
+      }
+      cells += cost;
+    }
+  }
+  return { oversized, hasTable };
+}
+
 function prescan(source: string) {
-  const lines = source.split("\n");
+  const lines = source.split(/\r\n?|\n/);
   const offsets = [0];
+  const { oversized, hasTable } = tableRanges(lines);
   let nonblank = 0;
   for (const line of lines) {
-    offsets.push(offsets[offsets.length - 1] + line.length + 1);
+    const end = offsets.at(-1)! + line.length;
+    offsets.push(end + (source.startsWith("\r\n", end) ? 2 : end < source.length ? 1 : 0));
     if (line.trim()) nonblank++;
   }
   const blocks: { start: number; end: number; textStart: number; textEnd: number }[] = [];
-  let hasTable = false;
   let remaining = nonblank;
   for (let i = 0; i < lines.length;) {
     const start = i;
@@ -190,9 +216,22 @@ function prescan(source: string) {
       i = end + 1;
       continue;
     }
-    if (line.includes("|") && tableDelimiter(lines[i])) hasTable = true;
   }
-  return { blocks, remaining, nonblank, lines: lines.length, hasTable };
+  for (const {start, end} of oversized) {
+    const from = offsets[start], to = offsets[end];
+    blocks.push({start:from, end:to, textStart:from, textEnd:to});
+  }
+  blocks.sort((a, b) => a.start - b.start);
+  const merged: typeof blocks = [];
+  for (const block of blocks) {
+    const previous = merged.at(-1);
+    if (previous && previous.end > block.start) {
+      previous.end = Math.max(previous.end, block.end);
+      previous.textStart = previous.start;
+      previous.textEnd = previous.end;
+    } else merged.push(block);
+  }
+  return { blocks:merged, remaining, nonblank, lines:lines.length, hasTable, unsafeTable:oversized.length > 0 };
 }
 
 export function* stageMarkdownPreview(source: string, parse: Parse, options: MarkdownOptions = markdownOptions,
@@ -200,6 +239,7 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
   const scan = prescan(source);
   const prefix = "PREVIEWBLOCK" + source.length + "X";
   const blocks = source.includes(prefix) ? [] : scan.blocks;
+  if (!blocks.length && scan.unsafeTable) return { kind: "source" };
   // Parse once before splitting so link definitions and footnote numbering remain global.
   let document: TextViewDocument;
   let plainBlocks: PlainBlock[] = [];
@@ -208,7 +248,7 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
     if (blocks.length) {
       // When almost all content is one raw block there is nothing to format.
       // Raw HTML block syntax may hide a fence, so keep the parser as arbiter there.
-      if (blocks.length === 1 && scan.remaining <= 1 && scan.nonblank - scan.remaining > scan.remaining * 8 &&
+      if (!scan.unsafeTable && blocks.length === 1 && scan.remaining <= 1 && scan.nonblank - scan.remaining > scan.remaining * 8 &&
           !/^\s*</m.test(source.slice(0, blocks[0].start))) return { kind: "source" };
       let end = 0;
       const pieces: string[] = [];
@@ -229,6 +269,7 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
       if (placeholders.size === blocks.length && found.size === blocks.length)
         plainBlocks = blocks.map(block => source.slice(block.textStart, block.textEnd));
       else {
+        if (scan.unsafeTable) return { kind: "source" };
         placeholders.clear();
         document = parse(source, options);
       }
@@ -265,6 +306,7 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
     const id = placeholders.get(block);
     if (id !== undefined) {
       yield* add({ block: placeholder(id), cost: plainBlockCost });
+      rich ||= scan.unsafeTable;
       continue;
     }
     const longCode = new Set<CodeBlock>();

@@ -159,8 +159,9 @@ internal sealed partial class PreviewRequest : IDisposable
                             if (failure == null && pdf)
                             {
                                 data["page"] = 1;
-                                if (worker != null) data["pdfText"] = true;
-                                request.pdf = new PdfSession { Worker = worker, Version = version,
+                                bool textAvailable = worker != null && File.Exists(worker);
+                                if (textAvailable) data["pdfText"] = true;
+                                request.pdf = new PdfSession { Worker = textAvailable ? worker : null, Version = version,
                                     Cache = cache, OwnsCache = ownsCache, Count = (int)data["pageCount"] };
                                 ownsCache = false;
                             }
@@ -610,16 +611,24 @@ internal sealed partial class PreviewRequest : IDisposable
 
     public void Dispose()
     {
-        bool hadPdf = pdf != null;
+        var session = pdf;
         if (watcher != null) { watcher.Dispose(); watcher = null; }
         if (image != null) { image.Dispose(); image = null; }
-        if (pdf != null) { pdf.Dispose(); pdf = null; }
+        if (session != null) { session.Dispose(); pdf = null; }
         if (playbackLease != null) { playbackLease.Dispose(); playbackLease = null; }
+        CleanupDirectory(session != null);
+        // The CLI and Explorer host may exit immediately on close, so let
+        // cancellation finish and the worker retry cleanup before returning.
+        if (session != null) session.DrainText();
+    }
+
+    private void CleanupDirectory(bool hadPdf)
+    {
         try
         {
             Guid id;
             if (!Guid.TryParseExact(Path.GetFileName(directory), "D", out id) ||
-                (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) return;
+                PreviewEdit.IsRedirected(directory)) return;
             foreach (var marker in Markers) File.Delete(Path.Combine(directory, marker));
             if (hadPdf || Original == null) foreach (var marker in PdfMarkers) File.Delete(Path.Combine(directory, marker));
             if (playbackAsset != null) DeletePlayback(playbackAsset);

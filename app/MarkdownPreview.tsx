@@ -4,10 +4,10 @@ import { Button, Editor, Popover, TextView } from "nsh/base";
 import type { TextViewCustomNode, TextViewStyles, TextViewTable } from "nsh/base";
 import { firstMarkdownFrame, inlineLabel, markdownOptions, plainBlockName, plainBlockText,
   sectionSize, stageMarkdownPreview, tableBlockName, type OutlineEntry, type Section } from "./markdown-preview-plan";
-import { documentExceedsTwoViewports } from "./preview-layout";
+import { documentExceedsTwoViewports, embeddedGridHeight } from "./preview-layout";
 import { worksheetPreview, type ColumnWindow, type Worksheet } from "./worksheet-preview";
 import { ChromeButton } from "./ui/PreviewChrome";
-import { embeddedGridHeight, PreviewGrid } from "./ui/PreviewGrid";
+import { PreviewGrid } from "./ui/PreviewGrid";
 import { chrome, motion, palette, radius, space, type } from "./ui/preview-theme";
 
 const viewport = { flex: 1, minHeight: 0 };
@@ -144,9 +144,10 @@ function ReadingPreview(props: PreviewProps) {
       openingWidth={props.openingSize.width - readingInset * 2} onActionFocus={props.onActionFocus}/>;
   };
   function render(current: ReturnType<typeof mode>) {
-    if (current === "source")
+    if (current === "source" || (current === "first" && first.plain))
       return <View style={{ ...viewport, paddingTop: chrome.height + space.xs, paddingHorizontal: space.sm }}>
-        <Editor value={source} style={{ ...viewport, backgroundColor: palette.canvas }} onLayout={ready}
+        <Editor value={current === "source" ? source : first.text}
+          style={{ ...viewport, backgroundColor: palette.canvas }} onLayout={ready}
           readOnly softWrap highlighting={false} activeLine={false} scrollBeyondLastLine={false}/>
       </View>;
     if (current === "first" || current === "short")

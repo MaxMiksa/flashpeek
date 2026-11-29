@@ -105,11 +105,14 @@ internal static class MediaWorker
         return null;
     }
 
-    internal static bool PdfText(string worker, string source, string temporary, Func<bool> current)
+    internal static string PdfText(string worker, string source, string temporary, Func<bool> current, WaitHandle stop)
     {
-        Dictionary<string, object> ignored;
-        return Run(worker, "pdf-text \"" + source + "\" \"" + temporary + "\"", "invalid-pdf", current,
-            out ignored, null, null) == null;
+        Dictionary<string, object> result;
+        string failure = Run(worker, "pdf-text \"" + source + "\" \"" + temporary + "\"", "failed", current,
+            out result, null, new[] { stop });
+        if (failure != null) return failure == "timeout" ? "timeout" : "failed";
+        object status;
+        return result.TryGetValue("status", out status) && status is string ? (string)status : "failed";
     }
 
     private static string Run(string worker, string arguments, string failed, Func<bool> current,

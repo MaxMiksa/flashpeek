@@ -368,13 +368,12 @@ internal static class RequestTests
             Require(!File.Exists(result), "PDF command requires a ready request");
             File.WriteAllText(Path.Combine(directory, "ready"), "");
             var reply = send(1, 2);
-            string textRequest = Path.Combine(directory, "pdf-text");
-            string textReply = Path.Combine(directory, "pdf-text-result.txt");
+            string textReply = Path.Combine(directory, "pdf-text-result.json");
             Require(!File.Exists(textReply), "text is not extracted during raster staging or paging");
-            File.WriteAllText(textRequest, "");
+            SendPdfText(directory, 1);
             request.CheckPdfPage();
-            Require(SpinWait.SpinUntil(() => File.Exists(textReply), 3000) && new FileInfo(textReply).Length == 0,
-                "image-only PDF has no selectable text");
+            var empty = WaitPdfText(directory, 1);
+            Require((string)empty["status"] == "empty" && !empty.ContainsKey("text"), "image-only PDF has no selectable text");
             string second = (string)reply["image"];
             Require((string)reply["status"] == "ok" && (int)reply["revision"] == 1 && (int)reply["page"] == 2 &&
                 (int)reply["pageCount"] == 2 && (int)reply["width"] == 96 && second != first &&
@@ -403,38 +402,141 @@ internal static class RequestTests
         finally { File.Delete(direct); }
     }
 
-    private static void CheckPdfText(string path, string root, string worker)
+    private static void SendPdfText(string directory, long revision)
     {
-        const string content = "BT /F1 12 Tf 16 30 Td (Selectable PDF text) Tj ET";
+        string temporary = Path.Combine(directory, "pdf-text.tmp");
+        File.WriteAllText(temporary, new JavaScriptSerializer().Serialize(new { revision }));
+        File.Move(temporary, Path.Combine(directory, "pdf-text.json"));
+    }
+
+    private static Dictionary<string, object> WaitPdfText(string directory, long revision)
+    {
+        string result = Path.Combine(directory, "pdf-text-result.json");
+        var serializer = new JavaScriptSerializer();
+        Dictionary<string, object> reply = null;
+        Require(SpinWait.SpinUntil(() => {
+            if (!File.Exists(result)) return false;
+            try
+            {
+                using (var input = new FileStream(result, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                using (var reader = new StreamReader(input))
+                {
+                    Require(input.Length <= PreviewRequest.PdfTextReplyLimit, "PDF reply size bound");
+                    reply = serializer.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
+                    return Convert.ToInt64(reply["revision"]) == revision;
+                }
+            }
+            catch (IOException) { return false; }
+        }, 3500), "PDF text result revision " + revision);
+        return reply;
+    }
+
+    private static void WriteTextPdf(string path, string content)
+    {
         WritePdfObjects(path, new[] {
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 185 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 2200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
             PdfStream(content)
         });
+    }
+
+    private static void CheckPdfText(string path, string root, string worker)
+    {
+        WriteTextPdf(path, "BT /F1 12 Tf 16 30 Td (Selectable PDF text) Tj ET");
         using (var request = PreviewRequest.Stage(path, root, worker))
         {
             var data = ReadRequest(root);
             Require((int)data["pageCount"] == 1 && (int)data["page"] == 1 && (bool)data["pdfText"],
                 "a single-page PDF can request its selectable text");
             string directory = Path.GetDirectoryName(request.RequestPath);
-            string command = Path.Combine(directory, "pdf-text"), result = Path.Combine(directory, "pdf-text-result.txt");
-            File.WriteAllText(command, "");
+            string command = Path.Combine(directory, "pdf-text.json"), result = Path.Combine(directory, "pdf-text-result.json");
+            SendPdfText(directory, 1);
             request.CheckPdfPage();
             Require(!File.Exists(result), "PDF text waits for a ready request");
             File.WriteAllText(Path.Combine(directory, "ready"), "");
             request.CheckPdfPage();
-            Require(SpinWait.SpinUntil(() => File.Exists(result), 3000) && File.ReadAllText(result).Trim() == "Selectable PDF text",
-                "return PDF content, not metadata or raster OCR");
+            var reply = WaitPdfText(directory, 1);
+            Require((string)reply["status"] == "ok" && ((string)reply["text"]).Trim() == "Selectable PDF text" && reply.Count == 3,
+                "return only revision, status and PDF content, not metadata or raster OCR");
             Require(!File.Exists(command) && !File.Exists(Path.Combine(directory, "pdf-text-result.tmp")),
                 "publish the completed text atomically");
+            File.WriteAllText(command, "{\"revision\":2,\"page\":1}");
+            request.CheckPdfPage();
+            reply = WaitPdfText(directory, 2);
+            Require((string)reply["status"] == "invalid" && reply.Count == 2, "reject a malformed command with a usable revision");
+            SendPdfText(directory, 1);
+            request.CheckPdfPage();
+            Require(!File.Exists(command) && (string)WaitPdfText(directory, 2)["status"] == "invalid",
+                "reject a stale command without overwriting a newer reply");
+            File.WriteAllText(command, "{\"revision\":3}" + new string(' ', 256));
+            request.CheckPdfPage();
+            Require(!File.Exists(command) && (string)WaitPdfText(directory, 2)["status"] == "invalid",
+                "reject an oversized command without consuming its revision");
+            var stamp = File.GetLastWriteTimeUtc(path);
+            try
+            {
+                File.SetLastWriteTimeUtc(path, stamp.AddMinutes(-1));
+                SendPdfText(directory, 3);
+                request.CheckPdfPage();
+                reply = WaitPdfText(directory, 3);
+                Require((string)reply["status"] == "failed" && !reply.ContainsKey("text"), "reject a changed original");
+            }
+            finally { File.SetLastWriteTimeUtc(path, stamp); }
+            SendPdfText(directory, 4);
+            request.CheckPdfPage();
+            Require((string)WaitPdfText(directory, 4)["status"] == "ok", "a failed extraction can be retried");
+        }
+
+        string lines = String.Join("\n", Enumerable.Range(0, 200).Select(i => "(" + i + " " +
+            String.Concat(Enumerable.Repeat("Selectable PDF text ", 5)) + ") Tj T*"));
+        WriteTextPdf(path, "BT /F1 8 Tf 10 TL 16 2100 Td\n" + lines + "\nET");
+        using (var request = PreviewRequest.Stage(path, root, worker))
+        {
+            string directory = Path.GetDirectoryName(request.RequestPath);
+            File.WriteAllText(Path.Combine(directory, "ready"), "");
+            SendPdfText(directory, 1);
+            request.CheckPdfPage();
+            var reply = WaitPdfText(directory, 1);
+            Require((string)reply["status"] == "truncated" && ((string)reply["text"]).Length == PreviewRequest.PdfTextLimit,
+                "native extraction detects and labels a bounded text prefix");
+        }
+    }
+
+    private static void CheckPdfTextCleanup(string path, string root, string worker)
+    {
+        using (var cache = new PreviewImages())
+        {
+            using (PreviewRequest.Stage(path, root, worker, cache: cache)) { }
+            using (var request = PreviewRequest.Stage(path, root, typeof(RequestTests).Assembly.Location, cache: cache))
+            {
+                string directory = Path.GetDirectoryName(request.RequestPath), scratch = Path.Combine(directory, "pdf-text-data.tmp");
+                File.WriteAllText(Path.Combine(directory, "ready"), "");
+                SendPdfText(directory, 1);
+                request.CheckPdfPage();
+                Require(SpinWait.SpinUntil(() => File.Exists(scratch), 1500), "worker holds exclusive scratch handle");
+                SendPdfText(directory, 2);
+                request.CheckPdfPage();
+                Require(File.Exists(Path.Combine(directory, "pdf-text.json")), "a retry waits behind its active extraction");
+                var reply = WaitPdfText(directory, 1);
+                Require((string)reply["status"] == "timeout" && !reply.ContainsKey("text"), "distinguish worker timeout from no text");
+                request.CheckPdfPage();
+                Require(SpinWait.SpinUntil(() => File.Exists(scratch), 1500), "retry starts a new extraction");
+                request.Dispose();
+                Require(!Directory.Exists(directory), "worker exit retries close-time cleanup before the host can exit");
+            }
         }
     }
 
     private static void RunWorkerFixture(string[] args)
     {
         if (args[0] == "webp") { Thread.Sleep(5000); return; }
+        if (args[0] == "pdf-text")
+        {
+            using (File.Create(args[2])) Thread.Sleep(5000);
+            return;
+        }
         File.Copy(args[1], args[2]);
         string suffix = args[0] == "bmp" ? ",\"format\":\"jpg\"" : "";
         Console.WriteLine("{\"width\":3,\"height\":2,\"imageWidth\":3,\"imageHeight\":2" + suffix + "}");
@@ -565,13 +667,14 @@ internal static class RequestTests
                 using (PreviewRequest.Stage(pdf, root, cache: cache))
                 {
                     var data = ReadRequest(root);
-                    Require((string)data["image"] == name && (int)data["pageCount"] == 2,
-                        "cached PDF retains page count without launching a worker");
+                    Require((string)data["image"] == name && (int)data["pageCount"] == 2 && !data.ContainsKey("pdfText"),
+                        "cached PDF retains page count without advertising a missing text worker");
                 }
                 File.Copy(pdf, bmp, true);
                 using (PreviewRequest.Stage(bmp, root, worker, cache: cache))
                     RequireNotice(ReadRequest(root), "failed", "invalid-image");
                 CheckPdfText(pdf, root, worker);
+                CheckPdfTextCleanup(pdf, root, worker);
             }
             WritePdf(pdf, 9001);
             using (PreviewRequest.Stage(pdf, root, worker)) RequireNotice(ReadRequest(root), "limit", "too-many-pixels");

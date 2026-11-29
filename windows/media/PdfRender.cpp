@@ -97,7 +97,7 @@ PdfRaster renderPdf(IStream* source, UINT pageNumber) try {
     throw static_cast<HRESULT>(error.code());
 }
 
-void extractPdfText(IStream* source, const wchar_t* output) {
+const char* extractPdfText(IStream* source, const wchar_t* output) {
     char header[5];
     readExact(source, header, sizeof(header));
     require(!std::memcmp(header, "%PDF-", sizeof(header)));
@@ -131,23 +131,27 @@ void extractPdfText(IStream* source, const wchar_t* output) {
     check(filter->Init(IFILTER_INIT_CANON_PARAGRAPHS | IFILTER_INIT_CANON_SPACES |
         IFILTER_INIT_HARD_LINE_BREAKS, 1, &contents, &flags));
     constexpr size_t limit = 16000;
+    constexpr size_t probeLimit = limit + 1;
     std::wstring text;
-    for (UINT i = 0; i < 2048 && text.size() < limit; ++i) {
+    bool ended = false;
+    for (UINT i = 0; i < 2048 && text.size() < probeLimit; ++i) {
         STAT_CHUNK chunk{};
         const auto status = filter->GetChunk(&chunk);
-        if (status == FILTER_E_END_OF_CHUNKS) break;
+        if (status == FILTER_E_END_OF_CHUNKS) { ended = true; break; }
         check(status);
         if (!(chunk.flags & CHUNK_TEXT) || !IsEqualGUID(chunk.attribute.guidPropSet, contents.guidPropSet) ||
             chunk.attribute.psProperty.ulKind != PRSPEC_PROPID || chunk.attribute.psProperty.propid != 19) continue;
         if (!text.empty() && chunk.breakType != CHUNK_NO_BREAK) text += L'\n';
-        while (text.size() < limit) {
+        while (text.size() < probeLimit) {
             wchar_t buffer[1024];
-            ULONG count = static_cast<ULONG>(std::min(std::size(buffer), limit - text.size()));
+            // Some filters need space for a terminator even when probing
+            // for just one extra character. Cap our copy, not their buffer.
+            ULONG count = static_cast<ULONG>(std::size(buffer));
             const auto result = filter->GetText(&count, buffer);
             if (result == FILTER_E_NO_MORE_TEXT) break;
             check(result);
-            require(count <= std::size(buffer) && count <= limit - text.size());
-            for (ULONG j = 0; j < count; ++j) {
+            require(count <= std::size(buffer));
+            for (ULONG j = 0; j < count && text.size() < probeLimit; ++j) {
                 auto c = buffer[j];
                 if (c == L'\r' || c == 0x2028 || c == 0x2029) c = L'\n';
                 if (c >= L' ' || c == L'\n' || c == L'\t') text += c;
@@ -155,8 +159,9 @@ void extractPdfText(IStream* source, const wchar_t* output) {
             if (!count || result == FILTER_S_LAST_TEXT) break;
         }
     }
+    if (text.size() > limit) text.resize(limit);
     if (!text.empty() && text.back() >= 0xd800 && text.back() <= 0xdbff) text.pop_back();
-    if (text.find_first_not_of(L" \n\t") == std::wstring::npos) return;
+    if (text.find_first_not_of(L" \n\t") == std::wstring::npos) return ended ? "empty" : "failed";
     const auto length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(),
         static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
     checkWin(length > 0);
@@ -167,5 +172,6 @@ void extractPdfText(IStream* source, const wchar_t* output) {
     check(CreateStreamOnHGlobal(nullptr, TRUE, &bytes));
     check(bytes->Write(utf8.data(), static_cast<ULONG>(utf8.size()), nullptr));
     publish(bytes.Get(), output);
+    return ended ? "ok" : "truncated";
 }
 }

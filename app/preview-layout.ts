@@ -10,6 +10,8 @@ const proseRow = 24;
 const sourceRow = 20;
 const gap = 12;
 const layoutBudget = 320;
+export const gridRowHeight = 30;
+export const embeddedGridHeight = (rows: number) => gridRowHeight * Math.min(rows + 1, 11) + 16;
 
 function estimatedWidth(line: string, em: number, mono: boolean, stopAt: number) {
   if (stopAt <= 0) return 0;
@@ -41,7 +43,12 @@ function documentMetrics(doc: Document, cap: Size) {
   let preferred = minWidth;
   let start = 0, blankRows = 0;
   let paragraph = 0, paragraphLines = 0, possibleTableGutter = 0;
-  let fence = "", firstCodeRow = false, table = false;
+  let fence = "", firstCodeRow = false, tableRows = 0, tableWidth = 0;
+  function flushTable() {
+    if (!tableRows) return;
+    add(tableWidth, embeddedGridHeight(tableRows - 1), gap, 0, false, 0, true);
+    tableRows = tableWidth = 0;
+  }
   function add(width: number, row: number, spacing = 0, extraWidth = 0, prose = false, padding = 0, noWrap = false) {
     const gutters = insets + extraWidth;
     preferred = Math.max(preferred, Math.min(prose ? readingWidth : cap.width, Math.ceil(width + gutters)));
@@ -82,7 +89,7 @@ function documentMetrics(doc: Document, cap: Size) {
       flushParagraph();
       fence = fence ? "" : marker;
       firstCodeRow = Boolean(fence);
-      table = false;
+      flushTable();
       continue;
     }
     if (fence) {
@@ -92,19 +99,19 @@ function documentMetrics(doc: Document, cap: Size) {
     }
     if (!line) {
       flushParagraph();
-      table = false;
+      flushTable();
       continue;
     }
     if (/^ {0,3}\[[^\[\]^]+\]:/.test(line)) {
       flushParagraph();
-      table = false;
+      flushTable();
       continue;
     }
     if (paragraphLines === 1 && possibleTableGutter && line.includes("|") &&
         /^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$/.test(line.trimStart())) {
-      add(paragraph, 32, gap, possibleTableGutter, false, 0, true);
+      tableRows = 1;
+      tableWidth = paragraph + possibleTableGutter;
       resetParagraph();
-      table = true;
       continue;
     }
     const cells = tableGutters(line);
@@ -118,11 +125,12 @@ function documentMetrics(doc: Document, cap: Size) {
     }
     // Bare URLs are visible; inline destinations and reference IDs are not.
     if (line.includes("[")) line = line.replace(/!?\[([^\[\]]*)\](?:\([^()]*\)|\[[^\[\]]*\])/g, "$1");
-    if (table && cells) {
-      add(estimatedWidth(line, 15, false, extent), 32, 0, cells, false, 0, true);
+    if (tableRows && !heading && !/^ {0,3}(?:>|[-+*][ \t]|\d{1,9}[.)][ \t]|(?:-{3,}|\*{3,}|_{3,})$)/.test(line)) {
+      tableRows++;
+      tableWidth = Math.max(tableWidth, estimatedWidth(line, 15, false, extent) + cells);
       continue;
     }
-    table = false;
+    flushTable();
     if (heading) {
       flushParagraph();
       const level = heading[1].length - 1;
@@ -144,6 +152,7 @@ function documentMetrics(doc: Document, cap: Size) {
     }
   }
   const sampled = start < doc.body.length;
+  flushTable();
   flushParagraph();
 
   function heightAt(width: number) {

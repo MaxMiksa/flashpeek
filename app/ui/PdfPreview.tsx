@@ -3,7 +3,7 @@ import { Editor } from "nsh/base";
 import { lstat, readFile, rename, unlink, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
-import { pageTarget, parsePageReply, type PdfCommand, type PdfFrame } from "../preview-content";
+import { pageTarget, parsePageReply, parsePdfTextReply, pdfTextReplyLimit, type PdfCommand, type PdfFrame } from "../preview-content";
 import { optionalStat } from "../request-files";
 import { ChromeButton } from "./PreviewChrome";
 import { chrome, palette, radius, space, type } from "./preview-theme";
@@ -15,13 +15,17 @@ export function PdfPreview(props: {
   const frame = signal(props.first), busy = signal(false), error = signal(false);
   const surfaces = signal([props.first]);
   const text = signal(""), textOpen = signal(false), textFocused = signal(false);
+  const textStatus = signal<"idle" | "loading" | "ok" | "truncated" | "empty" | "failed" | "invalid" | "timeout">("idle");
+  const textIntent = signal(false);
   let candidate: PdfFrame | undefined, live = true, revision = 0, firstReady = false;
-  let textRequested = false, openAfterText = false;
+  let textRevision = 0;
   let decodeTimer: ReturnType<typeof setTimeout> | undefined;
   let presentFrame: number | undefined;
   const dir = dirname(props.request), assets = dirname(dir);
   const commandPath = join(dir, "pdf-page.json"), temp = join(dir, "pdf-page.tmp");
   const response = join(dir, "pdf-page-result.json");
+  const textCommand = join(dir, "pdf-text.json"), textTemp = join(dir, "pdf-text.tmp");
+  const textResponse = join(dir, "pdf-text-result.json");
   const zh = props.zh;
   effect(() => () => {
     live = false;
@@ -29,27 +33,57 @@ export function PdfPreview(props: {
     cancelAnimationFrame(presentFrame);
   });
 
-  async function readText() {
-    if (!props.textAvailable || !firstReady || !live || textRequested) return;
-    textRequested = true;
-    const pending = join(dir, "pdf-text"), temporary = join(dir, "pdf-text.tmp");
-    const reply = join(dir, "pdf-text-result.txt");
+  async function readText(explicit = false) {
+    if (!props.textAvailable || !firstReady || !live || textStatus() === "loading" ||
+        (!explicit && textStatus() !== "idle")) return;
+    textStatus.set("loading");
+    const next = ++textRevision;
+    const pause = () => new Promise<void>(resolve => setTimeout(resolve, 50));
+    let ownsTemp = false;
     try {
-      await writeFile(temporary, "");
-      if (!live) { await unlink(temporary).catch(() => {}); return; }
-      await rename(temporary, pending);
+      // Don't replace a timed-out command that the host hasn't consumed yet.
+      const sendDeadline = Date.now() + 2800;
+      while (live && await optionalStat(textCommand)) {
+        if (Date.now() >= sendDeadline) { textStatus.set("timeout"); return; }
+        await pause();
+      }
+      if (!live) return;
+      ownsTemp = true;
+      await writeFile(textTemp, JSON.stringify({revision:next}));
+      if (!live) return;
+      await rename(textTemp, textCommand);
+      ownsTemp = false;
+      if (!live) { await unlink(textCommand).catch(() => {}); return; }
       const deadline = Date.now() + 2800;
       while (live && Date.now() < deadline) {
-        const info = await optionalStat(reply);
+        const info = await optionalStat(textResponse);
         if (info) {
-          const value = info.isFile() && info.size > 0 && info.size <= 64 * 1024
-            ? (await readFile(reply, "utf8")).trim() : "";
-          if (live && value) batch(() => { text.set(value); textOpen.set(openAfterText); });
-          return;
+          if (!info.isFile() || info.size < 1 || info.size > pdfTextReplyLimit) throw Error();
+          const reply = parsePdfTextReply(JSON.parse(await readFile(textResponse, "utf8")), next);
+          if (!live) return;
+          if (reply) {
+            batch(() => {
+              textStatus.set(reply.status);
+              if ("text" in reply) {
+                text.set(reply.text);
+                textOpen.set(textIntent());
+              }
+            });
+            return;
+          }
         }
-        await new Promise<void>(resolve => setTimeout(resolve, 50));
+        await pause();
       }
-    } catch { await unlink(temporary).catch(() => {}); }
+      if (live) textStatus.set("timeout");
+    } catch {
+      if (ownsTemp) {
+        await unlink(textTemp).catch(() => {});
+        ownsTemp = false;
+      }
+      if (live) textStatus.set("failed");
+    } finally {
+      if (ownsTemp) await unlink(textTemp).catch(() => {});
+    }
   }
 
   function toggleText() {
@@ -58,8 +92,8 @@ export function PdfPreview(props: {
       if (textOpen()) textFocused.set(false);
       textOpen.update(value => !value);
     } else {
-      openAfterText = true;
-      void readText();
+      textIntent.set(true);
+      void readText(true);
     }
   }
 
@@ -132,8 +166,28 @@ export function PdfPreview(props: {
   });
   effect(() => props.textAvailable ? keymap.bind("mod+shift+c", toggleText, {when:"always", overFocused:true}) : undefined);
 
-  const textButton = () => <ChromeButton icon="text" label={zh ? "PDF 文本" : "PDF text"} shortcut="Ctrl+Shift+C"
+  const textLabel = () => {
+    switch (textStatus()) {
+      case "empty":
+      case "failed":
+      case "invalid":
+      case "timeout": return zh ? "重试提取 PDF 文本" : "Retry PDF text extraction";
+      default: return zh ? "PDF 文本" : "PDF text";
+    }
+  };
+  const textButton = () => <ChromeButton icon="text" label={textLabel()} shortcut="Ctrl+Shift+C"
     scrim primary={textOpen()} onPress={toggleText}/>;
+  const textFeedback = () => {
+    if (!textIntent() || textOpen()) return null;
+    switch (textStatus()) {
+      case "loading": return zh ? "正在提取文本…" : "Extracting text…";
+      case "empty": return zh ? "此 PDF 没有可选文本。" : "This PDF has no selectable text.";
+      case "timeout": return zh ? "文本提取超时，可重试。" : "Text extraction timed out. Try again.";
+      case "failed":
+      case "invalid": return zh ? "无法提取文本，可重试。" : "Text extraction failed. Try again.";
+      default: return null;
+    }
+  };
 
   return <View style={{flex:1,minHeight:0,backgroundColor:palette.imageCanvas}}>
     <View style={{flex:1,minHeight:0}} onMouseMove={props.textAvailable ? () => { void readText(); } : undefined}>
@@ -150,7 +204,7 @@ export function PdfPreview(props: {
               else if (!firstReady && entry().image === frame().image) {
                 firstReady = true;
                 props.onReady();
-                if (openAfterText) void readText();
+                if (textIntent()) void readText(true);
               }
             }}
             onError={() => {
@@ -164,6 +218,10 @@ export function PdfPreview(props: {
         <View style={{position:"absolute",top:chrome.height + space.sm,right:space.sm,bottom:space.md,
           width:"54%",zIndex:2,padding:space.sm,borderRadius:radius.control,borderWidth:1,borderColor:palette.line,
           backgroundColor:palette.popup}}>
+          {textStatus() === "truncated" ? <Text accessibilityLiveRegion="polite"
+            style={{color:palette.warning,fontSize:type.body,paddingBottom:space.xs}}>
+            {zh ? "文本过长，仅显示开头。" : "Text truncated to the beginning of the document."}
+          </Text> : null}
           <Editor value={text()} style={{flex:1,minHeight:0,backgroundColor:palette.popup}}
             accessibilityLabel={zh ? "可复制的 PDF 文本" : "Selectable PDF text"}
             ref={editor => { requestAnimationFrame(() => { if (live && textOpen()) editor.focus(); }); }}
@@ -173,8 +231,16 @@ export function PdfPreview(props: {
             activeLine={false} scrollBeyondLastLine={false}/>
         </View>
       </If>
-      {props.count === 1 && text() ? <View style={{position:"absolute",left:space.md,bottom:space.md,zIndex:3}}
+      {props.count === 1 && props.textAvailable ? <View style={{position:"absolute",left:space.md,bottom:space.md,zIndex:3}}
         onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}>{textButton()}</View> : null}
+      {textFeedback() ? <View style={{position:"absolute",bottom:space.md,
+        left:props.count === 1 ? space.md + chrome.control + space.sm : space.md,right:space.md,
+        alignItems:"flex-start",zIndex:3,pointerEvents:"none"}}>
+        <Text accessibilityLiveRegion="polite" style={{backgroundColor:palette.popup,color:palette.fg,
+          borderRadius:radius.control,paddingHorizontal:space.sm,paddingVertical:space.xs,fontSize:type.body}}>
+          {textFeedback()}
+        </Text>
+      </View> : null}
     </View>
     {error() ? <Text accessibilityLiveRegion="polite" style={{position:"absolute",zIndex:2,bottom:48,left:0,right:0,
       pointerEvents:"none",paddingHorizontal:space.md,paddingVertical:space.xs,
@@ -184,7 +250,7 @@ export function PdfPreview(props: {
     {props.count > 1 ? <View role="toolbar" onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
       style={{height:44,justifyContent:"center",alignItems:"center",flexDirection:"row",gap:space.sm,
         borderTopWidth:1,borderColor:palette.line,backgroundColor:palette.canvas}}>
-      {text() ? <View style={{position:"absolute",left:space.md}}>{textButton()}</View> : null}
+      {props.textAvailable ? <View style={{position:"absolute",left:space.md}}>{textButton()}</View> : null}
       <ChromeButton icon="previous" label={zh ? "上一页" : "Previous page"} shortcut="← / ↑ / Page Up"
         disabled={busy() || pageTarget(frame().page, props.count, -1) === null} onPress={() => { void turn(-1); }}/>
       <Text accessibilityLiveRegion="polite" style={{minWidth:76,textAlign:"center",fontSize:type.body,

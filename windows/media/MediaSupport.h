@@ -115,5 +115,5 @@ ComPtr<IWICBitmapSource> jpegReduced(IWICImagingFactory* wic, IWICBitmapFrameDec
 bool extendedMode(std::wstring_view mode);
 DecodedRaster decodeExtended(IWICImagingFactory* wic, IStream* source, ULONGLONG length, std::wstring_view mode);
 PdfRaster renderPdf(IStream* source, UINT pageNumber);
-void extractPdfText(IStream* source, const wchar_t* output);
+const char* extractPdfText(IStream* source, const wchar_t* output);
 }

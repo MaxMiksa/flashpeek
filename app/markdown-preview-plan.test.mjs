@@ -64,6 +64,54 @@ test("even a short wide table is routed to one scrollable grid", () => {
   assert.deepEqual(plan.sections[0].document.blocks, [{ type:"custom", name:tableBlockName, data:0 }]);
 });
 
+test("a sparse wide table is bounded before both parsers, without stripping surrounding Markdown", () => {
+  const columns = 420;
+  const table = ["|" + "h|".repeat(columns), "|" + "-|".repeat(columns), ...Array(25).fill("|x|")].join("\r\n");
+  const source = "# Intro\r\n\r\n" + table + "\r\n\r\n**After**";
+  assert.equal(firstMarkdownFrame(table, 650).plain, true);
+  assert.equal(firstMarkdownFrame(source, 300).plain, false, "the bounded prefix can stop before a later unsafe table");
+  let parsed = 0;
+  const after = paragraph({type:"strong",content:[text("After")]});
+  const plan = formatted(planMarkdownPreview(source, input => {
+    parsed++;
+    assert.ok(!input.includes(table));
+    return {blocks:[heading("Intro"), paragraph(text(input.match(/PREVIEWBLOCK\d+X0/)[0])), after]};
+  }));
+  assert.equal(parsed, 1);
+  assert.deepEqual(plan.sections.flatMap(section => section.document.blocks), [heading("Intro"), placeholder(0), after]);
+  assert.equal(plan.plainBlocks[0].trimEnd(), table);
+  const inputs = [];
+  assert.deepEqual(planMarkdownPreview(source, input => { inputs.push(input); return {blocks:[]}; }), {kind:"source"});
+  assert.equal(inputs.length, 1, "a missing sentinel never reparses the unsafe source");
+  assert.notEqual(inputs[0], source);
+});
+
+test("table expansion budget covers nested tables, pipe-less rows and the sum of many tables", () => {
+  const table = [Array(400).fill("h").join("|"), Array(400).fill("-").join("|"), ...Array(21).fill("x")];
+  const quoted = table.map(row => "> " + row).join("\n");
+  assert.equal(firstMarkdownFrame(quoted, 650).plain, true);
+  assert.equal(firstMarkdownFrame(quoted.replaceAll("\n", "\r"), 650).plain, true);
+  assert.equal(firstMarkdownFrame(table.map(row => row === "x" ? "\u00a0" : row).join("\n"), 650).plain, true,
+    "Unicode whitespace isn't a Markdown blank line");
+  const medium = table.slice(0, 13).join("\n");
+  let parsed;
+  planMarkdownPreview([medium, medium, medium].join("\n\n"), input => { parsed = input; return {blocks:[]}; });
+  assert.equal(parsed.split(medium).length - 1, 1);
+  assert.equal(parsed.match(/PREVIEWBLOCK\d+X\d/g).length, 2);
+  const ordinary = "| Escaped \\| pipe | B |\n| -- | -- |\n| Fine | 2 |";
+  assert.equal(firstMarkdownFrame(ordinary, 650).plain, false);
+  assert.equal(firstMarkdownFrame("\`\`\`txt\n" + ordinary + "\n\`\`\`", 650).plain, false);
+});
+
+test("a small source cannot expand to a million cells during hydration", () => {
+  const table = [Array(950).fill("h").join("|"), Array(950).fill("-").join("|"), ...Array(1200).fill("|x|")].join("\n");
+  assert.ok(table.length < 64 * 1024 && table.split("\n").every(line => line.length <= 2048));
+  planMarkdownPreview(table, input => {
+    assert.match(input.trim(), /^PREVIEWBLOCK\d+X0$/);
+    return {blocks:[]};
+  });
+});
+
 test("first paint uses a bounded prefix, then headings get exact virtualized jump targets", () => {
   const headings = [heading("Root"), heading("Nested", 3), heading("A second root"), heading("Leaf", 6)];
   const body = "Example paragraph. ".repeat(10);
