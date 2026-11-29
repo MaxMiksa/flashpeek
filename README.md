@@ -19,7 +19,7 @@ Preview ships in two forms:
 
 ### File Explorer and the desktop
 
-Double-click `PreviewHotkey.exe` to enable previews for this Windows session. A lightweight tray icon shows running status and lets you toggle sign-in startup, check for updates (installed builds), or exit. To manage it from PowerShell, run `.\PreviewHotkey.exe --enable`, `--disable`, `--status`, or `--stop`. If QuickLook or PowerToys Peek also uses plain **Space**, disable or change that shortcut in the other app.
+Double-click `PreviewHotkey.exe` to enable previews for this Windows session. A lightweight tray icon shows running status and lets you toggle sign-in startup, check for updates (installed builds), or exit. To manage it from PowerShell, run `.\PreviewHotkey.exe --enable`, `--disable`, `--status`, or `--stop`. If another previewer also uses plain **Space**, exit it or change its shortcut before enabling Preview.
 
 Select one local file or folder in File Explorer or on the desktop and press **Space**. Supported text files can be edited in Preview. The shortcut does not apply to file dialogs, search boxes, or rename fields.
 
@@ -77,31 +77,33 @@ Preview focuses on minimal idle residency, fast progressive first-screen loading
 
 | Feature | Preview | QuickLook (QL-Win) | PowerToys Peek | WinQuickLook |
 | :--- | :--- | :--- | :--- | :--- |
-| **License & model** | Open-source (MIT), self-contained | Open-source (GPL), plugin-based | Open-source (MIT), PowerToys module | Open-source, minimal |
+| **License & model** | Open-source (MIT), self-contained | Open-source (GPL), plugin-based | Open-source (MIT), PowerToys module | [Open-source (Apache-2.0)](https://github.com/polymind-inc/WinQuickLook) |
 | **Entry points** | Explorer/Desktop (`Space`), native CLI, standard host protocol | Explorer/Desktop + 3rd-party file managers | Explorer (`Ctrl+Space` / `Shift+Space`) | Explorer/Desktop |
 | **Direct editing & save** | **Yes** — autosave for text/configs (with syntax validation), `Ctrl+S` for code, conflict protection | No (preview only) | No (copy text only) | No (preview only) |
-| **Markdown & code** | Rendered Markdown (offline math & Mermaid, `Ctrl+E` edit, outline), `Ctrl+F` search, CSV/TSV tables, Head/Tail chunked large text | Plain text built-in; code & Markdown mostly via plugins | Monaco Editor (150+ languages) & rendered Markdown | Basic text & code |
-| **Office & PDF** | Zero-dependency DOCX/XLSX/PPTX (+ bounded legacy `.doc`/`.xls`/`.ppt`) & multi-page PDF with native thumbnails and text copy | Office requires plugins / system handlers; native PDF | Relies on Windows preview handlers; native PDF | Limited Office; basic PDF |
+| **Markdown & code** | Rendered Markdown (offline math & Mermaid, `Ctrl+E` edit, outline), `Ctrl+F` search, CSV/TSV tables, Head/Tail chunked large text | Plain text built-in; code & Markdown mostly via plugins | Monaco Editor (150+ languages) & rendered Markdown | Markdown source and code highlighting in tested build |
+| **Office & PDF** | Zero-dependency DOCX/XLSX/PPTX (+ bounded legacy `.doc`/`.xls`/`.ppt`) & multi-page PDF with native thumbnails and text copy | Office requires plugins / system handlers; native PDF | Relies on Windows preview handlers; native PDF | Office via Windows preview handlers; built-in PDF viewer |
 | **Images, media & fonts** | Static/animated images, SVG, WIC HEIC/AVIF, RAW thumbnails, zoom/rotate/copy; local audio/video with frame step & copy; opt-in font preview | Common images/media (some formats depend on codecs/plugins) | Common images (incl. SVG/QOI) & basic media | Common images & basic media |
-| **Archives & folders** | Progressive paginated folder overview; ZIP/RAR/7z/TAR browsing with bounded single-entry & nested preview | Archive browsing via plugins | Folder summary only (no archive browsing) | Limited / none |
+| **Archives & folders** | Progressive paginated folder overview; ZIP/RAR/7z/TAR browsing with bounded single-entry & nested preview | Archive browsing via plugins | Folder summary only (no archive browsing) | Folder summary; ZIP showed no entries in testing |
 | **Window workflow** | Global zoom (`Ctrl +/-/0`), arrow-key neighbor stepping, pin & side-by-side windows, exits viewer on close | Borderless window, arrow-key stepping, plugin ecosystem | Pin window for side-by-side comparison | Minimal native Win11 UI |
 
 ### Performance & memory comparison
 
-Measured on the same Windows 11 machine (`Preview` from the [2026-11-30 loading architecture](docs/benchmarks/windows-2026-11-30-loading-arch.md) and [release benchmarks](docs/benchmarks/windows-2026-11-30-after.md); `QuickLook 4.5.0` and `PowerToys Peek 0.97.2` from the [2026-11-28 same-machine benchmark](docs/benchmarks/windows-2026-11-28-after.md); `WinQuickLook` reflects typical lightweight native behavior).
+Measured on the same Windows 11 machine: [Preview](docs/benchmarks/windows-2026-11-30-loading-arch.md) ([release benchmarks](docs/benchmarks/windows-2026-11-30-after.md)), [QuickLook and PowerToys Peek](docs/benchmarks/windows-2026-11-28-after.md), and [WinQuickLook](docs/benchmarks/windows-2026-11-30-winquicklook.md). WinQuickLook was tested from an unpackaged source build using Explorer **Space**, not the Store package or a CLI. Its times are medians to a visible matching title, not to the first frame of content; memory values during use are peak private memory. Different entry points and preview results make these figures a reference, not a speed ranking.
 
-| Metric | Preview (measured) | QuickLook 4.5.0 (measured) | PowerToys Peek 0.97.2 (measured) | WinQuickLook (reference) |
+| Metric | Preview (measured) | QuickLook 4.5.0 (measured) | PowerToys Peek 0.97.2 (measured) | WinQuickLook 3.11.11 (measured) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Idle resident memory** | **9.4 MB WS / 1.6 MB private** (0 viewer processes) | 115.9 MB WS / 85.5 MB private | 104.7 MB WS / 78.4 MB private (+ shared host) | Very low |
-| **Small text open / memory** | **285–303 ms / 84–86 MB** (warm reopen **34.7–45.7 ms**) | 475 ms / 435 MB (cold 1,431 ms) | 876 ms / 467 MB (cold 901 ms) | Fast, low memory |
-| **1,400-line code file** | **295 ms / 92 MB** | 471 ms / 428 MB | 851 ms / 572 MB | Fast, limited highlighting |
-| **Long Markdown / 600-row table** | **268–270 ms / 79 MB** | 496 ms / 586–690 MB | 852–853 ms / 381–413 MB | Varies by complexity |
-| **32 MiB log** | **293–336 ms / 88–91 MB** (Head/Tail & chunked) | 880 ms / 504 MB | 849 ms / 848 MB | Limited on huge files |
-| **12 MP PNG / 24 MP JPEG** | **268–272 ms / 100–102 MB** | 453–474 ms / 517–628 MB | 850–875 ms / 307–308 MB | Fast |
-| **PDF (first page / 24p thumbnails)** | **292 ms / 102 MB**; 24p thumb + paging peak **172 MB** | 648 ms / 505 MB | 853 ms / 508 MB | Fast (basic PDF) |
-| **Heavy formats (folder / PPTX / 4K)** | 6,000-item folder **277 ms**; 12-slide PPTX **329 ms**; 4K cover **290 ms** | 4K video 546 ms / 1,202 MB (Office via plugins) | 4K video 876 ms / 516 MB (Office via handlers) | Limited on heavy formats |
-| **Rapid 6-image burst** | Final frame **278 ms** (visible title **88 ms**), peak **253 MB** | 288 ms, peak **1,051 MB** | Not tested (CLI limitation) | Lightweight, may stall on heavy media |
-| **Resource release on close** | **0 viewer processes** (~152 ms after heavy media; ~2.6 s after light text) | Retains ~85–116 MB+ managed memory on hide | Retains PowerToys shared host & UI | Retains lightweight resident process |
+| **Idle resident memory** | **9.4 MB WS / 1.6 MB private** (0 viewer processes) | 115.9 MB WS / 85.5 MB private | 104.7 MB WS / 78.4 MB private (+ shared host) | 129.8 MB WS / 97.0 MB private |
+| **Small text open / memory** | **285–303 ms / 84–86 MB** (warm reopen **34.7–45.7 ms**) | 475 ms / 435 MB (cold 1,431 ms) | 876 ms / 467 MB (cold 901 ms) | No visible preview in 5/5 attempts |
+| **1,400-line code file** | **295 ms / 92 MB** | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB (highlighted TypeScript) |
+| **Long Markdown / 600-row table** | **268–270 ms / 79 MB** | 496 ms / 586–690 MB | 852–853 ms / 381–413 MB | 85 ms / 415 MB; 62 ms / 464 MB (both source view) |
+| **32 MiB log** | **293–336 ms / 88–91 MB** (Head/Tail & chunked) | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
+| **12 MP PNG / 24 MP JPEG** | **268–272 ms / 100–102 MB** | 453–474 ms / 517–628 MB | 850–875 ms / 307–308 MB | PNG 132 ms / 477 MB; JPEG had no visible preview in 5/5 attempts |
+| **PDF (first page / 24p thumbnails)** | **292 ms / 102 MB**; 24p thumb + paging peak **172 MB** | 648 ms / 505 MB | 853 ms / 508 MB | No visible preview in 5/5 single-page attempts |
+| **Heavy formats (folder / PPTX / 4K)** | 6,000-item folder **277 ms**; 12-slide PPTX **329 ms**; 4K cover **290 ms** | 4K video 546 ms / 1,202 MB (Office via plugins) | 4K video 876 ms / 516 MB (Office via handlers) | 12-folder summary 106 ms / 453 MB; no visible PPTX preview in 5/5 attempts; 4K player title 113 ms / 686 MB |
+| **Rapid 6-image burst** | Final frame **278 ms** (visible title **88 ms**), peak **253 MB** | 288 ms, peak **1,051 MB** | Not tested (CLI limitation) | Not tested |
+| **Resource release on close** | **0 viewer processes** (~152 ms after heavy media; ~2.6 s after light text) | Retains ~85–116 MB+ managed memory on hide | Retains PowerToys shared host & UI | Hid in 12 ms (median); one process remained, with 560 MB private at 300 ms after 4K |
+
+WinQuickLook's TXT, JPEG, PDF, and PPTX failures on this machine came from a file-association icon error before the window appeared, not from a confirmed lack of format support.
 
 <p align="center">
   <picture>

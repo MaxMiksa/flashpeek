@@ -4,6 +4,8 @@
 
 第一份可复用基线：[2026-11-28 三方对照及原始记录](benchmarks/windows-2026-11-28.md) · [优化前后实测对照](benchmarks/windows-2026-11-28-after.md)。
 
+同机补测：[WinQuickLook 的资源管理器快捷键、复跑方法及原始数据](benchmarks/windows-2026-11-30-winquicklook.md)；复用同一素材生成器，单列快捷键到窗口标题的读数。
+
 ## 固定场景
 
 | 场景 | 固定素材 | 必须区分 |
