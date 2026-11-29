@@ -285,7 +285,7 @@ internal sealed class PreviewCli
         PreviewRequest request = null;
         try
         {
-            request = PreviewRequest.Stage(Target, root, worker, readOnly: ReadOnly, language: Language, cliActions: true,
+            request = PreviewRequest.Stage(Target, root, worker, readOnly: ReadOnly, language: Language, cliActions: true, sessionParts: true,
                 begin: candidate => {
                     candidate.ForceNewWindow = NewWindow;
                     early = candidate.StartViewer(viewer);

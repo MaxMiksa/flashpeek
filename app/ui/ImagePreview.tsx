@@ -8,6 +8,7 @@ import { motion, palette, space, type } from "./preview-theme";
 import type { FontSpecimen } from "../preview-content";
 import { fontFooterHeight } from "../preview-layout";
 import { visualCompensation, type VisualZoom } from "../preview-zoom";
+import { animationAvailable, imagePhase, type ImagePhase } from "./image-presentation";
 
 export function ImagePreview(props: {src:string; animated?:string; width:number; height:number;
   pixelWidth?:number; pixelHeight?:number; keyboard:() => boolean; zh:boolean;
@@ -15,8 +16,8 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
   onReady:() => void; onError:() => void; onActionFocus:(focus:boolean) => void; onFeedback:(label:string) => void;
   onZoomChange:(zoomed:boolean) => void}) {
   const size = signal({width:0,height:0}), zoom = signal(1), quarter = signal(0);
-  const pan = signal({x:0,y:0}), actual = signal(false), current = signal(props.animated ?? props.src);
-  const broken = signal(false), loaded = signal(false);
+  const pan = signal({x:0,y:0}), actual = signal(false);
+  const phase = signal<ImagePhase>("still"), broken = () => phase() === "failed", loaded = signal(false);
   const controls = signal(false);
   let controlsFrame: number | undefined;
   const win = currentWindow(), zh = props.zh;
@@ -55,6 +56,31 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
       actual.set(false);
       zoom.set(value);
       pan.set(value === 1 ? {x:0,y:0} : position);
+    });
+  }
+  const imageStyle = () => nativeFit() ?
+    {position:"absolute",left:0,top:0,width:"100%",height:"100%",objectFit:"contain",pointerEvents:"none"} as const :
+    {position:"absolute",flexShrink:0,left:(size().width - width()) / 2 + offset().x,top:(size().height - height()) / 2 + offset().y,
+      width:width(),height:height(),objectFit:"contain",rotate:quarter() * 90,pointerEvents:"none"} as const;
+  async function tryAnimation(failedStill = false) {
+    const expected = phase();
+    const available = !!props.animated && await animationAvailable(fileURLToPath(props.animated),
+      () => live && phase() === expected, !failedStill);
+    if (live && phase() === expected) transition(failedStill ? "stillError" : "enhance",available);
+  }
+  function transition(event:Parameters<typeof imagePhase>[1], available = !!props.animated) {
+    if (!live || broken()) return;
+    phase.set(imagePhase(phase(),event,available));
+    if (broken()) props.onError();
+  }
+  function ready() {
+    if (!live || loaded() || broken()) return;
+    loaded.set(true);
+    props.onReady();
+    controlsFrame = requestAnimationFrame(() => {
+      if (!live) return;
+      controls.set(true);
+      if (phase() === "still" && props.animated) void tryAnimation();
     });
   }
   async function copy() {
@@ -98,20 +124,16 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
         pan.set({x:p.x + next.x - pointer.x,y:p.y + next.y - pointer.y});
         pointer = next;
       }}>
-      {broken() ? <PreviewStatus name="SVG" size="" reason={zh ? "无法显示图像，请查看源码。" : "The image couldn’t be displayed. View its source."}/> :
-        <Image src={current()} fadeDuration={reduceMotion() ? 0 : motion.reveal}
-          style={nativeFit() ? {position:"absolute",left:0,top:0,width:"100%",height:"100%",objectFit:"contain",pointerEvents:"none"} :
-            {position:"absolute",flexShrink:0,left:(size().width - width()) / 2 + offset().x,top:(size().height - height()) / 2 + offset().y,
-            width:width(),height:height(),objectFit:"contain",rotate:quarter() * 90,pointerEvents:"none"}}
-          onLoad={() => {
-            loaded.set(true);
-            props.onReady();
-            if (controlsFrame === undefined) controlsFrame = requestAnimationFrame(() => controls.set(true));
-          }}
-          onError={() => {
-            if (current() !== props.src) current.set(props.src);
-            else { broken.set(true); props.onError(); }
-          }}/>}
+      <If when={broken()}><PreviewStatus name="SVG" size="" reason={zh ? "无法显示图像，请查看源码。" : "The image couldn’t be displayed. View its source."}/></If>
+      <If when={phase() === "still" || phase() === "warming" || phase() === "poster"}>
+        <Image src={props.src} fadeDuration={reduceMotion() ? 0 : motion.reveal} style={imageStyle()}
+          onLoad={ready} onError={() => { void tryAnimation(true); }}/>
+      </If>
+      <If when={phase() === "warming" || phase() === "playing" || phase() === "animationOnly"}>
+        <Image src={props.animated!} fadeDuration={0}
+          style={{...imageStyle(),opacity:phase() === "warming" ? 0 : 1}}
+          onLoad={() => { transition("animationLoad"); ready(); }} onError={() => transition("animationError")}/>
+      </If>
     </View>
     {controls() && !broken() ? <View role="toolbar" onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
       style={{position:"absolute",bottom:space.sm,left:space.sm,flexDirection:"row",alignItems:"center",gap:space.xs}}>

@@ -395,6 +395,20 @@ Result encodeStill(IWICImagingFactory* wic, ComPtr<IWICBitmapSource> bitmap, Siz
 #include "RawPreview.inl"
 #include "FontPreview.inl"
 
+Result encodePdf(IWICImagingFactory* wic, IStream* output, const PdfRaster& pdf) {
+    auto pixels = pdf.pixels.get();
+    encodePixels(wic, output, pdf.target, pdf.target.w * 3, pixels, false, false);
+    STATSTG stat{};
+    check(output->Stat(&stat, STATFLAG_NONAME));
+    const bool jpeg = stat.cbSize.QuadPart > 2ull << 20;
+    if (jpeg) {
+        check(output->SetSize({}));
+        seek(output);
+        encodePixels(wic, output, pdf.target, pdf.target.w * 3, pixels, true, false);
+    }
+    return {pdf.full, pdf.target, jpeg ? "jpg" : "png", pdf.pageCount};
+}
+
 Result image(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std::wstring_view mode, HANDLE job, UINT page) {
     if (mode == L"raw") {
         auto source = openLocal(path, 96ull << 20);
@@ -404,22 +418,14 @@ Result image(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std:
     if (source->Length() > maxImageBytes) throw Limit::Bytes;
     if (mode == L"pdf") {
         const auto pdf = renderPdf(source.Get(), page);
-        auto pixels = pdf.pixels.get();
-        encodePixels(wic, output, pdf.target, pdf.target.w * 3, pixels, false, false);
-        STATSTG stat{};
-        check(output->Stat(&stat, STATFLAG_NONAME));
-        const bool jpeg = stat.cbSize.QuadPart > 2ull << 20;
-        if (jpeg) {
-            check(output->SetSize({}));
-            seek(output);
-            encodePixels(wic, output, pdf.target, pdf.target.w * 3, pixels, true, false);
-        }
-        return {pdf.full, pdf.target, jpeg ? "jpg" : "png", pdf.pageCount};
+        return encodePdf(wic, output, pdf);
     }
     if (extendedMode(mode)) {
         const auto decoded = decodeExtended(wic, source.Get(), source->Length(), mode);
-        return encodeStill(wic, decoded.bitmap, decoded.size, bounded(decoded.size), output, decoded.orientation,
+        auto result = encodeStill(wic, decoded.bitmap, decoded.size, bounded(decoded.size), output, decoded.orientation,
             canHaveAlpha(wic, decoded.bitmap.Get()));
+        result.stillOnly = decoded.stillOnly;
+        return result;
     }
     const bool jpeg = mode == L"jpeg";
     if (!jpeg) staticPng(source.Get());
@@ -879,7 +885,7 @@ ULONGLONG canonicalPcmDuration(Source* source) {
     return ULONGLONG(bytes) * 10000000 / perSecond;
 }
 
-void probeOrPoster(const wchar_t* path, std::wstring_view ext, const wchar_t* output, const wchar_t* staged) {
+void probeOrPoster(const wchar_t* path, std::wstring_view ext, const wchar_t* output, const wchar_t* staged, bool seekCover) {
     auto source = openLocal(path, 128ull << 20);
     if (source->Length() > (128ull << 20)) throw Limit::Bytes;
     if (output && ext == L"wav") {
@@ -909,7 +915,7 @@ void probeOrPoster(const wchar_t* path, std::wstring_view ext, const wchar_t* ou
             result.full.w, result.full.h, result.output.w, result.output.h);
         return;
     }
-    if (output && video && dimensions.w * dimensions.h > 3000000) {
+    if (output && video && (seekCover || dimensions.w * dimensions.h > 3000000)) {
         // Use the already-negotiated decoder. Never start a second worker,
         // and don't turn a playable video into a notice if no still is available.
         Result cover{};
@@ -1007,14 +1013,15 @@ static int runMedia(int argc, wchar_t** argv) {
     const std::wstring_view mode(argv[1]);
     const bool combined = mode == L"probe-or-poster";
     if (!combined && mode != L"jpeg" && mode != L"png" && mode != L"poster" && mode != L"pdf" &&
-        mode != L"pdf-text" && mode != L"probe" && mode != L"archive-raw" && mode != L"stage-playback" &&
+        mode != L"pdf-lease" && mode != L"pdf-text" && mode != L"probe" && mode != L"archive-raw" && mode != L"stage-playback" && mode != L"stage-playback-verified" &&
         mode != L"raw" && mode != L"font" && mode != L"video-frame" && !extendedMode(mode)) return 2;
     UINT page = mode == L"pdf-text" ? 0 : 1;
     FrameInfo frame;
     FontInfo font;
     std::wstring_view posterExt = L"mp4"; // Original standalone helper invocation.
     if (combined) {
-        if ((argc != 6 && argc != 8) || std::wstring_view(argv[4]) != L"--ext" ||
+        if ((argc != 6 && argc != 7 && argc != 8) || std::wstring_view(argv[4]) != L"--ext" ||
+            (argc == 7 && std::wstring_view(argv[6]) != L"--cover") ||
             (argc == 8 && std::wstring_view(argv[6]) != L"--stage")) return 2;
         posterExt = argv[5];
     } else if (mode == L"video-frame") {
@@ -1038,10 +1045,16 @@ static int runMedia(int argc, wchar_t** argv) {
         if (!page) return 2;
     }
     try {
-        if (mode == L"stage-playback") {
+        if (mode == L"stage-playback" || mode == L"stage-playback-verified") {
             const File job(startLimits(48ull << 20, 6000));
-            stagePlayback(argv[2], argv[3]);
-            std::puts("{}");
+            BYTE digest[32];
+            const bool verify = mode == L"stage-playback-verified";
+            stagePlayback(argv[2], argv[3], verify ? digest : nullptr);
+            if (verify) {
+                std::fputs("{\"sha256\":\"", stdout);
+                for (auto byte : digest) std::printf("%02x", unsigned(byte));
+                std::puts("\"}");
+            } else std::puts("{}");
             return 0;
         }
         const DWORD milliseconds = combined && argc == 8 ? 6000 : (combined || mode == L"probe") ? 3500 : mode == L"poster" ? 1250 :
@@ -1051,11 +1064,28 @@ static int runMedia(int argc, wchar_t** argv) {
         ComApartment apartment;
         if (combined || mode == L"probe") {
             probeOrPoster(argv[2], combined ? posterExt : std::wstring_view(argv[3]),
-                combined ? argv[3] : nullptr, combined && argc == 8 ? argv[7] : nullptr);
+                combined ? argv[3] : nullptr, combined && argc == 8 ? argv[7] : nullptr, combined && argc == 7);
             return 0;
         }
         if (mode == L"archive-raw") {
             rawArchive(argv[2], argv[3]);
+            return 0;
+        }
+        if (mode == L"pdf-lease") {
+            auto source = openLocal(argv[2], maxImageBytes * 4);
+            if (source->Length() > maxImageBytes) throw Limit::Bytes;
+            ComPtr<IWICImagingFactory> wic;
+            check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
+            servePdf(source.Get(), [&](PdfRaster raster, UINT number) {
+                ComPtr<IStream> bytes;
+                check(CreateStreamOnHGlobal(nullptr, TRUE, &bytes));
+                const auto r = encodePdf(wic.Get(), bytes.Get(), raster);
+                publish(bytes.Get(), argv[3]);
+                std::printf("{\"width\":%u,\"height\":%u,\"imageWidth\":%u,\"imageHeight\":%u,"
+                    "\"format\":\"%s\",\"pageCount\":%u,\"page\":%u}\n",
+                    r.full.w, r.full.h, r.output.w, r.output.h, r.format, r.pageCount, number);
+                require(!std::fflush(stdout));
+            });
             return 0;
         }
         if (mode == L"pdf-text") {
@@ -1081,6 +1111,7 @@ static int runMedia(int argc, wchar_t** argv) {
         std::printf("{\"width\":%u,\"height\":%u,\"imageWidth\":%u,\"imageHeight\":%u",
             result.full.w, result.full.h, result.output.w, result.output.h);
         std::printf(",\"format\":\"%s\"", result.format);
+        if (result.stillOnly) std::printf(",\"stillOnly\":true");
         if (result.pageCount) std::printf(",\"pageCount\":%u,\"page\":%u", result.pageCount, page);
         if (mode == L"font") {
             std::printf(",\"font\":{\"name\":"); jsonString(font.name);

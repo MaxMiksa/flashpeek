@@ -1,3 +1,4 @@
+import { workbookIndex } from "../worksheet-preview";
 import { List, Text, View, cleanup, computed, untracked, effect, signal } from "nsh";
 import type { Bounds, ListRef } from "nsh/types";
 import { Button, Editor, TextView } from "nsh/base";
@@ -6,6 +7,9 @@ import { lstat, readFile } from "fs/promises";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
 import { byteLabel, isOfficeMarkdown, parseArchiveReply, parseFolderPage, type FolderPages, type Overview, type OverviewRow } from "../preview-content";
+import { folderPageRows, folderWindowRows, slideFolderWindow, wholeFolderRows } from "../folder-page-window";
+import { hasSessionParts, requestSessionPart, cancelSessionPart } from "../session-parts";
+import { sessionFolderIndex, sessionFolderRows, sessionFolderStats } from "../folder-session-parts";
 import { catalogMatches, cycleMatch } from "../preview-interaction";
 import { boundedJson, publishReady, requestCancelled, requestOperation } from "../request-files";
 import type { Item } from "../preview-payload";
@@ -68,7 +72,7 @@ function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boole
     </View>;
 }
 
-type EntryView = {name:string; size:number; ext:string; nested?:Item; body?:string; truncated?:boolean; image?:{src:string;width:number;height:number}};
+type EntryView = {name:string; size:number; ext:string; nested?:Item; body?:string; truncated?:boolean; missingPrefix?:boolean; image?:{src:string;width:number;height:number}};
 
 export function OverviewPreview(props: {headerInset:number; railWidth:number; onSidebar:(width:number) => void; onEntry:(entry?:EntryView) => Bounds["size"] | undefined; overview: Overview; zh: boolean; request:string; folderPages?:FolderPages;
   archiveEntry?:true; archiveFormat?:string; search:SearchNavigation; searchOpen:boolean;
@@ -76,12 +80,18 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
   scale:number; visualZoom:VisualZoom; openingSize:Bounds["size"]; onSpace:(toggle:(() => void) | undefined) => void;
   onActionFocus:(focus:boolean) => void; onFeedback:(label:string) => void; onZoomChange:(zoomed:boolean) => void}) {
   const data = props.overview, zh = props.zh, folder = data.kind === "folder";
-  const rows = signal(data.entries.map((row, index) => ({row,index,key:String(index)})));
+  const session = folder && hasSessionParts(props.request);
+  const paging = signal<FolderPages | undefined>(props.folderPages);
+  const stats = signal<Overview | undefined>(undefined);
+  const indexFailed = signal(false), statsFailed = signal(false);
+  const pages = signal([{number:1, items:data.entries}]);
+  const firstPage = () => pages()[0].number, lastPage = () => pages()[pages().length - 1].number;
+  const rows = computed(() => folderWindowRows(pages()));
   const width = signal(props.openingSize.width);
-  const loading = signal(false), page = signal(1), pageFailed = signal(false), archiveBusy = signal(false);
+  const loading = signal(false), pageFailed = signal(false), archiveBusy = signal(false);
   const entry = signal<EntryView | undefined>(undefined);
   const inner = () => entry()?.nested?.overview;
-  const catalog = () => inner() ?? data;
+  const catalog = () => inner() ?? stats() ?? data;
   const displayingRows = () => !entry() || !!inner();
   const childSize = signal(props.openingSize);
   let sizedEntry:EntryView | undefined;
@@ -93,7 +103,7 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
       if (size) childSize.set(size);
     }
   });
-  const paging = props.folderPages, dir = dirname(props.request);
+  const dir = dirname(props.request);
   const matchIndex = signal(0);
   let archiveRevision = 0, list: ListRef | undefined, live = true, searchFrame: number | undefined;
   let entryEditor: EditorRef | undefined;
@@ -109,8 +119,8 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
   const matches = computed(() => catalogMatches(ordered(), item => item.row.name, props.search.query()));
   const active = () => props.searchOpen && displayingRows() ? matches().row(matchIndex()) : -1;
   function reveal(index: number) {
-    cancelAnimationFrame(searchFrame);
     if (index === -1) return;
+    cancelAnimationFrame(searchFrame);
     searchFrame = requestAnimationFrame(() => list?.scrollToIndex({index,animated:false,viewPosition:0.5}));
   }
   effect(() => {
@@ -132,30 +142,91 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
     });
     return () => props.search.register(undefined);
   });
-  cleanup(() => { live = false; cancelAnimationFrame(searchFrame); });
+  let indexFrame:number | undefined, statsRevision = 0;
+  const refreshed = new WeakSet<OverviewRow[]>();
+  cleanup(() => {
+    live = false; ++statsRevision; cancelAnimationFrame(searchFrame); cancelAnimationFrame(indexFrame);
+    if (session) for (const op of ["folder-index","folder-stats","folder-page"]) cancelSessionPart(props.request,op);
+  });
+  async function loadIndex() {
+    indexFailed.set(false);
+    try {
+      const value = await requestSessionPart(props.request,"folder-index",0);
+      if (!live) return;
+      const result = sessionFolderIndex(data,value);
+      // Replace the enumeration prefix wholesale. Its offsets have no meaning
+      // in the final, directories-first order and must never be appended.
+      pages.set([{number:1,items:result.entries}]);
+      paging.set(result.paging);
+      if (!loading()) void loadStats();
+    } catch { if (live) indexFailed.set(true); }
+  }
+  async function loadStats() {
+    if (!live || !session || !paging() || stats()) return;
+    const revision = ++statsRevision;
+    statsFailed.set(false);
+    try {
+      const value = await requestSessionPart(props.request,"folder-stats",0);
+      if (live && revision === statsRevision) {
+        stats.set(sessionFolderStats(value));
+        void refreshSizes(revision);
+      }
+    } catch { if (live && revision === statsRevision) statsFailed.set(true); }
+  }
+  // Only already-visible pages with directory sizes to fill can be refreshed.
+  // A page turn takes over the mailbox immediately; never resurrect an eviction.
+  async function refreshSizes(revision:number) {
+    const p = paging();
+    if (!p || p.total > wholeFolderRows || !stats()) return;
+    for (const old of pages()) {
+      if (!live || revision !== statsRevision || loading()) return;
+      if (refreshed.has(old.items) || !old.items.some(row => row.directory && !row.link && !row.cloud)) continue;
+      try {
+        const value = await requestSessionPart(props.request,"folder-page",old.number);
+        if (!live || revision !== statsRevision) return;
+        const items = sessionFolderRows(data,p,old.number,value);
+        refreshed.add(items);
+        pages.set(pages().map(page => page === old ? {number:old.number,items} : page));
+      } catch { return; } // sizes remain explicitly unknown, listing still navigable
+    }
+  }
+  if (session) indexFrame = requestAnimationFrame(() => { if (live) void loadIndex(); });
   effect(() => {
     // Ordinary folders sort/search over all their staged rows. Very large
     // folders stay page-by-page so a keystroke cannot pull unbounded data.
-    if (paging && paging.total <= 5000 && (props.sort || props.search.query()) &&
-        !loading() && !pageFailed() && page() < paging.count) void more();
+    const p = paging();
+    if (p && p.total <= wholeFolderRows && (props.sort || props.search.query()) &&
+        !loading() && !pageFailed()) {
+      if (firstPage() > 1) void loadPage(-1);
+      else if (lastPage() < p.count) void loadPage(1);
+    }
   });
-  async function more() {
-    if (!live || !paging || page() >= paging.count || loading()) return;
+  async function loadPage(step:1 | -1, manual = false) {
+    const p = paging();
+    if (!live || !p || loading()) return;
+    const value = step === 1 ? lastPage() + 1 : firstPage() - 1;
+    if (value < 1 || value > p.count) return;
+    if (session) { ++statsRevision; cancelSessionPart(props.request,"folder-stats"); }
     loading.set(true);
     pageFailed.set(false);
-    const value = page() + 1;
     try {
-      const next = parseFolderPage(await boundedJson(join(dir, "folder-page-" + value + ".json"), 1024 * 1024), paging, value);
+      const next = session ? sessionFolderRows(data,p,value,await requestSessionPart(props.request,"folder-page",value)) :
+        value === 1 ? data.entries : parseFolderPage(
+        await boundedJson(join(dir, "folder-page-" + value + ".json"), 1024 * 1024), p, value);
       if (!next) throw Error();
       if (live) {
-        rows.update(items => items.concat(next.map((row, index) => ({row,index:items.length + index,key:String(items.length + index)}))));
-        page.set(value);
+        if (stats()) refreshed.add(next);
+        pages.set(slideFolderWindow(pages(), {number:value, items:next}, p.total,!session || !!(props.sort || props.search.query())));
+        if (manual && !props.search.query()) reveal(ordered().findIndex(item => item.index === (value - 1) * folderPageRows));
       }
     } catch { if (live) {
       pageFailed.set(true);
-      props.onFeedback(zh ? "无法加载更多条目" : "Couldn’t load more entries");
+      props.onFeedback(zh ? "无法加载条目" : "Couldn’t load entries");
     } }
-    finally { if (live) loading.set(false); }
+    finally { if (live) {
+      loading.set(false);
+      if (session && !loading()) { if (stats()) void refreshSizes(statsRevision); else void loadStats(); }
+    } }
   }
   async function openEntry(index: number) {
     if (!live || !props.archiveEntry || archiveBusy() || entry()) return;
@@ -170,7 +241,8 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
         const sibling = join(dirname(dir), reply.previewRequest), request = join(sibling,"request.previewreq");
         if (sibling === dir || !(await lstat(sibling)).isDirectory()) throw Error("Invalid nested request directory");
         const {previewPayload} = await import("../preview-payload");
-        const nested = await previewPayload(await boundedJson(request, 1024 * 1024), request, undefined, true);
+        const current = () => live && revision === archiveRevision;
+        const nested = await previewPayload(await boundedJson(request, 1024 * 1024,current), request, undefined, true,current);
         if (nested.name !== reply.name || nested.size !== reply.size) throw Error("Mismatched nested entry");
         await prepareVisuals(nested, isOfficeMarkdown(nested));
         if (!live || await requestCancelled(request) || !live) return;
@@ -183,18 +255,23 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
       if (!info.isFile() || info.size !== reply.size) throw Error();
       const ext = /\.[^.]+$/.exec(reply.name)?.[0].slice(1).toLowerCase() ?? "";
       const selected: EntryView = {name:reply.name,size:reply.size,ext};
-      if (info.size <= 8 * 1024 * 1024 && (info.size <= 512 * 1024 || /^(?:png|jpe?g|gif|webp)$/.test(ext))) {
-        const {entryImageSize,entryText} = await import("../staged-entry");
+      const {archiveProbeLimit,archiveProbePlan,entryImageSize,entryText} = await import("../staged-entry");
+      const plan = archiveProbePlan(reply.name, ext, info.size, reply.prefixBytes);
+      if (!plan && archiveProbeLimit(reply.name, ext, info.size)) selected.missingPrefix = true;
+      if (live && plan) {
+        const probe = path + plan.suffix;
+        const probeInfo = plan.suffix ? await lstat(probe) : info;
+        if (!probeInfo.isFile() || probeInfo.size !== plan.bytes) throw Error("Invalid archive prefix");
         if (!live) return;
-        const bytes = await readFile(path);
+        const bytes = await readFile(probe);
         if (!live) return;
-        if (bytes.length !== info.size) throw Error();
-        const dimensions = entryImageSize(bytes, ext);
+        if (bytes.length !== plan.bytes) throw Error();
+        const sample = bytes.subarray(0, plan.sample);
+        const dimensions = entryImageSize(sample, ext);
         if (dimensions) selected.image = {...dimensions, src:pathToFileURL(path).href};
-        else if (bytes.length <= 512 * 1024) {
-          const limit = 160 * 1024;
-          selected.truncated = info.size > limit;
-          selected.body = entryText(reply.name, bytes.subarray(0,limit), selected.truncated);
+        else {
+          selected.truncated = info.size > plan.sample;
+          selected.body = entryText(reply.name, sample, selected.truncated);
           if (ext === "svg" && selected.body && !selected.truncated)
             selected.image = (await import("../visual-source")).inertSvg(selected.body);
         }
@@ -211,18 +288,26 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
   const showPacked = () => packed() && wide();
   const summary = () => {
     const data = catalog(), format = inner() ? entry()?.nested?.archiveFormat : props.archiveFormat;
-    const stats = !folder
+    if (session && !paging())
+      return zh ? `已预览 ${data.entries.length} 项 · 非最终顺序` : `${data.entries.length} entries previewed · Unsorted`;
+    if (session && !stats())
+      return zh ? `${paging()!.total} 个顶层条目` : `${paging()!.total} top-level entries`;
+    const counts = !folder
       ? (zh ? `${data.total} 个条目 · ${data.folders} 个文件夹` : `${data.total} entries · ${data.folders} folders`)
       : (zh ? `${data.files} 个文件 · ${data.folders} 个子文件夹` : `${data.files} files · ${data.folders} folders`);
     const sizes = packed() ? `${byteLabel(data.bytes)} → ${byteLabel(data.packedBytes)}` : byteLabel(data.bytes);
     const rate = data.compression === null ? "" : (zh ? "压缩率 " : "Savings ") + `${(100 * data.compression).toFixed(1)}%`;
-    return [folder ? "" : (format ?? data.kind).toUpperCase(), stats, sizes, rate].filter(Boolean).join(" · ");
+    return [folder ? "" : (format ?? data.kind).toUpperCase(), counts, sizes, rate].filter(Boolean).join(" · ");
   };
   const footnote = () => {
     const data = catalog();
+    if (session && !paging()) return indexFailed() ? (zh ? "无法加载完整目录" : "Full listing unavailable") :
+      (zh ? "正在整理完整目录…" : "Sorting the full listing…");
+    if (session && !stats()) return statsFailed() ? (zh ? "文件夹统计不可用" : "Folder totals unavailable") :
+      (zh ? "正在统计文件夹…" : "Counting folder contents…");
     return [data.timedOut ? (zh ? "扫描超时，统计不完整" : "Scan timed out; totals are partial") :
       data.truncated ? (zh ? "达到扫描上限，统计不完整" : "Scan limit reached; totals are partial") : "",
-      data.listLimited && !paging ? (zh ? "仅列出前 500 项" : "First 500 entries listed") : "",
+      data.listLimited && !paging() ? (zh ? "仅列出前 500 项" : "First 500 entries listed") : "",
       data.skipped ? (zh ? `跳过 ${data.skipped} 项` : `${data.skipped} items skipped`) : ""].filter(Boolean).join(" · ");
   };
   return <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
@@ -254,7 +339,7 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
               style={{flex:1,backgroundColor:palette.canvas}} value={item.body} language={item.ext}/>
             {item.truncated ? <PreviewNotice label={zh ? "仅显示条目开头" : "Showing only the beginning"}/> : null}
           </View> : <PreviewStatus name={item.name} size={byteLabel(item.size)}
-            reason={zh ? "此条目已提取，但不支持在压缩包内预览。" : "This entry was extracted, but its format can’t be previewed inside the archive."}/>}
+            reason={item.missingPrefix ? (zh ? "宿主未提供预览前缀，请先解压此条目。" : "The host did not provide a preview prefix. Extract the entry to preview it.") : zh ? "此条目已提取，但不支持在压缩包内预览。" : "This entry was extracted, but its format can’t be previewed inside the archive."}/>}
       </View>;
     }}
     <View accessibilityElementsHidden={!displayingRows()} style={{...stack,display:displayingRows() ? "flex" : "none"}}>
@@ -283,13 +368,18 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
     </List>
     {footnote() ? <Text style={{paddingHorizontal:sp(space.lg),paddingVertical:sp(space.sm),borderTopWidth:1,borderColor:palette.line,
       fontSize:sp(type.chrome),color:palette.fg}}>{footnote()}</Text> : null}
-    {paging ? <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",
+    {indexFailed() || statsFailed() ? <ChromeTextButton scale={props.scale} label={zh ? "重试" : "Retry"}
+      onPress={() => { if (indexFailed()) void loadIndex(); else void loadStats(); }}/> : null}
+    {(paging()?.count ?? 0) > 1 ? <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",
       paddingHorizontal:sp(space.lg),borderTopWidth:1,borderColor:palette.line}}>
       <Text style={{color:palette.secondary,fontSize:sp(type.chrome)}}>
-        {page() < paging.count && (props.sort || props.searchOpen) ? (zh ? "已加载条目 · " : "Loaded entries · ") : ""}{rows().length} / {paging.total}
+        {(firstPage() > 1 || lastPage() < paging()!.count) && (props.sort || props.searchOpen) ? (zh ? "当前范围 · " : "Current range · ") : ""}
+        {(firstPage() - 1) * folderPageRows + 1}–{Math.min(lastPage() * folderPageRows, paging()!.total)} / {paging()!.total}
       </Text>
-      {page() < paging.count ? <ChromeTextButton scale={props.scale} label={loading() ? (zh ? "正在加载…" : "Loading…") : (zh ? "加载更多" : "Load more")}
-        disabled={loading()} onPress={() => void more()}/> : null}
+      {firstPage() > 1 ? <ChromeTextButton scale={props.scale} label={zh ? "上一页" : "Previous"}
+        disabled={loading()} onPress={() => void loadPage(-1,true)}/> : null}
+      {lastPage() < paging()!.count ? <ChromeTextButton scale={props.scale} label={loading() ? (zh ? "正在加载…" : "Loading…") : (zh ? "加载更多" : "Load more")}
+        disabled={loading()} onPress={() => void loadPage(1,true)}/> : null}
     </View> : null}
     </View>
   </View>;
@@ -333,6 +423,7 @@ function NestedPreview(props:{railWidth:number; onSidebar:(width:number) => void
   return <View style={stack}>
     <View accessibilityElementsHidden={props.searchOpen} style={{...stack,display:props.searchOpen ? "none" : "flex"}}>
       <MarkdownPreview keyboard={() => /\.pptx$/i.test(f.name) && !props.searchOpen} headerInset={0} railWidth={props.railWidth} onSidebar={props.onSidebar} body={f.body!} styles={markdownStyles} office workbook={/\.xlsx?$/i.test(f.name)}
+        worksheets={/\.xlsx?$/i.test(f.name) ? workbookIndex(f) : undefined}
         zh={f.zh} request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides}
         scale={props.scale} openingSize={props.openingSize} onReady={() => {}} onActionFocus={props.onActionFocus}/>
     </View>

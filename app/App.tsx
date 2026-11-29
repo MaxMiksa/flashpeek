@@ -7,14 +7,15 @@ import { lstat, readFile, rename, stat, unlink, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 import process from "process";
 import { pathToFileURL } from "url";
-import { ImageBudget, skipHighlighting } from "./load-budget";
+import { runnerBudget, skipHighlighting } from "./load-budget";
 import { isOfficeMarkdown, parseTextReply, type TextAction } from "./preview-content";
 import { previewPayload, type Item } from "./preview-payload";
-import { gridPanel, worksheetPreview } from "./worksheet-preview";
+import { activateSessionParts } from "./session-parts";
+import { gridPanel, workbookIndex } from "./worksheet-preview";
 import { fontFooterHeight, minWindow, previewWindowSize, sidebarSize, windowCap } from "./preview-layout";
 import { interpolatePreviewFrame, nextZoom, physicalZoomKey, previewFrame as centeredFrame, unscaledVisual } from "./preview-zoom";
 import { noticeReason, readOnlyLabel } from "./preview-notice";
-import { boundedJson, optionalStat, publishReady, requestCancelled, requestOperation, waitForRequest, writePinned } from "./request-files";
+import { boundedJson, notifyRequestChange, optionalStat, publishReady, requestCancelled, requestChanges, requestOperation, saveReply, waitForRequest, writePinned } from "./request-files";
 import { ChromeTextButton, PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
 import { SearchBar } from "./ui/SearchBar";
 import type { SearchNavigation } from "./ui/SearchBar";
@@ -23,7 +24,7 @@ import { readPreferences, writePreferences, type OverviewSort, type PreviewPrefe
 import { createWarmStandby, standbyMilliseconds, warmMarker } from "./warm-standby";
 import { chrome, markdownStyles, motion, palette, shortcuts, space, type } from "./ui/preview-theme";
 import { canReloadDraft, configExtension, hasUnsavedDraft, isNewVersion, launchMonitor,
-  navigationKeys, parseDelimited, replacementReply, type Direction, type Navigable } from "./preview-interaction";
+  delimitedRevision, navigationKeys, type parseDelimited, replacementReply, type Direction, type Navigable } from "./preview-interaction";
 import { canParseMarkdownForSearch, markdownOptions } from "./markdown-preview-plan";
 import manifest from "./nsh.json";
 
@@ -112,7 +113,7 @@ function openingContent(f:Item, headerPinned:boolean, table?:ReturnType<typeof p
   if (slide) return {width:slide.width,height:slide.height,footer:chrome.height + space.xs};
   if (table) return {panel:gridPanel(table.headers.length,table.rows.length,new Map(),false)};
   if (isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name)) {
-    const grid = worksheetPreview(f.body ?? "")[0]?.grid;
+    const grid = workbookIndex(f)[0]?.grid;
     if (grid) return {panel:gridPanel(grid.headers.length,grid.rowCount,
       new Map(f.officeSheets?.[0]?.columns.map(c => [c.index,c.widthChars])),true)};
   }
@@ -210,8 +211,7 @@ function App() {
   let rootBase = minWindow, sidebar = 0, railBase:typeof minWindow | undefined;
   const railWidth = signal(0), nestedArrowKeys = signal(false);
   let windowBase = minWindow;
-  let decoded: ImageBudget | undefined;
-  let initialTable: ReturnType<typeof parseDelimited> | undefined;
+  let tableRevision: ReturnType<typeof delimitedRevision> | undefined;
   let serial = 0, lastRequest = "", timer: ReturnType<typeof setTimeout>;
   let queued: {request: string; ticket: number; wake:Promise<void>} | undefined;
   let reading = false;
@@ -434,6 +434,7 @@ function App() {
     timer = setTimeout(() => Application.quit(), delay);
   }
   function releaseContent() {
+    activateSessionParts();
     clearTimeout(timer);
     clearTimeout(updateTimer);
     cancelAnimationFrame(resizeFrame);
@@ -441,7 +442,7 @@ function App() {
     if (draft) clearTimeout(draft.timer);
     draft = undefined;
     sourceEditor = undefined;
-    initialTable = undefined;
+    tableRevision = undefined;
     paintedRequest = "";
     needsKeyTarget = false;
     batch(() => {
@@ -464,6 +465,7 @@ function App() {
   }
   async function hide(action: DismissAction = "closed") {
     const closing = ++serial;
+    notifyRequestChange();
     clearTimeout(timer);
     const pending = queued, request = item()?.request, supersedes = item()?.supersedes;
     queued = undefined;
@@ -473,7 +475,8 @@ function App() {
     if (pending) void mark(pending.request, "closed");
     await Promise.all([request && syncPin(request, false).then(() => mark(request, action)),
       supersedes && syncPin(supersedes, false).then(() => mark(supersedes, "closed"))]);
-    if (!recycle && closing === serial) await standby.enter(() => closing === serial && !item() && !recycle);
+    if (!recycle && closing === serial) await standby.enter(() => closing === serial && !item() && !recycle,
+      runnerBudget.underPressure());
   }
   function setStatus(edit: Draft, status: SaveStatus) {
     edit.status = status;
@@ -491,7 +494,7 @@ function App() {
     if (dismissing() || !f || !(f.visualSource?.kind === "svg" || delimiter(f) && f.body !== undefined ||
         isMarkdown(f) && f.editable) || sourceMode() === source) return;
     const sep = delimiter(f);
-    if (!source && sep && !parseDelimited(edit?.value ?? f.body ?? "", sep)) {
+    if (!source && sep && !tableRevision?.(edit?.value ?? f.body ?? "")) {
       showFeedback(f.zh ? "表格格式无效，已保留源码视图" : "Invalid table format; staying in source view");
       return;
     }
@@ -633,22 +636,25 @@ function App() {
     const revision = ++edit.revision;
     const dir = dirname(edit.item.request), result = join(dir, "save-result.json");
     const tmp = join(dir, "save.tmp");
-    await writeFile(tmp, JSON.stringify({revision, body}));
-    await rename(tmp, join(dir, "save.json"));
-    for (let i = 0; i < 50 && draft === edit; i++) {
-      await new Promise<void>(resolve => setTimeout(resolve, 100));
-      try {
-        const info = await stat(result);
-        if (!info.isFile() || info.size > 256) return "error";
-        const response = JSON.parse(await readFile(result, "utf8"));
-        if (response.revision !== revision) continue;
-        if (response.status === "saved" || response.status === "conflict" ||
-            response.status === "limit" || response.status === "invalid")
-          return response.status;
-        return "error";
-      } catch { /* Host has not yet published the reply. */ }
-    }
-    return "error";
+    const changes = requestChanges(), current = () => draft === edit && edit.revision === revision;
+    try {
+      if (!current()) return "error";
+      await writeFile(tmp, JSON.stringify({revision, body}));
+      if (!current()) { await unlink(tmp).catch(() => {}); return "error"; }
+      await rename(tmp, join(dir, "save.json"));
+      const deadline = Date.now() + 5000;
+      while (current() && Date.now() < deadline) {
+        try {
+          if (await optionalStat(result)) {
+            const response = saveReply(await boundedJson(result, 256, current),revision);
+            if (!current()) return "error";
+            if (response !== null) return response;
+          }
+        } catch { /* Host has not yet published the reply. */ }
+        await changes.wait(deadline);
+      }
+      return "error";
+    } finally { changes.close(); }
   }
   function save(edit: Draft): Promise<boolean> {
     clearTimeout(edit.timer);
@@ -742,6 +748,7 @@ function App() {
     if (item()?.request !== f.request) return;
     if (f.supersedes) {
       const notice: Item = {...f, image:undefined, notice:{kind:"failed", code:f.page === undefined ? "invalid-image" : "invalid-pdf"}};
+      activateSessionParts();
       imageZoomed.set(false);
       item.set(notice);
       requestAnimationFrame(() => painted(notice));
@@ -764,6 +771,7 @@ function App() {
     if (queued) void mark(queued.request, "closed");
     clearTimeout(timer);
     queued = {request, ticket:++serial, wake:standby.cancel()};
+    notifyRequestChange(); // Don't leave an obsolete preparing read asleep on its fallback tick.
     if (!reading) void readLatest();
   }
   async function readLatest() {
@@ -800,7 +808,8 @@ function App() {
       if (stale()) return;
       const value = JSON.parse(payload);
       payload = "";
-      const next = await previewPayload(value, request, handoff?.from.request);
+      const next = await previewPayload(value, request, handoff?.from.request, false, () => ticket === serial && !recycle);
+      if (stale()) return;
       const sep = next.body !== undefined && !next.textPaging ? delimiter(next) : undefined;
       const markdown = isMarkdown(next) && next.visualSource?.kind !== "svg" && !next.textPaging && !sep;
       const [settings] = await Promise.all([preferences, prepareVisuals(next, markdown, !!sep)]);
@@ -815,8 +824,8 @@ function App() {
         return;
       }
       const old = item();
-      if (next.image && !(decoded ??= new ImageBudget()).reserve(join(dirname(dirname(request)), next.image),
-        next.imageWidth ?? next.width!, next.imageHeight ?? next.height!)) {
+      if (next.image && !runnerBudget.reserve(join(dirname(dirname(request)), next.image),
+        next.imageWidth ?? next.width!, next.imageHeight ?? next.height!, next.page !== undefined ? "pdf-body" : "image")) {
         recycle = request;
         // Let the old request's owner transfer the staged candidate before
         // seeing the close. An unsaved draft has already vetoed this branch.
@@ -826,6 +835,7 @@ function App() {
         return;
       }
       clearTimeout(timer);
+      if (next.media?.kind === "video") runnerBudget.account("media",request,next.media.width,next.media.height);
       if (draft) clearTimeout(draft.timer);
       draft = next.editable
         ? {item:next, value:next.body!, saved:next.body!, revision:0, status:"editable"}
@@ -835,7 +845,8 @@ function App() {
       const screens = displays();
       const preferred = firstWindow ? launchMonitor(monitorHint, screens) : undefined;
       const display = preferred?.display ?? state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
-      initialTable = sep ? parseDelimited(next.body!, sep) : undefined;
+      tableRevision = sep ? delimitedRevision(sep) : undefined;
+      const initialTable = tableRevision?.(next.body!);
       const invalidTable = initialTable === null;
       const headerPinned = settings.revision === preferenceRevision
         ? settings.value?.pinHeader ?? (!preferencesInitialized ? settings.fallback : !autoHide()) : !autoHide();
@@ -848,6 +859,7 @@ function App() {
       windowBase = size;
       const frame = work && previewFrame(size, old ? state?.bounds : undefined, work, minWindow, scale());
       openingSize = frame?.size ?? size;
+      activateSessionParts(request,next.sessionParts);
       batch(() => {
         resetChrome();
         if (settings.revision === preferenceRevision) {
@@ -877,9 +889,10 @@ function App() {
         if (old.supersedes) void syncPin(old.supersedes, false).then(() => mark(old.supersedes!, "closed"));
       }
       win.set({minSize:{width:Math.min(openingSize.width,minWindow.width),height:Math.min(openingSize.height,minWindow.height)}});
-      if (frame) resizeTo(frame,old ? state?.bounds : undefined);
+      cancelAnimationFrame(resizeFrame);
+      resizeFrame = undefined;
+      if (frame) win.setBounds(frame);
       else {
-        cancelAnimationFrame(resizeFrame);
         win.setBounds({size});
         if (!old) win.center();
       }
@@ -905,6 +918,7 @@ function App() {
   Application.on("openFiles", ({ paths }) => { if (paths[0]) void receive(paths[0]); });
   Application.on("secondInstance", ({ args }) => {
     const arg = args[0];
+    if (arg === "--preview-files-changed") { notifyRequestChange(); return; }
     if (!arg) return;
     if (!arg.startsWith(dismissArg)) {
       void receive(arg);
@@ -969,7 +983,7 @@ function App() {
     const f = item();
     if (!f || dismissing()) return;
     const keys = navigationKeys(f.navigable, {editing:editing(), input:searchInputFocused(),
-      slides:extension(f) === "pptx" && !!f.officeSlides?.length || nestedArrowKeys(), video:f.media?.kind === "video", pdf:f.pageCount !== undefined || extension(f) === "pdf", zoomed:imageZoomed()});
+      slides:f.officeParts?.kind === "pptx" || extension(f) === "pptx" && !!f.officeSlides?.length || nestedArrowKeys(), video:f.media?.kind === "video", pdf:f.pageCount !== undefined || extension(f) === "pdf", zoomed:imageZoomed()});
     if (!Object.keys(keys).length) return;
     return keymap.bind(Object.fromEntries(Object.entries(keys).map(([key, direction]) =>
       [key, () => { if (key.startsWith("alt+") || !editorFocused()) navigate(direction); }])),
@@ -995,21 +1009,14 @@ function App() {
       const svgMode = f.visualSource?.kind === "svg";
       const markdown = !svgMode && !sep && !f.textPaging && isMarkdown(f);
       const svg = f.svgPreview;
-      let gridSource = f.body, gridData = initialTable;
-      initialTable = undefined;
-      const grid = sep ? () => {
-        const body = viewBody();
-        if (gridSource !== body || gridData === undefined) {
-          gridSource = body;
-          gridData = parseDelimited(body, sep);
-        }
-        return gridData;
-      } : () => null;
+      const parsedTable = tableRevision;
+      const grid = () => parsedTable?.(viewBody());
       const ordinaryEditor = () => !svgMode && !markdown && !grid();
       const textMode = () => ordinaryEditor() || sourceMode();
       const formattedSearch = () => !f.overview && searchOpen() && !textMode() && f.body !== undefined;
+      const officeSearchBody = f.officeParts ? signal(f.body ?? "") : undefined;
       function plainSearchText() {
-        const body = viewBody();
+        const body = officeSearchBody ? officeSearchBody() : viewBody();
         let text = body;
         try {
           if (markdown && canParseMarkdownForSearch(body)) text = TextView.plainText(TextView.parse(body,
@@ -1017,8 +1024,7 @@ function App() {
         } catch { /* Keep the staged source searchable if formatting fails. */ }
         return text;
       }
-      let needsPlainSource: boolean | undefined;
-      const plainSource = () => needsPlainSource ??= f.body !== undefined && skipHighlighting(f.body);
+      const plainSource = computed(() => f.body !== undefined && skipHighlighting(viewBody()));
       const highlight = () => (ext ? ext !== "txt" && ext !== "log" : /^(?:dockerfile|makefile)$/i.test(f.name)) && !plainSource();
       const paging = f.page !== undefined && (f.pageCount ?? 0) > 1;
       const notice = () => {
@@ -1120,6 +1126,13 @@ function App() {
           f.overview ? <OverviewPreview headerInset={headerInset()} railWidth={railWidth()} onSidebar={sidebarChanged}
             onEntry={entry => {
               if (item() !== f) return;
+              if (entry?.image) runnerBudget.account("nested-media",entry.ext === "svg" ? f.request + ":" + entry.name :
+                entry.image.src,entry.image.width,entry.image.height);
+              if (entry?.nested) {
+                const n = entry.nested, raster = n.media ?? n;
+                if (n.page === undefined) runnerBudget.account("nested-media",n.request,
+                  n.imageWidth ?? raster.width ?? 0,n.imageHeight ?? raster.height ?? 0);
+              }
               nestedArrowKeys.set(entry?.nested?.media?.kind === "video" || entry?.ext === "pptx" && !!entry.nested?.officeSlides?.length);
               const work = win.state()?.display?.visibleBounds.size;
               const content = entry?.nested ? openingContent(entry.nested,true) : entry?.image ??
@@ -1141,7 +1154,8 @@ function App() {
           f.media ? <MediaPreview headerInset={headerInset()} media={f.media} name={f.name} size={f.size} zh={f.zh}
             request={f.request} frameEnabled={f.videoFrame} visualZoom={visualZoom()} scale={scale()}
             keyboard={() => !searchOpen()} onFeedback={showFeedback} onCoverReady={() => painted(f)}
-            src={pathToFileURL(join(dirname(f.request), f.media.asset)).href} onActionFocus={actionFocused.set}
+            src={f.playbackPending ? undefined : pathToFileURL(join(dirname(f.request), f.media.asset)).href}
+            playbackPending={f.playbackPending} onActionFocus={actionFocused.set}
             onSpace={toggle => { if (item() === f) mediaSpace = toggle; }}/> :
           f.page !== undefined ? <PdfPreview onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} request={f.request} count={f.pageCount!}
             textAvailable={!!(f.pdfText || f.pdfTextPage)} textByPage={f.pdfTextPage === true}
@@ -1153,6 +1167,8 @@ function App() {
             style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex"}}>
             <MarkdownPreview keyboard={() => ext === "pptx" && !searchOpen()} onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles}
               office={isOfficeMarkdown(f)} workbook={isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name)}
+              worksheets={isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name) ? workbookIndex(f) : undefined}
+              officeParts={f.officeParts} onOfficeBody={officeSearchBody?.set}
               openingSize={openingSize} zh={f.zh} onActionFocus={actionFocused.set}
               request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides} scale={scale()}
               onReady={plain => { if (item() === f) plainMarkdown.set(plain); painted(f); }}/>

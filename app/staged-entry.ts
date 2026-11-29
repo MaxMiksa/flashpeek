@@ -37,9 +37,32 @@ export function entryImageSize(data: Bytes, extension: string) {
   if (width > 0 && height > 0 && width <= 2048 && height <= 2048 && width * height <= 3_000_000) return {width,height};
 }
 
+function textName(name:string) {
+  return /^(?:readme|license|dockerfile|makefile|\.(?:gitignore|gitattributes|env\.example))$|\.(?:txt|text|md|markdown|rst|adoc|org|log|csv|tsv|jsonc?|ya?ml|toml|ini|xml|sql|css|scss|less|[ch]|cpp|hpp|cs|java|go|rs|swift|kt|vue|svelte|[cm]?js|tsx?|jsx|py|ps1|psm1|sh|bash|zsh|bat|cmd|html?|svg|reg|vbs|lua|pl|rb|php)$/i.test(name);
+}
+
+export function archiveProbeLimit(name:string, ext:string, size:number) {
+  if (size <= 8 * 1024 * 1024) {
+    if (ext === "png") return 24;
+    if (ext === "gif") return 10;
+    if (ext === "webp") return 30;
+    if (/^jpe?g$/.test(ext)) return 128 * 1024;
+  }
+  return textName(name) ? 160 * 1024 : 0;
+}
+
+// Old hosts may only publish the asset. Accept it directly only when the
+// entire read fits the small compatibility budget; never fall back to MiBs.
+export function archiveProbePlan(name:string, ext:string, size:number, prefix?:number) {
+  const limit = archiveProbeLimit(name, ext, size);
+  if (prefix !== undefined && (prefix !== limit || !limit || prefix >= size))
+    throw Error("Invalid archive prefix");
+  if (!limit || (prefix === undefined && size > Math.max(limit, 128 * 1024))) return;
+  return {suffix:prefix === undefined ? "" : ".head", bytes:prefix ?? size, sample:Math.min(size, limit)};
+}
+
 export function entryText(name: string, data: Bytes, partial = false) {
-  if (!/^(?:readme|license|dockerfile|makefile|\.(?:gitignore|gitattributes|env\.example))$|\.(?:txt|text|md|markdown|rst|adoc|org|log|csv|tsv|jsonc?|ya?ml|toml|ini|xml|sql|css|scss|less|[ch]|cpp|hpp|cs|java|go|rs|swift|kt|vue|svelte|[cm]?js|tsx?|jsx|py|ps1|psm1|sh|bash|zsh|bat|cmd|html?|svg|reg|vbs|lua|pl|rb|php)$/i.test(name))
-    return;
+  if (!textName(name)) return;
   try {
     const body = new TextDecoder("utf-8", {fatal:true}).decode(data, {stream:partial});
     if (!/[\x00-\x08\x0B\x0E-\x1F]/.test(body)) return body.replace(/\r\n?/g, "\n");

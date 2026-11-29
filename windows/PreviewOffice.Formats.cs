@@ -11,6 +11,7 @@ internal sealed partial class PreviewOffice
 {
     private const int RowLimit = 120, ColumnLimit = 24, SheetLimit = 16, SlideLimit = 150;
     private const int ExcelColumns = 64, ExcelCellText = 120;
+    private const int SheetWindowRows = 32, SheetWindows = 1024;
 
     private void Word()
     {
@@ -19,8 +20,8 @@ internal sealed partial class PreviewOffice
         if (stageImage != null && parts.ContainsKey("word/_rels/document.xml.rels"))
         {
             try { relationships = Relationships(document); }
-            catch (InvalidDataException) { }
-            catch (System.Xml.XmlException) { }
+            catch (InvalidDataException) { if (window != null) throw; }
+            catch (System.Xml.XmlException) { if (window != null) throw; }
         }
         bool body = false, list = false;
         Xml(document, "document", W, xml => Children(xml, part => {
@@ -30,6 +31,7 @@ internal sealed partial class PreviewOffice
             Children(part, block => {
                 if (Is(block, "p", W))
                 {
+                    if (!WordUnit(false)) { ScanWordImages(block, relationships); return; }
                     XElement para = Element(block), properties = para.Element(W + "pPr");
                     string text = output.Text(WordText(para));
                     if (text.Length == 0)
@@ -63,6 +65,14 @@ internal sealed partial class PreviewOffice
             });
         }));
         if (!body) throw new InvalidDataException("Missing Word body.");
+        if (window != null)
+        {
+            if (window.Index > docChunk) throw new InvalidDataException("Missing document chunk.");
+            window.More = window.Index < Math.Min(docChunk, DocChunkLimit);
+            if (window.First)
+                for (int i = 1; i <= Math.Min(docChunk, DocChunkLimit); ++i)
+                    window.Names.Add(Local("Section " + i, "第 " + i + " 节"));
+        }
     }
 
     private void WordTable(XmlReader table, Dictionary<string, Relationship> relationships)
@@ -71,11 +81,14 @@ internal sealed partial class PreviewOffice
         int width = 0;
         Children(table, row => {
             if (!Is(row, "tr", W)) return;
+            bool selected = WordUnit(false);
             if (rows.Count >= 240) { output.Truncated = true; return; }
             var values = new List<string>();
+            int col = 0;
             Children(row, cell => {
                 if (!Is(cell, "tc", W)) return;
-                if (values.Count >= ColumnLimit) { output.Truncated = true; return; }
+                if (++col > ColumnLimit) { output.Truncated = true; return; }
+                if (!selected) { ScanWordImages(cell, relationships); return; }
                 var cellBody = Element(cell);
                 values.Add(output.Text(String.Join(" ", cellBody.Descendants(W + "p").Select(WordText)), 120));
                 WordImages(cellBody, relationships);
@@ -128,6 +141,7 @@ internal sealed partial class PreviewOffice
     {
         internal string Name, Id;
         internal int Rows, Columns;
+        internal int RowOffset, VisibleRows = RowLimit;
         internal readonly double[] Widths = new double[ExcelColumns];
         internal readonly List<CellHint> Hints = new List<CellHint>();
         internal bool Limited;
@@ -144,11 +158,14 @@ internal sealed partial class PreviewOffice
             if (right < left || bottom < top) throw new InvalidDataException("Invalid worksheet merge.");
             Rows = Math.Max(Rows, bottom);
             Columns = Math.Max(Columns, right);
+            top -= RowOffset;
+            bottom -= RowOffset;
             // Two rectangles exclude the anchor. A clipped difference grid avoids
             // expanding giant merged ranges or walking each cell per XML node.
             Cover(top, left + 1, top, right);
             Cover(top + 1, left, bottom, right);
-            bottom = Math.Min(bottom, RowLimit);
+            top = Math.Max(top, 1);
+            bottom = Math.Min(bottom, VisibleRows);
             right = Math.Min(right, ExcelColumns);
             if (top > bottom || left > right || top == bottom && left == right) return;
             if (budget <= 0 || MergeHints != null && MergeHints.Count >= 256)
@@ -166,7 +183,8 @@ internal sealed partial class PreviewOffice
 
         private void Cover(int top, int left, int bottom, int right)
         {
-            bottom = Math.Min(bottom, RowLimit);
+            top = Math.Max(top, 1);
+            bottom = Math.Min(bottom, VisibleRows);
             right = Math.Min(right, ExcelColumns);
             if (top > bottom || left > right) return;
             if (merges == null) merges = new int[RowLimit + 2, ExcelColumns + 2];
@@ -179,7 +197,7 @@ internal sealed partial class PreviewOffice
         internal void ClearMergedCells()
         {
             if (merges == null) return;
-            for (int row = 1; row <= Math.Min(Rows, RowLimit); row++)
+            for (int row = 1; row <= Math.Min(Rows - RowOffset, VisibleRows); row++)
             {
                 string[] values;
                 Cells.TryGetValue(row, out values);
@@ -284,9 +302,9 @@ internal sealed partial class PreviewOffice
         var fonts = new List<bool>();
         var styles = new List<CellStyle>();
         try { ExcelStyles(stylePart, fonts, styles); }
-        catch (XmlLimit) { output.Truncated = true; }
-        catch (InvalidDataException) { fonts.Clear(); styles.Clear(); }
-        catch (System.Xml.XmlException) { fonts.Clear(); styles.Clear(); }
+        catch (XmlLimit) { if (window != null) throw; output.Truncated = true; }
+        catch (InvalidDataException) { if (window != null) throw; fonts.Clear(); styles.Clear(); }
+        catch (System.Xml.XmlException) { if (window != null) throw; fonts.Clear(); styles.Clear(); }
         string sharedPart = relationships.Values.Where(r => r.Type == "sharedStrings").Select(r => r.Target).FirstOrDefault();
         if (sharedPart == null && parts.ContainsKey("xl/sharedStrings.xml")) sharedPart = "xl/sharedStrings.xml";
         if (sharedPart != null && (!sharedPart.StartsWith("xl/", StringComparison.Ordinal) ||
@@ -295,13 +313,23 @@ internal sealed partial class PreviewOffice
         bool sharedLimited = false, loadedShared = false;
         output.Add(Local(count + " sheets", count + " 张工作表") + "\n\n");
         int mergeBudget = 512;
-        foreach (var entry in sheets)
+        for (int s = 0; s < sheets.Count; s++)
         {
-            if (output.Full) break;
+            if (output.Full && window == null) break;
+            var entry = sheets[s];
             var sheet = new Sheet { Name = entry.Key, Id = entry.Value };
             var target = Target(relationships, sheet.Id, "xl/");
+            if (window != null)
+            {
+                if (!parts.ContainsKey(target.Target)) throw new InvalidDataException("Missing sheet.");
+                if (window.First) window.Names.Add(PlainHint(sheet.Name, 120));
+                if (s != (window.Index - 1) / SheetWindows) continue;
+                sheet.VisibleRows = SheetWindowRows;
+                sheet.RowOffset = ((window.Index - 1) % SheetWindows) * SheetWindowRows;
+            }
             if (target.Type != "worksheet")
             {
+                if (sheet.RowOffset != 0) throw new InvalidDataException("No worksheet window.");
                 output.Truncated = true;
                 output.Add("## " + output.Text(sheet.Name, 120) + "\n\n" +
                     Local("This sheet does not contain a cell grid.", "此工作表没有可预览的单元格网格。") + "\n\n");
@@ -343,7 +371,7 @@ internal sealed partial class PreviewOffice
                             string index = r.GetAttribute("r");
                             row = index == null ? row + 1 : Positive(index, 1048576);
                             if (row > 1048576) throw new InvalidDataException();
-                            if (row > RowLimit) { sheet.Rows = Math.Max(sheet.Rows, row); if (smallPart) return; throw new XmlLimit(); }
+                            if (window == null && row > RowLimit) { sheet.Rows = Math.Max(sheet.Rows, row); if (smallPart) return; throw new XmlLimit(); }
                             bool canInferRow = index == null;
                             int col = 0;
                             Children(r, c => {
@@ -361,7 +389,9 @@ internal sealed partial class PreviewOffice
                                 if (col > 16384) throw new InvalidDataException();
                                 sheet.Rows = Math.Max(sheet.Rows, row);
                                 sheet.Columns = Math.Max(sheet.Columns, col);
-                                if (row > RowLimit || ++visitedCells > RowLimit * ExcelColumns) throw new XmlLimit();
+                                int localRow = row - sheet.RowOffset;
+                                if (window != null && (localRow < 1 || localRow > sheet.VisibleRows)) return;
+                                if (localRow > RowLimit || ++visitedCells > RowLimit * ExcelColumns) throw new XmlLimit();
                                 if (col > ExcelColumns) return;
                                 var cell = Element(c);
                                 string t = (string)cell.Attribute("t"), value = (string)cell.Element(S + "v");
@@ -382,7 +412,7 @@ internal sealed partial class PreviewOffice
                                                 shared.Add(text.Substring(0, cap));
                                             }));
                                         }
-                                        catch (XmlLimit) { sharedLimited = true; }
+                                        catch (XmlLimit) { if (window != null) throw; sharedLimited = true; }
                                     }
                                     int i;
                                     if (!Int32.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out i) ||
@@ -394,14 +424,16 @@ internal sealed partial class PreviewOffice
                                 else if (t == "b") value = value == "1" ? "TRUE" : value == "0" ? "FALSE" : value;
                                 if (String.IsNullOrEmpty(value)) return;
                                 string[] rowCells;
-                                if (!sheet.Cells.TryGetValue(row, out rowCells)) sheet.Cells.Add(row, rowCells = new string[ExcelColumns]);
+                                if (!sheet.Cells.TryGetValue(localRow, out rowCells)) sheet.Cells.Add(localRow, rowCells = new string[ExcelColumns]);
                                 rowCells[col - 1] = value;
                                 visibleText += Math.Min(ExcelCellText, (value ?? "").Length);
                                 if (visibleText > PreviewEdit.TextLimit) throw new XmlLimit();
                                 if (cellHintBudget > 0)
                                 {
                                     --cellHintBudget;
-                                    sheet.Hints.Add(ExcelHint(row, col, cell, t, fonts, styles));
+                                    var hint = ExcelHint(row, col, cell, t, fonts, styles);
+                                    hint.row = localRow;
+                                    sheet.Hints.Add(hint);
                                 }
                             });
                             sheet.Rows = Math.Max(sheet.Rows, row);
@@ -413,7 +445,14 @@ internal sealed partial class PreviewOffice
                         });
                 }));
             }
-            catch (XmlLimit) { sheet.Limited = true; }
+            catch (XmlLimit) { if (window != null) throw; sheet.Limited = true; }
+            if (window != null)
+            {
+                if (sheet.RowOffset != 0 && sheet.Rows <= sheet.RowOffset)
+                    throw new InvalidDataException("Worksheet window is outside the grid.");
+                window.More = sheet.Rows > sheet.RowOffset + sheet.VisibleRows &&
+                    sheet.RowOffset + sheet.VisibleRows < SheetWindowRows * SheetWindows;
+            }
             WriteSheet(sheet);
         }
     }
@@ -456,10 +495,11 @@ internal sealed partial class PreviewOffice
         sheetHints.Add(new { name = PlainHint(sheet.Name, 120), columns,
             cells = sheet.Hints.Where(h => sheet.Cells[h.row][h.column - 1] != null).ToArray(),
             merges = sheet.MergeHints == null ? new MergeHint[0] : sheet.MergeHints.ToArray() });
-        for (int index = 1; (sheet.Cells.Count != 0 || sheet.MergeHints != null) && index <= Math.Min(RowLimit, sheet.Rows); index++)
+        for (int index = 1; (sheet.Cells.Count != 0 || sheet.MergeHints != null) &&
+            index <= Math.Min(sheet.VisibleRows, sheet.Rows - sheet.RowOffset); index++)
         {
             var row = new string[width + 1];
-            row[0] = index.ToString(CultureInfo.InvariantCulture);
+            row[0] = (index + sheet.RowOffset).ToString(CultureInfo.InvariantCulture);
             string[] values;
             if (sheet.Cells.TryGetValue(index, out values))
             {
@@ -471,7 +511,8 @@ internal sealed partial class PreviewOffice
             }
             formatted.Add(row);
         }
-        bool clipped = sheet.Rows > RowLimit || sheet.Columns > ExcelColumns || output.Truncated;
+        bool clipped = sheet.Rows > (window == null ? RowLimit : SheetWindowRows * SheetWindows) ||
+            sheet.Columns > ExcelColumns || output.Truncated;
         output.Truncated = alreadyTruncated || sheet.Limited || clipped;
         string dimensions = sheet.Rows.ToString(CultureInfo.InvariantCulture) + " × " +
             sheet.Columns.ToString(CultureInfo.InvariantCulture);
@@ -534,6 +575,21 @@ internal sealed partial class PreviewOffice
         {
             var target = Target(relationships, ids[i], "ppt/");
             if (target.Type != "slide") throw new InvalidDataException("Invalid slide relationship.");
+            if (window != null && i + 1 != window.Index)
+            {
+                if (!parts.ContainsKey(target.Target)) throw new InvalidDataException("Missing slide.");
+                if (window.First)
+                {
+                    string label = null;
+                    // Outline strings are optional: never inflate the unselected
+                    // page into a scene tree, traverse its images, or rasterize it.
+                    long length = parts[target.Target].Entry.Length;
+                    if (length <= 256 * 1024 && length <= remaining && clock.ElapsedMilliseconds < 1000)
+                        label = SlideOutline(target.Target);
+                    window.Names.Add(label ?? SlideLabel(i + 1));
+                }
+                continue;
+            }
             var title = new List<string>();
             var content = new List<string>();
             string titleHint = null, snippetHint = null;
@@ -579,10 +635,15 @@ internal sealed partial class PreviewOffice
                     });
                 }));
             }
-            catch (XmlLimit) { limited = output.Truncated = true; }
+            catch (XmlLimit) { if (window != null) throw; limited = output.Truncated = true; }
             catch (TimeoutException) { if (!output.Full || !current()) throw; break; }
             finally { readingOutline = false; }
             var hint = new Dictionary<string, object> { {"index", i + 1}, {"title", titleHint ?? snippetHint ?? ""}, {"snippet", snippetHint ?? titleHint ?? ""} };
+            if (window != null)
+            {
+                window.More = i + 1 < ids.Count;
+                if (window.First) window.Names.Add(titleHint ?? PlainHint(snippetHint ?? SlideLabel(i + 1), 160));
+            }
             if (tree != null) RenderSlide(target.Target, tree, background, hint);
             slideHints.Add(hint);
             if (output.Full) continue;
@@ -599,5 +660,29 @@ internal sealed partial class PreviewOffice
             }
             output.Add("\n");
         }
+    }
+
+    private string SlideLabel(int page) { return Local("Slide " + page, "第 " + page + " 页"); }
+
+    private string SlideOutline(string path)
+    {
+        string first = null, title = null;
+        Xml(path, "sld", P, r => {
+            bool inTitle = false;
+            while (Next(r))
+            {
+                if (r.NodeType != XmlNodeType.Element) continue;
+                if (Is(r, "sp", P)) inTitle = false;
+                if (Is(r, "ph", P)) inTitle = r.GetAttribute("type") == "title" || r.GetAttribute("type") == "ctrTitle";
+                if (Is(r, "t", A) && (first == null || inTitle && title == null))
+                {
+                    string label = PlainHint(Element(r).Value, 160);
+                    if (label.Length == 0) continue;
+                    if (first == null) first = label;
+                    if (inTitle) title = label;
+                }
+            }
+        });
+        return title ?? first;
     }
 }

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <string_view>
 #include <memory>
+#include <functional>
 
 namespace preview_media {
 using Microsoft::WRL::ComPtr;
@@ -40,11 +41,12 @@ inline Size bounded(Size source, bool wide = false) {
         std::max(1u, static_cast<UINT>(source.h * scale))};
 }
 
-struct Result { Size full, output; const char* format; UINT pageCount = 0; };
+struct Result { Size full, output; const char* format; UINT pageCount = 0; bool stillOnly = false; };
 struct DecodedRaster {
     ComPtr<IWICBitmapSource> bitmap;
     Size size;
     Orientation orientation = Orientation::normal;
+    bool stillOnly = false;
 };
 struct PdfRaster { Size full, target; std::unique_ptr<BYTE[]> pixels; UINT pageCount; };
 
@@ -109,12 +111,13 @@ inline UINT bigEndian(const BYTE* bytes) {
 
 HANDLE openLocalDisk(const wchar_t* path, ULONGLONG& length, bool sequential = false);
 HANDLE startLimits(SIZE_T memory, DWORD milliseconds = 5000);
-void stagePlayback(const wchar_t* source, const wchar_t* output);
+void stagePlayback(const wchar_t* source, const wchar_t* output, BYTE* digest = nullptr);
 void limitMemory(HANDLE job, SIZE_T bytes);
 void publish(IStream* bytes, const wchar_t* output);
 ComPtr<IWICBitmapSource> jpegReduced(IWICImagingFactory* wic, IWICBitmapFrameDecode* frame, Size full, Size target);
 bool extendedMode(std::wstring_view mode);
 DecodedRaster decodeExtended(IWICImagingFactory* wic, IStream* source, ULONGLONG length, std::wstring_view mode);
+void servePdf(IStream* source, const std::function<void(PdfRaster,UINT)>& consume);
 PdfRaster renderPdf(IStream* source, UINT pageNumber);
 const char* extractPdfText(IStream* source, const wchar_t* output, UINT page);
 }

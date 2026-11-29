@@ -108,7 +108,7 @@ internal sealed partial class PreviewRequest
                             candidate = Stage(target, Path.GetDirectoryName(directory), worker, current: staging,
                                 cache: cache, cancellationSignals: cancellationSignals, readOnly: readOnlyRequested,
                                 strictAccess: strictAccessRequested, cliActions: cliActionsRequested,
-                                language: (bool)metadata["zh"] ? "zh" : "en");
+                                language: (bool)metadata["zh"] ? "zh" : "en", sessionParts: offerParts);
                     }
                     catch (IOException) { }
                     catch (UnauthorizedAccessException) { }

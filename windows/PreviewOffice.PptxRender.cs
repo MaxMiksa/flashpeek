@@ -102,6 +102,7 @@ internal sealed partial class PreviewOffice
             var colors = new SlidePalette(Template(Related(mp,"theme") ?? "ppt/theme/theme1.xml","theme",A),Child(master,P+"clrMap"));
             unit = 1024f / Math.Max(slideCx,slideCy);
             int w = Math.Max(1,(int)Math.Round(slideCx*unit)), h = Math.Max(1,(int)Math.Round(slideCy*unit));
+            RenderCheck();
             using (var bitmap = new Bitmap(w,h,PixelFormat.Format24bppRgb))
             using (var g = Graphics.FromImage(bitmap))
             using (var bytes = new MemoryStream()) {
@@ -119,6 +120,7 @@ internal sealed partial class PreviewOffice
                     RenderCheck();
                     PaintShape(g,shape,part,layout,master,colors,box);
                 }
+                RenderCheck();
                 bitmap.Save(bytes,ImageFormat.Png);
                 if (bytes.Length > Math.Min(frameBudget,4 << 20)) return;
                 RenderCheck();

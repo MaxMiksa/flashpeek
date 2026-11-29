@@ -72,6 +72,27 @@ is_hung = api(user, "IsHungAppWindow", w.BOOL, w.HWND)
 
 def client_painted(window, expected_rgb=None):
     """Read target HWND only. Exclude header, side borders and bottom controls."""
+    def painted(width, height, pixel):
+        if expected_rgb:  # Require fixture content, not player chrome or the outgoing image.
+            p = pixel(width // 2, height * 2 // 5)
+            return all(abs(((p >> (8*i)) & 255) - v) < 36 for i, v in enumerate(expected_rgb))
+        low, high = 255, 0
+        for j in range(17):
+            for i in range(29):
+                p = pixel(12 + (width - 24)*i//29, 52 + (height-92)*j//17)
+                if p == 0xffffffff:
+                    continue
+                lum = ((p & 255)*3 + ((p >> 8) & 255)*6 + ((p >> 16) & 255))//10
+                low, high = min(low, lum), max(high, lum)
+                if high-low >= 28:
+                    return True
+        return False
+
+    return client_probe(window, painted)
+
+
+def client_probe(window, probe):
+    """Apply a pixel predicate to the target HWND's client bitmap."""
     rect = w.RECT()
     if not window or is_hung(window) or not client_rect(window, c.byref(rect)):
         return False
@@ -89,20 +110,7 @@ def client_painted(window, expected_rgb=None):
         try:
             if not print_window(window, mem, 3):  # PW_CLIENTONLY | PW_RENDERFULLCONTENT
                 return False
-            if expected_rgb:  # Require fixture content, not player chrome or the outgoing image.
-                p = get_pixel(mem, width // 2, height * 2 // 5)
-                return all(abs(((p >> (8*i)) & 255) - v) < 36 for i, v in enumerate(expected_rgb))
-            low, high = 255, 0
-            for j in range(17):
-                for i in range(29):
-                    p = get_pixel(mem, 12 + (width - 24)*i//29, 52 + (height-92)*j//17)
-                    if p == 0xffffffff:
-                        continue
-                    lum = ((p & 255)*3 + ((p >> 8) & 255)*6 + ((p >> 16) & 255))//10
-                    low, high = min(low, lum), max(high, lum)
-                    if high-low >= 28:
-                        return True
-            return False
+            return probe(width, height, lambda x, y: get_pixel(mem, x, y))
         finally:
             select(mem, old)
     finally:

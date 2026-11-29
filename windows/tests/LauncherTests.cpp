@@ -82,6 +82,169 @@ bool terminalMarkers() {
     return ok && terminal(folder, false);
 }
 
+// Exercise actual NSHI packets and HWND/PID/image checks without touching
+// the input desktop, its foreground window, or any installed Preview process.
+struct DirectTest {
+    HDESK desktop;
+    std::wstring root, folder, path;
+    static inline int packets = 0;
+    static inline bool acknowledge = true;
+    static inline std::string payload;
+    static LRESULT CALLBACK proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
+        if (msg == WM_COPYDATA) {
+            const auto& data = *reinterpret_cast<COPYDATASTRUCT*>(lp);
+            if (data.dwData != 0x4E534849) return 0;
+            ++packets;
+            payload.assign(static_cast<char*>(data.lpData), data.cbData);
+            return acknowledge ? 1 : 0;
+        }
+        return DefWindowProcW(window, msg, wp, lp);
+    }
+
+    static DWORD WINAPI run(void* arg) {
+        auto& f = *static_cast<DirectTest*>(arg);
+        if (!SetThreadDesktop(f.desktop)) return 1;
+        WNDCLASSW cls{};
+        cls.lpfnWndProc = proc;
+        cls.hInstance = GetModuleHandleW(nullptr);
+        cls.lpszClassName = L"NshWindow";
+        if (!RegisterClassW(&cls)) return 1;
+        struct Window {
+            HWND value;
+            ~Window() { if (value) DestroyWindow(value); }
+        };
+        const auto window = [&](bool visible) {
+            return CreateWindowExW(WS_EX_NOACTIVATE, cls.lpszClassName, L"", WS_POPUP | (visible ? WS_VISIBLE : 0),
+                0, 0, 10, 10, nullptr, nullptr, cls.hInstance, nullptr);
+        };
+        Window receiver{window(false)}, viewer{window(true)};
+        const DWORD pid = GetCurrentProcessId();
+        wchar_t exe[32768]{};
+        if (!GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe)) || !receiver.value || !viewer.value ||
+            !SetPropW(receiver.value, runnerChannel, ULongToHandle(1))) return 2;
+        struct Intent {
+            HWND reuse;
+            std::wstring runner;
+            preview_launch::ForegroundIntent intent;
+            bool hook = true, allowed = true, canGrant = true, hideOnGrant = false;
+            bool permits(HWND) const { return allowed; }
+            bool grant(DWORD, HWND target) const {
+                if (hideOnGrant) ShowWindow(target, SW_HIDE);
+                return allowed && canGrant; // never grant real foreground rights
+            }
+        } watch{receiver.value, exe, {viewer.value}};
+        Handle directOwner(nullptr);
+        const auto send = [&](DWORD owner) {
+            return deliverVisible(watch, owner, f.root, f.path, f.folder, GetCurrentProcess());
+        };
+        if (send(pid) || routing(exe, f.root, &directOwner).directPid || directOwner.value) return 3;
+        if (publishPrimary(exe, GetCurrentProcess(), pid, f.folder)) return 4; // not yet presented
+        const auto presented = f.folder + L"presented";
+        {
+            Handle marker(CreateFileW(presented.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+            if (marker.value == INVALID_HANDLE_VALUE) return 4;
+        }
+        const bool stamped = publishPrimary(exe, GetCurrentProcess(), pid, f.folder);
+        if (!DeleteFileW(presented.c_str()) || !stamped || send(pid + 1) ||
+            routing(exe, f.root, &directOwner).directPid != pid || GetProcessId(directOwner.value) != pid) return 4;
+        watch.runner += L".other";
+        if (send(pid)) return 5;
+        watch.runner = exe;
+        watch.allowed = false;
+        if (send(pid)) return 6;
+        watch.allowed = true;
+        watch.canGrant = false;
+        if (send(pid)) return 6;
+        watch.canGrant = true;
+        watch.hideOnGrant = true;
+        if (send(pid)) return 6;
+        watch.hideOnGrant = false;
+        ShowWindow(viewer.value, SW_SHOWNOACTIVATE);
+        {
+            Window second{window(false)};
+            if (!SetPropW(second.value, runnerChannel, ULongToHandle(1)) || send(pid)) return 7;
+        }
+        SetWindowPos(viewer.value, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (send(pid)) return 8;
+        SetWindowPos(viewer.value, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        ShowWindow(viewer.value, SW_HIDE);
+        if (send(pid)) return 9;
+        ShowWindow(viewer.value, SW_SHOWNOACTIVATE);
+        if (packets || !send(pid) || packets != 1 || payload != instancePacket(f.path, false)) return 10;
+        acknowledge = false;
+        return !send(pid) && packets == 2 ? 0 : 11;
+    }
+};
+
+bool visibleRouting(const std::wstring& id) {
+    wchar_t temp[MAX_PATH]{}, name[MAX_PATH]{};
+    if (!GetTempPathW(ARRAYSIZE(temp), temp) || !GetTempFileNameW(temp, L"pvt", 0, name) ||
+        !DeleteFileW(name) || !CreateDirectoryW(name, nullptr)) return false;
+    const auto root = std::wstring(name), dir = root + L"\\" + id, folder = dir + L"\\";
+    const auto path = folder + L"request.previewreq";
+    // Exercise the real overlapped watcher on a private temporary tree. A
+    // partial write must not wake the reader, but its atomic publication must.
+    struct HintTest {
+        const std::wstring& root;
+        Handle stop{CreateEventW(nullptr,TRUE,FALSE,nullptr)}, armed{CreateEventW(nullptr,TRUE,FALSE,nullptr)},
+            woke{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
+        static DWORD WINAPI run(void* arg) {
+            auto& self = *static_cast<HintTest*>(arg);
+            return observeFileNames(self.root,self.stop.value,[&] { SetEvent(self.woke.value); },self.armed.value);
+        }
+    } hints{root};
+    if (!hints.stop.value || !hints.armed.value || !hints.woke.value) return false;
+    {
+        Handle thread(CreateThread(nullptr,0,HintTest::run,&hints,0,nullptr));
+        const auto tempResult = root + L"\\save-result.tmp", result = root + L"\\save-result.json";
+        bool subscribed = thread.value && WaitForSingleObject(hints.armed.value,2000) == WAIT_OBJECT_0;
+        if (subscribed) {
+            Handle tmp(CreateFileW(tempResult.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
+            subscribed = tmp.value != INVALID_HANDLE_VALUE;
+        }
+        bool notified = subscribed && WaitForSingleObject(hints.woke.value,20) == WAIT_TIMEOUT &&
+            MoveFileW(tempResult.c_str(),result.c_str()) && WaitForSingleObject(hints.woke.value,2000) == WAIT_OBJECT_0;
+        SetEvent(hints.stop.value);
+        if (thread.value) WaitForSingleObject(thread.value,INFINITE);
+        DeleteFileW(result.c_str()); DeleteFileW(tempResult.c_str());
+        if (!notified) return false;
+    }
+    const auto put = [](const std::wstring& file, std::string bytes = {}) {
+        Handle h(CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        DWORD n = 0;
+        return h.value != INVALID_HANDLE_VALUE && WriteFile(h.value, bytes.data(), static_cast<DWORD>(bytes.size()), &n, nullptr)
+            && n == bytes.size();
+    };
+    const DWORD pid = GetCurrentProcessId();
+    bool ok = CreateDirectoryW(dir.c_str(), nullptr) && put(path) && freshRequest(folder) &&
+        sessionRouting(root, pid, {}, true).directPid == pid && !sessionRouting(root, pid, {}, false).directPid;
+    for (auto marker : {L"recycle", L"recycle.tmp", L"isolated", L"pinned", L"pinned.tmp"}) {
+        const auto file = folder + marker;
+        ok = ok && put(file, "malformed") && !freshRequest(folder) && !sessionRouting(root, pid, {}, true).directPid;
+        DeleteFileW(file.c_str());
+    }
+    ok = ok && put(folder + L"pinned", std::to_string(pid)) && put(folder + L"presented") &&
+        sessionRouting(root, pid, {}, true).pinned && !sessionRouting(root, pid, {}, true).directPid;
+    DeleteFileW((folder + L"pinned").c_str());
+    DeleteFileW((folder + L"presented").c_str());
+    const auto desktop = CreateDesktopW((L"PreviewA2Test-" + std::to_wstring(pid)).c_str(), nullptr, nullptr, 0,
+        GENERIC_ALL, nullptr);
+    if (desktop) {
+        DirectTest fixture{desktop, root, folder, path};
+        Handle thread(CreateThread(nullptr, 0, DirectTest::run, &fixture, 0, nullptr));
+        DWORD result = 99;
+        ok = thread.value && WaitForSingleObject(thread.value, INFINITE) == WAIT_OBJECT_0 &&
+            GetExitCodeThread(thread.value, &result) && result == 0 && ok;
+        if (result) std::fprintf(stderr, "Private desktop direct delivery case %lu failed.\n", result);
+        CloseDesktop(desktop);
+    } else ok = false;
+    DeleteFileW(path.c_str());
+    RemoveDirectoryW(dir.c_str());
+    RemoveDirectoryW(root.c_str());
+    return ok;
+}
+
 bool foregroundActivation() {
     const auto source = reinterpret_cast<HWND>(1), target = reinterpret_cast<HWND>(2), other = reinterpret_cast<HWND>(3);
     struct Window {
@@ -145,7 +308,29 @@ bool foregroundActivation() {
     return switched.calls == "TNBF";
 }
 
-int main() {
+static bool observerInheritsNativeEnvironment() {
+    const auto name = L"Local\\Preview.Test.Hints." + std::to_wstring(GetCurrentProcessId());
+    Handle received(CreateEventW(nullptr,TRUE,FALSE,name.c_str()));
+    if (!received.value || !SetEnvironmentVariableW(L"PREVIEW_TEST_HINT_ENV",L"native")) return false;
+    ObserverEnvironment beforeRunner(true);
+    SetEnvironmentVariableW(L"PREVIEW_TEST_HINT_ENV",nullptr);
+    wchar_t exe[32768]{};
+    if (!beforeRunner.block || !GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe))) return false;
+    PROCESS_INFORMATION self{};
+    self.hProcess = GetCurrentProcess(); self.dwProcessId = GetCurrentProcessId();
+    startChangeHints(exe,self,beforeRunner.block);
+    return WaitForSingleObject(received.value,3000) == WAIT_OBJECT_0;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 4 && std::string_view(argv[1]) == "--internal-request-hints") {
+        const auto name = L"Local\\Preview.Test.Hints." + std::to_wstring(strtoul(argv[2],nullptr,10));
+        Handle received(OpenEventW(EVENT_MODIFY_STATE,FALSE,name.c_str()));
+        wchar_t value[16]{};
+        return received.value && GetEnvironmentVariableW(L"PREVIEW_TEST_HINT_ENV",value,ARRAYSIZE(value)) &&
+            std::wstring_view(value) == L"native" && SetEvent(received.value) ? 0 : 1;
+    }
+    if (!observerInheritsNativeEnvironment()) return 1;
     const std::wstring root = LR"(C:\Users\Example User\AppData\Roaming\dev.preview.windows\requests\)";
     const std::wstring id = L"01234567-89ab-4cde-8123-456789abcdef";
     const auto file = root + id + L"\\request.previewreq";
@@ -182,6 +367,8 @@ int main() {
     if (!terminalMarkers() || !stagingJunctions(id) || !protocolChannels() ||
         standbyMs(L"") != 2500 || standbyMs(L"0") != 0 || standbyMs(L"125") != 125 ||
         standbyMs(L"-1") != 2500 || standbyMs(L"999999999999") != 5000) return 1;
+    if (!visibleRouting(id)) { std::fputs("Visible routing regression.\n", stderr); return 1; }
+    std::puts("Visible direct delivery: private desktop, exact receiver, state guards, intent and ACK passed.");
     if (!foregroundActivation()) { std::fputs("Foreground activation regression.\n", stderr); return 1; }
     std::puts("Launcher argument, staging scope, junction, instance channel and terminal marker tests passed.");
     std::puts("Foreground activation: readiness, pin retention, input fallback and focus departure passed.");

@@ -18,7 +18,7 @@ internal sealed partial class PreviewRequest
     private const long MaxRevision = 9007199254740991L;
     private const string PdfTextScratch = "pdf-text-data.tmp";
     private static readonly string[] PdfMarkers = { "pdf-page.json", "pdf-page.tmp", "pdf-page-result.json", "pdf-page-result.tmp",
-        PdfTextCommand, "pdf-text.tmp", "pdf-text-result.json", "pdf-text-result.tmp", PdfTextScratch,
+        "pdf-part-raster.tmp", "pdf-part-text.tmp", PdfTextCommand, "pdf-text.tmp", "pdf-text-result.json", "pdf-text-result.tmp", PdfTextScratch,
         "pdf-text", "pdf-text-result.txt" }; // Also prune abandoned markers from older releases.
     private PdfSession pdf;
     internal bool HasPdf { get { return pdf != null; } }
@@ -36,9 +36,11 @@ internal sealed partial class PreviewRequest
         internal volatile bool TextCancelled;
         internal readonly object TextPublication = new object();
         internal PreviewImages.Lease Previous;
+        internal readonly PdfParts Parts = new PdfParts();
 
         public void Dispose()
         {
+            Parts.Dispose();
             lock (TextPublication)
             {
                 TextCancelled = true;
@@ -74,14 +76,16 @@ internal sealed partial class PreviewRequest
         // The current viewer only accepts a regular file in the session, not
         // the original path, a reparse point or a URL. If a link can't work,
         // have the probing worker stage the default data stream on success.
-        bool copy = forceCopy || (version.Attributes & FileAttributes.ReadOnly) != 0 ||
-            !String.Equals(Path.GetPathRoot(staged), Path.GetPathRoot(decoderPath), StringComparison.OrdinalIgnoreCase);
+        bool crossVolume = !String.Equals(Path.GetPathRoot(staged), Path.GetPathRoot(decoderPath), StringComparison.OrdinalIgnoreCase);
+        bool copy = forceCopy || (version.Attributes & FileAttributes.ReadOnly) != 0 || crossVolume;
+        bool split = offerParts && crossVolume && !forceCopy;
         try
         {
             string status;
             int duration;
             try { status = MediaWorker.Probe(worker, decoderPath, ext, kind, current, data, cancellation, out duration,
-                poster, copy ? staged : null, started); }
+                poster, copy && !split ? staged : null, started, seekCover: split && kind == "video",
+                keepCover: split ? (Action<FileStream>)(pin => mediaCoverLease = pin) : null); }
             catch (IOException) { return "media-failed"; }
             catch (System.ComponentModel.Win32Exception) { return "media-failed"; }
             catch (InvalidOperationException) { return "media-failed"; }
@@ -94,6 +98,15 @@ internal sealed partial class PreviewRequest
                 data["image"] = image.Name;
                 return null;
             }
+
+            if (split && (kind == "audio" || ((Dictionary<string,object>)data["media"]).ContainsKey("cover")))
+            {
+                OfferPlaybackCopy(data, worker, decoderPath, staged, version, kind == "video" ? duration : 0);
+                return null;
+            }
+            // A playable video without a decodable still keeps its complete legacy surface.
+            if (split && (status = MediaWorker.StagePlayback(worker, decoderPath, staged, current, cancellation)) != null)
+                return status;
 
             // Keep the legacy asset name without exposing the user's path or sending
             // a reparse point to the viewer. The validated source is pinned read-only.
@@ -134,7 +147,7 @@ internal sealed partial class PreviewRequest
         catch (UnauthorizedAccessException) { return "media-failed"; }
         finally
         {
-            if (playbackLease == null)
+            if (playbackLease == null && mediaParts == null)
             {
                 data.Remove("media");
                 // Cleanup retries after the source lease is closed.
@@ -299,7 +312,7 @@ internal sealed partial class PreviewRequest
         }
     }
 
-    private Dictionary<string, object> TakeCommand(string command, out long revision)
+    private Dictionary<string, object> TakeCommand(string command, out long revision, int byteLimit = CommandLimit)
     {
         revision = 0;
         Dictionary<string, object> data = null;
@@ -310,11 +323,11 @@ internal sealed partial class PreviewRequest
                 using (var input = PreviewLinkedFile.OpenLocal(command, FileAccess.Read, FileShare.Read))
                 {
                     PreviewEdit.Version snapshot;
-                    if (PreviewEdit.IsLocalHandle(input, command, out snapshot) && input.Length >= 1 && input.Length <= CommandLimit)
+                    if (PreviewEdit.IsLocalHandle(input, command, out snapshot) && input.Length >= 1 && input.Length <= byteLimit)
                     {
                         var bytes = new byte[(int)input.Length];
                         if (Read(input, bytes) == bytes.Length)
-                            data = new JavaScriptSerializer { MaxJsonLength = CommandLimit, RecursionLimit = 4 }
+                            data = new JavaScriptSerializer { MaxJsonLength = byteLimit, RecursionLimit = 4 }
                                 .Deserialize<Dictionary<string, object>>(Utf8.GetString(bytes));
                     }
                 }

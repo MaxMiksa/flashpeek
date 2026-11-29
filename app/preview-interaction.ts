@@ -149,6 +149,19 @@ export function parseDelimited(body: string, separator: "," | "\t") {
   return {headers:Array.from({length:columns}, (_, i) => headers[i] ?? ""), rows};
 }
 
+// One immutable body revision per open document. Cache invalid parses too, but
+// never use the save/ack revision: typing in manual-save mode doesn't change it.
+export function delimitedRevision(separator: "," | "\t") {
+  let revision: string | undefined, value: ReturnType<typeof parseDelimited>;
+  return (body:string) => {
+    if (revision !== body) {
+      value = parseDelimited(body, separator);
+      revision = body;
+    }
+    return value;
+  };
+}
+
 export function isNewVersion(candidate: unknown, current: string): candidate is string {
   const parse = (s: unknown) => typeof s === "string" && s.length <= 80 &&
     /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(s);

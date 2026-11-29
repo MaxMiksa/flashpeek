@@ -78,7 +78,7 @@ class Metadata:
 
 
 class Preview:
-    def __init__(self, exe, driver, initial, observer_pid):
+    def __init__(self, exe, driver, initial, observer_pid, whole_tree=False):
         self.exe = exe
         self.hotkey = exe.with_name("PreviewHotkey.exe")
         self.driver = driver
@@ -91,11 +91,13 @@ class Preview:
         self.console_parents = {}
         self.harness_pids = {driver.pid: "previewbenchmark.exe", observer_pid: "title-observer"}
         self.harness_consoles = {}
+        self.whole_tree = whole_tree
         self.session = session(os.getpid())
         self.serial = 0
         self.queue = queue.Queue()
         self.replies = {}
         self.owned = {}
+        self.ancestry = {}
         self.tray = None
         self.forced = 0
         threading.Thread(target=self.read, daemon=True).start()
@@ -158,6 +160,29 @@ class Preview:
                     self.console_parents.setdefault((pid, p.create_time()), (name, owner))
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass
+        if self.whole_tree:
+            # Retain the identity of observed parents after exit. Newly seen
+            # descendants must still match the parent PID's creation interval.
+            self.ancestry.update(existing)
+            changed = True
+            while changed:
+                changed = False
+                for pid, parent, name in snapshot:
+                    if pid in existing or pid in self.preexisting or parent not in self.ancestry:
+                        continue
+                    origin, parent_name = self.ancestry[parent]
+                    if parent_name == TRAY:
+                        continue
+                    try:
+                        child = psutil.Process(pid)
+                        if child.create_time() < origin.create_time():
+                            continue
+                        if parent in alive and not origin.is_running():
+                            continue  # Parent PID was reused.
+                        existing[pid] = self.ancestry[pid] = (child, name)
+                        changed = True
+                    except psutil.Error:
+                        pass
         self.owned = existing
         new_console = Counter(name for pid, _, name in snapshot
                               if name in CONSOLES and pid not in self.console_base and pid not in self.harness_consoles
@@ -295,10 +320,12 @@ def private_desktop(package, app_id):
 
 
 class Meter:
-    def __init__(self, app, tray=False):
+    def __init__(self, app, tray=False, attribute_private=False):
         self.app, self.tray = app, tray
         self.last = {}
         self.peak_private = self.peak_ws = self.samples = 0
+        self.attribute_private = attribute_private
+        self.private_peak_sample = None
         self.components = {}
         self.counts = Counter()
         self.console = Counter()
@@ -315,11 +342,14 @@ class Meter:
         components = defaultdict(lambda: [0, 0])
         counts = Counter()
         live, new_console = self.app.discover()
+        self.active_pids = []
+        self.unreadable_pids = []
         for name in CONSOLES:
             self.console[name] = max(self.console[name], new_console[name])
         for p, name in live:
             if name == TRAY and not self.tray:
                 continue
+            self.active_pids.append(p.pid)
             counts[name] += 1
             if name == "preview.runner.exe":
                 pids.append(p.pid)
@@ -332,7 +362,14 @@ class Meter:
                 components[name][1] += m.wset
                 self.last[p.pid] = (cpu.user + cpu.system, io.read_bytes, io.write_bytes)
             except psutil.Error:
-                pass
+                self.unreadable_pids.append(p.pid)
+        if self.attribute_private and private > self.peak_private:
+            # The counters above already exist for this sample; no extra
+            # process queries, sleeps or diagnostic capture after the fact.
+            self.private_peak_sample = dict(sample=self.samples + 1,
+                since_first_sample_ms=round(1000 * (self.sample_times[-1] - self.sample_times[0]), 1),
+                component_private_bytes={name: v[0] for name, v in components.items()},
+                component_processes=dict(counts), unreadable_pids=self.unreadable_pids.copy())
         self.peak_private = max(self.peak_private, private)
         self.peak_ws = max(self.peak_ws, ws)
         for name, values in components.items():
@@ -362,7 +399,8 @@ class Meter:
                     component_peaks_bytes=self.components, component_peak_processes=dict(self.counts),
                     new_same_session_console_peak=dict(self.console),
                     new_same_session_console_pids=sorted(self.app.console_seen - self.console_pids),
-                    host_private_growth_bytes=self.host_peak - self.host_base)
+                    host_private_growth_bytes=self.host_peak - self.host_base,
+                    **({"private_peak_sample": self.private_peak_sample} if self.attribute_private else {}))
 
 
 def pause(tick):
@@ -421,7 +459,9 @@ def observe(app, meter, meta, file, start, args, request, direct_title=False):
                     visible_title_ms = round((before-start)*1000, 1)
                 expected = ((76, 99, 213) if file.name.startswith("video-4k") else
                             (16, 165, 138) if file.name == "switch-5.jpg" else None)
-                if client_painted(window, expected):
+                custom = getattr(args, "pixel_probes", {}).get(file.name)
+                painted = custom(window) if custom else client_painted(window, expected)
+                if painted:
                     pixels = time.perf_counter()
                     capture_ms = round((pixels-before)*1000,1)
         if reply is None:
@@ -553,7 +593,7 @@ def dismiss(app, meta, file, observed):
 
 
 def measure(app, meta, file, args, lane, trial, audio):
-    meter = Meter(app)
+    meter = Meter(app, attribute_private=(app.whole_tree and file.name == "video-4k.mp4"))
     start = time.perf_counter()
     request = app.issue(file=str(file))
     row = observe(app, meter, meta, file, start, args, request)

@@ -105,7 +105,7 @@ test("a request arriving during marker publication cannot be closed by a stale g
 test("closing hides and drops the active document before publishing its terminal and warm markers", async () => {
   const app = await source("./App.tsx");
   const release = app.slice(app.indexOf("function releaseContent()"),app.indexOf("async function hide("));
-  for (const statement of ["draft = undefined","initialTable = undefined","resetChrome()","item.set(null)",
+  for (const statement of ["draft = undefined","tableRevision = undefined","resetChrome()","item.set(null)",
     'viewBody.set("")',"chunk.set(undefined)","cancelAnimationFrame(resizeFrame)"])
     assert.ok(release.includes(statement), statement);
   assert.match(app,/win.hide\(\);\s*win.set\(\{level:"normal"\}\);\s*releaseContent\(\);[\s\S]*?mark\(request, action\)[\s\S]*?closing === serial\) await standby.enter/);

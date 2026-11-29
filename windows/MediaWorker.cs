@@ -73,7 +73,7 @@ internal static class MediaWorker
         return ValidateImage(result, mode, output, current, data, ref kind, page, positionMs, copy);
     }
 
-    private static string ValidateImage(Dictionary<string, object> result, string mode, string output,
+    internal static string ValidateImage(Dictionary<string, object> result, string mode, string output,
         Func<bool> current, Dictionary<string, object> data, ref string kind, int page, int positionMs, bool copy)
     {
         string failed = Failure(mode);
@@ -103,6 +103,9 @@ internal static class MediaWorker
         }
         data["width"] = w; data["height"] = h;
         data["imageWidth"] = dw; data["imageHeight"] = dh;
+        object stillOnly;
+        if ((mode == "webp-first" || mode == "gif") && result.TryGetValue("stillOnly", out stillOnly) &&
+            Object.Equals(stillOnly, true)) data["stillOnly"] = true;
         if (mode == "poster") data["poster"] = true;
         if (mode == "font")
         {
@@ -128,13 +131,14 @@ internal static class MediaWorker
 
     internal static string Probe(string worker, string source, string ext, string kind, Func<bool> current,
         Dictionary<string, object> data, WaitHandle[] cancellation, out int duration, string poster, string asset = null,
-        Action started = null)
+        Action started = null, bool seekCover = false, Action<FileStream> keepCover = null)
     {
         duration = 0;
         Dictionary<string, object> result;
         string status = Run(worker, "probe-or-poster \"" + source + "\" \"" + poster + "\" --ext " + ext +
-            (asset == null ? "" : " --stage \"" + asset + "\""), "media-failed", current,
-            out result, started, cancellation, asset != null ? 6500 : new FileInfo(source).Length >= 8 * 1024 * 1024 ? 4000 : 1600);
+            (asset == null ? (seekCover ? " --cover" : "") : " --stage \"" + asset + "\""), "media-failed", current,
+            out result, started, cancellation, asset != null ? 6500 :
+                seekCover || new FileInfo(source).Length >= 8 * 1024 * 1024 ? 4000 : 1600);
         if (status != null) return status;
         object decision;
         if (kind == "video" && result.TryGetValue("poster", out decision) && Object.Equals(decision, true))
@@ -154,9 +158,19 @@ internal static class MediaWorker
         {
             string format = "jpg";
             var checkedImage = new Dictionary<string,object>();
-            status = ValidateImage(result, "poster", poster, current, checkedImage, ref format, 1, 0, false);
-            if (status != null) return status;
-            File.Move(poster, Path.Combine(Path.GetDirectoryName(poster), "media-cover.jpg"));
+            string cover = Path.Combine(Path.GetDirectoryName(poster), "media-cover.jpg");
+            File.Move(poster, cover);
+            var pin = keepCover == null ? null : PreviewLinkedFile.OpenLocal(cover, FileAccess.Read, FileShare.Read);
+            try
+            {
+                PreviewEdit.Version version;
+                if (pin != null && (!PreviewEdit.IsLocalHandle(pin, cover, out version) || version.Links != 1))
+                    return "media-failed";
+                status = ValidateImage(result, "poster", cover, current, checkedImage, ref format, 1, 0, false);
+                if (status != null) return status;
+                if (pin != null) { keepCover(pin); pin = null; }
+            }
+            finally { if (pin != null) pin.Dispose(); }
             media["cover"] = true;
         }
         data["media"] = media;
@@ -171,12 +185,22 @@ internal static class MediaWorker
             current, out result, null, cancellation, 6500);
     }
 
+    internal static string CopyPlaybackDigest(string worker, string source, string output, Func<bool> current)
+    {
+        Dictionary<string, object> result;
+        object hash;
+        if (Run(worker, "stage-playback-verified \"" + source + "\" \"" + output + "\"", "media-failed",
+            current, out result, null, null, 6500) != null || !result.TryGetValue("sha256", out hash)) return null;
+        var digest = hash as string;
+        return digest != null && digest.Length == 64 ? digest : null;
+    }
+
     internal static string PdfText(string worker, string source, string temporary, Func<bool> current, WaitHandle stop, int page)
     {
         Dictionary<string, object> result;
         string failure = Run(worker, "pdf-text \"" + source + "\" \"" + temporary + "\"" +
             (page > 0 ? " --page " + page.ToString(CultureInfo.InvariantCulture) : ""), "failed", current,
-            out result, null, new[] { stop });
+            out result, null, stop == null ? null : new[] { stop });
         if (failure != null) return failure == "timeout" ? "timeout" : "failed";
         object status;
         return result.TryGetValue("status", out status) && status is string ? (string)status : "failed";
@@ -212,9 +236,12 @@ internal static class MediaWorker
                     while (current())
                     {
                         int remaining = (int)Math.Max(0, milliseconds - clock.ElapsedMilliseconds);
+                        if (remaining == 0) { if (job.HasExited) break; return "timeout"; }
                         int signal = WaitHandle.WaitAny(signals, Math.Min(40, remaining));
                         if (signal == 0) break;
-                        if (signal == WaitHandle.WaitTimeout && remaining <= 40) return "timeout";
+                        // Change hints need not invalidate this selection. A sticky
+                        // hint must neither spin on WaitAny nor defeat the deadline.
+                        if (signal != WaitHandle.WaitTimeout && current() && exited.WaitOne(Math.Min(8, remaining))) break;
                     }
                 }
                 if (!current() || !job.HasExited) return failed;

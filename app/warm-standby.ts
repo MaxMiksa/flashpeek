@@ -38,12 +38,12 @@ export function createWarmStandby(delay:number, marker:Promise<ReturnType<typeof
       ownsMarker = false;
     }).catch(() => {});
   }
-  function enter(idle:() => boolean) {
+  function enter(idle:() => boolean, underPressure = false) {
     const ticket = generation;
     const current = () => generation === ticket && idle();
     pending = pending.then(async () => {
       if (!current()) return;
-      const files = delay > 0 ? await marker : undefined;
+      const files = delay > 0 && !underPressure ? await marker : undefined;
       if (!current()) return;
       if (!files) { quit(); return; }
       ownsMarker = true;

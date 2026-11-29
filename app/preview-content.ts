@@ -7,7 +7,7 @@ const videoAsset = /^media\.(?:mp4|m4v|mov|webm|mkv)$/;
 export type OverviewRow = {name: string; directory: boolean; encrypted: boolean; size: number; packed: number; modified: number;
   cloud?: boolean; link?: boolean; partial?: boolean; extractable?: boolean; sizeKnown?: boolean | null};
 export type FolderPages = {count: number; total: number};
-export type VisualSource = {kind: "svg"; staged?:true} | {kind: "gif" | "webp"; asset: string; width: number; height: number};
+export type VisualSource = {kind: "svg"; staged?:true} | {kind: "gif" | "webp"; asset: string; width: number; height: number; deferred?:true};
 export type Overview = {
   kind: "folder" | "zip" | "rar" | "7z"; files: number; folders: number; total: number; bytes: number; packedBytes: number;
   compression: number | null; truncated: boolean; timedOut: boolean; listLimited: boolean; skipped: number;
@@ -102,7 +102,7 @@ export function parseFolderPage(value: unknown, paging: FolderPages, page: numbe
 export function isVisualSource(value: unknown, body: boolean, raster: boolean): value is VisualSource {
   const v = record(value);
   return !!v && (v.kind === "svg" ? body && !raster && v.asset === undefined && (v.staged === undefined || v.staged === true) :
-    raster && (v.kind === "gif" || v.kind === "webp") && v.asset === "visual." + v.kind &&
+    raster && (v.deferred === undefined || v.deferred === true) && (v.kind === "gif" || v.kind === "webp") && v.asset === "visual." + v.kind &&
     validPixels(v.width, v.height, true));
 }
 
@@ -113,7 +113,10 @@ export function parseArchiveReply(value: unknown, revision: number) {
       !/^archive-item-[0-9a-f]{32}(?:\.[a-z0-9]{1,11})?$/.test(v.asset) ||
       typeof v.name !== "string" || !v.name || v.name.length > 255 || /[\\/:\x00-\x1f]/.test(v.name) ||
       !whole(v.size, 0, 32 * 1024 * 1024)) return "failed" as const;
-  const entry = {asset:v.asset, name:v.name, size:v.size};
+  if (v.prefixBytes !== undefined && (!whole(v.prefixBytes, 1, 160 * 1024) || v.prefixBytes >= v.size ||
+      v.previewRequest !== undefined)) return "failed" as const;
+  const entry = {asset:v.asset, name:v.name, size:v.size,
+    ...(typeof v.prefixBytes === "number" ? {prefixBytes:v.prefixBytes} : {})};
   if (v.previewRequest === undefined) return entry;
   return typeof v.previewRequest === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v.previewRequest)
     ? {...entry, previewRequest:v.previewRequest} : "failed" as const;
@@ -125,13 +128,13 @@ export function isOfficeMarkdown(value: unknown) {
   return v?.bodyFormat === "office-markdown";
 }
 
-export function validOfficeFields(value: unknown) {
+export function validOfficeFields(value: unknown, firstSlide = 1) {
   const v = record(value);
   if (!v || typeof v.name !== "string") return false;
   if (!validHints(v.officeImages, 16, /\.docx$/i, imageHint) ||
       !validHints(v.officeSheets, 64, /\.xlsx?$/i, sheetHint) ||
       !validHints(v.officeSlides, 256, /\.pptx?$/i, (slide, index) =>
-        slide.index === index + 1 && shortText(slide.title, 160) && shortText(slide.snippet, 240) &&
+        slide.index === index + firstSlide && shortText(slide.title, 160) && shortText(slide.snippet, 240) &&
         (slide.frame === undefined || (/\.pptx$/i.test(v.name as string) && slideFrame(slide.frame))))) return false;
   if (isOfficeMarkdown(v))
     return officeName.test(v.name) && typeof v.body === "string" && typeof v.truncated === "boolean" &&

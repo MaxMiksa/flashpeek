@@ -124,9 +124,10 @@ internal static partial class RequestTests
         string cloud = Path.Combine(folder, "cloud.txt");
         File.WriteAllText(cloud, "cloud");
         File.SetAttributes(cloud, FileAttributes.Offline);
-        var overview = PreviewOverview.Folder(folder, () => true, 2, 1);
-        Require(overview.truncated && overview.TopEntries.Count == 522 && overview.TopEntries[1].cloud &&
-            overview.TopEntries.Last().size == 7 && overview.TopEntries.Last().modified > 0,
+        var tail = new List<PreviewOverview.Row>();
+        var overview = PreviewOverview.Folder(folder, fixture, () => true, tail.Add, 2, 1);
+        Require(overview.truncated && overview.TopCount == 522 && overview.entries[1].cloud &&
+            tail.Last().size == 7 && tail.Last().modified > 0,
             "top-level listing survives exhausted recursive budget and shows cloud metadata");
         using (var request = PreviewRequest.Stage(folder, root))
         {
@@ -136,7 +137,79 @@ internal static partial class RequestTests
             Require((int)pages["count"] == 2 && (int)pages["total"] == 522 &&
                 new JavaScriptSerializer().Deserialize<ArrayList>(json).Count == 22, "legacy first 500 rows plus complete paged top-level listing");
         }
+        using (var request = PreviewRequest.Stage(folder, root, sessionParts: true))
+        {
+            var before = (List<PreviewOverview.Row>)request.RequestFolderPart("folder-page", 1, () => true);
+            var stats = (PreviewOverview.Summary)request.RequestFolderPart("folder-stats", 0, () => true);
+            var after = (List<PreviewOverview.Row>)request.RequestFolderPart("folder-page", 1, () => true);
+            Require(before[0].sizeKnown == false && after[0].name == ".git" && after[0].size == 72 &&
+                !stats.truncated && stats.total == 534 && stats.bytes == 520 * 7 + 5 + 72,
+                "session totals count descendants once; prior page objects are immutable");
+        }
         File.SetAttributes(cloud, FileAttributes.Normal);
+        // Cross both the sort-run boundary and the old 5000-item summary cap.
+        // Compare every position, not just page lengths: loss, duplication or
+        // a differently sorted run must fail, including the partial tail page.
+        for (int i = 4580; i >= 0; --i)
+        {
+            using (File.Create(Path.Combine(folder, "mix-" + i.ToString("D4") + ".txt"))) { }
+            if (i == 3500)
+            {
+                var measured = PreviewOverview.Folder(folder, fixture, () => true, milliseconds: 10000);
+                Require(!measured.truncated && measured.entries[0].name == ".git" && measured.entries[0].size == 72 &&
+                    measured.bytes == 520 * 7 + 5 + 72, "spilled folder index joins recursive totals exactly once");
+            }
+        }
+        var expected = Directory.GetFiles(folder).Select(Path.GetFileName).OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(n => n, StringComparer.Ordinal).ToList();
+        expected.Insert(0, ".git");
+        CheckSessionFolderPages(folder, root, expected);
+        using (var request = PreviewRequest.Stage(folder, root))
+        {
+            var data = ReadRequest(root);
+            var stats = (Dictionary<string, object>)data["overview"];
+            var pages = (Dictionary<string, object>)data["folderPages"];
+            var names = new List<string>();
+            var serializer = new JavaScriptSerializer();
+            string dir = Path.GetDirectoryName(request.RequestPath);
+            for (int page = 1; page <= (int)pages["count"]; ++page)
+            {
+                var rows = page == 1 ? (ArrayList)stats["entries"] :
+                    serializer.Deserialize<ArrayList>(File.ReadAllText(Path.Combine(dir, "folder-page-" + page + ".json")));
+                Require(rows.Count == Math.Min(500, expected.Count - names.Count), "complete v1 folder page");
+                foreach (Dictionary<string, object> item in rows) names.Add((string)item["name"]);
+            }
+            Require(names.SequenceEqual(expected) && (int)pages["total"] == expected.Count &&
+                (int)stats["total"] == 5000 && (bool)stats["truncated"] &&
+                !Directory.EnumerateFiles(dir, "index-*.tmp").Any(), "spilled folder pages exactly match the complete sorted listing");
+        }
+        // Cancel mid-compaction; every exclusive temporary run closes even on unwinding.
+        bool cancelled = false;
+        int remaining = int.MaxValue;
+        try
+        {
+            using (var index = new FolderIndex(fixture, () => --remaining > 0))
+            {
+                for (int i = 0; i < FolderIndex.BatchRows * 2; ++i) index.Add(new PreviewOverview.Row { name = "a" + i });
+                remaining = 11;
+                index.Add(new PreviewOverview.Row { name = "last" });
+            }
+        }
+        catch (TimeoutException) { cancelled = true; }
+        Require(cancelled && !Directory.EnumerateFiles(fixture, "index-*.tmp").Any(), "cancellation cleans every partial merge run");
+        remaining = Int32.MaxValue;
+        cancelled = false;
+        try
+        {
+            using (var index = new FolderIndex(fixture, () => --remaining > 0))
+            {
+                for (int i = 2200; i > 0; --i) index.Add(new PreviewOverview.Row { name = "part-" + i });
+                remaining = 4;
+                using (index.Freeze()) { }
+            }
+        }
+        catch (TimeoutException) { cancelled = true; }
+        Require(cancelled && !Directory.EnumerateFiles(fixture, "index-*.tmp").Any(), "cancelling final sort/offset construction releases every run");
         string adjacent = Directory.CreateDirectory(Path.Combine(fixture, "neighbors")).FullName;
         foreach (string name in new[] { "item2.txt", "item3.txt", "item9.bin", "item10.txt", "item11.txt" })
             File.WriteAllText(Path.Combine(adjacent, name), name);
@@ -145,6 +218,80 @@ internal static partial class RequestTests
             new JavaScriptSerializer().Serialize(PreviewRequest.Neighbors(Path.Combine(adjacent, "item10.txt"))));
         Require((string)result["previous"] == Path.Combine(adjacent, "item2.txt") &&
             (string)result["next"] == Path.Combine(adjacent, "item11.txt"), "natural sort skips hidden and unsupported siblings");
+    }
+
+    private static void CheckSessionFolderPages(string source, string root, List<string> expected)
+    {
+        int candidates = 0;
+        var prefix = PreviewOverview.FirstFolder(source, () => ++candidates <= PreviewOverview.FirstFolderCandidates);
+        Require(prefix.entries.Count == candidates && candidates == PreviewOverview.FirstFolderCandidates, "prepare never scans beyond its candidate budget");
+        using (var request = PreviewRequest.Stage(source, root, sessionParts: true))
+        {
+            string dir = Path.GetDirectoryName(request.RequestPath);
+            var payload = ReadRequestDirectory(dir);
+            var first = (Dictionary<string, object>)payload["overview"];
+            Require(payload.ContainsKey("sessionParts") && !payload.ContainsKey("folderPages") &&
+                ((ArrayList)first["entries"]).Count == PreviewOverview.FirstFolderCandidates && (bool)first["truncated"] &&
+                !Directory.EnumerateFiles(dir, "index-*.tmp").Any() && !Directory.EnumerateFiles(dir, "folder-page-*").Any(),
+                "negotiated prepare publishes only a bounded, provisional prefix without index or page files");
+
+            int checks = 0;
+            bool cancelled = false;
+            try { request.RequestFolderPart("folder-index", 0, () => ++checks <= 1600); }
+            catch (TimeoutException) { cancelled = true; }
+            Require(cancelled && !Directory.EnumerateFiles(dir, "index-*.tmp").Any(),
+                "cancel after first spill deletes partial runs and does not cache a partial snapshot");
+
+            var serializer = new JavaScriptSerializer();
+            var index = serializer.Deserialize<Dictionary<string, object>>(
+                serializer.Serialize(request.RequestFolderPart("folder-index", 0, () => true)));
+            int count = (int)index["count"];
+            var listed = ((ArrayList)index["entries"]).Cast<Dictionary<string, object>>().Select(r => (string)r["name"]).ToList();
+            for (int page = 2; page <= count; ++page)
+                listed.AddRange(((List<PreviewOverview.Row>)request.RequestFolderPart("folder-page", page, () => true)).Select(r => r.name));
+            Require((int)index["total"] == expected.Count && listed.SequenceEqual(expected) &&
+                !Directory.EnumerateFiles(dir, "folder-page-*").Any() && Directory.EnumerateFiles(dir, "index-*.tmp").Count() == 1,
+                "all sorted session pages match v1 exactly using one compact lease, no staged page collection");
+            Require(((List<PreviewOverview.Row>)request.RequestFolderPart("folder-page", 1, () => true))[0].name == expected[0],
+                "evicted first page is read from the same final order, not the provisional prefix");
+            bool rejected = false;
+            try { request.RequestFolderPart("folder-page", count + 1, () => true); }
+            catch (ArgumentOutOfRangeException) { rejected = true; }
+            Require(rejected, "out-of-range session page rejected");
+            bool wrongSource = false;
+            try { request.RequestFolderPart(dir, dir, "folder-stats", 0, () => true); }
+            catch (InvalidOperationException) { wrongSource = true; }
+            Require(wrongSource, "a request cannot select a different source");
+            request.ReleaseSessionFolder();
+            Require(!Directory.EnumerateFiles(dir, "index-*.tmp").Any(), "release removes compact index immediately");
+            rejected = false;
+            try { request.RequestFolderPart("folder-page", 1, () => true); }
+            catch (InvalidOperationException) { rejected = true; }
+            Require(rejected, "a released lease cannot produce new pages");
+        }
+        using (var request = PreviewRequest.Stage(source, root, sessionParts: true))
+        using (var spilled = new System.Threading.ManualResetEvent(false))
+        using (var resume = new System.Threading.ManualResetEvent(false))
+        {
+            Exception stopped = null;
+            int checks = 0;
+            var reader = new System.Threading.Thread(() => {
+                try { request.RequestFolderPart("folder-index", 0, () => {
+                    if (++checks == 1700) { spilled.Set(); resume.WaitOne(5000); }
+                    return true;
+                }); }
+                catch (Exception error) { stopped = error; }
+            }) { IsBackground = true };
+            reader.Start();
+            try
+            {
+                Require(spilled.WaitOne(5000), "in-flight index reaches its first spilled run");
+                request.ReleaseSessionFolder();
+            }
+            finally { resume.Set(); reader.Join(5000); }
+            Require(stopped is TimeoutException && !Directory.EnumerateFiles(Path.GetDirectoryName(request.RequestPath), "index-*.tmp").Any(),
+                "close cancels a running producer and drops its spill before the worker exits");
+        }
     }
 
     private static Dictionary<string, object> ExtractEntry(PreviewRequest request, long revision, int index)
@@ -268,6 +415,18 @@ internal static partial class RequestTests
                 var bytes = new byte[64 * 1024];
                 for (int i = 0; i <= PreviewRequest.ArchiveEntryLimit / bytes.Length; i++) content.Write(bytes, 0, bytes.Length);
             }
+            using (var content = zip.CreateEntry("long.txt").Open())
+            {
+                var bytes = Enumerable.Repeat((byte)'a', 600 * 1024).ToArray();
+                content.Write(bytes, 0, bytes.Length);
+            }
+            using (var content = zip.CreateEntry("sample.png").Open())
+            {
+                // Probe only the header; image decoding belongs to the native viewer.
+                var header = new byte[24] { 137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,12,0,0,0,15 };
+                content.Write(header, 0, header.Length);
+                content.Write(new byte[65536], 0, 65536);
+            }
         }
         using (var request = PreviewRequest.Stage(archive, root, worker))
         {
@@ -281,8 +440,20 @@ internal static partial class RequestTests
             string dir = Path.GetDirectoryName(request.RequestPath);
             Require((string)reply["status"] == "ok" && (string)reply["name"] == "中文.txt" &&
                 File.ReadAllText(Path.Combine(dir, (string)reply["asset"])) == "selected text", "ZIP extraction is bounded, ordinal and staged");
+            var text = ExtractEntry(request, 4, 3);
+            string textAsset = Path.Combine(dir, (string)text["asset"]);
+            Require((int)text["prefixBytes"] == 160 * 1024 && new FileInfo(textAsset).Length == 600 * 1024 &&
+                File.ReadAllBytes(textAsset + ".head").SequenceEqual(Enumerable.Repeat((byte)'a', 160 * 1024)),
+                "long archive text exposes only its exact preview prefix and preserves the full verified asset");
+            using (var pinned = new FileStream(textAsset, FileMode.Open, FileAccess.Read, FileShare.Read))
+                Require((string)ExtractEntry(request, 5, 4)["status"] == "busy" && File.Exists(textAsset + ".head"),
+                    "an asset still in use keeps its verified prefix when replacement is declined");
+            var image = ExtractEntry(request, 6, 4);
+            string imageAsset = Path.Combine(dir, (string)image["asset"]);
+            Require((int)image["prefixBytes"] == 24 && File.ReadAllBytes(imageAsset + ".head").SequenceEqual(File.ReadAllBytes(imageAsset).Take(24)) &&
+                !File.Exists(textAsset + ".head") && !File.Exists(textAsset), "raster dimensions use a bounded header; old prefix and asset are retired");
             File.SetLastWriteTimeUtc(archive, File.GetLastWriteTimeUtc(archive).AddMinutes(1));
-            Require((string)ExtractEntry(request, 4, 0)["status"] == "failed", "reject archive extraction from a changed original");
+            Require((string)ExtractEntry(request, 7, 0)["status"] == "failed", "reject archive extraction from a changed original");
         }
 
         string tar = Path.Combine(Environment.SystemDirectory, "tar.exe");

@@ -326,7 +326,7 @@ def main():
             image = root / ("anim." + extension)
             frame.save(image, save_all=True, append_images=[next_frame], duration=100, loop=0)
             result = inspect(image)
-            assert result.get("visualSource") == {"kind": extension, "asset": "visual." + extension, "width": 16, "height": 16}, result
+            assert result.get("visualSource") == {"kind": extension, "asset": "visual." + extension, "width": 16, "height": 16, "deferred": True}, result
 
         avif = root / "image.avif"
         encode("-f", "lavfi", "-i", "color=c=red:s=64x32:r=1", "-frames:v", "1", "-c:v", "libaom-av1", avif)

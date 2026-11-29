@@ -8,6 +8,8 @@ import { lstat } from "fs/promises";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
 import { requestOperation } from "../request-files";
+import { cancelSessionPart } from "../session-parts";
+import { requestPlaybackSource } from "./media-playback-part";
 import { visualCompensation, type VisualZoom } from "../preview-zoom";
 import { noticeReason } from "../preview-notice";
 import { ChromeTextButton, ChromeButton, Icon, PreviewStatus } from "./PreviewChrome";
@@ -24,13 +26,15 @@ function PlayerSlider(props: {label: string; value: number; max: number; step: n
     onChangeEnd={({value}) => { if (typeof value === "number") props.onEnd?.(value); }}/>;
 }
 
-export function MediaPreview(props: {headerInset?:number; media: Playback; src: string; name: string; size: number; zh: boolean;
+export function MediaPreview(props: {headerInset?:number; media: Playback; src?: string; playbackPending?:true; name: string; size: number; zh: boolean;
   request:string; frameEnabled?:true; visualZoom:VisualZoom; scale:number; keyboard:() => boolean; onFeedback:(label:string) => void;
   onCoverReady?:() => void;
   onActionFocus: (focused: boolean) => void; onSpace: (toggle: (() => void) | undefined) => void}) {
   const initial = transport(props.media.durationMs / 1000), state = signal(initial);
   const initialCover = props.media.cover === true;
-  const ready = signal(initialCover), failed = signal(false), nativeVideo = signal(!initialCover);
+  const source = signal(props.src);
+  const pending = props.playbackPending === true;
+  const ready = signal(initialCover && !pending), failed = signal(false), nativeVideo = signal(!initialCover);
   const frame = signal<VideoFrame | undefined>(undefined), busy = signal(false);
   const viewport = signal({width:0,height:0});
   const zoomedFit = () => visualCompensation(viewport(),props.media,props.visualZoom);
@@ -39,9 +43,9 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src: 
   let audio: AudioPlayer | undefined, video: VideoRef | undefined, live = true;
   let unsub: (() => void)[] = [];
   let pendingSeek:number | undefined, engineLoaded = false;
-  let timer = initialCover ? undefined : setTimeout(fail, isVideo ? 5000 : 1800);
+  let timer = initialCover || pending ? undefined : setTimeout(fail, isVideo ? 5000 : 1800);
   function startVideo() {
-    if (!nativeVideo()) {
+    if (source() && !nativeVideo()) {
       timer = setTimeout(fail,5000);
       nativeVideo.set(true);
     }
@@ -62,6 +66,7 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src: 
   }
   function fail() {
     if (!live) return;
+    if (pending) cancelSessionPart(props.request,"media-playback");
     clearTimeout(timer);
     disposeAudio();
     failed.set(true); // Unmounts the native video view and shuts its engine down.
@@ -178,17 +183,28 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src: 
 
   effect(() => {
     props.onSpace(togglePlay);
-    if (!isVideo) {
+    function openAudio(url:string) {
       try {
-        audio = new AudioPlayer(props.src, {volume:initial.volume});
+        audio = new AudioPlayer(url, {volume:initial.volume});
         unsub = [audio.on("load", event => loaded(event.duration)),
           audio.on("progress", event => progress(event.currentTime, event.duration)),
           audio.on("end", ended), audio.on("error", fail)];
         audio.preload();
       } catch { fail(); }
     }
+    if (pending) {
+      const current = () => live && !failed();
+      void requestPlaybackSource(props.request,props.media,props.size,current)
+        .then(url => {
+          if (!current()) return;
+          source.set(url);
+          if (isVideo) ready.set(true);
+          else { timer = setTimeout(fail,1800); openAudio(url); }
+        }).catch(() => { if (current()) fail(); });
+    } else if (!isVideo && props.src) openAudio(props.src);
     return () => {
       live = false;
+      if (pending) cancelSessionPart(props.request,"media-playback");
       clearTimeout(timer);
       disposeAudio();
       props.onSpace(undefined);
@@ -202,9 +218,9 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src: 
       <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",alignItems:"center",justifyContent:"center",overflow:"hidden"}}
         onLayout={({bounds}) => viewport.set(bounds.size)}>
         {isVideo && !nativeVideo() ? <Image src={pathToFileURL(join(dirname(props.request),"media-cover.jpg")).href}
-          fadeDuration={0} onLoad={() => props.onCoverReady?.()} onError={startVideo}
+          fadeDuration={0} onLoad={() => props.onCoverReady?.()} onError={() => source() ? startVideo() : fail()}
           style={{width:"100%",height:"100%",objectFit:"contain",scale:zoomedFit()}}/> :
-          isVideo ? <Video src={props.src} paused={!state().playing} controls={false} volume={state().volume} muted={state().muted}
+          isVideo && source() ? <Video src={source()!} paused={!state().playing} controls={false} volume={state().volume} muted={state().muted}
           style={{width:"100%",height:"100%",objectFit:"contain",scale:zoomedFit()}} ref={value => { video = value; }}
           onLoad={event => {
             if (event.size && !validPixels(event.size.width,event.size.height,"video")) { fail(); return; }

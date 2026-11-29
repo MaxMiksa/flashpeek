@@ -66,6 +66,7 @@ internal sealed class PreviewImages : IDisposable
         internal Key Key;
         internal Lease Image;
         internal int Width, Height, ImageWidth, ImageHeight, PageCount;
+        internal bool StillOnly;
     }
 
     internal sealed class Lease : IDisposable
@@ -149,6 +150,7 @@ internal sealed class PreviewImages : IDisposable
         recent.AddFirst(entry);
         data["width"] = cached.Width; data["height"] = cached.Height;
         data["imageWidth"] = cached.ImageWidth; data["imageHeight"] = cached.ImageHeight;
+        if (cached.StillOnly) data["stillOnly"] = true;
         if (cached.PageCount > 0) data["pageCount"] = cached.PageCount;
         return Retain(assets[path]);
     }
@@ -163,6 +165,7 @@ internal sealed class PreviewImages : IDisposable
             Key = key, Image = Retain(assets[Path.Combine(root, image.Name)]),
             Width = (int)data["width"], Height = (int)data["height"],
             ImageWidth = (int)data["imageWidth"], ImageHeight = (int)data["imageHeight"],
+            StillOnly = data.ContainsKey("stillOnly"),
             PageCount = data.TryGetValue("pageCount", out pages) ? (int)pages : 0
         };
         derivatives.Add(key, recent.AddFirst(derivative));

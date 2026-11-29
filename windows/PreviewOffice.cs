@@ -25,6 +25,24 @@ internal sealed partial class PreviewOffice
     private int imageBudget = 16 * 1024 * 1024, imageAttempts, cellHintBudget = 2800;
     private bool readingOutline;
     private int remaining = PackageXmlLimit;
+    // Null is the v1 complete projection. A window is new for every operation:
+    // no decoder, inflated ZIP entry or user-supplied path crosses requests.
+    internal sealed class Window
+    {
+        internal readonly int Index;
+        internal readonly bool First;
+        internal readonly List<string> Names = new List<string>();
+        internal bool More;
+        internal CatalogItem[] Catalog;
+        internal Window(int index, bool first) { Index = index; First = first; }
+    }
+    private Window window;
+    internal struct CatalogItem
+    {
+        internal string Name;
+        internal long Size, Packed;
+        internal uint Crc;
+    }
 
     private sealed class XmlLimit : IOException { }
     private struct Part { internal ZipArchiveEntry Entry; internal uint Crc; }
@@ -35,8 +53,9 @@ internal sealed partial class PreviewOffice
     }
 
     internal static string Read(Stream file, string ext, bool zh, Func<bool> current, Dictionary<string, object> data,
-        Func<Stream, string, Func<bool>, object> stageImage = null, Func<byte[], string> stageFrame = null)
+        Func<Stream, string, Func<bool>, object> stageImage = null, Func<byte[], string> stageFrame = null, Window window = null)
     {
+        if (!current()) throw new TimeoutException();
         bool legacy = ext == "doc" || ext == "xls" || ext == "ppt";
         byte[] magic = new byte[8], compound = { 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1 };
         if (PreviewRequest.Read(file, magic) != magic.Length)
@@ -60,6 +79,7 @@ internal sealed partial class PreviewOffice
             }
             catch (InvalidDataException) { return Legacy; } // Never publish partial text from a malformed stream.
             catch (NotSupportedException) { return Legacy; }
+            if (!current()) throw new TimeoutException();
             office.Finish(ext, data);
             return null;
         }
@@ -69,10 +89,11 @@ internal sealed partial class PreviewOffice
         var flags = PreviewOverview.CentralDirectory(file, () => current() && clock.ElapsedMilliseconds < 3500, checksums);
         if (flags.Any(flag => (flag & 1) != 0)) return Protected;
         file.Position = 0;
+        if (!current()) throw new TimeoutException();
         using (var zip = new ZipArchive(file, ZipArchiveMode.Read, true))
         {
             if (zip.Entries.Count != flags.Count) throw new InvalidDataException();
-            var office = new PreviewOffice(zip, checksums, zh, current, clock, stageImage);
+            var office = new PreviewOffice(zip, checksums, zh, current, clock, stageImage, window);
             office.stageFrame = stageFrame;
             try
             {
@@ -82,9 +103,11 @@ internal sealed partial class PreviewOffice
             }
             catch (XmlLimit)
             {
+                if (window != null) return "office-limit"; // Never publish an unchecked prefix.
                 if (office.output.Empty) return "office-limit";
                 office.output.Truncated = true;
             }
+            if (!current()) throw new TimeoutException();
             office.Finish(ext, data);
             return null;
         }
@@ -107,13 +130,35 @@ internal sealed partial class PreviewOffice
     }
 
     private PreviewOffice(ZipArchive zip, List<uint> checksums, bool zh, Func<bool> current, Stopwatch clock,
-        Func<Stream, string, Func<bool>, object> stageImage) : this(zh,current,clock)
+        Func<Stream, string, Func<bool>, object> stageImage, Window window) : this(zh,current,clock)
     {
         this.stageImage = stageImage;
+        this.window = window;
+        if (window != null)
+        {
+            if (window.First) window.Catalog = new CatalogItem[zip.Entries.Count];
+            else if (window.Catalog == null || window.Catalog.Length != zip.Entries.Count)
+                throw new InvalidDataException("Changed Office catalog.");
+        }
         for (int i = 0; i < zip.Entries.Count; i++)
         {
             VerifyTime();
             var entry = zip.Entries[i];
+            // A producer may rewrite in place and restore the file timestamp.
+            // In addition to the OS version check, bind every projected part
+            // to the original bounded, ordered ZIP catalog and content CRCs.
+            if (window != null)
+            {
+                if (window.First) window.Catalog[i] = new CatalogItem { Name = entry.FullName,
+                    Size = entry.Length, Packed = entry.CompressedLength, Crc = checksums[i] };
+                else
+                {
+                    var expected = window.Catalog[i];
+                    if (entry.FullName != expected.Name || entry.Length != expected.Size ||
+                        entry.CompressedLength != expected.Packed || checksums[i] != expected.Crc)
+                        throw new InvalidDataException("Changed Office catalog.");
+                }
+            }
             if (parts.ContainsKey(entry.FullName)) throw new InvalidDataException("Duplicate Office package part.");
             parts.Add(entry.FullName, new Part { Entry = entry, Crc = checksums[i] });
         }
@@ -139,7 +184,7 @@ internal sealed partial class PreviewOffice
             if (reader.MoveToContent() != XmlNodeType.Element || !Is(reader, local, ns))
                 throw new InvalidDataException("Unexpected Office part root.");
             visit(reader);
-            if (!output.Full || readingOutline)
+            if (!output.Full || readingOutline || window != null)
                 while (Next(reader)) { } // validate trailing XML as well
         }
     }
@@ -181,7 +226,7 @@ internal sealed partial class PreviewOffice
     {
         if (reader.IsEmptyElement) return;
         int depth = reader.Depth;
-        while ((!output.Full || readingOutline) && Next(reader) && reader.Depth > depth)
+        while ((!output.Full || readingOutline || window != null) && Next(reader) && reader.Depth > depth)
             if (reader.Depth == depth + 1 && reader.NodeType == XmlNodeType.Element) visit(reader);
     }
 

@@ -56,20 +56,53 @@ internal sealed partial class PreviewRequest
     private int folderPageCount;
     private const string FolderPagePrefix = "folder-page-";
 
-    private void StageFolderPages(PreviewOverview.Summary overview, System.Collections.Generic.Dictionary<string, object> data, Func<bool> current)
+    private void StageFolder(string source, System.Collections.Generic.Dictionary<string, object> data, Func<bool> current)
     {
-        if (overview.TopEntries.Count <= PreviewOverview.RowLimit) return;
         var serializer = new JavaScriptSerializer();
-        // Page 1 is the original overview.entries; pages on disk start at 2.
-        for (int at = PreviewOverview.RowLimit; at < overview.TopEntries.Count; at += PreviewOverview.RowLimit)
+        StreamWriter writer = null;
+        int inPage = 0;
+        try
         {
-            if (!current()) throw new TimeoutException();
-            int page = ++folderPageCount + 1;
-            using (var stream = new FileStream(Path.Combine(directory, FolderPagePrefix + page + ".json"), FileMode.CreateNew, FileAccess.Write))
-            using (var writer = new StreamWriter(stream, Utf8))
-                writer.Write(serializer.Serialize(overview.TopEntries.GetRange(at, Math.Min(PreviewOverview.RowLimit, overview.TopEntries.Count - at))));
+            var overview = PreviewOverview.Folder(source, directory, current, row => {
+                if (writer == null)
+                {
+                    int page = folderPageCount + 2;
+                    var stream = new FileStream(Path.Combine(directory, FolderPagePrefix + page + ".json"),
+                        FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    ++folderPageCount;
+                    writer = new StreamWriter(stream, Utf8);
+                    writer.Write('[');
+                }
+                if (inPage++ != 0) writer.Write(',');
+                WriteFolderRow(writer, serializer, row);
+                if (inPage == PreviewOverview.RowLimit)
+                {
+                    writer.Write(']'); writer.Dispose(); writer = null; inPage = 0;
+                }
+            });
+            if (writer != null) writer.Write(']');
+            if (folderPageCount > 0) data["folderPages"] = new { count = folderPageCount + 1, total = overview.TopCount };
+            data["overview"] = overview;
         }
-        data["folderPages"] = new { count = folderPageCount + 1, total = overview.TopEntries.Count };
+        finally { if (writer != null) writer.Dispose(); }
+    }
+
+    // Folder pages use the same v1 row shape as overview.entries. Only the
+    // filename needs JSON escaping; avoid reflecting a Row and allocating a
+    // JSON object/string per property for every entry in a wide directory.
+    private static void WriteFolderRow(TextWriter writer, JavaScriptSerializer json, PreviewOverview.Row row)
+    {
+        writer.Write("{\"name\":");
+        writer.Write(json.Serialize(row.name));
+        writer.Write(row.directory ? ",\"directory\":true" : ",\"directory\":false");
+        writer.Write(",\"encrypted\":false,\"size\":");
+        writer.Write(row.size.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        writer.Write(",\"packed\":0,\"modified\":");
+        writer.Write(row.modified.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        writer.Write(row.cloud ? ",\"cloud\":true" : ",\"cloud\":false");
+        writer.Write(row.link ? ",\"link\":true" : ",\"link\":false");
+        writer.Write(row.partial ? ",\"partial\":true" : ",\"partial\":false");
+        writer.Write(",\"extractable\":false,\"sizeKnown\":null}");
     }
 
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]

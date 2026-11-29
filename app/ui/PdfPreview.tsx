@@ -4,12 +4,16 @@ import { Button, Editor, Input } from "nsh/base";
 import { lstat, readFile, rename, unlink, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
-import { pageTarget, parsePageReply, parsePdfTextReply, pdfTextReplyLimit, type PdfCommand, type PdfFrame } from "../preview-content";
-import { optionalStat, requestOperation } from "../request-files";
+import { pageTarget, parsePageReply, pdfTextReplyLimit, type PdfCommand, type PdfFrame } from "../preview-content";
+import { hasSessionParts, requestSessionPart, cancelSessionPart, releaseSessionPart } from "../session-parts";
+import { legacyPdfText, pdfPartFrame, pdfPartText } from "./pdf-part-reply";
+import { optionalStat, requestChanges, requestOperation } from "../request-files";
+import { runnerBudget } from "../load-budget";
 import { visualCompensation, type VisualZoom } from "../preview-zoom";
 import { ChromeButton } from "./PreviewChrome";
 import { inlineInput } from "./SearchBar";
 import { chrome, palette, radius, space, type } from "./preview-theme";
+import { PdfThumbnailQueue, foregroundPage, nextThumbnail } from "./pdf-thumbnail-queue";
 
 const stack = {width:"100%",flexDirection:"column"} as const;
 
@@ -19,14 +23,29 @@ export function PdfPreview(props: {
   onReady: () => void; onError: () => void; onActionFocus: (focused: boolean) => void;
   onFeedback: (label:string) => void; scale:number; visualZoom:VisualZoom;
 }) {
+  const request = props.request, parts = hasSessionParts(request);
   const frame = signal(props.first), busy = signal(false), error = signal(false);
   const surfaces = signal([props.first]);
   const rail = signal(false), loaded = signal(false), railStart = signal(1);
   const thumbnails = signal<Map<number,string> | undefined>(undefined);
-  let failures: Set<number> | undefined, railRevision = 0;
+  let failures: Set<number> | undefined;
   const bank = 256;
   const pages = computed(() => Array.from({length:Math.min(bank, props.count - railStart() + 1)}, (_, i) => railStart() + i));
-  let visible:number[] = [], thumbJob:Promise<void> | undefined, thumbRequest:Promise<PdfFrame> | undefined;
+  let visible:number[] = [], thumbRequest:{page:number;reply:Promise<PdfFrame>} | undefined;
+  // Only remember staged names, never retain decoded page surfaces. External
+  // hosts may already have released older assets; revalidate before reuse.
+  const rendered = new Map<number,PdfFrame>();
+  const queue = new PdfThumbnailQueue(() => !live || !loaded() || !rail() || busy() ? undefined :
+    nextThumbnail(visible, p => !thumbnails()?.has(p) && !failures?.has(p), p => !parts && rendered.has(p)), renderThumbnail,
+    parts ? () => cancelSessionPart(request,"pdf-thumbnail") : undefined);
+  function remember(page:PdfFrame) {
+    runnerBudget.account("pdf-body",join(assets,page.image),page.imageWidth ?? page.width,page.imageHeight ?? page.height);
+    if (parts) return; // The broker, not this v1 fallback, owns leased assets.
+    rendered.delete(page.page);
+    rendered.set(page.page,page);
+    if (rendered.size > 16) rendered.delete(rendered.keys().next().value!);
+  }
+  function resumeRail() { if (live && loaded() && rail() && !busy()) queue.immediate(); }
   let thumbnailsList:ListRef | undefined;
   const text = signal(""), textOpen = signal(false), textFocused = signal(false);
   const textStatus = signal<"idle" | "loading" | "ok" | "truncated" | "empty" | "failed" | "invalid" | "timeout">("idle");
@@ -34,7 +53,7 @@ export function PdfPreview(props: {
   const zoom = signal(1), viewSize = signal({width:0,height:0}), offset = signal({x:0,y:0});
   const pageInput = signal(String(props.first.page)), inputFocused = signal(false);
   let candidate: PdfFrame | undefined, live = true, revision = 0, firstReady = false;
-  let textRevision = 0;
+  let textRevision = 0, turnRevision = 0, targetPage = frame().page;
   let textTask: Promise<void> | undefined;
   let focusText = false;
   let wheelDelta = 0, lastWheel = 0;
@@ -46,6 +65,10 @@ export function PdfPreview(props: {
   const zh = props.zh;
   cleanup(() => {
     live = false;
+    queue.cancel();
+    if (parts) for (const op of ["pdf-page","pdf-thumbnail","pdf-text"]) cancelSessionPart(request,op);
+    if (parts) releaseSessionPart(request,"pdf-thumbnail");
+    rendered.clear();
     clearTimeout(decodeTimer);
     cancelAnimationFrame(presentFrame);
   });
@@ -64,7 +87,18 @@ export function PdfPreview(props: {
     const next = ++textRevision;
     const page = frame().page;
     const current = () => live && (!props.textByPage || frame().page === page && next === textRevision);
-    const pause = () => new Promise<void>(resolve => setTimeout(resolve, 50));
+    if (parts) {
+      try {
+        const reply = pdfPartText(await requestSessionPart(request,"pdf-text",page));
+        if (!current()) return;
+        batch(() => {
+          textStatus.set(reply.status);
+          if ("text" in reply) { text.set(reply.text); textOpen.set(textIntent()); }
+        });
+      } catch { if (current()) textStatus.set("failed"); }
+      return;
+    }
+    const changes = requestChanges();
     let ownsTemp = false;
     try {
       // Don't replace a timed-out command that the host hasn't consumed yet.
@@ -72,7 +106,7 @@ export function PdfPreview(props: {
       while (current() && await optionalStat(textCommand)) {
         if (!current()) return;
         if (Date.now() >= sendDeadline) { textStatus.set("timeout"); return; }
-        await pause();
+        await changes.wait(sendDeadline);
       }
       if (!current()) return;
       ownsTemp = true;
@@ -86,7 +120,10 @@ export function PdfPreview(props: {
         const info = await optionalStat(textResponse);
         if (info) {
           if (!info.isFile() || info.size < 1 || info.size > pdfTextReplyLimit) throw Error();
-          const reply = parsePdfTextReply(JSON.parse(await readFile(textResponse, "utf8")), next);
+          const raw = await readFile(textResponse, "utf8");
+          if (!current()) return;
+          if (raw.length > pdfTextReplyLimit) throw Error("Oversized PDF text");
+          const reply = legacyPdfText(JSON.parse(raw), next, props.textByPage ? page : undefined);
           if (!current()) return;
           if (reply) {
             batch(() => {
@@ -99,7 +136,7 @@ export function PdfPreview(props: {
             return;
           }
         }
-        await pause();
+        await changes.wait(deadline);
       }
       if (current()) textStatus.set("timeout");
     } catch {
@@ -109,6 +146,7 @@ export function PdfPreview(props: {
       }
       if (current()) textStatus.set("failed");
     } finally {
+      changes.close();
       if (ownsTemp) await unlink(textTemp).catch(() => {});
     }
   }
@@ -132,10 +170,12 @@ export function PdfPreview(props: {
     clearTimeout(decodeTimer);
     batch(() => {
       if (next) {
+        remember(next);
         frame.set(next);
         offset.set({x:0,y:0});
       }
-      pageInput.set(String(frame().page));
+      targetPage = frame().page;
+      pageInput.set(String(targetPage));
       surfaces.set([frame()]);
       error.set(!next);
       busy.set(false);
@@ -144,7 +184,7 @@ export function PdfPreview(props: {
     else if (next && rail() && !visible.includes(next.page))
       thumbnailsList?.scrollToIndex({index:next.page - railStart(),viewPosition:0.5,animated:false});
     if (props.textByPage && textIntent()) requestText();
-    queueThumbnail();
+    resumeRail();
   }
 
   function present(next: PdfFrame) {
@@ -159,12 +199,22 @@ export function PdfPreview(props: {
   }
 
   async function turn(step: -1 | 1) {
-    const page = pageTarget(frame().page, props.count, step);
+    const page = pageTarget(parts ? targetPage : frame().page, props.count, step);
     if (page !== null) await jump(page);
   }
 
   async function jump(page: number) {
-    if (!live || busy() || page === frame().page || !Number.isSafeInteger(page) || page < 1 || page > props.count) return;
+    if (!live || (!parts && busy()) || page === targetPage || !Number.isSafeInteger(page) || page < 1 || page > props.count) return;
+    const ticket = ++turnRevision;
+    targetPage = page;
+    queue.cancel();
+    if (parts && busy()) {
+      cancelSessionPart(request,"pdf-page");
+      cancelAnimationFrame(presentFrame);
+      clearTimeout(decodeTimer);
+      candidate = undefined;
+      surfaces.set([frame()]);
+    }
     busy.set(true);
     error.set(false);
     if (props.textByPage) batch(() => {
@@ -178,25 +228,34 @@ export function PdfPreview(props: {
     });
     try {
       // Wait only for the broker; drawing a thumbnail should not block a page jump.
-      await thumbRequest?.catch(() => {});
-      if (!live) return;
-      const next = await fetchPage(page);
-      if (!live) return;
+      const next = parts ? await fetchPage(page) : await foregroundPage(page,thumbRequest,() => live,fetchPage);
+      if (!next || !live || ticket !== turnRevision) return;
       if (frame().image === next.image) { finish(next); return; }
       candidate = next;
       decodeTimer = setTimeout(() => { if (live && candidate === next) finish(); }, 3500);
       surfaces.set([frame(), next]); // Decode while the old page and counter stay visible.
-    } catch { if (live) finish(); }
+    } catch { if (live && ticket === turnRevision) finish(); }
+  }
+
+  function clearThumbnails() {
+    thumbnails.set(undefined);
+    if (parts) releaseSessionPart(request,"pdf-thumbnail");
   }
 
   function setBank(page:number) {
-    visible = [];
-    railStart.set(Math.floor((page - 1) / bank) * bank + 1);
+    const start = Math.floor((page - 1) / bank) * bank + 1;
+    if (railStart() !== start) {
+      queue.cancel();
+      visible = [];
+      clearThumbnails();
+      railStart.set(start);
+    }
   }
 
   async function fetchPage(page:number) {
     const command:PdfCommand = {page,revision:++revision};
-    const next = await requestOperation(props.request, "pdf-page", command,
+    const next = parts ? pdfPartFrame(await requestSessionPart(request,"pdf-page",page),page,props.count,false) :
+      await requestOperation(props.request, "pdf-page", command,
       reply => parsePageReply(reply, command, props.count), () => live);
     if (next === "failed") throw Error("PDF page unavailable");
     const image = await lstat(join(assets,next.image));
@@ -204,40 +263,58 @@ export function PdfPreview(props: {
     return next;
   }
 
-  function queueThumbnail() {
-    if (!live || !loaded() || !rail() || busy() || thumbJob) return;
-    const page = visible.find(p => !thumbnails()?.has(p) && !failures?.has(p));
-    if (page === undefined) return;
-    const revision = railRevision;
-    const current = () => live && rail() && revision === railRevision;
-    thumbJob = (async () => {
-      try {
-        const active = frame();
-        const next = page === active.page ? active : await (thumbRequest = fetchPage(page))
-          .finally(() => { thumbRequest = undefined; });
+  async function renderThumbnail(page:number, current:() => boolean) {
+    try {
+      if (parts) {
+        const next = pdfPartFrame(await requestSessionPart(request,"pdf-thumbnail",page),page,props.count,true);
         if (!current()) return;
-        const {pdfThumbnail} = await import("./pdf-thumbnail");
+        if (next === "failed") throw Error("Invalid thumbnail");
+        const path = join(assets,next.image), stat = await lstat(path);
+        if (!stat.isFile() || stat.size < 1 || stat.size > 256 * 1024) throw Error("Invalid thumbnail asset");
         if (!current()) return;
-        const src = await pdfThumbnail(pathToFileURL(join(assets,next.image)).href,next,current);
-        if (!src || !current()) return;
-        thumbnails.update(previous => {
-          const cache = new Map(previous);
-          cache.set(page,src);
-          if (cache.size > 32) {
-            const evict = [...cache.keys()].find(key => !visible.includes(key));
-            if (evict !== undefined) cache.delete(evict);
-          }
-          return cache;
-        });
-      } catch {
-        if (!current()) return;
-        failures ??= new Set();
-        if (failures.size < 128) failures.add(page); else visible = [];
+        runnerBudget.account("pdf-thumbnail",path,next.imageWidth!,next.imageHeight!);
+        thumbnails.set(new Map(thumbnails()).set(page,pathToFileURL(path).href));
+        return;
       }
-    })().finally(() => {
-      thumbJob = undefined;
-      queueThumbnail();
-    });
+      const {pdfThumbnail} = await import("./pdf-thumbnail");
+      if (!current()) return;
+      const raster = (p:PdfFrame) => {
+        runnerBudget.account(rendered.get(page)?.image === p.image ? "pdf-body" : "pdf-thumbnail",
+          join(assets,p.image),p.imageWidth ?? p.width,p.imageHeight ?? p.height);
+        return pdfThumbnail(pathToFileURL(join(assets,p.image)).href,p,current);
+      };
+      let src:string | undefined;
+      const cached = rendered.get(page);
+      if (cached) {
+        try {
+          const info = await optionalStat(join(assets,cached.image));
+          if (info?.isFile() && info.size > 0 && info.size <= 12 * 1024 * 1024 && current())
+            src = await raster(cached);
+        } catch { /* A host may retire a previously rendered page. */ }
+        if (!current()) return;
+        if (!src) rendered.delete(page);
+      }
+      if (!src) {
+        thumbRequest = {page,reply:fetchPage(page)};
+        const next = await thumbRequest.reply.finally(() => { thumbRequest = undefined; });
+        if (!current()) return;
+        src = await raster(next);
+      }
+      if (!src || !current()) return;
+      const cache = new Map(thumbnails());
+      runnerBudget.account("pdf-thumbnail",props.request + ":" + page,176,208,src.length * 2);
+      cache.set(page,src);
+      if (cache.size > 32) {
+        const evict = [...cache.keys()].find(key => !visible.includes(key));
+        if (evict !== undefined) cache.delete(evict);
+      }
+      thumbnails.set(cache);
+    } catch {
+      if (!current()) return;
+      failures ??= new Set();
+      if (failures.size >= 128) failures.delete(failures.values().next().value!);
+      failures.add(page);
+    }
   }
 
   effect(() => {
@@ -294,8 +371,18 @@ export function PdfPreview(props: {
             initialScrollIndex={Math.max(0,Math.min(pages().length - 1,frame().page - start()))}
             style={{...stack,flex:1,minHeight:0}} accessibilityLabel={zh ? "PDF 页面缩略图" : "PDF page thumbnails"}
             onViewableItemsChange={({viewableItems}) => {
-              visible = viewableItems.filter(item => item.isViewable).slice(0,16).map(item => item.item);
-              queueThumbnail();
+              if (start() !== railStart()) return;
+              const next = viewableItems.filter(item => item.isViewable).slice(0,16).map(item => item.item);
+              if (next.length === visible.length && next.every((p,i) => p === visible[i])) return;
+              const first = !visible.length;
+              const old = visible;
+              visible = next;
+              if (parts) {
+                if (thumbnails()) thumbnails.set(new Map([...thumbnails()!].filter(([p]) => visible.includes(p))));
+                for (const p of old) if (!visible.includes(p)) releaseSessionPart(request,"pdf-thumbnail",p);
+              }
+              if (!next.length) queue.cancel();
+              else if (loaded() && !busy() && rail()) queue.viewport(first);
             }}>
             {page => <Button accessibilityLabel={zh ? `跳到第 ${page()} 页` : `Go to page ${page()}`}
               onPress={() => void jump(page())} selected={page() === frame().page}
@@ -351,8 +438,9 @@ export function PdfPreview(props: {
               else if (!firstReady && entry().image === frame().image) {
                 firstReady = true;
                 props.onReady();
+                remember(frame());
                 loaded.set(true);
-                queueThumbnail();
+                resumeRail();
                 if (textIntent()) requestText();
               }
             }}
@@ -408,10 +496,11 @@ export function PdfPreview(props: {
       {props.count > 1 ? <>
       <ChromeButton icon="outline" label={rail() ? (zh ? "收起缩略图" : "Hide thumbnails") : (zh ? "展开缩略图" : "Show thumbnails")}
         selected={rail()} onPress={() => {
-          railRevision++;
+          queue.cancel();
           if (!rail()) setBank(frame().page);
-          else { visible = []; failures = undefined; thumbnails.set(undefined); }
+          else { visible = []; failures = undefined; clearThumbnails(); }
           rail.update(open => !open);
+          resumeRail();
           props.onSidebar?.(rail() ? 108 : 0);
         }}/>
       <ChromeButton icon="previous" label={zh ? "上一页" : "Previous page"} shortcut="← / ↑ / Page Up"

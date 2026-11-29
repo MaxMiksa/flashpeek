@@ -1,0 +1,124 @@
+import { rename, unlink, writeFile } from "fs/promises";
+import { basename, dirname, join } from "path";
+import { boundedJson, notifyRequestChange, optionalStat, requestChanges } from "./request-files.ts";
+
+export type PartOffer = {version:1; session:string; generation:number; kind:"folder" | "pdf" | "office" | "media"};
+export type OfficeOperation = "office-slide" | "office-sheet" | "office-doc";
+export type PartOperation = "folder-index" | "folder-stats" | "folder-page" | "pdf-page" | "pdf-thumbnail" | "pdf-text" | OfficeOperation | "media-playback";
+const limits = {
+  "folder-index": 768*1024, "folder-stats": 768*1024, "folder-page": 768*1024,
+  "pdf-page": 4096, "pdf-thumbnail": 4096, "pdf-text": 100*1024,
+  "office-slide": 256*1024, "office-sheet": 768*1024, "office-doc": 768*1024, "media-playback": 4096,
+} as const;
+
+// Capability data is not authority. Accept it only within a validated read-only
+// snapshot, with the same UUID as its already-authorized staging directory.
+export function partOffer(value:unknown, request:string, kind?:string):PartOffer | undefined {
+  const v = value as Partial<PartOffer> | null;
+  if (v?.version !== 1 || (kind !== "folder" && kind !== "pdf" && kind !== "office" && kind !== "media") || kind !== v.kind ||
+      !Number.isSafeInteger(v.generation) || v.generation! < 1 || typeof v.session !== "string" ||
+      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v.session) ||
+      v.session !== basename(dirname(request))) return;
+  return {version:1, session:v.session, generation:v.generation!, kind};
+}
+
+type Lane = {revision:number; writing:Promise<void>; waiting:boolean};
+type Lease = {request:string; offer:PartOffer; lanes:Map<PartOperation,Lane>; thumbnails:Set<number>};
+let active:Lease | undefined;
+export function activateSessionParts(request?:string, offer?:PartOffer) {
+  if (!active && (!request || !offer)) return;
+  active = request && offer ? {request, offer, lanes:new Map(),thumbnails:new Set()} : undefined;
+  notifyRequestChange();
+}
+export function hasSessionParts(request:string) { return active?.request === request; }
+function laneFor(lease:Lease, op:PartOperation) {
+  let lane = lease.lanes.get(op);
+  if (!lane) { lane = {revision:0,writing:Promise.resolve(),waiting:false}; lease.lanes.set(op,lane); }
+  return lane;
+}
+
+// Each lane has a fixed, allowlisted mailbox. Serialize only its atomic writes,
+// never its work/reply: a new revision can overtake an in-flight render.
+function post(lease:Lease, op:PartOperation, index:number, lane:Lane, revision:number) {
+  const write = lane.writing.then(async () => {
+    if (active !== lease || lane.revision !== revision) return;
+    const dir = dirname(lease.request), base = "part-" + op, tmp = join(dir,base + ".tmp");
+    if (await optionalStat(tmp)) throw Error("Busy staging mailbox");
+    try {
+      const {session,generation} = lease.offer;
+      const retain = op === "pdf-thumbnail" ? [...lease.thumbnails] : undefined;
+      await writeFile(tmp,JSON.stringify({session,generation,operation:op,revision,index,retain}));
+      if (active === lease && lane.revision === revision) await rename(tmp,join(dir,base + ".json"));
+    } finally { await unlink(tmp).catch(() => {}); }
+  });
+  lane.writing = write.catch(() => {});
+  return write;
+}
+
+export function cancelSessionPart(request:string, operation:string) {
+  const lease = active, op = operation as PartOperation;
+  const lane = lease?.lanes.get(op);
+  if (!lease || lease.request !== request || !lane?.waiting) return;
+  lane.waiting = false;
+  void post(lease,op,-1,lane,++lane.revision).catch(() => {});
+  notifyRequestChange();
+}
+
+export function releaseSessionPart(request:string, op:"pdf-thumbnail" | OfficeOperation, page?:number) {
+  const lease = active, lane = lease?.lanes.get(op);
+  if (!lease || lease.request !== request || !lane) return;
+  if (op === "pdf-thumbnail") {
+    if (page !== undefined) {
+      if (!lease.thumbnails.delete(page)) return;
+    } else lease.thumbnails.clear();
+  }
+  lane.waiting = false;
+  void post(lease,op,-2,lane,++lane.revision).catch(() => {});
+  notifyRequestChange();
+}
+
+export async function requestSessionPart(request:string, op:PartOperation, index:number):Promise<unknown> {
+  const lease = active;
+  if (!lease || lease.request !== request || !Object.prototype.hasOwnProperty.call(limits,op) ||
+      !op.startsWith(lease.offer.kind + "-") || !Number.isSafeInteger(index) || index < 0 || index > 0x7fffffff)
+    throw Error("Unavailable session part");
+  if (op === "pdf-page") {
+    cancelSessionPart(request,"pdf-thumbnail");
+    cancelSessionPart(request,"pdf-text");
+  }
+  if (op === "pdf-thumbnail") {
+    lease.thumbnails.add(index);
+    if (lease.thumbnails.size > 16) lease.thumbnails.delete(lease.thumbnails.values().next().value!);
+  }
+  const lane = laneFor(lease,op), revision = ++lane.revision;
+  lane.waiting = true;
+  notifyRequestChange();
+  const current = () => active === lease && lane.revision === revision;
+  const reply = join(dirname(request),"part-" + op + "-result.json");
+  const changes = requestChanges();
+  try {
+    await post(lease,op,index,lane,revision);
+    const deadline = Date.now() + (op.startsWith("pdf-") ? 4500 : 15000);
+    while (current() && Date.now() < deadline) {
+      if (await optionalStat(reply)) {
+        // ReplaceFile can briefly deny opening the previous result on Windows.
+        // Retry only transient open/rename races; malformed data still fails closed.
+        const v = await boundedJson(reply,limits[op],current).catch((e:{code?:string}) => {
+          if (["ENOENT","EBUSY","EACCES","EPERM"].includes(e?.code ?? "")) return null;
+          throw e;
+        }) as Record<string,unknown> | null;
+        if (current() && v?.session === lease.offer.session && v.generation === lease.offer.generation &&
+            v.operation === op && v.index === index && v.revision === revision) {
+          if (v.status !== "ok") throw Error("Session part " + String(v.status));
+          return v.value;
+        }
+      }
+      if (current()) await changes.wait(deadline);
+    }
+    if (current()) cancelSessionPart(request,op);
+    throw Error("Session closed or part timed out");
+  } finally {
+    if (current()) lane.waiting = false;
+    changes.close();
+  }
+}

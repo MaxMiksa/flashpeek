@@ -17,7 +17,7 @@ internal sealed partial class PreviewRequest
 
     private sealed class ArchiveSession
     {
-        internal string Format, Worker, LinkedPath, Asset;
+        internal string Format, Worker, LinkedPath, Asset, Prefix, RetiredPrefix;
         internal bool Raw;
         internal long Revision;
         internal PreviewEdit.Version Version;
@@ -96,6 +96,21 @@ internal sealed partial class PreviewRequest
             header[0] == 0xfd && header[1] == '7' && header[2] == 'z' && header[3] == 'X' && header[4] == 'Z' && header[5] == 0);
     }
 
+    // NSH's file API reads whole files. Keep the full verified asset for the
+    // native decoder and v1 clients; expose only a bounded, immutable prefix
+    // to the JS probe. These files never contain unverified decoder output.
+    internal static int ArchiveProbeLimit(string name, string ext, long size)
+    {
+        if (size <= 8 * 1024 * 1024)
+        {
+            if (ext == "png") return 24;
+            if (ext == "gif") return 10;
+            if (ext == "webp") return 30;
+            if (ext == "jpg" || ext == "jpeg") return JpegProbeLimit;
+        }
+        return TextNames.Contains(name) || TextExtensions.Contains(ext) ? 160 * 1024 : 0;
+    }
+
     internal void CheckArchiveEntry(Func<bool> keepWorking, WaitHandle[] cancellation = null)
     {
         var session = archiveSession;
@@ -113,7 +128,7 @@ internal sealed partial class PreviewRequest
         object entry;
         int index = payload.Count == 2 && payload.TryGetValue("index", out entry) && entry is int ? (int)entry : -1;
         var reply = new Dictionary<string, object> { { "revision", revision }, { "status", "invalid" } };
-        string staged = null, pending = null;
+        string staged = null, pending = null, pendingPrefix = null;
         PreviewRequest preview = null;
         bool pendingCreated = false;
         Func<bool> current = () => LiveSession() && keepWorking();
@@ -141,7 +156,7 @@ internal sealed partial class PreviewRequest
                             string selector = session.Format == "rar" && row.StoredOffset < 0 ? RarSelector(decoderPath, row, current) : row.Selector;
                             bool ok;
                             long size;
-                            using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                            using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
                             {
                                 pendingCreated = true;
                                 ok = row.StoredOffset >= 0 ? CopyStored(source, row, output, current) :
@@ -149,6 +164,19 @@ internal sealed partial class PreviewRequest
                                     session.Format == "zip" ? ExtractZip(source, index, row, output, current) :
                                         selector != null && PreviewSevenZip.Extract(decoderPath, selector, output, row.size, current);
                                 size = output.Length;
+                                int limit = ArchiveProbeLimit(leaf, suffix.TrimStart('.'), size);
+                                if (ok && current() && limit > 0 && size > limit)
+                                {
+                                    output.Position = 0;
+                                    var prefix = new byte[limit];
+                                    if (Read(output, prefix) != limit) throw new EndOfStreamException();
+                                    using (var probe = new FileStream(pending + ".head", FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                                    {
+                                        pendingPrefix = pending + ".head";
+                                        probe.Write(prefix, 0, limit);
+                                    }
+                                    reply["prefixBytes"] = limit;
+                                }
                             }
                             if (ok && current())
                             {
@@ -184,7 +212,19 @@ internal sealed partial class PreviewRequest
             if (staged != null && session.Asset != null)
             {
                 // Keep the previous result if it is still in use; don't accumulate copies.
-                try { File.Delete(session.Asset); }
+                try
+                {
+                    // Keep a busy asset and its matching prefix intact. At most
+                    // one old prefix can remain if a slow reader still holds it.
+                    if (session.RetiredPrefix != null) File.Delete(session.RetiredPrefix);
+                    session.RetiredPrefix = null;
+                    File.Delete(session.Asset);
+                    if (session.Prefix != null)
+                    {
+                        try { File.Delete(session.Prefix); }
+                        catch (IOException) { session.RetiredPrefix = session.Prefix; }
+                    }
+                }
                 catch (IOException)
                 {
                     staged = null;
@@ -199,12 +239,15 @@ internal sealed partial class PreviewRequest
                 session.Preview = preview;
                 preview = null;
                 session.Asset = staged;
+                session.Prefix = pendingPrefix;
+                pendingPrefix = null;
                 pending = null;
             }
         }
         finally
         {
             if (preview != null) preview.Dispose();
+            if (pendingPrefix != null && !PreviewEdit.IsRedirected(directory)) File.Delete(pendingPrefix);
             if (pendingCreated && pending != null && !PreviewEdit.IsRedirected(directory)) File.Delete(pending);
         }
     }

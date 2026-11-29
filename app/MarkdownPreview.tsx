@@ -8,8 +8,11 @@ import { dirname, join } from "path";
 import { pathToFileURL } from "url";
 import { diagramBlock, prepareRichMarkdown, slideSections } from "./markdown-rich";
 import type { OfficeImage, OfficeSheet, OfficeSlide } from "./preview-content";
+import type { OfficeDirectory } from "./office-directory";
+import { OfficeSessionPreview } from "./ui/OfficeSessionPreview";
 import { documentExceedsViewports, embeddedGridHeight } from "./preview-layout";
 import { worksheetPreview, type ColumnWindow, type Worksheet } from "./worksheet-preview";
+import { runnerBudget } from "./load-budget";
 import { ChromeButton } from "./ui/PreviewChrome";
 import { PreviewGrid } from "./ui/PreviewGrid";
 import { chrome, palette, radius, space, type } from "./ui/preview-theme";
@@ -59,15 +62,34 @@ function PlainBlock(props: { readText: () => string; onFailure: () => void; scal
   </View>;
 }
 
-type PreviewProps = { keyboard?:()=>boolean; headerInset?:number; railWidth?:number; onSidebar?:(width:number) => void; body: string; styles: TextViewStyles; office?: boolean; workbook?: boolean; zh: boolean;
+type PreviewProps = { keyboard?:()=>boolean; headerInset?:number; railWidth?:number; onSidebar?:(width:number) => void; body: string; styles: TextViewStyles; office?: boolean; workbook?: boolean; worksheets?:Worksheet[]; zh: boolean;
   openingSize: Bounds["size"]; scale:number; request:string;
   officeImages?:OfficeImage[]; officeSheets?:OfficeSheet[]; officeSlides?:OfficeSlide[];
+  officeParts?:OfficeDirectory; onOfficeBody?:(body:string) => void;
   onReady: (plain: boolean) => void; onActionFocus: (focused: boolean) => void };
 
 export function MarkdownPreview(props: PreviewProps) {
+  const dir = props.officeParts;
+  if (dir) {
+    const first = {body:props.body,officeImages:props.officeImages,officeSheets:props.officeSheets,
+      officeSlides:props.officeSlides,more:dir.more ?? (dir.kind === "xlsx" || dir.count > 1)};
+    return <OfficeSessionPreview directory={dir} first={first} request={props.request} zh={props.zh} scale={props.scale}
+      keyboard={props.keyboard} onSidebar={props.onSidebar} railWidth={props.railWidth} headerInset={props.headerInset}
+      onReady={props.onReady} onBody={props.onOfficeBody} onActionFocus={props.onActionFocus}
+      renderBody={fragment => {
+        if (dir.kind === "xlsx") {
+          const sheets = fragment === first && props.worksheets ? props.worksheets : worksheetPreview(fragment.body);
+          if (sheets.length === 1) return <WorkbookPreview headerInset={0} sheets={sheets} zh={props.zh}
+            openingSize={props.openingSize} scale={props.scale} hints={fragment.officeSheets} onReady={props.onReady}
+            onActionFocus={props.onActionFocus}/>;
+        }
+        return <ReadingPreview {...props} headerInset={0} onSidebar={undefined} railWidth={undefined}
+          body={fragment.body} officeImages={fragment.officeImages}/>;
+      }}/>;
+  }
   if (props.officeSlides?.length) return <SlidesPreview {...props} slides={props.officeSlides}/>;
   if (props.workbook) {
-    const sheets = worksheetPreview(props.body);
+    const sheets = props.worksheets ?? worksheetPreview(props.body);
     if (sheets.length) return <WorkbookPreview headerInset={props.headerInset} sheets={sheets} zh={props.zh} openingSize={props.openingSize}
       scale={props.scale} hints={props.officeSheets} onReady={props.onReady} onActionFocus={props.onActionFocus}/>;
   }
@@ -80,6 +102,7 @@ function ReadingPreview(props: PreviewProps) {
   const images = props.officeImages?.length ? new Map(props.officeImages.map(image => ["../" + image.asset,image])) : undefined;
   const resolveImage = (url:string) => {
     const image = images?.get(url);
+    if (image) runnerBudget.account("office",join(dirname(dirname(props.request)),image.asset),image.imageWidth,image.imageHeight);
     return image ? {src:pathToFileURL(join(dirname(dirname(props.request)),image.asset)).href,
       width:image.width,height:image.height} : undefined;
   };
@@ -356,6 +379,8 @@ function SlidesPreview(props:PreviewProps & {slides:OfficeSlide[]}) {
     </List>
     <Each of={[selected()]} key={index => index}>{index => <>{() => props.slides[index()-1].frame && failed() !== index() ?
       <Image src={pathToFileURL(join(dirname(dirname(props.request)),props.slides[index()-1].frame!.asset)).href}
+        onLoad={() => { const frame = props.slides[index()-1].frame!;
+          runnerBudget.account("office",join(dirname(dirname(props.request)),frame.asset),frame.width,frame.height); }}
         accessibilityLabel={props.slides[index()-1].title} fadeDuration={0} onError={() => failed.set(index())}
         style={{flex:1,minWidth:0,height:"100%",objectFit:"contain"}}/> : <Scroll style={{flex:1,minWidth:0}}
       contentStyle={{...stack,paddingHorizontal:n(space.lg),paddingVertical:n(space.sm)}}>

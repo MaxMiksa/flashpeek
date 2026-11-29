@@ -69,9 +69,9 @@ internal static partial class RequestTests
         }
     }
 
-    private static byte[] TinyJpeg()
+    private static byte[] TinyJpeg(int width = 64, int height = 40)
     {
-        using (var bitmap = new Bitmap(64, 40))
+        using (var bitmap = new Bitmap(width, height))
         using (var memory = new MemoryStream())
         {
             using (var dc = Graphics.FromImage(bitmap)) dc.Clear(Color.Orange);
@@ -80,8 +80,65 @@ internal static partial class RequestTests
         }
     }
 
+    private static void CheckMediaLoading(string fixture, string root, string worker)
+    {
+        byte[] outside = TinyJpeg(1400, 850);
+        foreach (int width in new[] { 1024, 64, 0 })
+        {
+            var embedded = width == 0 ? new byte[40] : TinyJpeg(width, 512);
+            string raf = Path.Combine(fixture, "priority-" + width + ".raf");
+            var header = new byte[96];
+            Encoding.ASCII.GetBytes("FUJIFILMCCD-RAW ").CopyTo(header, 0);
+            BitConverter.GetBytes(96 + outside.Length).Reverse().ToArray().CopyTo(header, 84);
+            BitConverter.GetBytes(embedded.Length).Reverse().ToArray().CopyTo(header, 88);
+            using (var stream = File.Create(raf))
+            {
+                stream.Write(header, 0, header.Length); stream.Write(outside, 0, outside.Length);
+                stream.Write(embedded, 0, embedded.Length);
+            }
+            using (var request = PreviewRequest.Stage(raf, root, worker))
+                Require((int)ReadSessionFile(request, "request.previewreq")["width"] == (width == 1024 ? 1024 : 1400),
+                    "RAF trusts a decodable window-sized explicit JPEG, otherwise recovers the larger fallback");
+        }
+
+        // Two frames, first includes both transparent and half-alpha pixels.
+        const string animation = "UklGRogAAABXRUJQVlA4WAoAAAASAAAABAAAAgAAQU5JTQYAAAAAAAAAAABBTk1GLAAAAAAAAAAAAAQAAAIAAGQAAAJWUDhMFAAAAC8EgAAQDzCAQzEIAxjwuMdHRP/DQU5NRigAAAAAAAAAAAAEAAACAABkAAAAVlA4TA8AAAAvBIAAAAcQ0f/+ByKi/wEA";
+        string source = Path.Combine(fixture, "moving.webp");
+        File.WriteAllBytes(source, Convert.FromBase64String(animation));
+        using (var cache = new PreviewImages())
+        for (int pass = 0; pass < 3; ++pass)
+        using (var request = PreviewRequest.Stage(source, root, pass == 0 ? worker : null, cache: cache))
+        {
+            var data = ReadSessionFile(request, "request.previewreq");
+            var visual = ObjectAt(data, "visualSource");
+            string staged = Path.Combine(Path.GetDirectoryName(request.RequestPath), (string)visual["asset"]);
+            Require(Object.Equals(visual["deferred"], true) && data.ContainsKey("image"), "verified first frame even on cache hit without worker");
+            using (var image = new Bitmap(Path.Combine(root, (string)data["image"])))
+                Require(image.Size == new Size(5, 3) && image.GetPixel(0, 0).A == 0 && image.GetPixel(4, 2).A == 128,
+                    "animated WebP static frame preserves canvas and alpha");
+            request.CheckAnimation(() => true);
+            Require(!File.Exists(staged), "no whole animation read or copy before first frame ready");
+            WriteSessionFile(request, "ready", "");
+            if (pass == 2) File.AppendAllText(source, "different");
+            request.CheckAnimation(() => true);
+            if (pass == 2) Require(!File.Exists(staged), "deferred copy refuses a changed source");
+            else Require(File.ReadAllBytes(staged).SequenceEqual(File.ReadAllBytes(source)), "atomic staged animation matches snapshot");
+        }
+        string gif = Path.Combine(fixture, "single.gif");
+        using (var frame = new Bitmap(16, 8)) frame.Save(gif, ImageFormat.Gif);
+        using (var cache = new PreviewImages())
+        for (int pass = 0; pass < 2; ++pass)
+        using (var request = PreviewRequest.Stage(gif, root, pass == 0 ? worker : null, cache: cache))
+        {
+            var data = ReadSessionFile(request, "request.previewreq");
+            Require(data.ContainsKey("image") && !data.ContainsKey("visualSource"), "a single-frame GIF never stages a duplicate");
+        }
+        Console.WriteLine("RAW explicit quality/fallback and animated WebP cold/cache/version regressions passed.");
+    }
+
     private static void CheckRawAndFont(string fixture, string root, string worker)
     {
+        CheckMediaLoading(fixture, root, worker);
         var jpeg = TinyJpeg();
         foreach (string ext in "cr2 cr3 nef arw dng raf orf rw2".Split(' '))
         {

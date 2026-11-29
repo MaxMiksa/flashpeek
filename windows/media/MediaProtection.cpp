@@ -1,5 +1,7 @@
 #include "MediaSupport.h"
 #include <winternl.h>
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
 #include <condition_variable>
 #include <exception>
 #include <mutex>
@@ -145,7 +147,19 @@ static void writeBlock(HANDLE output, const BYTE* buffer, DWORD count) {
 
 // Overlap one read with one write, on the same two validated handles. Slots
 // remain occupied until WriteFile returns. Neither path is ever reopened.
-static void pipelinePlayback(HANDLE input, HANDLE output, ULONGLONG length) {
+// Hash the source bytes as they are read, rather than reading a removable drive twice.
+struct PlaybackHash {
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    explicit PlaybackHash(bool enabled) {
+        if (enabled) require(BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &hash, nullptr, 0, nullptr, 0, 0) >= 0);
+    }
+    void add(BYTE* block, DWORD count) {
+        if (hash) require(BCryptHashData(hash, block, count, 0) >= 0);
+    }
+    ~PlaybackHash() { if (hash) BCryptDestroyHash(hash); }
+};
+
+static void pipelinePlayback(HANDLE input, HANDLE output, ULONGLONG length, PlaybackHash& hash) {
     constexpr DWORD block = 2 << 20;
     const std::unique_ptr<BYTE[]> slots(new BYTE[2 * block]);
     std::mutex mutex;
@@ -179,8 +193,10 @@ static void pipelinePlayback(HANDLE input, HANDLE output, ULONGLONG length) {
                 changed.wait(lock, [&] { return stopped || queued < 2; });
                 if (stopped) break;
             }
-            readBlock(input, slots.get() + ((at / block) % 2) * block,
-                static_cast<DWORD>(std::min<ULONGLONG>(length - at, block)));
+            auto* slot = slots.get() + ((at / block) % 2) * block;
+            const auto count = static_cast<DWORD>(std::min<ULONGLONG>(length - at, block));
+            readBlock(input, slot, count);
+            hash.add(slot, count);
             { std::lock_guard<std::mutex> lock(mutex); ++queued; }
             changed.notify_one();
         }
@@ -189,27 +205,30 @@ static void pipelinePlayback(HANDLE input, HANDLE output, ULONGLONG length) {
     if (writeFailure) std::rethrow_exception(writeFailure);
 }
 
-void stagePlayback(const wchar_t* source, const wchar_t* output) {
+void stagePlayback(const wchar_t* source, const wchar_t* output, BYTE* digest) {
     ULONGLONG left = 0;
     const File input(openLocalDisk(source, left, true));
     if (left > (128ull << 20)) throw Limit::Bytes;
     // These assets live only for the request. Let the cache manager keep hot
     // pages in memory instead of eagerly writing them back to disk.
     const File file(createOutput(output, FILE_SEQUENTIAL_ONLY, FILE_ATTRIBUTE_TEMPORARY));
+    PlaybackHash hash(digest != nullptr);
     // Stream only the default data stream, never copy alternate streams or
     // source attributes. A timeout/kill closes and deletes incomplete output.
     if (left >= (16ull << 20)) {
-        pipelinePlayback(input.handle, file.handle, left);
+        pipelinePlayback(input.handle, file.handle, left, hash);
     } else {
         const DWORD block = static_cast<DWORD>(std::min<ULONGLONG>(left, 1 << 20));
         const std::unique_ptr<BYTE[]> buffer(new BYTE[block]);
         while (left) {
             const auto count = static_cast<DWORD>(std::min<ULONGLONG>(left, block));
             readBlock(input.handle, buffer.get(), count);
+            hash.add(buffer.get(), count);
             writeBlock(file.handle, buffer.get(), count);
             left -= count;
         }
     }
+    if (digest) require(BCryptFinishHash(hash.hash, digest, 32, 0) >= 0);
     commitOutput(file.handle);
 }
 

@@ -249,7 +249,7 @@ internal unsafe sealed class PreviewRequestHost
             try
             {
                 request = PreviewRequest.Stage(selected, worker: mediaWorker, current: () => Focused(input),
-                    begin: begin, publish: () => Authorized(input, selected), cache: images, cancellationSignals: signals);
+                    begin: begin, publish: () => Authorized(input, selected), cache: images, cancellationSignals: signals, sessionParts: true);
             }
             finally { Volatile.Write(ref shared->WatchFocus, 0); }
             if (request == null) return;

@@ -40,6 +40,7 @@ internal static class PreviewOverview
         // Byte ranges are server-only capabilities, never selectors from the UI.
         internal long StoredOffset = -1;
         internal uint? StoredCrc;
+        internal Row Copy() { return (Row)MemberwiseClone(); }
     }
 
     internal sealed class Summary
@@ -57,7 +58,7 @@ internal static class PreviewOverview
         public bool listLimited { get; set; }
         public int skipped { get; set; }
         public List<Row> entries { get; private set; }
-        internal List<Row> TopEntries;
+        internal int TopCount;
 
         internal Summary(string kind) { this.kind = kind; entries = new List<Row>(); }
         internal void Add(Row row)
@@ -80,47 +81,58 @@ internal static class PreviewOverview
         return current + value;
     }
 
-    internal static Summary Folder(string source, Func<bool> current, int maxItems = 5000, int milliseconds = 400)
+    internal static Summary Folder(string source, string staging, Func<bool> current, Action<Row> continuation = null,
+        int maxItems = 5000, int milliseconds = 400)
     {
         var time = Stopwatch.StartNew();
         var summary = new Summary("folder");
-        var top = new List<Row>();
         var pending = new Queue<PendingFolder>();
-        int visited = 0;
+        // Recursive totals only need one mutable accumulator per eligible
+        // top-level directory, never a reference to every file in the listing.
+        var children = new Dictionary<string, Row>(StringComparer.Ordinal);
+        int visited = 0, budget = Math.Min(maxItems, 5000);
+        using (PinParents(staging))
+        using (Pin(staging))
+        using (var index = new FolderIndex(staging, current))
         using (PinParents(source))
         using (Pin(source))
         {
             foreach (var item in new DirectoryInfo(source).EnumerateFileSystemInfos())
             {
                 if (!current()) throw new TimeoutException();
-                ++visited;
+                if (++visited == budget + 1) { pending.Clear(); children.Clear(); }
                 var row = FolderRow(item, true);
                 if (row == null) { summary.skipped++; continue; }
-                top.Add(row);
-                if (row.directory)
+                index.Add(row);
+                if (row.directory && !row.cloud && !row.link && visited <= budget)
                 {
-                    if (!row.cloud && !row.link && visited <= maxItems) pending.Enqueue(new PendingFolder(item.FullName, row));
-                    else row.partial = true;
+                    // Separate from the index record: adding its rolled-up
+                    // size to the top-level total would count descendants twice.
+                    var accumulator = new Row();
+                    children.Add(row.name, accumulator);
+                    pending.Enqueue(new PendingFolder(item.FullName, accumulator));
                 }
             }
-            top.Sort((a, b) => {
-                if (a.directory != b.directory) return a.directory ? -1 : 1;
-                int order = StringComparer.OrdinalIgnoreCase.Compare(a.name, b.name);
-                return order != 0 ? order : StringComparer.Ordinal.Compare(a.name, b.name);
-            });
-            summary.TopEntries = top;
-            foreach (var row in top)
-            {
-                if (summary.total == 5000) break; // v1 wire bound; complete rows travel in pages.
-                summary.Add(row);
-                if (summary.entries.Count < RowLimit) summary.entries.Add(row);
-            }
             summary.skipped = Math.Min(summary.skipped, 5000);
-            summary.listLimited = top.Count > RowLimit;
-            summary.truncated = visited > Math.Min(maxItems, 5000);
+            bool skipRecursion = visited > budget;
+            summary.truncated = skipRecursion;
             while (!summary.truncated && pending.Count != 0)
-                Scan(pending.Dequeue(), pending, summary, time, current, Math.Min(maxItems, 5000), milliseconds, ref visited);
+                Scan(pending.Dequeue(), pending, summary, time, current, budget, milliseconds, ref visited);
             foreach (var rest in pending) rest.Top.partial = true;
+            foreach (var row in index.Sorted())
+            {
+                if ((summary.TopCount & 63) == 0 && !current()) throw new TimeoutException();
+                if (summary.TopCount++ < 5000) summary.Add(row); // v1 statistic cap, not a listing cap
+                if (row.directory)
+                {
+                    Row measured;
+                    if (children.TryGetValue(row.name, out measured)) { row.size = measured.size; row.partial = measured.partial; }
+                    else row.partial = true;
+                }
+                if (summary.entries.Count < RowLimit) summary.entries.Add(row);
+                else if (continuation != null) continuation(row);
+            }
+            summary.listLimited = summary.TopCount > RowLimit;
         }
         return summary;
     }
@@ -130,6 +142,78 @@ internal static class PreviewOverview
         internal readonly string Path;
         internal readonly Row Top;
         internal PendingFolder(string path, Row top) { Path = path; Top = top; }
+    }
+
+    // Negotiated folder sessions publish a small enumeration prefix. Bound
+    // candidates (including skipped devices), not just successfully added rows.
+    internal const int FirstFolderCandidates = 32;
+    internal static Summary FirstFolder(string source, Func<bool> current)
+    {
+        var result = new Summary("folder");
+        using (var items = new DirectoryInfo(source).EnumerateFileSystemInfos().GetEnumerator())
+            for (int i = 0; i < FirstFolderCandidates; ++i)
+            {
+                if (!current()) throw new TimeoutException();
+                if (!items.MoveNext()) break;
+                var row = FolderRow(items.Current, true);
+                if (row == null) { ++result.skipped; continue; }
+                if (row.directory) row.sizeKnown = false;
+                result.Add(row);
+                result.entries.Add(row);
+            }
+        result.truncated = true; // neither final order nor recursive totals are advertised
+        return result;
+    }
+
+    internal static FolderIndex.Snapshot IndexFolder(string source, string staging, Func<bool> current, out int skipped)
+    {
+        skipped = 0;
+        using (var index = new FolderIndex(staging, current))
+        {
+            foreach (var item in new DirectoryInfo(source).EnumerateFileSystemInfos())
+            {
+                if (!current()) throw new TimeoutException();
+                var row = FolderRow(item, true);
+                if (row == null) { if (skipped < 5000) ++skipped; continue; }
+                index.Add(row);
+            }
+            return index.Freeze();
+        }
+    }
+
+    internal static Summary FolderStats(string source, FolderIndex.Snapshot index, int skipped,
+        Dictionary<string, Row> sizes, Func<bool> current)
+    {
+        const int limit = 5000;
+        int visited = Math.Min(limit, index.Total + skipped);
+        var clock = Stopwatch.StartNew();
+        var result = new Summary("folder") { skipped = skipped, truncated = index.Total + skipped > limit,
+            listLimited = index.Total > RowLimit };
+        var pending = new Queue<PendingFolder>();
+        for (int page = 1; page <= index.Pages && result.total < limit; ++page)
+            foreach (var row in index.Page(page, current))
+            {
+                if (result.total >= limit) break;
+                result.Add(row);
+                if (!result.truncated && row.directory && !row.link && !row.cloud)
+                {
+                    var measured = new Row();
+                    sizes.Add(row.name, measured);
+                    pending.Enqueue(new PendingFolder(Path.Combine(source, row.name), measured));
+                }
+            }
+        while (!result.truncated && pending.Count != 0)
+            Scan(pending.Dequeue(), pending, result, clock, current, limit, 400, ref visited);
+        foreach (var rest in pending) rest.Top.partial = true;
+        result.skipped = Math.Min(limit, result.skipped);
+        return result;
+    }
+
+    internal static PreviewEdit.Version DirectoryIdentity(SafeFileHandle pin)
+    {
+        PreviewEdit.Version version;
+        if (!GetFileInformationByHandle(pin, out version)) throw new IOException("Directory identity unavailable.");
+        return version;
     }
 
     private static Row FolderRow(FileSystemInfo item, bool top)

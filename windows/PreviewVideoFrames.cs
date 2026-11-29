@@ -6,7 +6,7 @@ using System.Threading;
 
 internal sealed partial class PreviewRequest
 {
-    private VideoFrameSession videoFrame;
+    private volatile VideoFrameSession videoFrame; // Deferred playback publishes its verified asset before this flag.
     private sealed class VideoFrameSession
     {
         internal long Revision;
@@ -87,9 +87,11 @@ internal sealed partial class PreviewRequest
 
     internal void CheckContentActions(Func<bool> current, WaitHandle[] cancellation = null)
     {
-        if (HasPdf) CheckPdfPage(current, cancellation);
+        if (partLanes != null) CheckSessionParts(current);
+        else if (HasPdf) CheckPdfPage(current, cancellation);
         CheckTextChunk(current);
         CheckVideoFrame(current, cancellation);
+        CheckAnimation(current);
         CheckArchiveEntry(current, cancellation);
     }
 }

@@ -221,6 +221,58 @@ def reject(worker, root, mode, source):
     assert rc != 0 and not stdout and not output.exists(), (str(source), rc, stdout, stderr)
 
 
+def check_animation_posters(worker, root):
+    # Validate first-frame pixels, not just decoder dimensions or metadata.
+    # In particular an offset frame touching the bottom row exercises WIC's
+    # stricter stride*height buffer check. Never decode a subsequent frame.
+    still = pattern((48, 32), alpha=True)
+    second = Image.new("RGBA", still.size, RED)
+    for kind in ("gif", "webp"):
+        for lossless in ((True,) if kind == "gif" else (True, False)):
+            source = root / ("first." + kind)
+            still.save(source, save_all=True, append_images=[second], duration=100, loop=0, lossless=lossless)
+            for variant in (("plain",) if kind == "gif" else ("plain", "offset", "rotated")):
+                if kind == "webp":
+                    exif = Image.Exif()
+                    if variant == "rotated":
+                        exif[274] = 6
+                    still.save(source, save_all=True, append_images=[second], duration=100, loop=0,
+                               lossless=lossless, exif=exif.tobytes() if exif else b"")
+                    if variant == "offset":
+                        data = bytearray(source.read_bytes())
+                        data[24:27] = (51 - 1).to_bytes(3, "little")
+                        data[27:30] = (34 - 1).to_bytes(3, "little")
+                        at = data.index(b"ANMF") + 8
+                        data[at:at + 3] = data[at + 3:at + 6] = (1).to_bytes(3, "little")
+                        source.write_bytes(data)
+                output = root / "first-frame.tmp"
+                result = subprocess.run([worker, "gif" if kind == "gif" else "webp-first", source, output],
+                                        capture_output=True, timeout=7, creationflags=subprocess.CREATE_NO_WINDOW)
+                assert result.returncode == 0, (kind, lossless, variant, result.stderr)
+                record = json.loads(result.stdout)
+                assert record.get("stillOnly", False) == (variant == "rotated"), record
+                with Image.open(source) as encoded, Image.open(output) as poster:
+                    expected, actual = encoded.convert("RGBA"), poster.convert("RGBA")
+                    if variant == "rotated":
+                        expected = expected.transpose(Image.Transpose.ROTATE_270)
+                    assert expected.size == actual.size
+                    for x, y in ((0, 0), (.3, .32), (.74, .34), (.27, .8), (.99, .99)):
+                        pt = (int(x * actual.width), int(y * actual.height))
+                        a, b = expected.getpixel(pt), actual.getpixel(pt)
+                        assert a[3] == b[3] and (not a[3] or max(abs(m-n) for m, n in zip(a, b)) <= 4), (
+                            kind, lossless, variant, pt, a, b)
+                output.unlink()
+    # No animation payload may be disguised as an allowed still-image chunk.
+    data = bytearray(source.read_bytes())
+    at = data.index(b"ANMF") + 24
+    data[at:at + 4] = b"ANMF"
+    source.write_bytes(data)
+    result = subprocess.run([worker, "webp-first", source, output], capture_output=True, timeout=7,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+    assert result.returncode != 0 and not output.exists(), result
+    print("PASS GIF/WebP first-frame pixels, offset/alpha/orientation and unsafe nested chunk rejection")
+
+
 def security_checks(worker, root):
     for mode, name in (
         ("jpeg", "too-wide.jpg"), ("jpeg", "too-many-pixels.jpg"), ("pdf", "broken.pdf"),
@@ -306,6 +358,7 @@ def suite(worker, root, baseline=None):
     check(worker, root, "pdf", "single.pdf", (2400, 1500), pages=1, output_size=bounded(2400, 1500))
     check(worker, root, "pdf", "multiple.pdf", (2200, 2000), pages=2, output_size=bounded(2200, 2000))
     check(worker, root, "pdf", "scan.pdf", (1920, 1440), pages=1, format="jpg", pixels=False)
+    check_animation_posters(worker, root)
     security_checks(worker, root)
     if baseline:
         compare(baseline, worker, root)

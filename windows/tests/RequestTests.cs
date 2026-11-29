@@ -12,6 +12,62 @@ using System.Web.Script.Serialization;
 
 internal static partial class RequestTests
 {
+    private static void CheckPartProtocol(string workspace)
+    {
+        var fixture = Directory.CreateDirectory(Path.Combine(workspace, Guid.NewGuid().ToString())).FullName;
+        try
+        {
+            var source = Directory.CreateDirectory(Path.Combine(fixture, "list")).FullName;
+            File.WriteAllText(Path.Combine(source, "one.txt"), "1");
+            string root = Path.Combine(fixture, "stage"), dir;
+            using (var request = PreviewRequest.Stage(source, root))
+            {
+                Require(!ReadSessionFile(request, "request.previewreq").ContainsKey("sessionParts"), "v1 snapshot needs no negotiation");
+            }
+            using (var request = PreviewRequest.Stage(source, root, sessionParts: true))
+            {
+                dir = Path.GetDirectoryName(request.RequestPath);
+                var id = Path.GetFileName(dir);
+                var offer = (Dictionary<string, object>)ReadSessionFile(request, "request.previewreq")["sessionParts"];
+                Require(Object.Equals(offer["session"], id) && Object.Equals(offer["kind"], "folder"), "session constrained to its staging UUID");
+                WriteSessionFile(request, "ready", "");
+                const string lane = "part-folder-index";
+                var json = new JavaScriptSerializer();
+                Action<string, int, string, int> send = (session, generation, operation, revision) => {
+                    WriteSessionFile(request, lane + ".json", json.Serialize(new { session, generation, operation, revision, index = 0 }));
+                    request.CheckContentActions(() => true);
+                };
+                send(Guid.NewGuid().ToString(), 1, "folder-index", 42);
+                send(id, 2, "folder-index", 42);
+                send(id, 1, "pdf-page", 42);
+                Require(!request.Has(lane + "-result.json"), "foreign session, generation and operation rejected");
+                send(id, 1, "folder-index", 1);
+                Require(SpinWait.SpinUntil(() => request.Has(lane + "-result.json"), 4000), "valid low revision not poisoned");
+                var reply = ReadSessionFile(request, lane + "-result.json");
+                Require(Object.Equals(reply["status"], "ok") && Object.Equals(reply["revision"], 1) &&
+                    Object.Equals(((Dictionary<string, object>)reply["value"])["total"], 1), "requested exact folder snapshot");
+                string receipt = Path.Combine(dir, lane + "-result.json");
+                using (File.OpenRead(receipt)) // Hold old revision without FILE_SHARE_DELETE during publish.
+                {
+                    send(id, 1, "folder-index", 2);
+                    Require(SpinWait.SpinUntil(() => File.Exists(Path.ChangeExtension(receipt, ".tmp")), 2000),
+                        "new receipt prepared while previous revision still open");
+                }
+                Require(SpinWait.SpinUntil(() => !File.Exists(Path.ChangeExtension(receipt, ".tmp")), 2000) &&
+                    Object.Equals(ReadSessionFile(request, lane + "-result.json")["revision"], 2),
+                    "short reader lock does not lose newer receipt");
+                File.Delete(Path.Combine(dir, lane + "-result.json"));
+                send(id, 1, "folder-index", 1);
+                WriteSessionFile(request, "closed", "");
+                send(id, 1, "folder-index", 3);
+                Require(!request.Has(lane + "-result.json"), "replayed and closed commands cannot publish");
+            }
+            Require(!Directory.Exists(dir), "request and part staging released together");
+            Console.WriteLine("Read-only session protocol regressions passed.");
+        }
+        finally { Directory.Delete(fixture, true); }
+    }
+
     public static void Main(string[] args)
     {
         try { Run(args); }
@@ -24,6 +80,7 @@ internal static partial class RequestTests
 
     private static void Run(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--session-protocol") { CheckPartProtocol(args[1]); return; }
         if (args.Length == 4 && args[0] == "--inspect") {
             using (var request = PreviewRequest.Stage(args[1], args[2], args[3]))
             {
@@ -34,8 +91,12 @@ internal static partial class RequestTests
                     var source = (Dictionary<string, object>)visual;
                     object asset;
                     if (source.TryGetValue("asset", out asset))
+                    {
+                        WriteSessionFile(request, "ready", "");
+                        request.CheckAnimation(() => true);
                         Require(File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(request.RequestPath), (string)asset))
                             .SequenceEqual(File.ReadAllBytes(args[1])), "animation source is staged byte-for-byte");
+                    }
                 }
                 Console.WriteLine(File.ReadAllText(request.RequestPath));
             }
@@ -55,6 +116,12 @@ internal static partial class RequestTests
             return;
         }
         if (args.Length == 3 && args[0] == "--product-regressions") { CheckProductRegressions(args[1], args[2]); return; }
+        if (args.Length == 3 && args[0] == "--media-loading") {
+            string fixture = Directory.CreateDirectory(Path.Combine(args[1], Guid.NewGuid().ToString("N"))).FullName;
+            try { CheckMediaLoading(fixture, Path.Combine(fixture, "requests"), args[2]); }
+            finally { Directory.Delete(fixture, true); }
+            return;
+        }
         if (args.Length == 3 && args[0] == "--media-pipes") { CheckDetachedMediaPipes(args[1], args[2]); return; }
         if (args.Length == 1 && args[0] == "--wait") { Console.ReadLine(); return; }
         if (args.Length == 2 && args[0] == "--prune-cli") { PreviewRequest.Prune(cli: true, roaming: args[1]); return; }
@@ -63,6 +130,7 @@ internal static partial class RequestTests
         string fixtures = Path.Combine(Path.GetFullPath(args[0]), Guid.NewGuid().ToString("N"));
         string worker = Path.GetFullPath(args[1]);
         CheckColdShellSelection();
+        CheckPartProtocol(args[0]);
         CheckProductRegressions(args[0], worker);
         string root = Path.Combine(fixtures, "windows");
         Directory.CreateDirectory(fixtures);
@@ -318,9 +386,9 @@ internal static partial class RequestTests
                     entries.Count == 2 && (string)row["name"] == "child" && (bool)row["directory"],
                     "folder totals recurse and skip junctions; visible rows are sorted top-level entries");
             }
-            var limited = PreviewOverview.Folder(folder, () => true, 1, 400);
+            var limited = PreviewOverview.Folder(folder, fixtures, () => true, maxItems: 1);
             Require(limited.truncated && !limited.timedOut && limited.total == 2 && limited.entries.Count == 2, "folder item cap applies only after top level");
-            var timed = PreviewOverview.Folder(folder, () => true, 5000, 0);
+            var timed = PreviewOverview.Folder(folder, fixtures, () => true, milliseconds: 0);
             Require(timed.truncated && timed.timedOut && timed.total == 2 && timed.entries.Count == 2, "folder time cap applies only after top level");
             using (PreviewRequest.Stage(link, root)) RequireNotice(ReadRequest(root), "failed", "file-unavailable");
             using (PreviewRequest.Stage(Path.Combine(link, "child"), root))

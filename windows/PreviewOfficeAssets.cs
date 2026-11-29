@@ -3,30 +3,71 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Xml;
 using System.Xml.Linq;
 
 internal sealed partial class PreviewOffice
 {
+    private const int DocChunkLimit = 1024;
+    private int docChunk = 1, docWeight;
+    private bool docHasImage;
+    private static readonly XName VmlImage = XName.Get("imagedata", "urn:schemas-microsoft-com:vml");
+
+    // A dozen paragraphs/table rows, or roughly one visible image. Treat
+    // drawings as units too: a paragraph with ten pictures remains pageable.
+    private bool WordUnit(bool image)
+    {
+        if (window == null) return true;
+        if (docWeight >= 12 || image && docHasImage)
+        {
+            docChunk++;
+            docWeight = 0;
+            docHasImage = false;
+        }
+        docWeight += image ? 8 : 1;
+        docHasImage |= image;
+        if (docChunk > DocChunkLimit) output.Truncated = true;
+        return docChunk == window.Index;
+    }
+
+    // Traverse non-visible blocks without materializing text/cells or decoding
+    // offscreen images. The same relationship filtering drives both passes.
+    private void ScanWordImages(XmlReader r, Dictionary<string, Relationship> relationships)
+    {
+        if (relationships == null || r.IsEmptyElement) return;
+        int depth = r.Depth;
+        while (Next(r) && r.Depth > depth)
+        {
+            if (r.NodeType != XmlNodeType.Element) continue;
+            string key = Is(r, "blip", A) ? "embed" : Is(r, "imagedata", VmlImage.Namespace) ? "id" : null;
+            if (key != null) WordImageRef(r.GetAttribute(key, R.NamespaceName) ??
+                r.GetAttribute(key, Strict + "officeDocument/relationships"), relationships);
+        }
+    }
+
     private void WordImages(XElement block, Dictionary<string, Relationship> relationships)
     {
         if (relationships == null) return;
-        XName legacy = XName.Get("imagedata", "urn:schemas-microsoft-com:vml");
-        foreach (var drawing in block.Descendants().Where(x => x.Name == A + "blip" || x.Name == legacy))
+        foreach (var drawing in block.Descendants().Where(x => x.Name == A + "blip" || x.Name == VmlImage))
         {
-            string id = (string)drawing.Attribute(R + (drawing.Name == legacy ? "id" : "embed"));
-            Relationship rel;
-            if (id == null || !relationships.TryGetValue(id, out rel) || rel.Type != "image" || rel.Target == null ||
-                !rel.Target.StartsWith("word/media/", StringComparison.Ordinal)) continue;
-            string name;
-            if (!imageNames.TryGetValue(rel.Target, out name))
-            {
-                if (imageAttempts >= 16 || imageClock.ElapsedMilliseconds >= 4200) { output.Truncated = true; return; }
-                name = WordImage(rel.Target);
-                imageNames.Add(rel.Target, name);
-            }
-            if (name != null) output.Add("![Embedded image](../" + name + ")\n\n");
-            if (output.Full) return;
+            WordImageRef((string)drawing.Attribute(R + (drawing.Name == VmlImage ? "id" : "embed")), relationships);
+            if (output.Full && window == null) return;
         }
+    }
+
+    private void WordImageRef(string id, Dictionary<string, Relationship> relationships)
+    {
+        Relationship rel;
+        if (id == null || !relationships.TryGetValue(id, out rel) || rel.Type != "image" || rel.Target == null ||
+            !rel.Target.StartsWith("word/media/", StringComparison.Ordinal) || !WordUnit(true) || output.Full) return;
+        string name;
+        if (!imageNames.TryGetValue(rel.Target, out name))
+        {
+            if (imageAttempts >= 16 || imageClock.ElapsedMilliseconds >= 4200) { output.Truncated = true; return; }
+            name = WordImage(rel.Target);
+            imageNames.Add(rel.Target, name);
+        }
+        if (name != null) output.Add("![Embedded image](../" + name + ")\n\n");
     }
 
     private string WordImage(string target)
@@ -77,10 +118,13 @@ internal sealed partial class PreviewOffice
 internal sealed partial class PreviewRequest
 {
     private readonly List<PreviewImages.Lease> officeImages = new List<PreviewImages.Lease>();
-    private int officeImageOutputBytes = 24 * 1024 * 1024, officeImagePixels = 20 * 1000 * 1000;
+    private sealed class OfficeBudget
+    {
+        internal int Bytes = 24 * 1024 * 1024, Pixels = 20 * 1000 * 1000;
+    }
 
     private object StageOfficeImage(Stream input, string mode, string worker, PreviewImages cache, Func<bool> current,
-        WaitHandle[] cancellation)
+        WaitHandle[] cancellation, OfficeBudget budget, List<PreviewImages.Lease> leases)
     {
         string source = Path.Combine(directory, "office-image-input.tmp"), output = Path.Combine(directory, "office-image-output.tmp");
         using (PreviewOverview.PinParents(directory))
@@ -98,16 +142,16 @@ internal sealed partial class PreviewRequest
                 if (forSlide) mode = mode.Substring(6);
                 string kind;
                 var result = new Dictionary<string, object>();
-                if (officeImageOutputBytes <= 0 || officeImagePixels <= 0 ||
+                if (budget.Bytes <= 0 || budget.Pixels <= 0 ||
                     MediaWorker.Prepare(worker, mode, source, output, current, result, out kind, cancellation: cancellation) != null ||
                     !current()) return null;
                 int bytes = (int)new FileInfo(output).Length, pixels = (int)result["imageWidth"] * (int)result["imageHeight"];
-                if (bytes > officeImageOutputBytes || pixels > officeImagePixels) return null;
-                if (forSlide) { officeImageOutputBytes -= bytes; officeImagePixels -= pixels; return File.ReadAllBytes(output); }
+                if (bytes > budget.Bytes || pixels > budget.Pixels) return null;
+                budget.Bytes -= bytes;
+                budget.Pixels -= pixels;
+                if (forSlide) return File.ReadAllBytes(output);
                 var lease = cache.Stage(Path.GetDirectoryName(directory), kind, null, output);
-                officeImages.Add(lease);
-                officeImageOutputBytes -= bytes;
-                officeImagePixels -= pixels;
+                leases.Add(lease);
                 result["asset"] = lease.Name;
                 return result;
             }

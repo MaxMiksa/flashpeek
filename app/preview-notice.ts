@@ -60,6 +60,7 @@ const reasons = {
   "invalid-archive": ["This archive is damaged or incomplete.", "此压缩包已损坏或不完整。"],
   "archive-encrypted": ["The archive is encrypted and its entry list couldn’t be read.", "此压缩包已加密，无法读取条目清单。"],
   "archive-unavailable": ["Windows can’t list this archive format or compression method.", "当前 Windows 无法列出此压缩包格式或压缩方式的条目。"],
+  "folder-limit": ["The complete folder listing exceeds the temporary index limit.", "完整目录清单超出临时索引上限。"],
   "archive-limit": ["This archive’s entry list exceeds the preview limit.", "此压缩包的条目清单超出预览上限。"],
   "invalid-office": ["This Office document is damaged or isn’t valid Open XML.", "此 Office 文档已损坏，或不是有效的 Open XML 文件。"],
   "office-protected": ["This Office document is password-protected or uses a legacy binary format.", "此 Office 文档受密码保护，或使用旧版二进制格式。"],

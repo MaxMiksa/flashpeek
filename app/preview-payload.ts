@@ -6,7 +6,11 @@ import { isFontSpecimen, isOfficeMarkdown, isOverview, isPlayback, isRaster, isT
 import { isNavigable, type Navigable } from "./preview-interaction";
 import { isNotice, readOnlyFrom, type Notice, type ReadOnlyReason } from "./preview-notice";
 import { optionalStat } from "./request-files";
+import { partOffer, type PartOffer } from "./session-parts";
+import { officeDirectory, type OfficeDirectory } from "./office-directory";
 import type { inertSvg } from "./visual-source";
+import { requireCurrent } from "./load-generation";
+import { checkOfficeAssets } from "./office-assets";
 
 export type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
@@ -14,6 +18,9 @@ export type Item = {
   bodyFormat?: "office-markdown";
   imageWidth?: number; imageHeight?: number; poster?: boolean; pageCount?: number; page?: number;
   pdfText?: true; pdfTextPage?: true;
+  sessionParts?: PartOffer;
+  playbackPending?: true;
+  officeParts?: OfficeDirectory;
   overview?: Overview; media?: Playback; folderPages?: FolderPages; archiveEntry?: true; archiveFormat?: string;
   editable?: boolean; saveMode?: "manual"; notice?: Notice; noticeDetail?: string;
   readOnlyReason?: ReadOnlyReason; encoding?: string; visualSource?: VisualSource; locatable?: boolean;
@@ -23,9 +30,20 @@ export type Item = {
   svgPreview?: ReturnType<typeof inertSvg>;
 };
 
-export async function previewPayload(value: unknown, request: string, supersedes?: string, nested = false): Promise<Item> {
+export async function previewPayload(value: unknown, request: string, supersedes?: string, nested = false,
+    current:() => boolean = () => true): Promise<Item> {
+  requireCurrent(current);
   let data = value as Item;
   if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid request");
+  if (data.playbackPending === true) {
+    // prepareFirst never contains a playable reference. Derive an expected
+    // basename for validating the later acknowledgement; isPlayback still
+    // checks the full extension allowlist, duration, dimensions and byte cap.
+    if (!data.media || typeof data.media !== "object" || Array.isArray(data.media) ||
+        data.media.asset !== undefined || typeof data.name !== "string" || data.name.length > 255) throw Error("Invalid pending media");
+    const ext = /\.([a-z0-9]+)$/i.exec(data.name)?.[1].toLowerCase();
+    data = {...data,media:{...data.media,asset:"media." + ext}};
+  }
   const has = (key: keyof Item) => data[key] !== undefined;
   if (typeof data.name !== "string" || data.name.length > 255 ||
       !validOfficeFields(data) ||
@@ -65,46 +83,48 @@ export async function previewPayload(value: unknown, request: string, supersedes
   const canEdit = !nested && !data.textPaging && !isOfficeMarkdown(data) && !readOnlyReason && data.visualSource?.kind !== "svg" &&
     typeof data.body === "string" && !data.truncated;
   const manual = canEdit && data.saveMode === "manual";
+  const svg = data.visualSource?.kind === "svg" && !data.truncated ? await import("./visual-source") : undefined;
+  requireCurrent(current);
+  const directory = !nested && data.officeParts !== undefined ? officeDirectory(data) : undefined;
+  const sessionParts = nested ? undefined : partOffer(data.sessionParts,request,
+    data.media && data.playbackPending === true ? "media" :
+      directory ? "office" : data.overview?.kind === "folder" ? "folder" : data.page !== undefined ? "pdf" : undefined);
+  if (has("playbackPending") && (data.playbackPending !== true || !data.media || sessionParts?.kind !== "media" ||
+      (data.media.kind === "video" && data.media.cover !== true))) throw Error("Invalid pending playback");
   const next: Item = { ...data, request, readOnlyReason, saveMode: manual ? "manual" : undefined,
+    sessionParts, officeParts: sessionParts?.kind === "office" ? directory : undefined,
     zh:data.zh === true, openable:!nested && data.openable === true,
     locatable:!nested && data.locatable === true, navigable:nested ? undefined : data.navigable,
     reloadable:!nested && data.reloadable === true ? true : undefined, supersedes,
-    svgPreview:data.visualSource?.kind === "svg" && !data.truncated ?
-      (await import("./visual-source")).inertSvg(data.body!) : undefined,
+    svgPreview:svg?.inertSvg(data.body!),
     editable: canEdit && (manual || data.editable === true) };
   if (next.image) {
     const info = await lstat(join(dirname(dirname(request)), next.image));
     if (!info.isFile() || info.size < 1 || info.size > 12 * 1024 * 1024) throw Error("Invalid staged image");
   }
   if (next.media) {
-    const [info, cover] = await Promise.all([lstat(join(dirname(request), next.media.asset)),
+    const [info, cover] = await Promise.all([next.playbackPending ? undefined : lstat(join(dirname(request), next.media.asset)),
       next.media.cover ? lstat(join(dirname(request),"media-cover.jpg")) : undefined]);
-    if (!info.isFile() || info.size !== next.size) throw Error("Invalid staged media");
+    if (!next.playbackPending && (!info?.isFile() || info.size !== next.size)) throw Error("Invalid staged media");
     if (cover && (!cover.isFile() || !cover.size || cover.size > 12 * 1024 * 1024)) throw Error("Invalid video cover");
   }
-  if (next.officeSlides?.some(page => page.frame)) {
-    const root = dirname(dirname(request));
-    next.officeSlides = await Promise.all(next.officeSlides.map(async page => {
-      if (!page.frame) return page;
-      const info = await optionalStat(join(root, page.frame.asset)).catch(() => null);
-      return info?.isFile() && info.size > 0 && info.size <= 4 * 1024 * 1024 ? page : {...page,frame:undefined};
-    }));
+  if (next.officeParts) {
+    // Outline labels live in the directory. Never stat or retain later
+    // frames/sheet grids on the negotiated opening path, even if offered.
+    if (next.officeSlides) next.officeSlides = next.officeSlides.slice(0,1);
+    if (next.officeSheets) next.officeSheets = next.officeSheets.slice(0,1);
   }
-  if (next.officeImages) {
-    const root = dirname(dirname(request));
-    const allowed = await Promise.all(next.officeImages.map(async image => {
-      const info = await optionalStat(join(root, image.asset));
-      return info?.isFile() && info.size > 0 && info.size <= 12 * 1024 * 1024 ? image : undefined;
-    }));
-    next.officeImages = allowed.filter((image): image is OfficeImage => image !== undefined);
-  }
+  if (next.officeSlides || next.officeImages) await checkOfficeAssets(next,request,current,!!next.officeParts);
   if (next.visualSource && next.visualSource.kind !== "svg") {
+    requireCurrent(current);
     const info = await optionalStat(join(dirname(request), next.visualSource.asset));
-    if (!info?.isFile() || info.size < 1 || info.size > 32 * 1024 * 1024) next.visualSource = undefined;
+    if (!info ? next.visualSource.deferred !== true :
+        !info.isFile() || info.size < 1 || info.size > 32 * 1024 * 1024) next.visualSource = undefined;
   }
   if (nested && !(next.media || next.page !== undefined || next.image && (next.poster === true || /\.pdf$/i.test(next.name)) ||
       next.overview && next.overview.kind !== "folder" && !next.archiveEntry && !next.folderPages &&
         !next.overview.entries.some(row => row.extractable) || isOfficeMarkdown(next) || next.notice))
     throw Error("Invalid nested preview");
+  requireCurrent(current);
   return next;
 }

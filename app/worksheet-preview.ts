@@ -80,8 +80,9 @@ export function worksheetPreview(body: string): Worksheet[] {
   function finish() {
     if (!sheet || !header) return;
     const head = header, blocks = spans, rows = rowCount;
-    // Only the mounted worksheet owns row offsets or decoded headers.
-    Object.defineProperty(sheet, "grid", {get:() => openGrid(head,blocks,rows)});
+    // Untouched sheets have no offsets; repeated layout/view reads share one index.
+    let grid: Grid | undefined;
+    Object.defineProperty(sheet, "grid", {get:() => grid ??= openGrid(head,blocks,rows)});
   }
   for (let at = 0; at < body.length;) {
     const end = body.indexOf("\n", at);
@@ -112,4 +113,12 @@ export function worksheetPreview(body: string): Worksheet[] {
   }
   finish();
   return sheets;
+}
+
+// Key by validated payload, not filename: a replacement may have different contents.
+const workbookIndexes = new WeakMap<object, Worksheet[]>();
+export function workbookIndex(file:{body?:string}) {
+  let index = workbookIndexes.get(file);
+  if (!index) workbookIndexes.set(file, index = worksheetPreview(file.body ?? ""));
+  return index;
 }

@@ -104,7 +104,6 @@ bool compatibleRunner(HWND window) {
     return GetPropW(window, runnerChannel) != nullptr;
 }
 
-#ifndef PREVIEW_LAUNCHER_TEST
 struct Handle {
     HANDLE value;
     explicit Handle(HANDLE value) : value(value) {}
@@ -113,6 +112,7 @@ struct Handle {
     Handle& operator=(const Handle&) = delete;
 };
 
+#ifndef PREVIEW_LAUNCHER_TEST
 bool redirected(HANDLE handle) {
     DWORD mode = 0;
     return handle && handle != INVALID_HANDLE_VALUE && GetFileType(handle) != FILE_TYPE_UNKNOWN &&
@@ -217,11 +217,6 @@ struct Change {
     Change& operator=(const Change&) = delete;
 };
 
-struct DirectorySearch {
-    HANDLE value;
-    ~DirectorySearch() { if (value != INVALID_HANDLE_VALUE) FindClose(value); }
-};
-
 std::wstring knownFolder(REFKNOWNFOLDERID id) {
     PWSTR value = nullptr;
     if (FAILED(SHGetKnownFolderPath(id, 0, nullptr, &value))) return {};
@@ -264,6 +259,8 @@ int cli(const std::wstring& installed, const preview_launch::Arguments& args) {
     if (WaitForSingleObject(process.value, INFINITE) == WAIT_OBJECT_0) GetExitCodeProcess(process.value, &result);
     return static_cast<int>(result);
 }
+
+#endif
 
 bool isRunner(DWORD processId, const std::wstring& runner) {
     if (!processId) return false;
@@ -318,44 +315,115 @@ DWORD readRunnerMarker(const std::wstring& marker, FILETIME created = {}, FILETI
     return pid <= MAXDWORD ? static_cast<DWORD>(pid) : 0;
 }
 
-bool pinned(const std::wstring& runner, const std::wstring& root) {
-    const auto active = findViewer(runner);
-    if (!active) return false;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(active, &pid);
-    if (!pid) return false;
-    Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-    FILETIME created{}, exited{}, kernel{}, user{};
-    if (!process.value || !GetProcessTimes(process.value, &created, &exited, &kernel, &user)) return false;
-    // A live request opts into comparison by publishing a regular "pinned"
-    // marker containing its runner's decimal PID; remove on unpin. The time
-    // check rejects stale markers left by a runner whose PID was reused.
+// The channel is shared by comparison windows. Certify only a receiver whose
+// exact process was created by this launcher with the ordinary bundle. HWND
+// properties disappear with their window (no stale PID files after a crash).
+constexpr wchar_t primaryProperty[] = L"Preview.Launcher.OrdinaryReceiver.v1";
+
+bool primaryReceiver(HWND receiver, DWORD pid) {
+    DWORD owner = 0;
+    return pid && GetWindowThreadProcessId(receiver, &owner) && owner == pid && !IsWindowVisible(receiver) &&
+        compatibleRunner(receiver) && GetPropW(receiver, primaryProperty) == ULongToHandle(pid);
+}
+
+bool publishPrimary(const std::wstring& runner, HANDLE child, DWORD pid, const std::wstring& folder) {
+    if (GetProcessId(child) != pid || WaitForSingleObject(child, 0) != WAIT_TIMEOUT ||
+        terminal(folder, false) || !exists(folder + L"presented") || !findViewer(runner, pid)) return false;
+    const auto receiver = findReceiver(runner, pid);
+    return receiver && !IsWindowVisible(receiver) && SetPropW(receiver, primaryProperty, ULongToHandle(pid));
+}
+
+bool missing(const std::wstring& path) {
+    return GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
+}
+
+bool freshRequest(const std::wstring& folder) {
+    for (const auto marker : {L"presented", L"ready", L"isolated", L"pinned", L"pinned.tmp",
+            L"recycle", L"recycle.tmp", L"blocked", L"closed", L"cancelled", L"failed", L"open", L"locate"})
+        if (!missing(folder + marker)) return false;
+    return true;
+}
+
+struct Routing {
+    bool pinned = false;
+    DWORD directPid = 0;
+};
+
+Routing sessionRouting(const std::wstring& root, DWORD pid, FILETIME created, bool direct) {
+    // Piggyback on the existing comparison scan. Recycle belongs to the
+    // *incoming* session, not necessarily the one still painted in the viewer.
     const auto inScope = [&](const std::wstring& scope) {
         WIN32_FIND_DATAW entry{};
-        DirectorySearch search{FindFirstFileW((scope + L"\\*").c_str(), &entry)};
-        if (search.value == INVALID_HANDLE_VALUE) return false;
+        struct Search {
+            HANDLE value;
+            ~Search() { if (value != INVALID_HANDLE_VALUE) FindClose(value); }
+        } search{FindFirstFileW((scope + L"\\*").c_str(), &entry)};
+        if (search.value == INVALID_HANDLE_VALUE) {
+            if (GetLastError() != ERROR_FILE_NOT_FOUND) direct = false;
+            return false;
+        }
         do {
-            if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
-                (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || wcslen(entry.cFileName) != 36) continue;
+            if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || wcslen(entry.cFileName) != 36) continue;
             const auto folder = scope + L"\\" + entry.cFileName + L"\\";
             auto path = folder + L"request.previewreq";
-            if (requestPath(path, root + L"\\") && !terminal(folder, false) && exists(path) &&
-                exists(folder + L"presented") && readRunnerMarker(folder + L"pinned", created) == pid)
-                return true;
+            if (!requestPath(path, root + L"\\")) continue;
+            if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) { direct = false; continue; }
+            const auto pin = folder + L"pinned";
+            if (!missing(pin)) {
+                if (!terminal(folder, false) && exists(path) && exists(folder + L"presented") &&
+                    readRunnerMarker(pin, created) == pid) return true;
+                direct = false;
+            }
+            if (direct) {
+                for (auto marker : {L"pinned.tmp", L"isolated", L"recycle", L"recycle.tmp"}) {
+                    if (!missing(folder + marker)) { direct = false; break; }
+                }
+            }
         } while (FindNextFileW(search.value, &entry));
+        if (GetLastError() != ERROR_NO_MORE_FILES) direct = false;
+        return false;
+    };
+    const auto directory = [&](const std::wstring& path) {
+        const DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND) return false;
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+            !(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return true;
+        direct = false;
         return false;
     };
     for (const auto host : {L"windows", L"cli"}) {
         const auto legacy = root + L"\\" + host;
-        if (!plainDirectory(legacy)) continue;
+        if (!directory(legacy)) continue;
         const auto v2 = legacy + L"\\v2";
-        if (plainDirectory(v2)) {
+        if (directory(v2)) {
             const auto sessions = v2 + L"\\sessions";
-            if ((plainDirectory(sessions) && inScope(sessions)) || inScope(v2)) return true;
+            if ((directory(sessions) && inScope(sessions)) || inScope(v2)) return {true, 0};
         }
-        if (inScope(legacy)) return true;
+        if (inScope(legacy)) return {true, 0};
     }
-    return inScope(root);
+    if (inScope(root)) return {true, 0};
+    return {false, direct ? pid : 0};
+}
+
+Routing routing(const std::wstring& runner, const std::wstring& root, Handle* directOwner = nullptr) {
+    const auto active = findViewer(runner);
+    DWORD pid = 0;
+    if (!active || !GetWindowThreadProcessId(active, &pid) || !pid) return {};
+    Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | (directOwner ? SYNCHRONIZE : 0), FALSE, pid));
+    if (!process.value && directOwner) {
+        directOwner = nullptr;
+        process.value = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    }
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!process.value || !GetProcessTimes(process.value, &created, &exited, &kernel, &user)) return {};
+    const auto route = sessionRouting(root, pid, created, directOwner && primaryReceiver(findReceiver(runner, pid), pid));
+    if (route.directPid && directOwner) {
+        // Keep this exact process object through dispatch and presentation;
+        // do not reopen a PID which could have been recycled after the scan.
+        directOwner->value = process.value;
+        process.value = nullptr;
+    }
+    return route;
 }
 
 std::string instancePacket(const std::wstring& path, bool space) {
@@ -384,6 +452,9 @@ bool sendInstance(HWND window, std::string& packet) {
         SMTO_ABORTIFHUNG | SMTO_BLOCK, 1500, &result) && result == 1;
 }
 
+#include "RequestChangeHints.inl"
+
+#ifndef PREVIEW_LAUNCHER_TEST
 struct ActivationWatch {
     static inline thread_local ActivationWatch* listening{};
     const std::wstring& runner;
@@ -431,8 +502,10 @@ struct ActivationWatch {
         return foreground;
     }
     bool permits(HWND target) { return intent.permits(refresh(), target); }
-    void grant(DWORD pid, HWND target = nullptr) {
-        if (pid && permits(target)) AllowSetForegroundWindow(pid);
+    bool grant(DWORD pid, HWND target = nullptr) {
+        if (!pid || !permits(target)) return false;
+        const auto granted = AllowSetForegroundWindow(pid);
+        return granted || (target && GetForegroundWindow() == target);
     }
     HWND readyWindow() const {
         // Prefer the actual receiving instance; only fall back after NSH's
@@ -448,6 +521,36 @@ struct ActivationWatch {
     }
 };
 
+#endif
+
+template<class Watch>
+bool deliverVisible(Watch& watch, DWORD pid, const std::wstring& root, const std::wstring& path,
+    const std::wstring& folder, HANDLE process) {
+    const auto receiver = watch.reuse;
+    if (!process || GetProcessId(process) != pid || !watch.hook || !watch.intent.source ||
+        !primaryReceiver(receiver, pid)) return false;
+    // Never guess between receivers, even if an independent window is hidden.
+    for (HWND window = nullptr; (window = FindWindowExW(nullptr, window, L"NshWindow", nullptr));)
+        if (window != receiver && compatibleRunner(window)) return false;
+    const auto viewer = findViewer(watch.runner, pid);
+    auto packet = instancePacket(path, false);
+    if (!viewer || IsIconic(viewer) || IsHungAppWindow(viewer) || !plainDirectory(root) || !launchable(root, path) ||
+        !freshRequest(folder) || !watch.permits(viewer)) return false;
+    const auto stillEligible = [&] {
+        DWORD owner = 0;
+        SetLastError(ERROR_SUCCESS);
+        const auto style = GetWindowLongPtrW(viewer, GWL_EXSTYLE);
+        return (style || GetLastError() == ERROR_SUCCESS) && !(style & WS_EX_TOPMOST) &&
+            GetWindowThreadProcessId(viewer, &owner) && owner == pid && IsWindowVisible(viewer) && !IsIconic(viewer) &&
+            primaryReceiver(receiver, pid) && WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    };
+    // grant() pumps foreground events. A hide/pin or focus departure during
+    // the handoff must not turn a previously valid snapshot into a direct send.
+    return stillEligible() && isRunner(pid, watch.runner) && watch.grant(pid, viewer) &&
+        stillEligible() && sendInstance(receiver, packet);
+}
+
+#ifndef PREVIEW_LAUNCHER_TEST
 bool deliverWarm(ActivationWatch& watch, const std::wstring& root, const std::wstring& path, DWORD ms, bool handoff) {
     const auto window = watch.reuse;
     if (!ms || !window) return false;
@@ -614,6 +717,13 @@ int launch(int count, wchar_t** args) try {
     if (!length || length >= executable.size()) return 1;
     executable.resize(length);
     const auto installed = executable.substr(0, executable.rfind(L'\\') + 1);
+    if (count == 4 && std::wstring_view(args[1]) == L"--internal-request-hints") {
+        wchar_t *endPid{}, *endBirth{};
+        const auto pid = wcstoul(args[2], &endPid, 10);
+        const auto birth = _wcstoui64(args[3], &endBirth, 10);
+        if (!pid || *endPid || !birth || *endBirth) return 2;
+        return observeRequestChanges(installed + L"Preview.Runner.exe", pid, birth);
+    }
     preview_launch::Arguments arguments;
     if (!preview_launch::parseArguments(count, args, arguments)) {
         CliStreams().report("preview: --new-window must accompany a single preview request\r\n");
@@ -646,8 +756,24 @@ int launch(int count, wchar_t** args) try {
     const auto relative = std::wstring_view(request.path).substr(root.size() + 1);
     const bool cliNew = begins(relative, L"cli\\") &&
         GetEnvironmentVariableW(preview_launch::cliNewWindowEnv, cliFlag, ARRAYSIZE(cliFlag)) == 1 && cliFlag[0] == L'1';
-    const bool independent = !request.dismiss && (arguments.newWindow || cliNew || pinned(runner, root));
+    const bool forced = arguments.newWindow || cliNew;
+    Handle directOwner(nullptr);
+    const auto route = !request.dismiss && !forced ?
+        routing(runner, root, handoff && !alreadyRecycling ? &directOwner : nullptr) : Routing{};
+    bool independent = !request.dismiss && (forced || route.pinned);
     if (!request.dismiss && !independent) activation.reuse = findReceiver(runner);
+    if (route.directPid) {
+        if (deliverVisible(activation, route.directPid, root, request.path, folder, directOwner.value)) {
+            activation.childPid = route.directPid;
+            activation.exact = true;
+            activate(activation, folder, false);
+            return 0;
+        }
+        // The pin may have changed during IPC/timeout. Re-run the legacy
+        // comparison decision rather than forwarding with a stale verdict.
+        independent = routing(runner, root).pinned;
+        if (independent) activation.reuse = nullptr;
+    }
     if (independent) {
         const auto bundle = installed + L"nsh-independent";
         if (!plainDirectory(bundle) || !exists(bundle + L"\\app.json") || !exists(bundle + L"\\bundle.nshc") ||
@@ -684,6 +810,10 @@ int launch(int count, wchar_t** args) try {
             FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
     SetEnvironmentVariableW(L"PREVIEW_LAUNCH", pid.value != INVALID_HANDLE_VALUE ? launch.c_str() : nullptr);
     const auto deadline = GetTickCount64() + 3600;
+    // The native observer must resolve the *same* Windows known folder as
+    // this launcher. NSH's child-only USERPROFILE override below would expand
+    // %USERPROFILE%\AppData\Roaming a second time in a native child.
+    const ObserverEnvironment observerEnvironment(independent || pid.value != INVALID_HANDLE_VALUE);
     // NSH 0.7.2 uses USERPROFILE for dataDir on Windows, but tries HOME first
     // for filesystem grants. Keep the Roaming protocol and Local settings separate.
     const auto local = knownFolder(FOLDERID_LocalAppData);
@@ -725,6 +855,7 @@ int launch(int count, wchar_t** args) try {
         TerminateProcess(process.value, 1);
         return 1;
     }
+    if (observerEnvironment.block) startChangeHints(executable, child, observerEnvironment.block);
     if (independent && !deliverIndependent(runner, folder, request.path, child)) {
         TerminateProcess(process.value, 1); // Only our own child; never close the existing preview.
         DeleteFileW(isolated.c_str());
@@ -741,6 +872,11 @@ int launch(int count, wchar_t** args) try {
                 !FindNextChangeNotification(pidChanges.value)) break;
         }
     }
+    // No legacy runner, forwarding child or independent bundle can opt in by
+    // just advertising the NSH channel. Bind the marker to our still-live child.
+    if (pid.value != INVALID_HANDLE_VALUE && handoff && !independent && !alreadyRecycling &&
+        !GetEnvironmentVariableW(L"NSH_APP_DIR", nullptr, 0) && GetLastError() == ERROR_ENVVAR_NOT_FOUND)
+        publishPrimary(runner, process.value, child.dwProcessId, folder);
     return 0;
 } catch (...) { return 1; }
 

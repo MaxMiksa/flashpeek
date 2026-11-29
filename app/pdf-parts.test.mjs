@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {PdfThumbnailQueue} from "./ui/pdf-thumbnail-queue.ts";
+import {legacyPdfText, pdfPartFrame, pdfPartText} from "./ui/pdf-part-reply.ts";
+
+test("first visible PDF tile submits synchronously, and foreground revocation interrupts the native lane", async () => {
+  let page = 3, abort, published = false, interrupted = 0;
+  const q = new PdfThumbnailQueue(() => page, async (_p,current) => {
+    await new Promise(done => { abort = done; });
+    published = current();
+  }, () => { interrupted++; abort(); });
+  q.immediate();
+  assert.equal(typeof abort,"function"); // No timer or 140 ms quiet period.
+  page = undefined; q.cancel();
+  await Promise.resolve();
+  assert.equal(interrupted,1);
+  assert.equal(published,false);
+});
+
+test("native thumbnails cannot advertise a body-sized raster, external path, wrong page or count", () => {
+  const value = {status:"ok",page:2,pageCount:24,image:"image-" + "1".repeat(64) + ".png",
+    width:800,height:1000,imageWidth:166,imageHeight:208};
+  assert.equal(pdfPartFrame(value,2,24,true).page,2);
+  for (const change of [{imageWidth:177},{imageHeight:209},{page:1},{pageCount:25},
+    {revision:99},{image:"../file.png"},{imageWidth:undefined}])
+    assert.equal(pdfPartFrame({...value,...change},2,24,true),"failed");
+  assert.equal(pdfPartFrame({...value,imageWidth:800,imageHeight:1000},2,24,false).page,2);
+});
+
+test("PDF session text reuses the strict v1 text cap and status schema", () => {
+  assert.deepEqual(pdfPartText({status:"empty"}),{status:"empty"});
+  assert.deepEqual(pdfPartText({status:"ok",text:"page two"}),{status:"ok",text:"page two"});
+  for (const invalid of [{status:"ok",text:"x".repeat(16001)}, {status:"ok",text:"x",path:"test"},null])
+    assert.deepEqual(pdfPartText(invalid),{status:"failed"});
+});
+
+test("a single viewport move starts immediately; only rapid subsequent movement debounces", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  let page = 1;
+  const seen = [];
+  const q = new PdfThumbnailQueue(() => page, async p => { seen.push(p); page = undefined; });
+  q.viewport(true,0);
+  await Promise.resolve();
+  page = 5; q.viewport(false,2000);
+  await Promise.resolve();
+  page = 6; q.viewport(false,2020);
+  page = 8; q.viewport(false,2050);
+  assert.deepEqual(seen,[1,5]);
+  t.mock.timers.tick(140);
+  assert.deepEqual(seen,[1,5,8]);
+});
+
+test("v1 page-text supports an echoed page without accepting another page or extra fields", () => {
+  const v = {status:"ok",revision:2,page:4,text:"Page 4"};
+  assert.deepEqual(legacyPdfText(v,2,4),{status:"ok",text:"Page 4"});
+  assert.equal(legacyPdfText(v,2,5),null);
+  assert.equal(legacyPdfText(v,1,4),null);
+  assert.deepEqual(legacyPdfText(v,2),{status:"failed"});
+  assert.deepEqual(legacyPdfText({...v,path:"file"},2,4),{status:"failed"});
+});

@@ -23,7 +23,7 @@ const layoutHooks = registerHooks({
 const { documentExceedsTwoViewports, previewWindowSize } = await import(layoutUrl.href);
 layoutHooks.deregister();
 
-test("in-place file revisions use a new content size at the current zoom and ease around the same center", async () => {
+test("in-place file revisions commit the new content size at current zoom around the same center", async () => {
   const work = {origin:{x:-1280,y:32},size:{width:1280,height:768}}, minimum = {width:280,height:200};
   const base = content => previewWindowSize(content,work.size,work.size);
   const current = previewFrame(base({body:"small text",markdown:false,lineNumbers:false}),undefined,work,minimum,1.3);
@@ -44,7 +44,7 @@ test("in-place file revisions use a new content size at the current zoom and eas
   assert.equal(edge.size.height,work.size.height);
   const app = await readFile(new URL("./App.tsx", import.meta.url),"utf8");
   assert.match(app,/windowBase = size;\s*const frame = work && previewFrame\(size, old \? state\?\.bounds : undefined, work, minWindow, scale\(\)\)/);
-  assert.match(app,/if \(frame\) resizeTo\(frame/);
+  assert.match(app,/if \(frame\) win.setBounds\(frame\)/);
 });
 
 test("the packaged runner has a distinct NSH channel and retains the public host data root", async () => {

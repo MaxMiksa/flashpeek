@@ -22,7 +22,7 @@ internal sealed partial class PreviewRequest : IDisposable
         StringComparer.OrdinalIgnoreCase);
     private static readonly string[] Markers = { "source.txt", "media-cover.jpg", "request.previewreq", "request.tmp", "preparing", "presented", "ready",
         "ready.tmp", "failed", "open", "locate", "closed", "recycle", "recycle.tmp", "blocked", "save.json", "save.tmp",
-        "save-result.json", "save-result.tmp", "media.tmp", "visual.gif", "visual.webp", "cancelled",
+        "save-result.json", "save-result.tmp", "media.tmp", "visual.gif", "visual.webp", "visual-copy.tmp", "cancelled",
         "navigate.json", "navigate.tmp", "navigate-result.json", "navigate-result.tmp",
         "reload.json", "reload.tmp", "reload-result.json", "reload-result.tmp",
         "text-chunk.json", "text-chunk.tmp", "text-chunk-result.json", "text-chunk-result.tmp",
@@ -79,7 +79,7 @@ internal sealed partial class PreviewRequest : IDisposable
         Func<bool> current = null, Action<PreviewRequest> begin = null, Func<bool> publish = null,
         PreviewImages cache = null, WaitHandle[] cancellationSignals = null,
         bool readOnly = false, string language = null, bool strictAccess = false, bool cliActions = false,
-        string preferencesPath = null, string archiveName = null)
+        string preferencesPath = null, string archiveName = null, bool sessionParts = false)
     {
         current = current ?? (() => true);
         if (!current() || !IsLocalPath(source)) return null;
@@ -94,6 +94,7 @@ internal sealed partial class PreviewRequest : IDisposable
         if (folder && source.Length > 3) source = source.TrimEnd('\\');
         root = root ?? EnsureRoot();
         var request = NewRequest(root, source, Metadata(source, language));
+        request.offerParts = sessionParts && archiveName == null;
         if (archiveName != null) request.metadata["name"] = archiveName;
         request.readOnlyRequested = readOnly;
         request.strictAccessRequested = strictAccess;
@@ -133,9 +134,8 @@ internal sealed partial class PreviewRequest : IDisposable
                 else if ((attributes & unsafeLeaf) != 0 || (folder && redirected)) failure = "file-unavailable";
                 else if (folder)
                 {
-                    var overview = PreviewOverview.Folder(source, current);
-                    data["overview"] = overview;
-                    request.StageFolderPages(overview, data, current);
+                    if (request.offerParts) request.StageSessionFolder(source, data, current);
+                    else request.StageFolder(source, data, current);
                     data["openable"] = true;
                     failure = null;
                 }
@@ -179,14 +179,19 @@ internal sealed partial class PreviewRequest : IDisposable
                         else if (office)
                         {
                             readingCatalog = true;
-                            failure = PreviewOffice.Read(stream, ext, (bool)data["zh"], current, data,
-                                worker == null ? (Func<Stream, string, Func<bool>, object>)null :
-                                    (input, imageMode, running) => request.StageOfficeImage(input, imageMode, worker, cache,
-                                        running, cancellationSignals), bytes => {
-                                    var lease = cache.Stage(root, "png", bytes, null);
-                                    request.officeImages.Add(lease);
-                                    return lease.Name;
-                                });
+                            var first = request.offerParts && (ext == "docx" || ext == "xlsx" || ext == "pptx")
+                                ? new PreviewOffice.Window(1, true) : null;
+                            failure = request.ReadOfficeWindow(stream, ext, (bool)data["zh"], current, data,
+                                worker, cache, cancellationSignals, request.officeImages, first);
+                            if (failure == null && first != null && first.Names.Count > 0)
+                            {
+                                string lane = ext == "pptx" ? "office-slide" : ext == "xlsx" ? "office-sheet" : "office-doc";
+                                request.officePart = new OfficePartSession { Ext = ext, Lane = lane, Count = first.Names.Count,
+                                    Worker = worker, LinkedPath = linked == null ? null : linked.ResolvedPath,
+                                    Version = version, Zh = (bool)data["zh"], Catalog = first.Catalog };
+                                data["officeParts"] = new { kind = ext, names = first.Names.ToArray(), count = first.Names.Count, more = first.More };
+                                request.OfferSessionParts(data, "office", new[] { lane });
+                            }
                         }
                         else if (playback != null)
                         {
@@ -224,6 +229,7 @@ internal sealed partial class PreviewRequest : IDisposable
                     }
                 }
             }
+            catch (FolderIndex.Limit) { failure = "folder-limit"; }
             catch (InvalidDataException) { failure = readingCatalog ? (office ? "invalid-office" : "invalid-archive") :
                 zip && !folder ? "invalid-zip" : "file-unavailable"; }
             catch (NotSupportedException) { failure = readingCatalog ? (office ? "office-limit" : "archive-limit") :
@@ -239,6 +245,7 @@ internal sealed partial class PreviewRequest : IDisposable
                 failure = readingCatalog ? (office ? "invalid-office" : "invalid-archive") : "file-unavailable";
             }
 
+            if (!current()) return null;
             if (failure != null)
             {
                 if (strictAccess && (failure == "file-unavailable" || failure == "cloud-only"))
@@ -247,8 +254,6 @@ internal sealed partial class PreviewRequest : IDisposable
                     failure == "font-preview-disabled" || failure == "raw-preview-unavailable"
                     ? "unsupported" : failure == "too-large" || failure == "too-many-pixels" || failure == "cloud-only" ||
                     failure.EndsWith("-limit", StringComparison.Ordinal) ? "limit" : "failed";
-                object visual;
-                data.TryGetValue("visualSource", out visual);
                 if (!folder && (long)request.metadata["size"] == 0)
                 {
                     // For notices without a validated handle (including cloud
@@ -258,13 +263,14 @@ internal sealed partial class PreviewRequest : IDisposable
                     catch (UnauthorizedAccessException) { }
                 }
                 data = request.Notice(failureKind, failure);
-                if (visual != null) data["visualSource"] = visual;
                 if (failure == "image-codec-unavailable")
                     data["noticeDetail"] = (bool)data["zh"] ? "请安装 Windows HEIF 图像扩展及相应的 HEVC/AV1 解码器。" :
                         "Install Windows HEIF Image Extensions and the matching HEVC or AV1 codec.";
                 AddFormatNoticeDetail(data, failure, mode);
             }
             request.completeText = data.ContainsKey("body") && !Object.Equals(true, data.ContainsKey("truncated") ? data["truncated"] : null);
+            if (failure == null && request.offerParts && (folder || request.pdf != null && request.pdf.Worker != null))
+                request.OfferSessionParts(data, folder);
             if (archiveName == null) request.AddReplacementCapabilities(data, folder);
             staged = request.Publish(data, () => current() && (publish == null || publish()) && current());
             if (staged && request.derivativeKey != null && request.image != null)
@@ -290,13 +296,19 @@ internal sealed partial class PreviewRequest : IDisposable
         bool video = mode == "poster";
         if (!video && mode != "raw" && size > MediaWorker.SourceByteLimit) return "too-large";
         if (video && size < 12) return "media-failed";
-        if (mode == "gif" || mode == "webp") StageVisualSource(source, mode, data, current);
         if (video) data["poster"] = true;
         var key = new PreviewImages.Key(version, mode == "pdf" ? "pdf:1" : mode);
         image = mode == "font" ? null : cache.Find(root, key, data);
+        var animation = (mode == "gif" || mode == "webp") && !data.ContainsKey("stillOnly") ? ProbeAnimation(source, mode) : null;
+        if (animation != null)
+        {
+            animation.Version = version;
+            animation.LinkedPath = String.Equals(decoderPath, Original, StringComparison.OrdinalIgnoreCase) ? null : decoderPath;
+        }
         if (image != null)
         {
             data["image"] = image.Name;
+            OfferAnimation(animation, data);
             return null;
         }
         bool derivative = true;
@@ -324,7 +336,7 @@ internal sealed partial class PreviewRequest : IDisposable
         if (derivative)
         {
             string temp = Path.Combine(directory, "media.tmp");
-            string failure = MediaWorker.Prepare(worker, mode, decoderPath, temp, () => {
+            string failure = MediaWorker.Prepare(worker, animation != null && mode == "webp" ? "webp-first" : mode, decoderPath, temp, () => {
                 if (current()) return true;
                 Cancel();
                 return false;
@@ -341,21 +353,30 @@ internal sealed partial class PreviewRequest : IDisposable
             image = cache.Stage(root, kind, bytes, null);
         }
         data["image"] = image.Name;
+        OfferAnimation(animation, data);
         return null;
     }
 
-    private void StageVisualSource(FileStream source, string mode, Dictionary<string, object> data, Func<bool> current)
+    private sealed class AnimationSource
+    {
+        internal string Mode, LinkedPath;
+        internal uint Width, Height;
+        internal PreviewEdit.Version Version;
+    }
+    private AnimationSource pendingAnimation;
+
+    private static AnimationSource ProbeAnimation(FileStream source, string mode)
     {
         long size = source.Length;
-        if (size < 30 || size > PreviewImages.ByteLimit) return;
+        if (size < 30 || size > PreviewImages.ByteLimit) return null;
         var header = new byte[30];
-        if (Read(source, header) != header.Length) return;
+        if (Read(source, header) != header.Length) return null;
         source.Position = 0;
         uint width, height;
         if (mode == "gif")
         {
             string signature = Encoding.ASCII.GetString(header, 0, 6);
-            if (signature != "GIF87a" && signature != "GIF89a") return;
+            if (signature != "GIF87a" && signature != "GIF89a") return null;
             width = BitConverter.ToUInt16(header, 6);
             height = BitConverter.ToUInt16(header, 8);
         }
@@ -363,25 +384,69 @@ internal sealed partial class PreviewRequest : IDisposable
         {
             if (Encoding.ASCII.GetString(header, 0, 4) != "RIFF" || BitConverter.ToUInt32(header, 4) != size - 8 ||
                 Encoding.ASCII.GetString(header, 8, 8) != "WEBPVP8X" || BitConverter.ToUInt32(header, 16) != 10 ||
-                (header[20] & 2) == 0) return;
+                (header[20] & 2) == 0) return null;
             width = (uint)(1 + header[24] + (header[25] << 8) + (header[26] << 16));
             height = (uint)(1 + header[27] + (header[28] << 8) + (header[29] << 16));
         }
-        if (width == 0 || height == 0 || width > 2048 || height > 2048 || width * height > 3000000) return;
-        string asset = "visual." + mode;
-        using (var output = new FileStream(Path.Combine(directory, asset), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        if (width == 0 || height == 0 || width > 2048 || height > 2048 || width * height > 3000000) return null;
+        return new AnimationSource { Mode = mode, Width = width, Height = height };
+    }
+
+    private void OfferAnimation(AnimationSource source, Dictionary<string, object> data)
+    {
+        // The fallback raster has already been validated, including EXIF. Do
+        // not replace an oriented frame with an unverified player transform.
+        if (source == null || data.ContainsKey("stillOnly")) return;
+        pendingAnimation = source;
+        data["visualSource"] = new { kind = source.Mode, asset = "visual." + source.Mode,
+            width = source.Width, height = source.Height, deferred = true };
+    }
+
+    internal void CheckAnimation(Func<bool> current)
+    {
+        var animation = pendingAnimation;
+        if (animation == null || !LiveSession() || !current()) return;
+        pendingAnimation = null;
+        string temporary = Path.Combine(directory, "visual-copy.tmp");
+        try
         {
-            var buffer = new byte[65536];
-            for (long left = size; left > 0;)
+            using (PreviewOverview.PinParents(directory))
+            using (PreviewOverview.Pin(directory))
             {
-                if (!current()) return;
-                int count = (int)Math.Min(buffer.Length, left);
-                if (Read(source, buffer, count) != count) return;
-                output.Write(buffer, 0, count);
-                left -= count;
+                bool ownsTemporary = false;
+                try
+                {
+                    string path;
+                    using (var snapshot = OpenSnapshot(animation.Version, animation.LinkedPath, out path))
+                    {
+                        var linked = snapshot as PreviewLinkedFile;
+                        var stream = linked == null ? (FileStream)snapshot : linked.Stream;
+                        stream.Position = 0;
+                        using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        {
+                            ownsTemporary = true;
+                            var buffer = new byte[65536];
+                            for (long left = animation.Version.Length; left > 0;)
+                            {
+                                if (!current() || (animation.Version.Length - left) % (1024 * 1024) == 0 && !LiveSession()) return;
+                                int count = (int)Math.Min(buffer.Length, left);
+                                if (Read(stream, buffer, count) != count) return;
+                                output.Write(buffer, 0, count);
+                                left -= count;
+                            }
+                        }
+                        if (current() && LiveSession())
+                        {
+                            File.Move(temporary, Path.Combine(directory, "visual." + animation.Mode));
+                            ownsTemporary = false;
+                        }
+                    }
+                }
+                finally { if (ownsTemporary) File.Delete(temporary); }
             }
         }
-        data["visualSource"] = new { kind = mode, asset, width, height };
+        catch (IOException) { } // Replaced or missing source: keep the verified still.
+        catch (UnauthorizedAccessException) { }
     }
 
     internal string RequestPath { get { return Path.Combine(directory, "request.previewreq"); } }
@@ -434,6 +499,7 @@ internal sealed partial class PreviewRequest : IDisposable
         var request = NewRequest(Path.GetDirectoryName(directory), Original, metadata);
         request.openDefault = openDefault;
         request.readOnlyRequested = readOnlyRequested;
+        request.offerParts = offerParts;
         request.strictAccessRequested = strictAccessRequested;
         request.cliActionsRequested = cliActionsRequested;
         request.ForceNewWindow = ForceNewWindow || IsolatedPid() != 0;
@@ -898,6 +964,7 @@ internal sealed partial class PreviewRequest : IDisposable
 
     public void Dispose()
     {
+        CloseSessionParts();
         DropReplacement();
         var session = pdf;
         if (watcher != null) { watcher.Dispose(); watcher = null; }
@@ -921,11 +988,14 @@ internal sealed partial class PreviewRequest : IDisposable
             {
                 directoryLease = null;
                 if (PreviewEdit.IsRedirected(directory)) return;
+                if (partLanes != null || Original == null) CleanPartMarkers();
                 foreach (var marker in Markers) File.Delete(Path.Combine(directory, marker));
                 if (hadPdf || Original == null) foreach (var marker in PdfMarkers) File.Delete(Path.Combine(directory, marker));
                 if (archiveSession != null || Original == null)
                     foreach (var marker in ArchiveMarkers) File.Delete(Path.Combine(directory, marker));
                 if (archiveSession != null && archiveSession.Asset != null) File.Delete(archiveSession.Asset);
+                if (archiveSession != null && archiveSession.Prefix != null) File.Delete(archiveSession.Prefix);
+                if (archiveSession != null && archiveSession.RetiredPrefix != null) File.Delete(archiveSession.RetiredPrefix);
                 for (int page = 2; page <= folderPageCount + 1; ++page)
                     File.Delete(Path.Combine(directory, FolderPagePrefix + page + ".json"));
                 if (videoFrame != null || Original == null)
@@ -935,9 +1005,10 @@ internal sealed partial class PreviewRequest : IDisposable
                 if (Original == null)
                     foreach (var item in Directory.EnumerateFiles(directory))
                         if (System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(item),
-                            @"^(folder-page-[0-9]+\.json|archive-item-[0-9a-f]{32}(\.[a-z0-9]+)?)$")) File.Delete(item);
+                            @"^(folder-page-[0-9]+\.json|archive-item-[0-9a-f]{32}(\.[a-z0-9]+)?(\.head)?)$")) File.Delete(item);
                 if (playbackAsset != null) DeletePlayback(playbackAsset);
                 else if (Original == null) foreach (string ext in PlaybackExtensions) File.Delete(Path.Combine(directory, "media." + ext));
+                if (Original == null) File.Delete(Path.Combine(directory, "media-playback.copy"));
                 Directory.Delete(directory);
             }
         }

@@ -15,12 +15,38 @@ Result rawPreview(IWICImagingFactory* wic, Source* source, IStream* output) {
         magic != 0x49492a00 && magic != 0x4d4d002a && magic != 0x4949524f &&
         magic != 0x4d4d4f52 && magic != 0x49495352 && magic != 0x49495500) throw Limit::Unsupported;
 
-    struct Region { std::vector<BYTE> bytes; };
-    std::vector<Region> regions;
+    struct Candidate { std::shared_ptr<std::vector<BYTE>> storage; ComPtr<IWICBitmapFrameDecode> frame; Size full, target; };
+    std::vector<Candidate> choices;
+    UINT attempts = 0;
     auto region = [&](ULONGLONG offset, ULONGLONG length) {
-        if (offset >= size || length < 4 || length > size - offset || length > (24ull << 20)) return;
-        regions.push_back({std::vector<BYTE>(static_cast<size_t>(length))});
-        readAt(source, offset, regions.back().bytes.data(), static_cast<ULONG>(length));
+        if (attempts >= 48 || offset >= size || length < 4 || length > size - offset || length > (24ull << 20)) return;
+        auto storage = std::make_shared<std::vector<BYTE>>(static_cast<size_t>(length));
+        auto& bytes = *storage;
+        readAt(source, offset, bytes.data(), static_cast<ULONG>(length));
+        for (size_t i = 0; i + 3 < bytes.size() && attempts < 48; ++i) {
+            if (bytes[i] != 0xff || bytes[i + 1] != 0xd8 || bytes[i + 2] != 0xff ||
+                bytes[i + 3] < 0xc0 || bytes[i + 3] == 0xd9) continue;
+            ++attempts;
+            try {
+                ComPtr<IWICStream> stream;
+                check(wic->CreateStream(&stream));
+                check(stream->InitializeFromMemory(bytes.data() + i, static_cast<DWORD>(
+                    std::min<size_t>(bytes.size() - i, 16u << 20))));
+                ComPtr<IWICBitmapDecoder> decoder;
+                check(CoCreateInstance(CLSID_WICJpegDecoder, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&decoder)));
+                check(decoder->Initialize(stream.Get(), WICDecodeMetadataCacheOnDemand));
+                Candidate candidate{};
+                candidate.storage = storage; // WIC streams borrow their input until encoding completes.
+                check(decoder->GetFrame(0, &candidate.frame));
+                check(candidate.frame->GetSize(&candidate.full.w, &candidate.full.h));
+                candidate.target = bounded(candidate.full, true);
+                choices.push_back(std::move(candidate));
+                std::stable_sort(choices.begin(), choices.end(), [](const Candidate& a, const Candidate& b) {
+                    return a.full.w * a.full.h > b.full.w * b.full.h;
+                });
+                if (choices.size() > 6) choices.pop_back();
+            } catch (HRESULT) {} catch (Limit) {}
+        }
     };
     if (raf) region(bigEndian(header + 84), bigEndian(header + 88));
     if (cr3) {
@@ -105,6 +131,29 @@ Result rawPreview(IWICImagingFactory* wic, Source* source, IStream* output) {
             dirs.push_back(number(table.data() + entries * 12, 4));
         }
     }
+    Result result{};
+    auto encodeBest = [&](bool explicitOnly) {
+        for (auto& candidate : choices) {
+            // A camera icon/EXIF thumbnail is not a window-sized preview.
+            if (explicitOnly && (std::max(candidate.full.w, candidate.full.h) < 1024 ||
+                candidate.full.w * candidate.full.h < 512u * 512u)) continue;
+            try {
+                ComPtr<IWICBitmapSource> bitmap = candidate.frame;
+                if (candidate.full.w != candidate.target.w || candidate.full.h != candidate.target.h) {
+                    auto reduced = jpegFast(wic, candidate.frame.Get(), candidate.full, candidate.target);
+                    if (reduced) bitmap = reduced;
+                }
+                result = encodeStill(wic, bitmap, candidate.full, candidate.target, output,
+                    jpegOrientation(candidate.frame.Get()), false);
+                return true;
+            } catch (HRESULT) {
+                check(output->SetSize({}));
+                seek(output);
+            }
+        }
+        return false;
+    };
+    if (encodeBest(true)) return result;
     const auto head = std::min<ULONGLONG>(size, 24ull << 20);
     region(0, head);
     if (size > head) {
@@ -112,48 +161,6 @@ Result rawPreview(IWICImagingFactory* wic, Source* source, IStream* output) {
         region(size - tail, tail);
     }
 
-    struct Candidate { ComPtr<IWICBitmapFrameDecode> frame; Size full, target; };
-    std::vector<Candidate> choices;
-    UINT attempts = 0;
-    for (auto& part : regions) {
-        auto& bytes = part.bytes;
-        for (size_t i = 0; i + 3 < bytes.size() && attempts < 48; ++i) {
-            if (bytes[i] != 0xff || bytes[i + 1] != 0xd8 || bytes[i + 2] != 0xff ||
-                bytes[i + 3] < 0xc0 || bytes[i + 3] == 0xd9) continue;
-            ++attempts;
-            try {
-                ComPtr<IWICStream> stream;
-                check(wic->CreateStream(&stream));
-                check(stream->InitializeFromMemory(bytes.data() + i, static_cast<DWORD>(
-                    std::min<size_t>(bytes.size() - i, 16u << 20))));
-                ComPtr<IWICBitmapDecoder> decoder;
-                check(CoCreateInstance(CLSID_WICJpegDecoder, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&decoder)));
-                check(decoder->Initialize(stream.Get(), WICDecodeMetadataCacheOnDemand));
-                Candidate candidate{};
-                check(decoder->GetFrame(0, &candidate.frame));
-                check(candidate.frame->GetSize(&candidate.full.w, &candidate.full.h));
-                candidate.target = bounded(candidate.full, true);
-                choices.push_back(std::move(candidate));
-                std::stable_sort(choices.begin(), choices.end(), [](const Candidate& a, const Candidate& b) {
-                    return a.full.w * a.full.h > b.full.w * b.full.h;
-                });
-                if (choices.size() > 6) choices.pop_back();
-            } catch (HRESULT) {} catch (Limit) {}
-        }
-    }
-    for (auto& candidate : choices) {
-        try {
-            ComPtr<IWICBitmapSource> bitmap = candidate.frame;
-            if (candidate.full.w != candidate.target.w || candidate.full.h != candidate.target.h) {
-                auto reduced = jpegFast(wic, candidate.frame.Get(), candidate.full, candidate.target);
-                if (reduced) bitmap = reduced;
-            }
-            return encodeStill(wic, bitmap, candidate.full, candidate.target, output,
-                jpegOrientation(candidate.frame.Get()), false);
-        } catch (HRESULT) {
-            check(output->SetSize({}));
-            seek(output);
-        }
-    }
+    if (encodeBest(false)) return result;
     throw Limit::Unsupported;
 }
