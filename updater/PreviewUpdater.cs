@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -40,10 +41,11 @@ internal static class PreviewUpdater
     {
         return Run(args, AppDomain.CurrentDomain.BaseDirectory, Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "dev.preview.windows"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Preview"),
             Path.GetTempPath(), DateTime.UtcNow, Console.Out, Console.Error);
     }
 
-    internal static int Run(string[] args, string folder, string appData, string temp, DateTime now, TextWriter output, TextWriter errors)
+    internal static int Run(string[] args, string folder, string appData, string localState, string temp, DateTime now, TextWriter output, TextWriter errors)
     {
         bool background = args.Length == 1 && args[0] == "--check-background";
         try
@@ -61,7 +63,8 @@ internal static class PreviewUpdater
                 else throw new ArgumentException("Unexpected or incomplete option: " + args[i]);
             }
 
-            // No URI parsing, throttle writes or network activity before the installation guard.
+            InstallerCleanup.Sweep(temp, now);
+            // No URI parsing, state writes or network activity before the installation guard.
             string marker = Path.Combine(folder, InstallManifest);
             if (!File.Exists(marker) || (File.GetAttributes(marker) & FileAttributes.ReparsePoint) != 0)
                 return Portable(background, output);
@@ -84,7 +87,10 @@ internal static class PreviewUpdater
             if (release == null || String.IsNullOrWhiteSpace(release.installerUrl) || release.notes == null ||
                 !Sha256Pattern.IsMatch(release.sha256 ?? "")) throw new FormatException("Incomplete release manifest or invalid SHA-256.");
             var installer = Location(release.installerUrl, source);
-            if (new SemVer(release.version).CompareTo(current) <= 0)
+            bool newer = new SemVer(release.version).CompareTo(current) > 0;
+            // CLI feed overrides and dry runs are not authoritative for the installed product.
+            if (manifest == null && !dryRun) PublishPending(localState, installed, release, installer, now, newer);
+            if (!newer)
             {
                 if (!background) output.WriteLine("up to date: " + installed.version);
                 return 0;
@@ -181,6 +187,34 @@ internal static class PreviewUpdater
         }
     }
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool MoveFileEx(string source, string destination, uint flags);
+
+    private static void PublishPending(string directory, Installation installed, Release release, Uri installer, DateTime now, bool newer)
+    {
+        string state = Path.Combine(directory, "update-state.json");
+        if (!newer)
+        {
+            if (Directory.Exists(directory)) File.Delete(state);
+            return;
+        }
+        Directory.CreateDirectory(directory);
+        string staging = Path.Combine(directory, "update-state-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            using (var file = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(file, Utf8))
+                writer.Write(new JavaScriptSerializer().Serialize(new {
+                    version = release.version, installerUrl = installer.AbsoluteUri,
+                    checkedAtUtc = now.ToString("O", CultureInfo.InvariantCulture),
+                    installedVersion = installed.version, channel = installed.channel, feedUrl = installed.feedUrl
+                }));
+            // Replace by rename so the tray and the frontend never observe partial JSON.
+            if (!MoveFileEx(staging, state, 1 /* MOVEFILE_REPLACE_EXISTING */)) throw new Win32Exception();
+        }
+        finally { InstallerCleanup.TryDelete(staging); }
+    }
+
     internal static bool ReserveCheck(string appData, DateTime now)
     {
         Directory.CreateDirectory(appData);
@@ -223,7 +257,7 @@ internal static class PreviewUpdater
                 if (install != null) { install(file); started = true; }
             }
         }
-        finally { if (created && !started) File.Delete(file); }
+        finally { if (created && !started) InstallerCleanup.TryDelete(file); }
     }
 
     private static void StartInstaller(string file, string folder)
@@ -247,13 +281,16 @@ internal static class PreviewUpdater
         finally { foreach (var runner in runners) runner.Dispose(); }
         string hotkey = Path.Combine(folder, "PreviewHotkey.exe");
         bool restart = RunHotkey(hotkey, "--status") == 0;
+        string runValue = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run",
+            "PreviewHotkey", null) as string;
+        string tasks = String.Equals(runValue, "\"" + hotkey + "\"", StringComparison.OrdinalIgnoreCase) ? "hotkey" : "!hotkey";
         try
         {
             if (RunHotkey(hotkey, "--stop") != 0) throw new IOException("Could not stop PreviewHotkey gracefully.");
             // Do not wait: the installer must replace this updater executable.
-            using (Process.Start(new ProcessStartInfo(file, "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS") {
+            using (var setup = Process.Start(new ProcessStartInfo(file, "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /MERGETASKS=" + tasks) {
                 UseShellExecute = false, WorkingDirectory = folder
-            })) { }
+            })) InstallerCleanup.AfterSetup(setup.Id, file, restart ? hotkey : null);
         }
         catch
         {

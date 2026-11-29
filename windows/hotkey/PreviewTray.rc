@@ -1,0 +1,4 @@
+#include "../PreviewIcon.rc"
+
+// Small DIB renderings of the project icon, without the PNG decoder at runtime.
+102 ICON "preview-tray.ico"

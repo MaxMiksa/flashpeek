@@ -1,19 +1,25 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <windowsx.h>
+#include <shellapi.h>
 #include <cwchar>
 #include <string>
+#include "UpdateState.h"
 
 namespace {
 #ifdef PREVIEW_TEST_LISTENER
 constexpr wchar_t instance[] = L"Local\\Preview.Hotkey.Test";
 constexpr wchar_t stopName[] = L"Local\\Preview.Hotkey.Test.Stop";
+constexpr wchar_t trayClass[] = L"Preview.Hotkey.Tray.Test";
 #else
 constexpr wchar_t instance[] = L"Local\\Preview.Hotkey";
 constexpr wchar_t stopName[] = L"Local\\Preview.Hotkey.Stop";
+constexpr wchar_t trayClass[] = L"Preview.Hotkey.Tray";
 #endif
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runName[] = L"PreviewHotkey";
+constexpr UINT trayCallback = WM_APP + 1, duplicateNotice = WM_APP + 2;
 
 struct Handle {
     HANDLE value{};
@@ -131,6 +137,234 @@ bool exists(const std::wstring& path) {
     return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
 }
 
+LONG setAutostart(const std::wstring& exe, bool enable) {
+    if (!enable) {
+        const LONG result = RegDeleteKeyValueW(HKEY_CURRENT_USER, runKey, runName);
+        return result == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : result;
+    }
+    const auto command = L"\"" + exe + L"\"";
+    return RegSetKeyValueW(HKEY_CURRENT_USER, runKey, runName, REG_SZ, command.c_str(),
+        static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+}
+
+bool autostart(const std::wstring& exe) {
+    const auto command = L"\"" + exe + L"\"";
+    std::wstring stored(command.size() + 1, L'\0');
+    DWORD size = static_cast<DWORD>(stored.size() * sizeof(wchar_t));
+    return RegGetValueW(HKEY_CURRENT_USER, runKey, runName, RRF_RT_REG_SZ, nullptr, stored.data(), &size) == ERROR_SUCCESS &&
+        size == (command.size() + 1) * sizeof(wchar_t) && !_wcsicmp(stored.c_str(), command.c_str());
+}
+
+struct Tray {
+    enum class Action { None, Background, Check, Update };
+    enum : UINT { ToggleStartup = 1, CheckUpdate, Exit, UpdateTimer, IconRetry };
+    const std::wstring& exe;
+    const std::wstring& folder;
+    const HANDLE stop;
+    const bool chinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
+    const std::wstring updater = folder + L"PreviewUpdater.exe";
+    std::wstring statePath, pending, lastShown;
+    HWND window{};
+    HICON icon{};
+    UINT taskbarCreated{};
+    bool added{}, version4{}, installed{};
+    Action action = Action::None;
+    Handle child;
+
+    Tray(const std::wstring& exe, const std::wstring& folder, HANDLE stop) : exe(exe), folder(folder), stop(stop) {}
+    ~Tray() {
+        if (added) { auto info = iconData(); Shell_NotifyIconW(NIM_DELETE, &info); }
+        if (window) DestroyWindow(window);
+    }
+
+    const wchar_t* label(const wchar_t* zh, const wchar_t* en) const { return chinese ? zh : en; }
+
+    NOTIFYICONDATAW iconData() const {
+        NOTIFYICONDATAW d{};
+        d.cbSize = sizeof(d);
+        d.hWnd = window;
+        d.uID = 1;
+        return d;
+    }
+
+    const wchar_t* tip() const {
+        if (action == Action::Update) return label(L"Preview · 正在更新", L"Preview · Updating");
+        if (action == Action::Check) return label(L"Preview · 正在检查更新", L"Preview · Checking for updates");
+        if (!pending.empty()) return label(L"Preview · 有新版本可更新", L"Preview · Update available");
+        return label(L"Preview · 空格预览正在监听", L"Preview · Space preview is active");
+    }
+
+    void addIcon() {
+        auto info = iconData();
+        info.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP;
+        info.hIcon = icon;
+        info.uCallbackMessage = trayCallback;
+        wcscpy_s(info.szTip, tip());
+        added = !!Shell_NotifyIconW(NIM_ADD, &info);
+        if (added) {
+            info.uVersion = NOTIFYICON_VERSION_4;
+            version4 = !!Shell_NotifyIconW(NIM_SETVERSION, &info);
+            KillTimer(window, IconRetry);
+        } else SetTimer(window, IconRetry, 5000, nullptr);
+    }
+
+    void updateTip() const {
+        if (!added) return;
+        auto info = iconData();
+        info.uFlags = NIF_TIP | NIF_SHOWTIP;
+        wcscpy_s(info.szTip, tip());
+        Shell_NotifyIconW(NIM_MODIFY, &info);
+    }
+
+    bool balloon(const wchar_t* message, bool quiet = false) const {
+        if (!added) return false;
+        auto info = iconData();
+        info.uFlags = NIF_INFO | NIF_REALTIME;
+        info.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND | (quiet ? NIIF_RESPECT_QUIET_TIME : 0);
+        wcscpy_s(info.szInfoTitle, L"Preview");
+        wcsncpy_s(info.szInfo, message, _TRUNCATE);
+        return !!Shell_NotifyIconW(NIM_MODIFY, &info);
+    }
+
+    void refresh() {
+        update_state::Installation installation;
+        installed = exists(updater) && installation.load(folder);
+        auto current = installed ? installation.pending(statePath) : std::wstring();
+        if (current != pending) { pending = std::move(current); updateTip(); }
+    }
+
+    void announce() {
+        if (!added || pending.empty() || pending == lastShown) return;
+        constexpr auto key = L"Software\\dev.preview.windows\\UpdateNotifications";
+        DWORD notified = 0, size = sizeof(notified);
+        if (RegGetValueW(HKEY_CURRENT_USER, key, pending.c_str(), RRF_RT_REG_DWORD, nullptr, &notified, &size) == ERROR_SUCCESS && notified) {
+            lastShown = pending;
+            return;
+        }
+        const auto message = label(L"有新版本可更新：", L"An update is available: ") + pending;
+        if (balloon(message.c_str(), true)) {
+            notified = 1;
+            RegSetKeyValueW(HKEY_CURRENT_USER, key, pending.c_str(), REG_DWORD, &notified, sizeof(notified));
+            lastShown = pending;
+        }
+    }
+
+    void start(Action next) {
+        if (!installed || child.value) return;
+        const auto args = next == Action::Background ? L" --check-background" : next == Action::Check ? L" --check" : L" --update";
+        auto command = L"\"" + updater + L"\"" + args;
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        if (CreateProcessW(updater.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+            nullptr, folder.c_str(), &startup, &process)) {
+            CloseHandle(process.hThread);
+            child.reset(process.hProcess);
+            action = next;
+            if (next != Action::Background) updateTip();
+        } else if (next != Action::Background) {
+            balloon(label(L"无法启动更新器。", L"Could not start the updater."));
+        }
+    }
+
+    void finished() {
+        DWORD result = 1;
+        GetExitCodeProcess(child.value, &result);
+        child.reset();
+        const auto previous = action;
+        action = Action::None;
+        refresh();
+        if (previous != Action::Background) updateTip();
+        if (previous == Action::Background) announce();
+        if (previous == Action::Check) {
+            if (result != 0) balloon(label(L"无法检查更新，请稍后重试。", L"Could not check for updates. Try again later."));
+            else if (pending.empty()) balloon(label(L"Preview 已是最新版本。", L"Preview is up to date."));
+            else announce();
+        } else if (previous == Action::Update && result != 0) {
+            balloon(label(L"未能启动安装，请关闭预览窗口或检查网络后重试。", L"Could not start the installation. Close any preview window or check your connection and try again."));
+        }
+    }
+
+    void menu(POINT point) {
+        refresh();
+        const auto menu = CreatePopupMenu();
+        if (!menu) return;
+        const bool on = autostart(exe);
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, label(L"空格预览正在监听", L"Space preview is active"));
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING | (on ? MF_CHECKED : 0), ToggleStartup, label(L"开机自启动", L"Start at sign-in"));
+        const auto updateLabel = child.value && action != Action::Background ? tip() : pending.empty() ?
+            label(L"检查更新", L"Check for updates") : label(L"有新版本可更新", L"Update available");
+        AppendMenuW(menu, MF_STRING | (installed && !child.value ? 0 : MF_GRAYED), CheckUpdate, updateLabel);
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, Exit, label(L"退出监听", L"Exit listener"));
+        SetForegroundWindow(window);
+        const auto selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            point.x, point.y, 0, window, nullptr);
+        PostMessageW(window, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+        if (added && !selected) { auto info = iconData(); Shell_NotifyIconW(NIM_SETFOCUS, &info); }
+        if (selected == ToggleStartup && setAutostart(exe, !on) != ERROR_SUCCESS)
+            balloon(label(L"无法更改开机自启动。", L"Could not change the sign-in setting."));
+        if (selected == CheckUpdate) { refresh(); start(pending.empty() ? Action::Check : Action::Update); }
+        if (selected == Exit) SetEvent(stop);
+    }
+
+    static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam) try {
+        if (message == WM_NCCREATE) {
+            auto self = static_cast<Tray*>(reinterpret_cast<CREATESTRUCTW*>(lParam)->lpCreateParams);
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        }
+        auto self = reinterpret_cast<Tray*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (!self) return DefWindowProcW(window, message, wParam, lParam);
+        if (message == self->taskbarCreated && self->taskbarCreated) {
+            self->addIcon(); self->refresh(); self->announce();
+        } else if (message == WM_TIMER && wParam == UpdateTimer) {
+            self->refresh(); self->announce(); self->start(Action::Background);
+        } else if (message == WM_TIMER && wParam == IconRetry) {
+            self->addIcon(); self->announce();
+        } else if (message == duplicateNotice) {
+            if (!self->added) self->addIcon();
+            self->balloon(self->label(L"Preview 空格预览已在后台运行", L"Preview’s Space shortcut is already running."));
+        } else if (message == trayCallback) {
+            if (self->version4 && LOWORD(lParam) == WM_CONTEXTMENU) {
+                POINT point{GET_X_LPARAM(wParam), GET_Y_LPARAM(wParam)};
+                if (point.x == -1 && point.y == -1) GetCursorPos(&point);
+                self->menu(point);
+            } else if (!self->version4 && lParam == WM_RBUTTONUP) {
+                POINT point{};
+                if (GetCursorPos(&point)) self->menu(point);
+            }
+        } else if (message == WM_CLOSE) SetEvent(self->stop);
+        else return DefWindowProcW(window, message, wParam, lParam);
+        return 0;
+    } catch (...) { return 0; }
+
+    void initialize() {
+        wchar_t local[MAX_PATH];
+        const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, ARRAYSIZE(local));
+        if (length && length < ARRAYSIZE(local)) statePath = std::wstring(local, length) + L"\\Preview\\update-state.json";
+        refresh();
+        const auto module = GetModuleHandleW(nullptr);
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = procedure;
+        wc.hInstance = module;
+        wc.lpszClassName = trayClass;
+        taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+        icon = static_cast<HICON>(LoadImageW(module, MAKEINTRESOURCEW(102), IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
+        if (!icon) icon = LoadIcon(nullptr, IDI_APPLICATION);
+        if (RegisterClassW(&wc)) window = CreateWindowExW(WS_EX_TOOLWINDOW, trayClass, L"Preview", WS_POPUP,
+            0, 0, 0, 0, nullptr, nullptr, module, this);
+        if (window) {
+            addIcon();
+            if (installed) SetTimer(window, UpdateTimer, 60 * 60 * 1000, nullptr);
+            announce();
+        }
+        start(Action::Background);
+    }
+};
+
 struct Broker {
     const std::wstring& folder;
     HANDLE map, wake, stop;
@@ -208,6 +442,8 @@ DWORD WINAPI brokerThread(void* pointer) {
             restoreUnclaimed(seq);
         }
     }
+    // Stop may have been signalled while the tray menu owns a modal message loop.
+    if (const auto window = FindWindowW(trayClass, nullptr)) PostMessageW(window, WM_CANCELMODE, 0, 0);
     if (worker.value) WaitForSingleObject(worker.value, 2200);
     return 0;
 }
@@ -216,8 +452,16 @@ int listen(const std::wstring& executable) {
     auto folder = executable.substr(0, executable.rfind(L'\\') + 1);
     if (!exists(folder + L"Preview.exe") || !exists(folder + L"PreviewRequestHost.exe")) return 2;
     Handle mutex(CreateMutexW(nullptr, FALSE, instance));
-    const DWORD result = GetLastError();
-    if (!mutex.value || result == ERROR_ALREADY_EXISTS) return mutex.value ? 0 : 1;
+    const DWORD mutexResult = GetLastError();
+    if (!mutex.value) return 1;
+    if (mutexResult == ERROR_ALREADY_EXISTS) {
+        // The first process may still be creating its hidden notification window.
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            if (const auto window = FindWindowW(trayClass, nullptr)) { PostMessageW(window, duplicateNotice, 0, 0); break; }
+            Sleep(50);
+        }
+        return 0;
+    }
     SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
     Handle mapping(CreateFileMappingW(INVALID_HANDLE_VALUE, &inherit, PAGE_READWRITE, 0, sizeof(Shared), nullptr));
     Handle wake(CreateEventW(&inherit, FALSE, FALSE, nullptr));
@@ -234,28 +478,25 @@ int listen(const std::wstring& executable) {
         focusChanged, 0, 0, WINEVENT_OUTOFCONTEXT);
     const auto focus = SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, nullptr,
         focusChanged, 0, 0, WINEVENT_OUTOFCONTEXT);
+    Tray tray(executable, folder, stop.value);
     Handle broker(hook ? CreateThread(nullptr, 0, brokerThread, &config, 0, nullptr) : nullptr);
     if (broker.value) {
-        const auto updater = folder + L"PreviewUpdater.exe";
-        if (exists(folder + L"install-manifest.json") && exists(updater)) {
-            STARTUPINFOW startup{};
-            startup.cb = sizeof(startup);
-            PROCESS_INFORMATION child{};
-            auto args = L"\"" + updater + L"\" --check-background";
-            if (CreateProcessW(updater.c_str(), args.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                nullptr, folder.c_str(), &startup, &child)) {
-                CloseHandle(child.hThread);
-                CloseHandle(child.hProcess);
+        try {
+            tray.initialize();
+            for (;;) {
+                const HANDLE events[] = {stop.value, tray.child.value};
+                const DWORD count = tray.child.value ? 2 : 1;
+                const DWORD result = MsgWaitForMultipleObjectsEx(count, events, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                if (count == 2 && result == WAIT_OBJECT_0 + 1) { tray.finished(); continue; }
+                if (result != WAIT_OBJECT_0 + count) break;
+                MSG message;
+                while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                    if (message.message == WM_QUIT) { SetEvent(stop.value); break; }
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
             }
-        }
-        while (MsgWaitForMultipleObjectsEx(1, &stop.value, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + 1) {
-            MSG message;
-            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-                if (message.message == WM_QUIT) { SetEvent(stop.value); break; }
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
-        }
+        } catch (...) { }
         SetEvent(stop.value);
         WaitForSingleObject(broker.value, INFINITE);
     }
@@ -290,8 +531,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) try {
     if (!wcscmp(args, L"--status")) return signal(false) ? 0 : 1;
     if (!wcscmp(args, L"--stop")) return stopListener();
     if (!wcscmp(args, L"--disable")) {
-        LONG result = RegDeleteKeyValueW(HKEY_CURRENT_USER, runKey, runName);
-        return (result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND) && stopListener() == 0 ? 0 : 1;
+        return setAutostart(exe, false) == ERROR_SUCCESS && stopListener() == 0 ? 0 : 1;
     }
     if (wcscmp(args, L"--enable")) return 2;
     if (!signal(false)) {
@@ -306,7 +546,5 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) try {
         for (int i = 0; i < 40 && !signal(false); ++i) WaitForSingleObject(process.value, 50);
         if (!signal(false)) return 1;
     }
-    const auto command = L"\"" + exe + L"\"";
-    return RegSetKeyValueW(HKEY_CURRENT_USER, runKey, runName, REG_SZ, command.c_str(),
-        static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS ? 0 : 1;
+    return setAutostart(exe, true) == ERROR_SUCCESS ? 0 : 1;
 } catch (...) { return 1; }

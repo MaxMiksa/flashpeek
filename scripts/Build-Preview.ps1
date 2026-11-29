@@ -50,7 +50,7 @@ try {
     $previewRunner = Join-Path $nshProduct 'Preview.Runner.exe'
     Move-Item -LiteralPath $previewEntry -Destination $previewRunner
     Build-PreviewNative -OutputFile $previewEntry -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
-    Build-PreviewNative -OutputFile (Join-Path $nshProduct 'PreviewHotkey.exe') -AppIcon -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib')
+    Build-PreviewNative -OutputFile (Join-Path $nshProduct 'PreviewHotkey.exe') -AppIcon -IconResource 'hotkey\PreviewTray.rc' -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib')
     $previewHost = Join-Path $nshProduct 'PreviewRequestHost.exe'
     $previewVersionSource = Join-Path $nshOutput 'PreviewBuild.g.cs'
     try {

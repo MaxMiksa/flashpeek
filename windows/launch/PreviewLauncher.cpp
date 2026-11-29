@@ -176,6 +176,30 @@ bool running(const std::wstring& runner) {
     return false;
 }
 
+void setMonitorHint(HWND source) {
+    SetEnvironmentVariableW(L"PREVIEW_LAUNCH_MONITOR", nullptr);
+    const auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (!previous) return;
+    wchar_t name[64]{};
+    if (source) GetClassNameW(source, name, ARRAYSIZE(name));
+    const bool desktop = !source || !_wcsicmp(name, L"Progman") || !_wcsicmp(name, L"WorkerW");
+    POINT cursor{};
+    const auto monitor = desktop && GetPhysicalCursorPos(&cursor) ? MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) :
+        source ? MonitorFromWindow(source, MONITOR_DEFAULTTONEAREST) : nullptr;
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    const bool available = monitor && GetMonitorInfoW(monitor, &info);
+    SetThreadDpiAwarenessContext(previous);
+    if (!available) return;
+    // Optional child-only hint in physical desktop pixels; the request/activation ABI is unchanged.
+    const auto& r = info.rcMonitor;
+    const auto& w = info.rcWork;
+    wchar_t value[256];
+    if (swprintf_s(value, L"{\"bounds\":[%ld,%ld,%ld,%ld],\"workArea\":[%ld,%ld,%ld,%ld]}",
+        r.left, r.top, r.right, r.bottom, w.left, w.top, w.right, w.bottom) > 0)
+        SetEnvironmentVariableW(L"PREVIEW_LAUNCH_MONITOR", value);
+}
+
 bool canSignal(HWND source) {
     GUITHREADINFO gui{};
     gui.cbSize = sizeof(gui);
@@ -246,6 +270,8 @@ int wmain(int count, wchar_t** args) try {
     const auto runner = installed + L"Preview.Runner.exe";
     const HWND source = GetForegroundWindow();
     const bool handoff = !request.dismiss && !exists(folder + L"presented");
+    if (handoff) setMonitorHint(source);
+    else SetEnvironmentVariableW(L"PREVIEW_LAUNCH_MONITOR", nullptr);
     auto command = L"\"" + runner + L"\" \"" + (request.dismiss ? std::wstring(dismissFlag) : L"") + request.path + L"\"" +
         (request.space ? L" --space" : L"");
     STARTUPINFOW startup{};

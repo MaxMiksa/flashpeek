@@ -9,6 +9,7 @@ internal static class UpdaterTests
     {
         string root = Path.Combine(args[0], "updater-fixtures");
         string appData = Path.Combine(root, "appdata"), temp = Path.Combine(root, "temp");
+        string localState = Path.Combine(root, "localstate"), pending = Path.Combine(localState, "update-state.json");
         Directory.CreateDirectory(temp);
         string marker = Path.Combine(root, "install-manifest.json"), feed = Path.Combine(root, "feed.json");
         string installer = Path.Combine(root, "fixture.exe");
@@ -18,12 +19,13 @@ internal static class UpdaterTests
         Func<string[], int> invoke = arguments => {
             output.GetStringBuilder().Clear();
             errors.GetStringBuilder().Clear();
-            return PreviewUpdater.Run(arguments, root, appData, temp, now, output, errors);
+            return PreviewUpdater.Run(arguments, root, appData, localState, temp, now, output, errors);
         };
 
         Require(invoke(new[] { "--check", "--manifest", "bad://invalid" }) == 0 && Portable(output), "portable check guard");
         Require(invoke(new[] { "--update", "--manifest", "bad://invalid" }) == 0 && Portable(output), "portable update guard");
-        Require(invoke(new[] { "--check-background" }) == 0 && !Directory.Exists(appData) && output.ToString() == "", "portable background guard");
+        Require(invoke(new[] { "--check-background" }) == 0 && !Directory.Exists(appData) &&
+            !Directory.Exists(localState) && output.ToString() == "", "portable background guard");
         File.WriteAllText(marker, "{\"mode\":\"portable\"}");
         Require(invoke(new[] { "--check" }) == 0 && Portable(output), "non-installed marker guard");
 
@@ -43,6 +45,24 @@ internal static class UpdaterTests
         const string hash = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
         Json(feed, new { version = "1.1.0", installerUrl = "fixture.exe", sha256 = hash, notes = "offline test" });
         File.WriteAllText(installer, "abc");
+        string orphan = Path.Combine(temp, "Preview-Setup-" + Guid.NewGuid().ToString("N") + ".exe");
+        string active = Path.Combine(temp, "Preview-Setup-" + Guid.NewGuid().ToString("N") + ".exe");
+        string unrelated = Path.Combine(temp, "Preview-Setup-unrelated.exe");
+        foreach (var file in new[] { orphan, active, unrelated }) File.WriteAllText(file, "fixture");
+        File.SetLastWriteTimeUtc(orphan, now.AddDays(-1));
+        File.SetLastWriteTimeUtc(active, now);
+        File.SetLastWriteTimeUtc(unrelated, now.AddDays(-1));
+        Require(invoke(new[] { "--check-background" }) == 0 && output.ToString() == "" && errors.ToString() == "", "quiet background check");
+        Require(!File.Exists(orphan) && File.Exists(active) && File.Exists(unrelated), "startup sweep removes only abandoned Preview packages");
+        File.Delete(active);
+        File.Delete(unrelated);
+        var state = new JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string, string>>(File.ReadAllText(pending));
+        Require(state["version"] == "1.1.0" && state["installerUrl"] == new Uri(installer).AbsoluteUri &&
+            state["checkedAtUtc"] == now.ToString("O") && state["installedVersion"] == "1.0.0" &&
+            state["channel"] == "stable" && state["feedUrl"] == feed, "background check publishes pending version metadata");
+        string oldFeed = Path.Combine(root, "override.json");
+        Json(oldFeed, new { version = "1.0.0", installerUrl = "fixture.exe", sha256 = hash, notes = "override" });
+        Require(invoke(new[] { "--check", "--manifest", oldFeed }) == 0 && File.Exists(pending), "feed override leaves installed state alone");
         Require(invoke(new[] { "--check" }) == 0 && output.ToString().Contains("update available"), "installed check uses its feed");
         string[] dryRun = { "--update", "--manifest", feed, "--dry-run" };
         Require(invoke(dryRun) == 0 && output.ToString().Contains("verified (dry run)") && Empty(temp), "SHA-256 success (no execution or temp residue)");
@@ -50,15 +70,19 @@ internal static class UpdaterTests
         Require(invoke(dryRun) != 0 && errors.ToString().Contains("SHA-256 mismatch") && Empty(temp), "SHA-256 tamper rejection and cleanup");
         Require(invoke(new[] { "--update" }) != 0 && errors.ToString().Contains("SHA-256 mismatch") && Empty(temp), "tampered installer blocked before hotkey stop");
         Json(feed, new { version = "1.0.0-rc.1", installerUrl = "fixture.exe", sha256 = hash, notes = "older" });
+        Require(invoke(new[] { "--check-background" }) == 0 && File.Exists(pending), "throttled check preserves state");
+        var record = Path.Combine(appData, "update-check.json");
+        File.Delete(record);
+        Require(invoke(new[] { "--check-background" }) == 0 && !File.Exists(pending), "background up to date removes pending state");
         Require(invoke(new[] { "--check" }) == 0 && output.ToString().Contains("up to date"), "no downgrade");
 
         File.Delete(feed); // The background check must swallow even a failed fetch and reserve the interval.
+        File.Delete(record);
         Require(invoke(new[] { "--check-background" }) == 0 && output.ToString() == "" && errors.ToString() == "", "quiet background failure");
-        var record = Path.Combine(appData, "update-check.json");
         Require(File.Exists(record) && !PreviewUpdater.ReserveCheck(appData, now.AddHours(23).AddMinutes(59)), "24-hour throttle");
         Require(PreviewUpdater.ReserveCheck(appData, now.AddHours(24)), "24-hour boundary");
         Require(PreviewUpdater.ReserveCheck(appData, now.AddHours(1)), "recover from future throttle record");
-        Console.WriteLine("Updater portable guard, SemVer, SHA-256 and throttle tests passed.");
+        Console.WriteLine("Updater portable guard, SemVer, SHA-256, pending state, orphan sweep and throttle tests passed.");
     }
 
     private static bool Portable(StringWriter output) { return output.ToString().Trim() == "portable mode: auto-update disabled"; }
