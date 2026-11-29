@@ -99,6 +99,7 @@ internal static class RequestTests
             File.WriteAllText(unknown, "not a previewable format");
             using (PreviewRequest.Stage(unknown, root)) RequireNotice(ReadRequest(root), "unsupported", "unsupported-type");
             CheckOverviews(fixtures, root);
+            CheckDirectoryLinks(fixtures, root, worker);
             CheckPlayback(fixtures, root, worker);
 
             using (var bitmap = new Bitmap(3, 2))
@@ -215,12 +216,7 @@ internal static class RequestTests
         {
             File.WriteAllText(top, "base");
             File.WriteAllText(nested, "contents");
-            using (var cmd = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
-                "/d /c mklink /J \"" + link + "\" \"" + folder + "\"") { UseShellExecute = false, CreateNoWindow = true }))
-            {
-                cmd.WaitForExit();
-                Require(cmd.ExitCode == 0, "create a looping directory junction");
-            }
+            CreateJunction(link, folder);
             // Also exercise real symlinks where Windows grants creation to the test user.
             bool hasSymlink = CreateSymbolicLink(symlink, folder, 3);
             using (PreviewRequest.Stage(folder, root, strictAccess: true))
@@ -277,6 +273,131 @@ internal static class RequestTests
             if (Directory.Exists(symlink)) Directory.Delete(symlink);
             File.Delete(nested); File.Delete(top); Directory.Delete(child); Directory.Delete(folder);
             File.Delete(archive); File.Delete(bad);
+        }
+    }
+
+    private static void CreateJunction(string link, string target)
+    {
+        using (var cmd = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            "/d /c mklink /J \"" + link + "\" \"" + target + "\"") { UseShellExecute = false, CreateNoWindow = true }))
+        {
+            cmd.WaitForExit();
+            Require(cmd.ExitCode == 0, "create a directory junction");
+        }
+    }
+
+    private static Dictionary<string, object> ReadLinkedRequest(string root)
+    {
+        var data = ReadRequest(root);
+        Require(!data.ContainsKey("editable") && !data.ContainsKey("saveMode") && !data.ContainsKey("notice") &&
+            !data.ContainsKey("path") && (string)data["readOnlyReason"] == "directory-link",
+            "only the read-only reason accompanies linked preview content; no source path or save flags");
+        return data;
+    }
+
+    private static void CheckDirectoryLinks(string fixtures, string root, string worker)
+    {
+        string target = Path.Combine(fixtures, "linked-source-longer-than-alias"), link = Path.Combine(fixtures, "j");
+        string dirSymlink = Path.Combine(fixtures, "dir-symlink");
+        string child = Directory.CreateDirectory(Path.Combine(target, "child")).FullName;
+        string md = Path.Combine(child, "note.md"), manual = Path.Combine(child, "script.ps1");
+        string zip = Path.Combine(child, "archive.zip"), pdf = Path.Combine(child, "pages.pdf"), png = Path.Combine(child, "image.png");
+        string fileSymlink = Path.Combine(child, "file-symlink.md");
+        string selected = Path.Combine(link, "child", "note.md");
+        bool madeFileSymlink = false, madeDirSymlink = false;
+        try
+        {
+            File.WriteAllText(md, "# Linked note");
+            File.WriteAllText(manual, "Write-Output 'linked'");
+            CreateJunction(link, target);
+
+            Require(PreviewRequest.IsLocalTarget(selected) && PreviewCli.LocalPath(selected) == selected,
+                "Explorer and CLI admit the same selected file for validation by Stage");
+            foreach (bool strict in new[] { false, true })
+            using (var request = PreviewRequest.Stage(selected, root, strictAccess: strict))
+            {
+                Require((string)ReadLinkedRequest(root)["body"] == "# Linked note", "read Markdown through a junction");
+                string directory = Path.GetDirectoryName(request.RequestPath), save = Path.Combine(directory, "save.json");
+                File.WriteAllText(save, "{\"revision\":1,\"body\":\"must not write\"}");
+                request.CheckSave();
+                Require(File.Exists(save) && !request.Has("save-result.json") && File.ReadAllText(md) == "# Linked note",
+                    "a linked request has no edit session and ignores injected saves");
+            }
+            using (PreviewRequest.Stage(Path.Combine(link, "child", "script.ps1"), root, strictAccess: true))
+                Require(ReadLinkedRequest(root).ContainsKey("body"), "manual-save file types are also read-only");
+            using (PreviewRequest.Stage(md, root))
+            {
+                var direct = ReadRequest(root);
+                Require((bool)direct["editable"] && !direct.ContainsKey("readOnlyReason"), "direct path remains editable");
+            }
+
+            using (var archive = new ZipArchive(File.Create(zip), ZipArchiveMode.Create))
+                archive.CreateEntry("item.txt");
+            using (PreviewRequest.Stage(Path.Combine(link, "child", "archive.zip"), root, strictAccess: true))
+                Require(ReadLinkedRequest(root).ContainsKey("overview"), "archive catalog reads through a junction");
+
+            using (var bitmap = new Bitmap(3, 2)) bitmap.Save(png, ImageFormat.Png);
+            using (PreviewRequest.Stage(Path.Combine(link, "child", "image.png"), root))
+                Require(ReadLinkedRequest(root).ContainsKey("image"), "image bytes stage through a junction");
+
+            WritePdf(pdf, 96);
+            using (var request = PreviewRequest.Stage(Path.Combine(link, "child", "pages.pdf"), root, worker, strictAccess: true))
+            {
+                var data = ReadLinkedRequest(root);
+                Require((int)data["pageCount"] == 2 && (bool)data["pdfText"], "linked PDF renders with native worker");
+                CheckPdfPaging(request, root, pdf, (string)data["image"], worker);
+            }
+
+            madeFileSymlink = CreateSymbolicLink(fileSymlink, md, 2) || CreateSymbolicLink(fileSymlink, md, 0);
+            madeDirSymlink = CreateSymbolicLink(dirSymlink, target, 3) || CreateSymbolicLink(dirSymlink, target, 1);
+            if (madeFileSymlink)
+                foreach (string path in new[] { fileSymlink, Path.Combine(link, "child", "file-symlink.md") })
+                {
+                    using (PreviewRequest.Stage(path, root)) RequireNotice(ReadRequest(root), "failed", "file-unavailable");
+                    Reject(() => PreviewRequest.Stage(path, root, strictAccess: true), "strict access rejects file symlinks");
+                }
+            if (madeDirSymlink)
+            {
+                using (PreviewRequest.Stage(dirSymlink, root)) RequireNotice(ReadRequest(root), "failed", "file-unavailable");
+                using (PreviewRequest.Stage(Path.Combine(dirSymlink, "child", "note.md"), root, strictAccess: true))
+                    Require((string)ReadLinkedRequest(root)["body"] == "# Linked note", "read through a local directory symlink");
+            }
+            if (!madeFileSymlink || !madeDirSymlink) Console.WriteLine("Some symbolic-link fixtures were not available.");
+
+            File.SetAttributes(md, FileAttributes.Offline);
+            using (PreviewRequest.Stage(selected, root)) RequireNotice(ReadRequest(root), "limit", "cloud-only");
+            Reject(() => PreviewRequest.Stage(selected, root, strictAccess: true), "strict access rejects offline linked files");
+            File.SetAttributes(md, FileAttributes.Normal);
+            using (File.Open(md, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Reject(() => PreviewRequest.Stage(selected, root, strictAccess: true), "strict access rejects unreadable linked files");
+
+            // Even if the new name resolves to the same original file, an edit
+            // started through an ordinary path may not save through a junction.
+            string moved = Path.Combine(target, "moved");
+            using (var request = PreviewRequest.Stage(md, root))
+            {
+                Directory.Move(child, moved);
+                try
+                {
+                    CreateJunction(child, moved);
+                    Require(Save(request, root, 1, "must not write") == "conflict" &&
+                        File.ReadAllText(Path.Combine(moved, "note.md")) == "# Linked note", "save revalidates the original path");
+                }
+                finally
+                {
+                    if (Directory.Exists(child)) Directory.Delete(child);
+                    Directory.Move(moved, child);
+                }
+            }
+        }
+        finally
+        {
+            if (madeFileSymlink) File.Delete(fileSymlink);
+            if (madeDirSymlink) Directory.Delete(dirSymlink);
+            if (Directory.Exists(link)) Directory.Delete(link);
+            foreach (string file in new[] { md, manual, zip, pdf, png }) File.Delete(file);
+            Directory.Delete(child);
+            Directory.Delete(target);
         }
     }
 

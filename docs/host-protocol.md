@@ -63,7 +63,7 @@ If the host still receives `Esc` or a second `Space` on the same selection while
 
 ## Optional text write-back
 
-Set `editable: true` for automatic saving, or `saveMode: "manual"` for saving only after `Ctrl+S` (omit `editable` for manual requests). Send either form only for complete, writable UTF-8 text documents under preview limits, preserving UTF-8 BOM and uniform LF/CRLF line endings, and never for redirected or hard-linked files.
+Set `editable: true` for automatic saving, or `saveMode: "manual"` for saving only after `Ctrl+S` (omit `editable` for manual requests). Send either form only for complete, writable UTF-8 text documents under preview limits, preserving UTF-8 BOM and uniform LF/CRLF line endings, and never for redirected or hard-linked files. When a file is opened read-only because an ancestor directory is a local junction or symbolic link, optionally include `readOnlyReason: "directory-link"` so Preview displays the read-only reason banner.
 
 1. After a short idle delay (autosave) or `Ctrl+S` (manual), Preview atomically writes `save.json` via `save.tmp` containing `{ revision, body }` (LF line endings).
 2. The host validates bounds, active authority, and unchanged file identity, then writes the replacement.

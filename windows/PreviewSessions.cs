@@ -24,7 +24,7 @@ internal sealed partial class PreviewRequest
 
     private sealed class PdfSession : IDisposable
     {
-        internal string Worker;
+        internal string Worker, LinkedPath;
         internal PreviewEdit.Version Version;
         internal PreviewImages Cache;
         internal bool OwnsCache;
@@ -141,14 +141,15 @@ internal sealed partial class PreviewRequest
                 Func<bool> current = () => LivePdf() && (keepRendering == null || keepRendering());
                 try
                 {
-                    using (OpenPdf(pdf.Version))
+                    string decoderPath;
+                    using (OpenPdf(pdf, out decoderPath))
                     {
                         var key = new PreviewImages.Key(pdf.Version, "pdf:" + page.ToString(CultureInfo.InvariantCulture));
                         next = pdf.Cache.Find(root, key, rendered);
                         if (next == null)
                         {
                             string kind;
-                            if (MediaWorker.Prepare(pdf.Worker, "pdf", Original, temporary, current, rendered,
+                            if (MediaWorker.Prepare(pdf.Worker, "pdf", decoderPath, temporary, current, rendered,
                                 out kind, cancellation: cancellation, page: page) == null && (int)rendered["pageCount"] == pdf.Count)
                             {
                                 next = pdf.Cache.Stage(root, kind, null, temporary);
@@ -188,14 +189,31 @@ internal sealed partial class PreviewRequest
         finally { if (next != null) next.Dispose(); }
     }
 
-    private FileStream OpenPdf(PreviewEdit.Version expected)
+    private IDisposable OpenPdf(PdfSession session, out string decoderPath)
     {
+        if (session.LinkedPath != null)
+        {
+            var linked = PreviewLinkedFile.TryOpen(Original);
+            if (linked != null)
+            {
+                if (String.Equals(linked.ResolvedPath, session.LinkedPath, StringComparison.OrdinalIgnoreCase) &&
+                    linked.Version.Equals(session.Version))
+                {
+                    decoderPath = linked.ResolvedPath;
+                    return linked;
+                }
+                linked.Dispose();
+            }
+            throw new IOException();
+        }
+
+        decoderPath = Original;
         if (PreviewEdit.IsRedirected(Original)) throw new IOException();
         var source = new FileStream(Original, FileMode.Open, FileAccess.Read, FileShare.Read);
         PreviewEdit.Version version;
         try
         {
-            if (PreviewEdit.IsLocalHandle(source, Original, out version) && version.Equals(expected)) return source;
+            if (PreviewEdit.IsLocalHandle(source, Original, out version) && version.Equals(session.Version)) return source;
         }
         catch { source.Dispose(); throw; }
         source.Dispose();
@@ -260,14 +278,15 @@ internal sealed partial class PreviewRequest
         string scratch = Path.Combine(directory, PdfTextScratch);
         Func<bool> current = () => !session.TextCancelled && LivePdf();
         string status = valid ? "failed" : "invalid", body = null;
-        FileStream source = null;
+        IDisposable source = null;
         string temporary = Path.Combine(directory, "pdf-text-result.tmp"), result = Path.Combine(directory, "pdf-text-result.json");
         try
         {
             if (valid && current() && !PreviewEdit.IsRedirected(directory))
             {
-                source = OpenPdf(session.Version);
-                status = MediaWorker.PdfText(session.Worker, Original, scratch, current, stop);
+                string decoderPath;
+                source = OpenPdf(session, out decoderPath);
+                status = MediaWorker.PdfText(session.Worker, decoderPath, scratch, current, stop);
                 if (status == "ok" || status == "truncated") body = ReadPdfText(scratch);
                 else if (status != "empty" && status != "timeout") status = "failed";
             }

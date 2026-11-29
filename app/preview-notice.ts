@@ -1,5 +1,19 @@
 export type Notice = { kind: "unsupported" | "limit" | "failed"; code?: string };
 
+const readOnlyReasons = {
+  "directory-link": ["Opened through a directory link or junction; read-only preview.", "此文件通过目录联接或符号链接打开，当前仅支持只读预览。"],
+} as const;
+
+export type ReadOnlyReason = keyof typeof readOnlyReasons;
+
+export function isReadOnlyReason(value: unknown): value is ReadOnlyReason {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(readOnlyReasons, value);
+}
+
+export function readOnlyLabel(reason: ReadOnlyReason, zh: boolean) {
+  return readOnlyReasons[reason][zh ? 1 : 0];
+}
+
 export function isNotice(value: unknown): value is Notice {
   if (!value || typeof value !== "object") return false;
   const {kind, code} = value as Partial<Notice>;

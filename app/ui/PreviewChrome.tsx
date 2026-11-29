@@ -127,11 +127,12 @@ export function PreviewChrome(props: {
   </>;
 }
 
-export function PreviewNotice(props: { label: string; warning?: boolean }) {
+export function PreviewNotice(props: { label: string; warning?: boolean; docked?: boolean }) {
   return <View accessibilityLiveRegion={props.warning ? "assertive" : "polite"}
     role={props.warning ? "alert" : undefined}
-    style={{position:"absolute",zIndex:1,bottom:space.md,left:space.md,right:space.md,
-      alignItems:"flex-end",pointerEvents:"none"}}>
+    style={props.docked
+      ? {paddingHorizontal:space.md,paddingBottom:space.md,alignItems:"flex-end",pointerEvents:"none"}
+      : {position:"absolute",zIndex:1,bottom:space.md,left:space.md,right:space.md,alignItems:"flex-end",pointerEvents:"none"}}>
     <View style={{maxWidth:"100%",paddingVertical:space.xs,paddingHorizontal:space.sm,
       backgroundColor:props.warning ? palette.warningSurface : palette.notice,
       borderWidth:1,borderColor:props.warning ? palette.warningLine : palette.line,borderRadius:radius.control}}>

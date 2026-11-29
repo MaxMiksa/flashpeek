@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { ImageBudget } from "./load-budget.ts";
 import { control, isOfficeMarkdown, isOverview, isPlayback, mediaByteLimit, mediaTime, pageTarget, parsePageReply, parsePdfTextReply, pdfTextLimit,
   transport, validOfficeFields, validPixels } from "./preview-content.ts";
-import { isNotice, noticeReason } from "./preview-notice.ts";
+import { isNotice, isReadOnlyReason, noticeReason, readOnlyLabel } from "./preview-notice.ts";
 import { worksheetPreview } from "./worksheet-preview.ts";
 import { waitForRequest } from "./request-files.ts";
 
@@ -247,6 +247,14 @@ test("preparation observes atomic publication, cancellation and host cleanup", {
   } finally {
     await rm(directory, {recursive:true,force:true});
   }
+});
+
+test("linked-file read-only reasons are distinct from blocking notices and localized", () => {
+  assert.equal(isReadOnlyReason("directory-link"), true);
+  for (const value of ["constructor", "cloud-only", true, {kind:"directory-link"}])
+    assert.equal(isReadOnlyReason(value), false);
+  assert.equal(readOnlyLabel("directory-link", false), "Opened through a directory link or junction; read-only preview.");
+  assert.equal(readOnlyLabel("directory-link", true), "此文件通过目录联接或符号链接打开，当前仅支持只读预览。");
 });
 
 test("notices accept only known kinds and localize unknown codes by kind", () => {

@@ -11,7 +11,7 @@ import { MarkdownPreview } from "./MarkdownPreview";
 import { ImageBudget, skipHighlighting } from "./load-budget";
 import { isOfficeMarkdown, isOverview, isPlayback, isRaster, validOfficeFields, whole, type Overview, type Playback } from "./preview-content";
 import { minWindow, previewWindowSize } from "./preview-layout";
-import { isNotice, noticeReason, type Notice } from "./preview-notice";
+import { isNotice, isReadOnlyReason, noticeReason, readOnlyLabel, type Notice, type ReadOnlyReason } from "./preview-notice";
 import { optionalStat, requestCancelled, waitForRequest } from "./request-files";
 import { PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
 import { MediaPreview } from "./ui/MediaPreview";
@@ -26,7 +26,7 @@ type Item = {
   imageWidth?: number; imageHeight?: number; poster?: boolean; pageCount?: number; page?: number;
   pdfText?: true;
   overview?: Overview; media?: Playback;
-  editable?: boolean; saveMode?: "manual"; notice?: Notice;
+  editable?: boolean; saveMode?: "manual"; notice?: Notice; readOnlyReason?: ReadOnlyReason;
 };
 type SaveStatus = "editable" | "dirty" | "saving" | "saved" | "conflict" | "limit" | "invalid" | "error";
 type Draft = {
@@ -427,6 +427,7 @@ function App() {
           !validOfficeFields(data) ||
           !Number.isSafeInteger(data.size) || data.size < 0 ||
           Number(has("notice")) + Number(has("image")) + Number(has("body")) + Number(has("overview")) + Number(has("media")) !== 1 ||
+          (has("readOnlyReason") && (!isReadOnlyReason(data.readOnlyReason) || has("notice"))) ||
           (has("pageCount") && (!has("image") || data.poster === true || !whole(data.pageCount, 1, 0x7fffffff))) ||
           (has("page") && (!has("pageCount") || !whole(data.page, 1, data.pageCount))) ||
           (has("pdfText") && (data.pdfText !== true || !has("page"))) ||
@@ -434,10 +435,10 @@ function App() {
             has("overview") ? !isOverview(data.overview) : has("media") ? !isPlayback(data.media, data.size) :
               typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
       await preferenceReady;
-      const office = isOfficeMarkdown(data);
-      const manual = !office && data.saveMode === "manual";
+      const canEdit = !isOfficeMarkdown(data) && !has("readOnlyReason") && typeof data.body === "string" && !data.truncated;
+      const manual = canEdit && data.saveMode === "manual";
       const next: Item = { ...data, request, saveMode: manual ? "manual" : undefined,
-        editable: !office && (manual || data.editable === true) && typeof data.body === "string" && !data.truncated };
+        editable: canEdit && (manual || data.editable === true) };
       if (next.image) {
         const info = await lstat(join(dirname(dirname(request)), next.image));
         if (!info.isFile() || info.size < 1 || info.size > 12 * 1024 * 1024) throw Error("Invalid staged image");
@@ -568,13 +569,14 @@ function App() {
           return <PreviewNotice warning={warning} label={saveLabel(status, f.zh, f.saveMode === "manual")}/>;
         }
         const info = [
+          f.readOnlyReason ? readOnlyLabel(f.readOnlyReason, f.zh) : null,
           f.poster === true ? (f.zh ? "视频封面" : "Video poster") : null,
           f.pageCount === undefined || paging ? null : f.pageCount === 1 ? "PDF" :
             (f.zh ? `PDF · 第 1/${f.pageCount} 页` : `PDF · Page 1 of ${f.pageCount}`),
           f.truncated ? (f.zh ? (isOfficeMarkdown(f) ? "部分预览" : "仅预览开头") : "Partial preview") : null,
           (!markdown || markdownSource() ? plainSource() : plainMarkdown()) ? (f.zh ? "纯文本" : "Plain text") : null,
         ].filter(Boolean).join(" · ");
-        return info ? <PreviewNotice label={info}/> : null;
+        return info ? <PreviewNotice label={info} docked={Boolean(f.readOnlyReason)}/> : null;
       };
       const textEditor = () => <View style={{flex:1,minHeight:0,paddingTop:chrome.height + space.xs,
         paddingHorizontal:space.sm}}>

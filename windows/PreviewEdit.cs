@@ -187,9 +187,14 @@ internal sealed class PreviewEdit
     internal static bool IsLocalHandle(FileStream stream, string path, out Version version)
     {
         var handle = stream.SafeFileHandle;
+        return IsOrdinaryFile(handle, out version) && MatchesPath(handle, path);
+    }
+
+    private static bool IsOrdinaryFile(SafeFileHandle handle, out Version version)
+    {
         return GetFileInformationByHandle(handle, out version) &&
             (version.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device |
-                FileAttributes.Offline | (FileAttributes)0x00440000)) == 0 && MatchesPath(handle, path);
+                PreviewRequest.Cloud)) == 0;
     }
 
     private static bool MatchesPath(SafeFileHandle handle, string path)
@@ -197,6 +202,21 @@ internal sealed class PreviewEdit
         var final = new StringBuilder(path.Length + 5);
         return GetFinalPathNameByHandle(handle, final, (uint)final.Capacity, 0) == path.Length + 4 &&
             String.Equals(final.ToString(), @"\\?\" + path, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string ReadFinalPath(FileStream stream, int capacity, out Version version)
+    {
+        var handle = stream.SafeFileHandle;
+        if (!IsOrdinaryFile(handle, out version)) return null;
+        var final = new StringBuilder(capacity);
+        uint length = GetFinalPathNameByHandle(handle, final, (uint)final.Capacity, 0);
+        if (length >= final.Capacity && length <= 32768)
+        {
+            final.EnsureCapacity((int)length);
+            length = GetFinalPathNameByHandle(handle, final, (uint)final.Capacity, 0);
+        }
+        return length > 4 && length < final.Capacity && final.ToString(0, 4) == @"\\?\"
+            ? final.ToString(4, (int)length - 4) : null;
     }
 
     internal static bool IsRedirected(string path)
