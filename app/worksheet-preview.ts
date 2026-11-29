@@ -4,6 +4,20 @@ export type ColumnWindow = { start: number; end: number };
 export type Grid = { headers: string[]; rowCount: number; readRow: (index: number, columns?: ColumnWindow) => string[] };
 export type Worksheet = { name: string; caption: string; grid?: Grid };
 
+export const worksheetRowHeight = 30;
+export const columnWidth = 136;
+export function columnWidthAt(index:number, widths:Map<number,number>, worksheet?:boolean) {
+  return worksheet && index === 0 ? 52 : widths.has(index) ? Math.min(960, Math.max(64, 24 + 8 * widths.get(index)!)) : columnWidth;
+}
+
+export function gridPanel(columns:number, rows:number, widths:Map<number,number>, worksheet:boolean) {
+  let width = worksheet ? 24 : 16; // outer content padding
+  for (let i = 0; i < columns; i++) width += columnWidthAt(i,widths,worksheet);
+  const edgeAndScrollbar = 18;
+  return {width:width + edgeAndScrollbar,height:(rows + 1) * worksheetRowHeight + 44 +
+    (worksheet ? 80 : 4) + edgeAndScrollbar};
+}
+
 export function worksheetViewport(grid: Grid, merges: OfficeMerge[], rows: ColumnWindow, columns: ColumnWindow) {
   const cells: (OfficeMerge & {text:string})[] = [];
   const covered = new Set<number>();

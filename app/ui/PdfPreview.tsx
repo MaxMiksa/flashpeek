@@ -14,6 +14,7 @@ import { chrome, palette, radius, space, type } from "./preview-theme";
 const stack = {width:"100%",flexDirection:"column"} as const;
 
 export function PdfPreview(props: {
+  onSidebar?:(width:number) => void; railWidth?:number; headerInset?:number;
   request: string; first: PdfFrame; count: number; zh: boolean; textAvailable: boolean; textByPage: boolean;
   onReady: () => void; onError: () => void; onActionFocus: (focused: boolean) => void;
   onFeedback: (label:string) => void; scale:number; visualZoom:VisualZoom;
@@ -257,7 +258,7 @@ export function PdfPreview(props: {
     }
   };
   const textButton = () => <ChromeButton icon="text" label={textLabel()} shortcut="Ctrl+Shift+C"
-    scrim primary={textOpen()} disabled={busy()} onPress={toggleText}/>;
+    scrim primary={textOpen()} onPress={toggleText}/>;
   const textFeedback = () => {
     if (!textIntent() || textOpen()) return null;
     switch (textStatus()) {
@@ -284,8 +285,8 @@ export function PdfPreview(props: {
 
   return <View style={{...stack,flex:1,minHeight:0,backgroundColor:palette.imageCanvas}}>
     <View style={{width:"100%",flex:1,minHeight:0,flexDirection:"row"}}>
-      <If when={rail()}>
-        <View style={{flexDirection:"column",width:108 * props.scale,maxWidth:"35%",paddingTop:chrome.height + space.sm,
+      <If when={rail() || (props.railWidth ?? 0) > 0}>
+        <View style={{flexDirection:"column",overflow:"hidden",width:(props.railWidth ?? 108) * props.scale,maxWidth:"35%",paddingTop:(props.headerInset ?? chrome.height) + space.sm,
           borderRightWidth:1,borderColor:palette.line,backgroundColor:palette.canvas}}
           onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}>
           <Each of={[railStart()]} key={value => value}>{start => <List each={pages()} estimatedItemSize={110 * props.scale}
@@ -363,7 +364,7 @@ export function PdfPreview(props: {
         </View>}
       </Each>
       <If when={textOpen()}>
-        <View style={{position:"absolute",flexDirection:"column",top:chrome.height + space.sm,right:space.sm,bottom:space.md,
+        <View style={{position:"absolute",flexDirection:"column",top:(props.headerInset ?? chrome.height) + space.sm,right:space.sm,bottom:space.md,
           width:"54%",zIndex:2,padding:space.sm,borderRadius:radius.control,borderWidth:1,borderColor:palette.line,
           backgroundColor:palette.popup}}>
           {textStatus() === "truncated" ? <Text accessibilityLiveRegion="polite"
@@ -398,7 +399,7 @@ export function PdfPreview(props: {
       {zh ? "无法显示此页" : "This page couldn’t be displayed"}
     </Text> : null}
     <View role="toolbar" onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
-      style={{minHeight:44,justifyContent:"center",alignItems:"center",flexDirection:"row",flexWrap:"wrap",gap:space.xs,
+      style={{minHeight:44,alignContent:"center",paddingVertical:space.xs,justifyContent:"center",alignItems:"center",flexDirection:"row",flexWrap:"wrap",gap:space.xs,
         borderTopWidth:1,borderColor:palette.line,backgroundColor:palette.canvas}}>
       {props.textAvailable ? textButton() : null}
       <ChromeButton icon="zoomOut" label={zh ? "缩小" : "Zoom out"} disabled={zoom() <= 1} onPress={() => zoomBy(0.8)}/>
@@ -411,9 +412,10 @@ export function PdfPreview(props: {
           if (!rail()) setBank(frame().page);
           else { visible = []; failures = undefined; thumbnails.set(undefined); }
           rail.update(open => !open);
+          props.onSidebar?.(rail() ? 108 : 0);
         }}/>
       <ChromeButton icon="previous" label={zh ? "上一页" : "Previous page"} shortcut="← / ↑ / Page Up"
-        disabled={busy() || pageTarget(frame().page, props.count, -1) === null} onPress={() => { void turn(-1); }}/>
+        disabled={pageTarget(frame().page, props.count, -1) === null} onPress={() => { void turn(-1); }}/>
       <Input accessibilityLabel={zh ? "跳转页码" : "Go to page"} value={pageInput()} keyboardType="number-pad"
         style={{...inlineInput,width:48,textAlign:"center",paddingHorizontal:space.xs}} submitBehavior="submit"
         maxLength={10} onChange={event => pageInput.set(event.value)}
@@ -428,7 +430,7 @@ export function PdfPreview(props: {
       <Text accessibilityLiveRegion="polite" style={{minWidth:24,textAlign:"center",fontSize:type.chrome * props.scale,
         fontVariant:["tabular-nums"],color:palette.secondary}}>{"/ " + props.count}</Text>
       <ChromeButton icon="next" label={zh ? "下一页" : "Next page"} shortcut="→ / ↓ / Page Down"
-        disabled={busy() || pageTarget(frame().page, props.count, 1) === null} onPress={() => { void turn(1); }}/>
+        disabled={pageTarget(frame().page, props.count, 1) === null} onPress={() => { void turn(1); }}/>
       </> : null}
     </View>
   </View>;

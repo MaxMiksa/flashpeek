@@ -1,11 +1,12 @@
-import { Clipboard, Image, OffscreenCanvas, Text, View, batch, cleanup, effect, keymap, signal } from "nsh";
+import { Clipboard, Image, OffscreenCanvas, Text, View, reduceMotion, batch, cleanup, effect, keymap, signal } from "nsh";
 import { currentWindow } from "nsh/desktop";
 import { readFile } from "fs/promises";
 import { Buffer } from "buffer";
 import { fileURLToPath } from "url";
 import { ChromeButton, PreviewStatus } from "./PreviewChrome";
-import { palette, space, type } from "./preview-theme";
+import { motion, palette, space, type } from "./preview-theme";
 import type { FontSpecimen } from "../preview-content";
+import { fontFooterHeight } from "../preview-layout";
 import { visualCompensation, type VisualZoom } from "../preview-zoom";
 
 export function ImagePreview(props: {src:string; animated?:string; width:number; height:number;
@@ -33,6 +34,10 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
   const scale = () => actual() ? pixelWidth / props.width / (win.state()?.scaleFactor ?? 1) * (props.scale ?? 1) : fit() * zoom();
   const width = () => props.width * scale(), height = () => actual() ?
     pixelHeight / (win.state()?.scaleFactor ?? 1) * (props.scale ?? 1) : props.height * scale();
+  // In fit mode the native surface follows the live window bounds in the same
+  // layout pass; do not position a new image using the previous layout event.
+  const nativeFit = () => !actual() && zoom() === 1 && quarter() % 4 === 0 &&
+    (props.visualZoom?.factor ?? 1) === 1;
   const overflow = () => ({x:Math.max(0, ((odd() ? height() : width()) - size().width) / 2),
     y:Math.max(0, ((odd() ? width() : height()) - size().height) / 2)});
   const canPan = () => overflow().x > 0.5 || overflow().y > 0.5;
@@ -94,8 +99,9 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
         pointer = next;
       }}>
       {broken() ? <PreviewStatus name="SVG" size="" reason={zh ? "无法显示图像，请查看源码。" : "The image couldn’t be displayed. View its source."}/> :
-        <Image src={current()} fadeDuration={0}
-          style={{position:"absolute",left:(size().width - width()) / 2 + offset().x,top:(size().height - height()) / 2 + offset().y,
+        <Image src={current()} fadeDuration={reduceMotion() ? 0 : motion.reveal}
+          style={nativeFit() ? {position:"absolute",left:0,top:0,width:"100%",height:"100%",objectFit:"contain",pointerEvents:"none"} :
+            {position:"absolute",flexShrink:0,left:(size().width - width()) / 2 + offset().x,top:(size().height - height()) / 2 + offset().y,
             width:width(),height:height(),objectFit:"contain",rotate:quarter() * 90,pointerEvents:"none"}}
           onLoad={() => {
             loaded.set(true);
@@ -121,7 +127,7 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
       </Text> : null}
     </View> : null}
     </View>
-    {props.font ? <View style={{flexDirection:"column",width:"100%",paddingHorizontal:space.md * (props.scale ?? 1),paddingVertical:space.sm * (props.scale ?? 1),
+    {props.font ? <View style={{minHeight:fontFooterHeight * (props.scale ?? 1),flexShrink:0,justifyContent:"center",flexDirection:"column",width:"100%",paddingHorizontal:space.md * (props.scale ?? 1),paddingVertical:space.sm * (props.scale ?? 1),
       borderTopWidth:1,borderColor:palette.line,backgroundColor:palette.canvas}}>
       <Text style={{color:palette.fg,fontSize:type.body * (props.scale ?? 1),fontWeight:"600"}}>{props.font.name}</Text>
       <Text style={{color:palette.secondary,fontSize:type.chrome * (props.scale ?? 1)}}>

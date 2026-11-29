@@ -22,11 +22,11 @@ test("catalog stacks summary, header and virtual list vertically while keeping t
   }
 });
 
-test("the dismissible read-only pill leaves space for the document without drawing a full-width bar", async () => {
+test("the dismissible read-only pill floats above the document without reserving a layout row", async () => {
   const chrome = await source("./ui/PreviewChrome.tsx");
   const app = await source("./App.tsx");
   assert.match(chrome, /if \(props.onDismiss\) return <View[\s\S]*?<Button onPress=\{props.onDismiss\}/);
-  assert.match(chrome, /if \(props.onDismiss\) return <View[^>]*>[^]*?flexShrink:0,paddingRight:space.md,paddingBottom:space.md,\s*flexDirection:"column",alignItems:"flex-end"[^]*?style=\{\{maxWidth:"80%"/);
+  assert.match(chrome, /if \(props.onDismiss\) return <View[^>]*>[^]*?position:"absolute",bottom:space.md,right:space.md,left:space.md,zIndex:1,\s*flexDirection:"column",alignItems:"flex-end"[^]*?style=\{\{maxWidth:"80%"/);
   assert.match(app, /f.readOnlyReason\) return !readOnlyDismissed\(\).*\s*<PreviewNotice label=\{info\} dismissLabel=/);
   assert.match(app, /onDismiss=\{\(\) => \{[^}]*readOnlyDismissed.set\(true\)/);
 });
@@ -110,4 +110,23 @@ test("closing hides and drops the active document before publishing its terminal
     assert.ok(release.includes(statement), statement);
   assert.match(app,/win.hide\(\);\s*win.set\(\{level:"normal"\}\);\s*releaseContent\(\);[\s\S]*?mark\(request, action\)[\s\S]*?closing === serial\) await standby.enter/);
   assert.match(app,/ticket:\+\+serial, wake:standby.cancel\(\)[\s\S]*?await wake;\s*if \(ticket === serial\) await load/);
+});
+
+test("small worksheet fits with chrome and rails widen around the existing center", async () => {
+  const {registerHooks} = await import("node:module");
+  const hooks = registerHooks({resolve:(s,c,next) => next(s === "./markdown-table" ? s + ".ts" : s,c)});
+  const {previewWindowSize,sidebarSize} = await import("./preview-layout.ts");
+  hooks.deregister();
+  const {gridPanel} = await import("./worksheet-preview.ts");
+  const {previewFrame} = await import("./preview-zoom.ts");
+  const work = {size:{width:1600,height:1000},origin:{x:0,y:0}};
+  const panel = gridPanel(5,17,new Map(),true);
+  assert.ok(panel.width >= 4 * 136 + 52 + 24 + 2 && panel.height >= 18 * 30 + 44 + 80);
+  assert.deepEqual(previewWindowSize({panel},work.size),panel);
+  const current = previewFrame(panel,undefined,work,{width:280,height:200},1);
+  const target = previewFrame(sidebarSize(panel,108,work.size),current,work,{width:280,height:200},1);
+  assert.equal(target.origin.x,current.origin.x - 54);
+  assert.equal(target.size.width,panel.width + 108);
+  assert.deepEqual(previewWindowSize({panel:{width:9999,height:9999}},work.size),{width:1200,height:750});
+  assert.equal(sidebarSize(panel,9999,work.size).width,1200);
 });

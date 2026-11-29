@@ -2,8 +2,7 @@ import { computed, Scroll, signal, Text, View } from "nsh";
 import { DataTable } from "nsh/base";
 import type { DataTableRange } from "nsh/base";
 import type { ScrollEvent, ScrollRef } from "nsh/types";
-import { gridRowHeight as rowHeight } from "../preview-layout";
-import { worksheetViewport, type Grid } from "../worksheet-preview";
+import { worksheetRowHeight as rowHeight, columnWidth, columnWidthAt, worksheetViewport, type Grid } from "../worksheet-preview";
 import type { OfficeCell, OfficeSheet } from "../preview-content";
 import { palette, radius, type } from "./preview-theme";
 
@@ -15,16 +14,12 @@ const parts = {
   rowHover:{ backgroundColor:palette.inlineCode }, cellSelected:{ backgroundColor:palette.hover },
   resizeHandle:{ backgroundColor:palette.line },
 };
-const columnWidth = 136;
+
 
 type GridProps = { grid: Grid; label: string; worksheet?: boolean; height?: number; scale?:number; sheet?:OfficeSheet;
   openingWidth: number; openingHeight?: number; onActionFocus: (focused: boolean) => void };
 
 function cellKey(row:number,column:number) { return row * 128 + column; }
-function columnWidthAt(index:number, widths:Map<number,number>, worksheet?:boolean) {
-  return worksheet && index === 0 ? 52 : widths.has(index) ? Math.min(960, Math.max(64, 24 + 8 * widths.get(index)!)) : columnWidth;
-}
-
 function WorksheetValue(props:{column:number; text:string; hint?:OfficeCell; scale:number; columnHeader?:boolean}) {
   const header = () => props.columnHeader || props.column === 0 || props.hint?.header;
   return <View style={{flex:1,width:"100%",height:"100%",justifyContent:"center",paddingHorizontal:8 * props.scale,
@@ -163,7 +158,7 @@ export function PreviewGrid(props: GridProps) {
     style={{width:"100%",flexDirection:"column",...(props.height === undefined ? {flex:1,minHeight:0} : {height:n(props.height)})}}>
     <DataTable style={{flex:1,minHeight:0}}
     accessibilityLabel={props.label} styles={parts} fontSize={n(type.chrome)}
-    columns={columns()} data={data().rows} dataStart={data().start} rowCount={grid.rowCount} rowHeight={n(rowHeight)}
+    columns={columns()} data={data().rows} dataStart={data().start} rowCount={grid.rowCount} headerHeight={n(rowHeight)} rowHeight={n(rowHeight)}
     renderCell={props.worksheet ? cell => formatCell(cell.row,cell.column,cell.text) : undefined}
     rowHeader={false} rowSelectable={false} columnSelectable={false} cellSelectable movableColumns={false}
     onVisibleRowsChange={visibleRows} onVisibleColumnsChange={visibleColumns}/>

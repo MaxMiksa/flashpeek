@@ -1,5 +1,6 @@
 import { AudioPlayer, Image, Text, Video, View, effect, keymap, signal } from "nsh";
 import type { VideoRef } from "nsh/types";
+import { videoSeekTarget } from "../preview-interaction";
 import { Slider } from "nsh/base";
 import { adjacentFrame, byteLabel, control, mediaTime, parseVideoFrame, transport, validPixels,
   type Playback, type TransportEvent, type VideoFrame } from "../preview-content";
@@ -9,7 +10,7 @@ import { pathToFileURL } from "url";
 import { requestOperation } from "../request-files";
 import { visualCompensation, type VisualZoom } from "../preview-zoom";
 import { noticeReason } from "../preview-notice";
-import { ChromeButton, Icon, PreviewStatus } from "./PreviewChrome";
+import { ChromeTextButton, ChromeButton, Icon, PreviewStatus } from "./PreviewChrome";
 import { chrome, palette, radius, space, type } from "./preview-theme";
 
 function PlayerSlider(props: {label: string; value: number; max: number; step: number; disabled: boolean;
@@ -23,7 +24,7 @@ function PlayerSlider(props: {label: string; value: number; max: number; step: n
     onChangeEnd={({value}) => { if (typeof value === "number") props.onEnd?.(value); }}/>;
 }
 
-export function MediaPreview(props: {media: Playback; src: string; name: string; size: number; zh: boolean;
+export function MediaPreview(props: {headerInset?:number; media: Playback; src: string; name: string; size: number; zh: boolean;
   request:string; frameEnabled?:true; visualZoom:VisualZoom; scale:number; keyboard:() => boolean; onFeedback:(label:string) => void;
   onActionFocus: (focused: boolean) => void; onSpace: (toggle: (() => void) | undefined) => void}) {
   const initial = transport(props.media.durationMs / 1000), state = signal(initial);
@@ -35,7 +36,7 @@ export function MediaPreview(props: {media: Playback; src: string; name: string;
   const zh = props.zh, isVideo = props.media.kind === "video";
   let audio: AudioPlayer | undefined, video: VideoRef | undefined, live = true;
   let unsub: (() => void)[] = [];
-  const timer = setTimeout(fail, 1800);
+  const timer = setTimeout(fail, isVideo ? 5000 : 1800);
 
   function dispatch(event: TransportEvent) {
     const next = control(state(), event);
@@ -139,9 +140,14 @@ export function MediaPreview(props: {media: Playback; src: string; name: string;
 
   effect(() => {
     if (!canStep() || !props.keyboard()) return;
-    return keymap.bind({",":() => void videoFrame(-1), ".":() => void videoFrame(1), "mod+c":() => void videoFrame(0)},
+    return keymap.bind({"mod+c":() => void videoFrame(0)},
       {when:"always",overFocused:true});
   });
+  function skip(direction:-1 | 1) {
+    if (!failed() && !busy()) seek(videoSeekTarget(state().time,state().duration,direction));
+  }
+  effect(() => isVideo && props.keyboard() ? keymap.bind({left:() => skip(-1),right:() => skip(1)},
+    {when:"notEditing",overFocused:true,repeat:true}) : undefined);
   function setLevel(event: TransportEvent) {
     if (!live || failed()) return;
     const next = dispatch(event);
@@ -170,7 +176,7 @@ export function MediaPreview(props: {media: Playback; src: string; name: string;
   const position = () => state().scrubbing ?? state().time;
   return <If when={!failed()} else={<PreviewStatus name={props.name} size={byteLabel(props.size)}
     reason={noticeReason({kind:"failed",code:"media-failed"},zh)}/> }>
-    <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",paddingTop:isVideo ? 0 : chrome.height,backgroundColor:palette.imageCanvas}}>
+    <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",paddingTop:isVideo ? 0 : props.headerInset ?? chrome.height,backgroundColor:palette.imageCanvas}}>
       <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",alignItems:"center",justifyContent:"center",overflow:"hidden"}}
         onLayout={({bounds}) => viewport.set(bounds.size)}>
         {isVideo ? <Video src={props.src} paused={!state().playing} controls={false} volume={state().volume} muted={state().muted}
@@ -186,7 +192,7 @@ export function MediaPreview(props: {media: Playback; src: string; name: string;
             objectFit:"contain",scale:zoomedFit(),pointerEvents:"none"}}/>}</If>
       </View>
       <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
-        style={{width:"100%",flexDirection:"column",flexShrink:0,paddingHorizontal:space.md,paddingBottom:space.sm,paddingTop:space.xs,
+        style={{width:"100%",flexDirection:"column",flexShrink:0,paddingHorizontal:space.md,paddingVertical:space.sm,
           backgroundColor:palette.canvas,borderTopWidth:1,borderColor:palette.line}}>
         <PlayerSlider label={zh ? "播放进度" : "Playback position"} value={position()} max={state().duration}
           step={0} disabled={!ready()} onChange={value => dispatch({type:"scrub",value})} onEnd={seek}/>
@@ -196,10 +202,14 @@ export function MediaPreview(props: {media: Playback; src: string; name: string;
           <Text style={{flexGrow:1,fontSize:type.chrome * props.scale,numberOfLines:1,fontVariant:["tabular-nums"],color:palette.fg}}>
             {ready() ? `${mediaTime(position())}${frame() ? "." + String(Math.floor(frame()!.frameTime100ns / 10_000) % 1000).padStart(3,"0") : ""} / ${mediaTime(state().duration)}` : zh ? "正在加载…" : "Loading…"}
           </Text>
+          {isVideo ? <>
+            <ChromeTextButton label={zh ? "退 5 秒" : "−5 s"} disabled={!ready()} onPress={() => skip(-1)}/>
+            <ChromeTextButton label={zh ? "进 5 秒" : "+5 s"} disabled={!ready()} onPress={() => skip(1)}/>
+          </> : null}
           {frameEnabled ? <>
-            <ChromeButton label={zh ? "上一帧" : "Previous frame"} shortcut="," icon="previous"
+            <ChromeButton label={zh ? "上一帧" : "Previous frame"} icon="previous"
               disabled={!canStep() || stepTarget(-1) === null} onPress={() => void videoFrame(-1)}/>
-            <ChromeButton label={zh ? "下一帧" : "Next frame"} shortcut="." icon="next"
+            <ChromeButton label={zh ? "下一帧" : "Next frame"} icon="next"
               disabled={!canStep() || stepTarget(1) === null} onPress={() => void videoFrame(1)}/>
             <ChromeButton label={zh ? "复制当前帧" : "Copy frame"} shortcut="Ctrl+C" icon="copy"
               disabled={!canStep()} onPress={() => void videoFrame(0)}/>

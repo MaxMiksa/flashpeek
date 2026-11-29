@@ -10,8 +10,9 @@ import { pathToFileURL } from "url";
 import { ImageBudget, skipHighlighting } from "./load-budget";
 import { isOfficeMarkdown, parseTextReply, type TextAction } from "./preview-content";
 import { previewPayload, type Item } from "./preview-payload";
-import { minWindow, previewWindowSize } from "./preview-layout";
-import { interpolatePreviewFrame, nextZoom, physicalZoomKey, previewFrame, unscaledVisual, zoomBounds } from "./preview-zoom";
+import { gridPanel, worksheetPreview } from "./worksheet-preview";
+import { fontFooterHeight, minWindow, previewWindowSize, sidebarSize, windowCap } from "./preview-layout";
+import { interpolatePreviewFrame, nextZoom, physicalZoomKey, previewFrame as centeredFrame, unscaledVisual } from "./preview-zoom";
 import { noticeReason, readOnlyLabel } from "./preview-notice";
 import { boundedJson, optionalStat, publishReady, requestCancelled, requestOperation, waitForRequest, writePinned } from "./request-files";
 import { ChromeTextButton, PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
@@ -89,6 +90,31 @@ function extension(f: Item) {
 function delimiter(f: Item) {
   const ext = /\.(csv|tsv)$/i.exec(f.name)?.[1].toLowerCase() ?? extension(f);
   return ext === "csv" ? "," : ext === "tsv" ? "\t" : undefined;
+}
+
+function previewFrame(...[base,current,work,minimum,factor]:Parameters<typeof centeredFrame>) {
+  const cap = windowCap(work.size);
+  const size = {width:Math.min(cap.width,base.width * factor),height:Math.min(cap.height,base.height * factor)};
+  return centeredFrame(size,current,work,{
+    width:Math.min(minimum.width,cap.width),height:Math.min(minimum.height,cap.height),
+  },1);
+}
+
+function openingContent(f:Item, headerPinned:boolean, table?:ReturnType<typeof parseDelimited>):Parameters<typeof previewWindowSize>[0] {
+  const header = headerPinned ? chrome.height : 0;
+  if (f.notice) return {notice:true};
+  if (f.overview) return {panel:{width:630,height:Math.min(520,136 + f.overview.entries.length * 32)}};
+  if (f.media) return f.media.kind === "audio" ? {panel:{width:460,height:300}} :
+    {width:f.media.width,height:f.media.height,footer:96 + header};
+  if (f.image || f.svgPreview) return {width:f.width ?? f.svgPreview!.width,height:f.height ?? f.svgPreview!.height,
+    footer:header + (f.font ? fontFooterHeight : f.page !== undefined ? 44 : 0)};
+  if (table) return {panel:gridPanel(table.headers.length,table.rows.length,new Map(),false)};
+  if (isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name)) {
+    const grid = worksheetPreview(f.body ?? "")[0]?.grid;
+    if (grid) return {panel:gridPanel(grid.headers.length,grid.rowCount,
+      new Map(f.officeSheets?.[0]?.columns.map(c => [c.index,c.widthChars])),true)};
+  }
+  return {body:f.body ?? "",markdown:isMarkdown(f),lineNumbers:editorHasLineNumbers(extension(f))};
 }
 
 function isMarkdown(f: Item) {
@@ -179,6 +205,8 @@ function App() {
   let rootView:ViewRef | undefined;
   let needsKeyTarget = false;
   let openingSize = minWindow;
+  let rootBase = minWindow, sidebar = 0, railBase:typeof minWindow | undefined;
+  const railWidth = signal(0), nestedVideo = signal(false);
   let windowBase = minWindow;
   let decoded: ImageBudget | undefined;
   let initialTable: ReturnType<typeof parseDelimited> | undefined;
@@ -227,10 +255,13 @@ function App() {
     const work = state?.display?.visibleBounds;
     if (percent !== zoom() && state && work) {
       cancelAnimationFrame(resizeFrame);
-      const frame = zoomBounds(windowBase, state.bounds, work, minWindow, factor);
+      const target = sidebarSize({width:windowBase.width * factor,height:windowBase.height * factor},sidebar * factor,work.size);
+      const frame = previewFrame(target,state.bounds,work,minWindow,1);
+      railBase = undefined;
+      railWidth.set(sidebar);
       win.set({minSize:{width:Math.min(work.size.width, minWindow.width),height:Math.min(work.size.height,minWindow.height)}});
       win.setBounds(frame);
-      updateVisualZoom(frame.size,factor);
+      updateVisualZoom({...frame.size,width:Math.max(1,frame.size.width - sidebar * factor)},factor);
     } else if (!work) updateVisualZoom(windowBase,factor);
     zoom.set(percent);
     showFeedback(`${percent}%`);
@@ -238,11 +269,28 @@ function App() {
   function updateVisualZoom(size:typeof minWindow, factor:number) {
     visualZoom.set({factor,delta:{width:size.width - windowBase.width,height:size.height - windowBase.height}});
   }
-  function resizeTo(target:ReturnType<typeof previewFrame>, from?:ReturnType<typeof previewFrame>) {
+  function setSidebar(width:number, force = false) {
+    if (!force && sidebar === width) return;
+    const wasClosed = !sidebar;
+    sidebar = width;
+    const state = win.state(), work = state?.display?.visibleBounds;
+    if (!state || !work) { railWidth.set(width); return; }
+    const factor = scale();
+    if (force) railBase = undefined;
+    else if (wasClosed && resizeFrame === undefined) railBase = state.bounds.size;
+    const base = railBase ?? {width:windowBase.width * factor,height:windowBase.height * factor};
+    const size = sidebarSize(base,width * factor,work.size);
+    const from = railWidth();
+    resizeTo(previewFrame(size,state.bounds,work,minWindow,1),state.bounds,
+      t => railWidth.set(from + (width - from) * t));
+  }
+  function resizeTo(target:ReturnType<typeof previewFrame>, from?:ReturnType<typeof previewFrame>, animate?:(progress:number) => void) {
     cancelAnimationFrame(resizeFrame);
+    resizeFrame = undefined;
     if (!from || reduceMotion() ||
-        from.origin.x === target.origin.x && from.origin.y === target.origin.y &&
+        !animate && from.origin.x === target.origin.x && from.origin.y === target.origin.y &&
         from.size.width === target.size.width && from.size.height === target.size.height) {
+      animate?.(1);
       win.setBounds(target);
       return;
     }
@@ -252,6 +300,7 @@ function App() {
     function step(timestamp:number) {
       start ??= timestamp;
       const progress = (timestamp - start) / motion.resize;
+      animate?.(1 - (1 - Math.min(1,progress)) ** 3);
       win.setBounds(progress >= 1 ? target : interpolatePreviewFrame(from!,target,progress));
       resizeFrame = progress < 1 ? requestAnimationFrame(step) : undefined;
     }
@@ -783,19 +832,16 @@ function App() {
       const screens = displays();
       const preferred = firstWindow ? launchMonitor(monitorHint, screens) : undefined;
       const display = preferred?.display ?? state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
-      const svg = next.svgPreview;
       initialTable = sep ? parseDelimited(next.body!, sep) : undefined;
       const invalidTable = initialTable === null;
-      const content = next.notice ? {notice:true as const} : next.overview
-        ? {panel:{width:630,height:Math.min(520, 136 + next.overview.entries.length * 32)}} : next.media
-        ? next.media.kind === "audio" ? {panel:{width:460,height:300}} :
-          {width:next.media.width,height:next.media.height,footer:96} : next.image
-        ? {width:next.width!,height:next.height!,footer:next.page !== undefined ? 44 : undefined} : svg ? svg :
-        sep ? {panel:{width:630,height:420}} :
-        {body:next.body!,markdown:isMarkdown(next),lineNumbers:editorHasLineNumbers(extension(next)),
-          footer:next.readOnlyReason ? chrome.control + space.md : undefined};
+      const headerPinned = settings.revision === preferenceRevision
+        ? settings.value?.pinHeader ?? (!preferencesInitialized ? settings.fallback : !autoHide()) : !autoHide();
+      const content = openingContent(next,headerPinned,initialTable);
       const work = preferred?.work ?? display?.visibleBounds;
       const size = previewWindowSize(content, display?.bounds.size, work?.size);
+      rootBase = size;
+      sidebar = 0;
+      railBase = undefined;
       windowBase = size;
       const frame = work && previewFrame(size, old ? state?.bounds : undefined, work, minWindow, scale());
       openingSize = frame?.size ?? size;
@@ -810,6 +856,8 @@ function App() {
         }
         updateVisualZoom(openingSize,scale());
         item.set(next);
+        railWidth.set(0);
+        nestedVideo.set(false);
         editorFocused.set(false);
         saveStatus.set("editable");
         sourceMode.set(invalidTable);
@@ -826,7 +874,7 @@ function App() {
         if (old.supersedes) void syncPin(old.supersedes, false).then(() => mark(old.supersedes!, "closed"));
       }
       win.set({minSize:{width:Math.min(openingSize.width,minWindow.width),height:Math.min(openingSize.height,minWindow.height)}});
-      if (frame) resizeTo(frame,old && state ? previewFrame(state.bounds.size,state.bounds,work,minWindow,1) : undefined);
+      if (frame) resizeTo(frame,old ? state?.bounds : undefined);
       else {
         cancelAnimationFrame(resizeFrame);
         win.setBounds({size});
@@ -840,7 +888,7 @@ function App() {
       win.set({title: next.name + " — Preview"});
       requestAnimationFrame(() => {
         if (item() !== next) return;
-        if (!next.image && !markdown && !svg) painted(next);
+        if (!next.image && !markdown && !next.svgPreview) painted(next);
       });
     } catch {
       if (stale()) return;
@@ -918,7 +966,7 @@ function App() {
     const f = item();
     if (!f || dismissing()) return;
     const keys = navigationKeys(f.navigable, {editing:editing(), input:searchInputFocused(),
-      pdf:f.pageCount !== undefined || extension(f) === "pdf", zoomed:imageZoomed()});
+      video:f.media?.kind === "video" || nestedVideo(), pdf:f.pageCount !== undefined || extension(f) === "pdf", zoomed:imageZoomed()});
     if (!Object.keys(keys).length) return;
     return keymap.bind(Object.fromEntries(Object.entries(keys).map(([key, direction]) =>
       [key, () => { if (key.startsWith("alt+") || !editorFocused()) navigate(direction); }])),
@@ -937,6 +985,8 @@ function App() {
     {() => {
       const f = item();
       if (!f) return null;
+      const headerInset = () => autoHide() && !searchOpen() ? chrome.height : 0;
+      const sidebarChanged = (width:number) => { if (item() === f) setSidebar(width); };
       const ext = extension(f);
       const sep = f.body !== undefined && !f.textPaging ? delimiter(f) : undefined;
       const svgMode = f.visualSource?.kind === "svg";
@@ -1031,6 +1081,8 @@ function App() {
         onFeedback={showFeedback} onActionFocus={actionFocused.set} onZoomChange={imageZoomed.set}/>;
       const switchable = () => svgMode || !!sep && (Boolean(grid()) || Boolean(f.editable)) || markdown && Boolean(f.editable);
       return <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",position:"relative"}}>
+        <View style={{position:autoHide() ? "absolute" : "relative",top:0,left:0,width:"100%",
+          height:chrome.height,flexShrink:0,zIndex:2,pointerEvents:"box-none"}}>
         <PreviewChrome name={f.name} size={f.overview?.kind === "folder" ? "" : sizeLabel(f.size)} zh={f.zh}
           image={Boolean(f.image || svgMode && !sourceMode() || f.media?.kind === "video")}
           openable={f.openable} locatable={f.locatable} folder={f.overview?.kind === "folder"} visible={chromeVisible()}
@@ -1040,7 +1092,8 @@ function App() {
           onActionFocus={actionFocused.set} onPin={togglePin} onLocate={locateFile}
           onToggleAutoHide={toggleAutoHide} onToggleSource={toggleSourceMode}
           onFileAction={openFile} onClose={() => { void dismiss().catch(() => {}); }}/>
-        {searchOpen() ? <View style={{width:"100%",flexDirection:"column",paddingTop:chrome.height}}>
+        </View>
+        {searchOpen() ? <View style={{width:"100%",flexDirection:"column",paddingTop:autoHide() ? chrome.height : 0}}>
           <SearchBar zh={f.zh} query={searchQuery()} current={searchCount().current} count={searchCount().count}
             onQuery={value => { if (value !== searchQuery()) batch(() => {
               searchCount.set({count:0,current:0}); searchQuery.set(value);
@@ -1049,8 +1102,8 @@ function App() {
             onFocusHandle={focus => { searchFocus = focus; }}/>
         </View> : null}
         <If when={chunk()}>{page => <View role="toolbar" onFocusIn={() => actionFocused.set(true)} onFocusOut={() => actionFocused.set(false)}
-          style={{paddingTop:searchOpen() ? 0 : chrome.height,flexDirection:"row",flexWrap:"wrap",alignItems:"center",
-            paddingHorizontal:space.sm,borderBottomWidth:1,borderColor:palette.line}}>
+          style={{paddingTop:headerInset(),flexDirection:"row",flexWrap:"wrap",alignItems:"center",
+            paddingHorizontal:space.lg,borderBottomWidth:1,borderColor:palette.line}}>
           <Text accessibilityLiveRegion="polite" style={{color:palette.fg,fontSize:scaled(type.chrome),flexGrow:1}}>
             {f.zh ? "字节 " : "Bytes "}{page().chunkStart.toLocaleString()}–{page().chunkEnd.toLocaleString()} / {page().totalBytes.toLocaleString()}
           </Text>
@@ -1060,18 +1113,33 @@ function App() {
           <ChromeTextButton label={f.zh ? "尾部" : "Tail"} disabled={chunkBusy() || chunkChanged()} onPress={() => void changeChunk("tail")}/>
         </View>}</If>
         {f.notice ? <PreviewStatus name={f.name} size={sizeLabel(f.size)} reason={noticeReason(f.notice, f.zh)} detail={f.noticeDetail}/> :
-          f.overview ? <OverviewPreview overview={f.overview} zh={f.zh} request={f.request} folderPages={f.folderPages}
+          f.overview ? <OverviewPreview headerInset={headerInset()} railWidth={railWidth()} onSidebar={sidebarChanged}
+            onEntry={entry => {
+              if (item() !== f) return;
+              nestedVideo.set(entry?.nested?.media?.kind === "video");
+              const work = win.state()?.display?.visibleBounds.size;
+              const content = entry?.nested ? openingContent(entry.nested,true) : entry?.image ??
+                (entry?.body !== undefined ? {body:entry.body,markdown:false,lineNumbers:false} : {notice:true as const});
+              const toolbar = chrome.control + 1;
+              const header = entry?.image ? chrome.height : 0;
+              const extra = toolbar + header;
+              const base = previewWindowSize(content,work,work && {...work,height:Math.max(1,work.height - extra * 4 / 3)});
+              windowBase = entry ? {width:base.width,height:base.height + extra} : rootBase;
+              setSidebar(0,true);
+              return windowBase;
+            }}
+            overview={f.overview} zh={f.zh} request={f.request} folderPages={f.folderPages}
             archiveEntry={f.archiveEntry} archiveFormat={f.archiveFormat} search={search} searchOpen={searchOpen()}
             sort={overviewSort()} onSort={changeOverviewSort}
             scale={scale()} visualZoom={visualZoom()} openingSize={openingSize}
             onSpace={toggle => { if (item() === f) mediaSpace = toggle; }}
             onActionFocus={actionFocused.set} onFeedback={showFeedback} onZoomChange={imageZoomed.set}/> :
-          f.media ? <MediaPreview media={f.media} name={f.name} size={f.size} zh={f.zh}
+          f.media ? <MediaPreview headerInset={headerInset()} media={f.media} name={f.name} size={f.size} zh={f.zh}
             request={f.request} frameEnabled={f.videoFrame} visualZoom={visualZoom()} scale={scale()}
             keyboard={() => !searchOpen()} onFeedback={showFeedback}
             src={pathToFileURL(join(dirname(f.request), f.media.asset)).href} onActionFocus={actionFocused.set}
             onSpace={toggle => { if (item() === f) mediaSpace = toggle; }}/> :
-          f.page !== undefined ? <PdfPreview request={f.request} count={f.pageCount!}
+          f.page !== undefined ? <PdfPreview onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} request={f.request} count={f.pageCount!}
             textAvailable={!!(f.pdfText || f.pdfTextPage)} textByPage={f.pdfTextPage === true}
             first={{page:f.page!,image:f.image!,width:f.width!,height:f.height!,imageWidth:f.imageWidth,imageHeight:f.imageHeight}}
             zh={f.zh} onReady={() => painted(f)} onError={() => failed(f)} onActionFocus={actionFocused.set}
@@ -1079,8 +1147,8 @@ function App() {
           f.image ? imageView() : <>
           {() => !sourceMode() && markdown ? <View accessibilityElementsHidden={formattedSearch()}
             style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex"}}>
-            <MarkdownPreview body={viewBody()} styles={markdownStyles}
-              office={isOfficeMarkdown(f)} workbook={isOfficeMarkdown(f) && /\.xlsx$/i.test(f.name)}
+            <MarkdownPreview onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles}
+              office={isOfficeMarkdown(f)} workbook={isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name)}
               openingSize={openingSize} zh={f.zh} onActionFocus={actionFocused.set}
               request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides} scale={scale()}
               onReady={plain => { if (item() === f) plainMarkdown.set(plain); painted(f); }}/>
@@ -1093,7 +1161,7 @@ function App() {
             const data = grid();
             return data ? <View accessibilityElementsHidden={formattedSearch()}
               style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex",
-                paddingTop:chrome.height + space.xs,paddingHorizontal:space.sm}}>
+                paddingTop:headerInset() + space.xs,paddingHorizontal:space.sm}}>
               <PreviewGrid grid={{headers:data.headers,rowCount:data.rows.length,readRow:i => data.rows[i]}}
                 label={f.zh ? "分隔文本表格" : "Delimited text table"} openingWidth={openingSize.width}
                 openingHeight={openingSize.height - chrome.height} onActionFocus={actionFocused.set} scale={scale()}/>
@@ -1101,7 +1169,7 @@ function App() {
           }}
           {() => (ordinaryEditor() || sourceEditorMounted()) && f.body !== undefined ?
             <View accessibilityElementsHidden={!textMode()}
-              style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:textMode() ? "flex" : "none",paddingTop:searchOpen() || f.textPaging ? space.xs : chrome.height + space.xs}}>
+              style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:textMode() ? "flex" : "none",paddingTop:searchOpen() || f.textPaging ? space.xs : headerInset() + space.xs}}>
             {textEditor()}
           </View> : null}
           {() => formattedSearch() ? textEditor(true) : null}

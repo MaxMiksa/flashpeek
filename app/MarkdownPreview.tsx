@@ -1,18 +1,18 @@
 import { batch, cleanup, Image, List, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import type { Bounds, ListRef } from "nsh";
-import { Button, Editor, Popover, TextView } from "nsh/base";
+import { Button, Editor, TextView } from "nsh/base";
 import type { TextViewCustomNode, TextViewImage, TextViewStyles, TextViewTable } from "nsh/base";
-import { firstMarkdownFrame, inlineLabel, markdownOptions, plainBlockName, plainBlockText,
+import { autoOpenOutline, firstMarkdownFrame, inlineLabel, markdownOptions, plainBlockName, plainBlockText,
   sectionSize, stageMarkdownPreview, tableBlockName, type OutlineEntry, type Section } from "./markdown-preview-plan";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
 import { diagramBlock, prepareRichMarkdown, slideSections } from "./markdown-rich";
 import type { OfficeImage, OfficeSheet, OfficeSlide } from "./preview-content";
-import { documentExceedsTwoViewports, embeddedGridHeight } from "./preview-layout";
+import { documentExceedsViewports, embeddedGridHeight } from "./preview-layout";
 import { worksheetPreview, type ColumnWindow, type Worksheet } from "./worksheet-preview";
 import { ChromeButton } from "./ui/PreviewChrome";
 import { PreviewGrid } from "./ui/PreviewGrid";
-import { chrome, motion, palette, radius, space, type } from "./ui/preview-theme";
+import { chrome, palette, radius, space, type } from "./ui/preview-theme";
 
 const stack = {flexDirection:"column",width:"100%"} as const;
 const viewport = { ...stack,flex:1,minHeight:0 };
@@ -59,7 +59,7 @@ function PlainBlock(props: { readText: () => string; onFailure: () => void; scal
   </View>;
 }
 
-type PreviewProps = { body: string; styles: TextViewStyles; office?: boolean; workbook?: boolean; zh: boolean;
+type PreviewProps = { headerInset?:number; railWidth?:number; onSidebar?:(width:number) => void; body: string; styles: TextViewStyles; office?: boolean; workbook?: boolean; zh: boolean;
   openingSize: Bounds["size"]; scale:number; request:string;
   officeImages?:OfficeImage[]; officeSheets?:OfficeSheet[]; officeSlides?:OfficeSlide[];
   onReady: (plain: boolean) => void; onActionFocus: (focused: boolean) => void };
@@ -68,7 +68,7 @@ export function MarkdownPreview(props: PreviewProps) {
   if (props.officeSlides?.length) return <SlidesPreview {...props} slides={props.officeSlides}/>;
   if (props.workbook) {
     const sheets = worksheetPreview(props.body);
-    if (sheets.length) return <WorkbookPreview sheets={sheets} zh={props.zh} openingSize={props.openingSize}
+    if (sheets.length) return <WorkbookPreview headerInset={props.headerInset} sheets={sheets} zh={props.zh} openingSize={props.openingSize}
       scale={props.scale} hints={props.officeSheets} onReady={props.onReady} onActionFocus={props.onActionFocus}/>;
   }
   return <ReadingPreview {...props}/>;
@@ -97,6 +97,9 @@ function ReadingPreview(props: PreviewProps) {
   const shortDocument = signal<ReturnType<typeof TextView.parse> | undefined>(undefined);
   const sections = signal<Section[]>([]);
   const outline = signal<OutlineEntry[]>([]);
+  const open = signal(false);
+  const toggle = (value:boolean) => { open.set(value); props.onSidebar?.(value ? 196 : 0); };
+  cleanup(() => { if (open()) props.onSidebar?.(0); });
   let plainBlocks: Parameters<typeof plainBlockText>[0] = [];
   let tables: TextViewTable[] = [];
   let list: ListRef | undefined;
@@ -128,7 +131,7 @@ function ReadingPreview(props: PreviewProps) {
       const options = hydrationOptions();
       const rich = !!images || !props.office && (options.math || source.includes("mermaid"));
       stages = stageMarkdownPreview(source, rich ? parseRich : TextView.parse, options,
-        !props.office && documentExceedsTwoViewports({body:source, markdown:true, lineNumbers:false}, props.openingSize));
+        /^(?: {0,3}#{1,6}(?:\s|$)| {0,3}(?:=+|-+)\s*$)/m.test(source));
     }
     const deadline = Date.now() + 5;
     const append: Section[] = [];
@@ -143,6 +146,9 @@ function ReadingPreview(props: PreviewProps) {
         if (step.value.kind === "formatted") {
           publish(append);
           outline.set(step.value.outline);
+          const count = step.value.outline.length;
+          if (autoOpenOutline(count,count > 0 && count <= 5 && documentExceedsViewports(
+            {body:source,markdown:true,lineNumbers:false},props.openingSize,3))) toggle(true);
         } else {
           const options = hydrationOptions(); // The "short" plan fits in 4 KiB.
           const rich = !!images || !props.office && (options.math || source.includes("mermaid"));
@@ -201,7 +207,7 @@ function ReadingPreview(props: PreviewProps) {
   };
   function render(current: ReturnType<typeof mode>) {
     if (current === "source" || (current === "first" && first.plain))
-      return <View style={{ ...viewport, paddingTop: chrome.height + zoom(space.xs), paddingHorizontal: zoom(space.sm) }}>
+      return <View style={{ ...viewport, paddingTop: (props.headerInset ?? chrome.height) + zoom(space.xs), paddingHorizontal: zoom(space.sm) }}>
         <Editor fontSize={zoom(13)} lineHeight={zoom(20)} value={current === "source" ? source : first.text}
           style={{ ...viewport, backgroundColor: palette.canvas }} onLayout={ready}
           readOnly softWrap highlighting={false} activeLine={false} scrollBeyondLastLine={false}/>
@@ -210,7 +216,7 @@ function ReadingPreview(props: PreviewProps) {
       const document = current === "short" ? shortDocument() : undefined;
       const body = current === "short" ? source : first.text;
       return <Scroll style={viewport} contentOffset={{y:firstOffset}} onScroll={e => { offset = e.offset.y; }}
-        contentStyle={{...stack,paddingTop:chrome.height + zoom(space.sm),paddingBottom:zoom(space.reading),paddingHorizontal:zoom(readingInset),alignItems:"center"}}>
+        contentStyle={{...stack,paddingTop:(props.headerInset ?? chrome.height) + zoom(space.sm),paddingBottom:zoom(space.reading),paddingHorizontal:zoom(readingInset),alignItems:"center"}}>
         <TextView markdown={document ? undefined : body} document={document}
           options={props.office ? officeOptions : {...markdownOptions,math:false}}
           links={current === "short" || first.complete ? links : "report"} selectable style={column}
@@ -218,60 +224,59 @@ function ReadingPreview(props: PreviewProps) {
           renderImage={images ? renderImage : undefined} onLayout={ready}/>
       </Scroll>;
     }
-    return <View style={viewport} selectable>
+    return <View style={{...viewport,flexDirection:"row"}} selectable>
+      <If when={outline().length > 0}>
+        <MarkdownOutline entries={outline()} zh={props.zh} onActionFocus={props.onActionFocus}
+          open={open()} width={zoom(props.railWidth ?? (open() ? 196 : 0))} top={props.headerInset ?? chrome.height}
+          onJump={index => list?.scrollToIndex({index,animated:!reduceMotion(),viewPosition:0})}/>
+      </If>
       <List ref={ref => { list = ref; }} each={sections()} estimatedItemSize={zoom(sectionSize * 24)}
-        contentOffset={{ y:firstOffset }} style={viewport} contentStyle={{paddingTop:chrome.height + zoom(space.sm),paddingBottom:zoom(space.reading)}}>
+        contentOffset={{ y:firstOffset }} style={{flex:1,minWidth:0,minHeight:0}} contentStyle={{paddingTop:(props.headerInset ?? chrome.height) + (outline().length ? chrome.control : 0) + zoom(space.sm),paddingBottom:zoom(space.reading)}}>
         {section => <View style={{...stack,alignItems:"center",paddingHorizontal:zoom(readingInset),paddingTop:zoom(section().inset)}}>
           <TextView document={section().document} links={links} selectable style={column}
             styles={styles()} renderCustom={renderCustom} renderImage={images ? renderImage : undefined}/>
         </View>}
       </List>
       <If when={outline().length > 0}>
-        <MarkdownOutline entries={outline()} zh={props.zh} onActionFocus={props.onActionFocus}
-          onJump={index => list?.scrollToIndex({ index, animated:!reduceMotion(), viewPosition:0,
-            viewOffset:chrome.height + space.sm })}/>
+        <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
+          style={{position:"absolute",zIndex:1,top:props.headerInset ?? chrome.height,left:space.xs}}>
+          <ChromeButton icon="outline" label={props.zh ? "大纲" : "Outline"} selected={open()} onPress={() => toggle(!open())}/>
+        </View>
       </If>
     </View>;
   }
   return <>{() => render(mode())}</>;
 }
 
-function MarkdownOutline(props: { entries: OutlineEntry[]; zh: boolean; onJump: (section: number) => void;
+function MarkdownOutline(props: { entries: OutlineEntry[]; open:boolean; width:number; top:number; zh: boolean; onJump: (section: number) => void;
   onActionFocus: (focused: boolean) => void }) {
-  const open = signal(false);
-  const label = props.zh ? "大纲" : "Outline";
   const base = Math.min(...props.entries.map(entry => entry.level));
-  const fade = () => ({ transitionProperty:"opacity", transitionDuration:reduceMotion() ? 0 : motion.hide } as const);
-  return <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
-    style={{position:"absolute",bottom:space.md,left:space.md,zIndex:1}}>
-    <Popover open={open()} onOpenChange={event => open.set(event.open)} placement="top" align="start"
-      popupStyle={{width:236,maxHeight:284,backgroundColor:palette.frosted,backdropFilter:`blur(${chrome.blur}px)`,
-        borderWidth:1,borderColor:palette.glassEdge,borderRadius:radius.control,...fade()}}
-      popupStartingStyle={{opacity:0}} popupEndingStyle={{opacity:0}}
-      trigger={<ChromeButton label={label} icon="outline" scrim/>}>
-      <List each={props.entries} estimatedItemSize={30}
-        style={{height:Math.min(272, props.entries.length * 30 + space.sm)}} contentStyle={{padding:space.xs}}>
+  return <View style={{width:props.width,maxWidth:"40%",flexShrink:0,flexDirection:"column",
+    paddingTop:props.top,borderRightWidth:props.width ? 1 : 0,borderColor:palette.line}}>
+    <If when={props.open}>
+      <List each={props.entries} estimatedItemSize={30} onFocusIn={() => props.onActionFocus(true)}
+        onFocusOut={() => props.onActionFocus(false)} style={{flex:1,marginTop:chrome.control,overflow:"hidden"}}
+        contentStyle={{padding:space.xs}}>
         {entry => <Button accessibilityLabel={entry().label} onPress={() => {
           props.onJump(entry().section);
-          open.set(false);
         }} style={{height:30,paddingRight:space.sm,paddingLeft:space.sm + (entry().level - base) * space.sm,
           justifyContent:"center",borderRadius:radius.control}}
           hoverStyle={{backgroundColor:palette.hover}} focusVisibleStyle={{backgroundColor:palette.hover}}>
           <Text style={{color:palette.fg,fontSize:type.chrome,numberOfLines:1}}>{entry().label}</Text>
         </Button>}
       </List>
-    </Popover>
+    </If>
   </View>;
 }
 
-function WorkbookPreview(props: { sheets: Worksheet[]; zh: boolean; openingSize: Bounds["size"]; scale:number;
+function WorkbookPreview(props: { headerInset?:number; sheets: Worksheet[]; zh: boolean; openingSize: Bounds["size"]; scale:number;
   hints?:OfficeSheet[]; onReady: (plain: boolean) => void;
   onActionFocus: (focused: boolean) => void }) {
   const index = signal(0), n = (size:number) => size * props.scale;
   const current = () => props.sheets[index()];
   let frame: number | undefined;
   cleanup(() => cancelAnimationFrame(frame));
-  return <View style={{...viewport,paddingTop:chrome.height + space.sm,paddingHorizontal:n(space.md),paddingBottom:n(space.md),gap:n(space.sm)}}
+  return <View style={{...viewport,paddingTop:(props.headerInset ?? chrome.height) + space.sm,paddingHorizontal:n(space.md),paddingBottom:n(space.md),gap:n(space.sm)}}
     onLayout={({bounds}) => {
       if (frame === undefined && bounds.size.width > 0) frame = requestAnimationFrame(() => props.onReady(false));
     }}>
@@ -316,7 +321,7 @@ function SlidesPreview(props:PreviewProps & {slides:OfficeSlide[]}) {
   const n = (size:number) => size * props.scale;
   let ready:number | undefined;
   cleanup(() => cancelAnimationFrame(ready));
-  return <View style={{flex:1,minHeight:0,width:"100%",paddingTop:chrome.height + space.xs,flexDirection:"row"}}
+  return <View style={{flex:1,minHeight:0,width:"100%",paddingTop:(props.headerInset ?? chrome.height) + space.xs,flexDirection:"row"}}
     onLayout={({bounds}) => {
       if (ready === undefined && bounds.size.width > 0) ready = requestAnimationFrame(() => props.onReady(false));
     }}>

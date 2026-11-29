@@ -12,6 +12,14 @@ const proseRow = 24;
 const sourceRow = 20;
 const gap = 12;
 const layoutBudget = 320;
+export function windowCap(work:Size):Size {
+  return {width:Math.max(1,Math.floor(work.width * 3 / 4)),height:Math.max(1,Math.floor(work.height * 3 / 4))};
+}
+export function sidebarSize(base: Size, rail: number, work: Size): Size {
+  const cap = windowCap(work);
+  return {width:Math.min(cap.width,base.width + rail),height:Math.min(cap.height,base.height)};
+}
+export const fontFooterHeight = 60;
 export const gridRowHeight = 30;
 export const embeddedGridHeight = (rows: number) => gridRowHeight * Math.min(rows + 1, 11) + 16;
 
@@ -198,16 +206,19 @@ function layoutDocument(doc: Document, cap: Size) {
 }
 
 export function documentExceedsTwoViewports(doc: Document, viewport: Size) {
+  return documentExceedsViewports(doc,viewport,2);
+}
+
+export function documentExceedsViewports(doc: Document, viewport: Size, pages:number) {
   // A capped search is sufficient: sampled nonblank blocks alone provide a
-  // lower bound, and every wrap estimate saturates above two viewport heights.
-  const allowance = { ...viewport, height:viewport.height * 2 };
+  // lower bound, and every wrap estimate saturates above the requested number of viewport heights.
+  const allowance = { ...viewport, height:viewport.height * pages };
   return documentMetrics(doc, allowance).heightAt(viewport.width) > allowance.height;
 }
 
 export function previewWindowSize(content: Document | (Size & {footer?: number}) | {notice: true} | {panel: Size},
     screen = fallbackScreen, work = screen): Size {
-  const cap = { width: Math.max(1, Math.floor(Math.min(screen.width, work.width) * 2 / 3)),
-    height: Math.max(1, Math.floor(Math.min(screen.height, work.height) * 2 / 3)) };
+  const cap = windowCap({width:Math.min(screen.width,work.width),height:Math.min(screen.height,work.height)});
   if ("notice" in content) return {width:Math.min(420, cap.width),height:Math.min(minWindow.height, cap.height)};
   if ("body" in content) return layoutDocument(content, cap);
   if ("panel" in content) return {width:Math.min(content.panel.width, cap.width),

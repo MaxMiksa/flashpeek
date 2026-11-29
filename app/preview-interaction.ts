@@ -10,13 +10,17 @@ export function isNavigable(value: unknown): value is Navigable {
   return !!flags && typeof flags.previous === "boolean" && typeof flags.next === "boolean";
 }
 
-export function navigationKeys(flags: Navigable | undefined, state: {editing:boolean; input:boolean; pdf:boolean; zoomed:boolean}) {
+export function videoSeekTarget(time:number, duration:number, direction:-1 | 1) {
+  return Math.max(0, Math.min(duration, time + direction * 5));
+}
+
+export function navigationKeys(flags: Navigable | undefined, state: {editing:boolean; input:boolean; pdf:boolean; video?:boolean; zoomed:boolean}) {
   const bindings: Record<string, Direction> = {};
   if (!flags || state.editing || state.input) return bindings;
   for (const [key, direction] of [["left", "previous"], ["right", "next"]] as const) {
     if (!flags[direction]) continue;
     bindings["alt+" + key] = direction;
-    if (!state.pdf && !state.zoomed) bindings[key] = direction;
+    if (!state.pdf && !state.video && !state.zoomed) bindings[key] = direction;
   }
   return bindings;
 }

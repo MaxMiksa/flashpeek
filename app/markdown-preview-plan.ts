@@ -17,6 +17,9 @@ export const tableBlockName = "preview-grid";
 type CodeBlock = Extract<TextViewBlock, { type: "codeBlock" }>;
 type Entry = ({ block: TextViewBlock } | { note: TextViewFootnote }) & { cost: number };
 export type Section = { document: TextViewDocument; inset: number };
+export function autoOpenOutline(headings:number, exceedsThreePages:boolean) {
+  return headings > 5 || headings > 0 && exceedsThreePages;
+}
 export type OutlineEntry = { section: number; label: string; level: number };
 type Parse = (source: string, options: MarkdownOptions) => TextViewDocument;
 type PlainText = (document: TextViewDocument) => string;
@@ -341,7 +344,7 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
   if (!rich && plainBlocks.length) return { kind: "source" };
   if (entries.length) yield seal();
   const virtualize = sections.length > 1 || document.blocks.length > virtualizeAfter || total > sectionBudget * 2;
-  return { kind: "formatted", sections, virtualize, plainBlocks, tables, outline:outline.length >= 2 ? outline : [] };
+  return { kind: "formatted", sections, virtualize, plainBlocks, tables, outline };
 }
 
 export function planMarkdownPreview(source: string, parse: Parse, options = markdownOptions, outlineWanted = false): Plan {

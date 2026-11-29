@@ -46,7 +46,7 @@ export function Icon(props: { name: IconName; size?: number }) {
 }
 
 const controlStyle = {
-  width:chrome.control, height:chrome.control, borderRadius:radius.control,
+  width:chrome.control, height:chrome.control, padding:0, borderRadius:radius.control,
   alignItems:"center", justifyContent:"center",
 } as const;
 const hoverStyle = {backgroundColor:palette.hover};
@@ -151,8 +151,9 @@ export function PreviewChrome(props: {
         transitionTimingFunction:props.visible ? motion.easeOut : motion.easeIn}}>
       <If when={barMounted()}>
         <View accessibilityElementsHidden style={{position:"absolute",top:0,bottom:0,left:0,right:0,
-          pointerEvents:"none",backgroundImage:"linear-gradient(180deg, " + palette.frosted + ", " + palette.frostedFade + ")",
-          backdropFilter:`blur(${chrome.blur}px)`,
+          pointerEvents:"none",backgroundColor:props.autoHide ? undefined : palette.canvas,
+          backgroundImage:!props.autoHide ? undefined : "linear-gradient(180deg, " + palette.frosted + ", " + palette.frostedFade + ")",
+          backdropFilter:!props.autoHide ? undefined : `blur(${chrome.blur}px)`,
           borderBottomWidth:1,borderColor:palette.glassEdge}}/>
         <View desktop={{windowDrag:props.visible}}
           style={{position:"absolute",top:0,bottom:0,left:0,right:right + actionSpace(),
@@ -190,7 +191,7 @@ export function PreviewNotice(props: { label: string; warning?: boolean; docked?
   actions?: {label:string; onPress:() => void}[]; onActionFocus?: (focused:boolean) => void;
   dismissLabel?:string; onDismiss?:() => void }) {
   if (props.onDismiss) return <View onFocusIn={() => props.onActionFocus?.(true)} onFocusOut={() => props.onActionFocus?.(false)}
-    style={{flexShrink:0,paddingRight:space.md,paddingBottom:space.md,
+    style={{position:"absolute",bottom:space.md,right:space.md,left:space.md,zIndex:1,
       flexDirection:"column",alignItems:"flex-end",pointerEvents:"box-none"}}>
     <Button onPress={props.onDismiss} accessibilityLabel={props.label} accessibilityHint={props.dismissLabel}
       style={{maxWidth:"80%",flexDirection:"row",alignItems:"center",gap:space.sm,paddingVertical:space.xs,paddingHorizontal:space.sm,

@@ -153,3 +153,12 @@ test("navigate and reload publish atomic commands and only accept matching sibli
     }
   } finally { await rm(dir, {recursive:true,force:true}); }
 });
+
+test("video arrows seek five seconds without selecting a neighbor", async () => {
+  const {videoSeekTarget} = await import("./preview-interaction.ts");
+  const keys = navigationKeys({previous:true,next:true},{video:true});
+  assert.equal(keys.left,undefined);
+  assert.equal(keys.right,undefined);
+  assert.deepEqual([videoSeekTarget(8,20,-1),videoSeekTarget(8,20,1),
+    videoSeekTarget(1,20,-1),videoSeekTarget(18,20,1)],[3,13,0,20]);
+});

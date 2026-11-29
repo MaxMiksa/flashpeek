@@ -1,4 +1,4 @@
-import { List, Text, View, cleanup, computed, effect, signal } from "nsh";
+import { List, Text, View, cleanup, computed, untracked, effect, signal } from "nsh";
 import type { Bounds, ListRef } from "nsh/types";
 import { Button, Editor, TextView } from "nsh/base";
 import type { EditorRef } from "nsh/base";
@@ -70,7 +70,7 @@ function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boole
 
 type EntryView = {name:string; size:number; ext:string; nested?:Item; body?:string; truncated?:boolean; image?:{src:string;width:number;height:number}};
 
-export function OverviewPreview(props: {overview: Overview; zh: boolean; request:string; folderPages?:FolderPages;
+export function OverviewPreview(props: {headerInset:number; railWidth:number; onSidebar:(width:number) => void; onEntry:(entry?:EntryView) => Bounds["size"] | undefined; overview: Overview; zh: boolean; request:string; folderPages?:FolderPages;
   archiveEntry?:true; archiveFormat?:string; search:SearchNavigation; searchOpen:boolean;
   sort:OverviewSort | null; onSort:(sort:OverviewSort) => void;
   scale:number; visualZoom:VisualZoom; openingSize:Bounds["size"]; onSpace:(toggle:(() => void) | undefined) => void;
@@ -80,6 +80,16 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
   const width = signal(props.openingSize.width);
   const loading = signal(false), page = signal(1), pageFailed = signal(false), archiveBusy = signal(false);
   const entry = signal<EntryView | undefined>(undefined);
+  const childSize = signal(props.openingSize);
+  let sizedEntry:EntryView | undefined;
+  effect(() => {
+    const selected = entry();
+    if (selected !== sizedEntry) {
+      sizedEntry = selected;
+      const size = untracked(() => props.onEntry(selected));
+      if (size) childSize.set(size);
+    }
+  });
   const paging = props.folderPages, dir = dirname(props.request);
   const matchIndex = signal(0);
   let archiveRevision = 0, list: ListRef | undefined, live = true, searchFrame: number | undefined;
@@ -208,7 +218,7 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
     data.skipped ? (zh ? `跳过 ${data.skipped} 项` : `${data.skipped} items skipped`) : ""].filter(Boolean).join(" · ");
   return <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
     onLayout={({bounds}) => width.set(bounds.size.width)}
-    style={{...stack,paddingTop:props.searchOpen ? 0 : chrome.height}}>
+    style={{...stack,paddingTop:props.headerInset}}>
     {() => {
       const item = entry();
       if (!item) return null;
@@ -219,8 +229,8 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
             onPress={() => { entryEditor = undefined; entry.set(undefined); }}/>
           <Text style={{...nameStyle,fontSize:sp(type.chrome)}}>{item.name}</Text>
         </View>
-        {item.nested ? <NestedPreview file={item.nested} scale={props.scale} visualZoom={props.visualZoom}
-          openingSize={props.openingSize} keyboard={() => !props.searchOpen} onActionFocus={props.onActionFocus}
+        {item.nested ? <NestedPreview railWidth={props.railWidth} onSidebar={props.onSidebar} file={item.nested} scale={props.scale} visualZoom={props.visualZoom}
+          openingSize={childSize()} keyboard={() => !props.searchOpen} onActionFocus={props.onActionFocus}
           onFeedback={props.onFeedback} onSpace={props.onSpace} search={props.search} searchOpen={props.searchOpen}
           onSearchEditor={editor => { entryEditor = editor; }}/> :
           item.image ? <ImagePreview visualZoom={props.visualZoom} scale={props.scale} {...item.image} zh={zh} keyboard={() => !props.searchOpen}
@@ -233,7 +243,7 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
               onSearchChange={({result}) => { if (props.searchOpen) props.search.report(result.count,
                 result.current == null ? 0 : result.current + 1); }}
               style={{flex:1,backgroundColor:palette.canvas}} value={item.body} language={item.ext}/>
-            {item.truncated ? <PreviewNotice docked label={zh ? "仅显示条目开头" : "Showing only the beginning"}/> : null}
+            {item.truncated ? <PreviewNotice label={zh ? "仅显示条目开头" : "Showing only the beginning"}/> : null}
           </View> : <PreviewStatus name={item.name} size={byteLabel(item.size)}
             reason={zh ? "此条目已提取，但不支持在压缩包内预览。" : "This entry was extracted, but its format can’t be previewed inside the archive."}/>}
       </View>;
@@ -276,26 +286,26 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
   </View>;
 }
 
-function NestedPreview(props:{file:Item; scale:number; visualZoom:VisualZoom; openingSize:Bounds["size"]; keyboard:() => boolean;
+function NestedPreview(props:{railWidth:number; onSidebar:(width:number) => void; file:Item; scale:number; visualZoom:VisualZoom; openingSize:Bounds["size"]; keyboard:() => boolean;
   search:SearchNavigation; searchOpen:boolean; onSearchEditor:(editor:EditorRef | undefined) => void;
   onActionFocus:(focused:boolean) => void; onFeedback:(label:string) => void; onSpace:(toggle:(() => void) | undefined) => void}) {
   const f = props.file;
   const failed = signal(false);
   if (f.notice) return <PreviewStatus name={f.name} size={byteLabel(f.size)} reason={noticeReason(f.notice,f.zh)} detail={f.noticeDetail}/>;
-  if (f.media) return <MediaPreview media={f.media} name={f.name} size={f.size} zh={f.zh}
+  if (f.media) return <MediaPreview headerInset={0} media={f.media} name={f.name} size={f.size} zh={f.zh}
     src={pathToFileURL(join(dirname(f.request),f.media.asset)).href} request={f.request} frameEnabled={f.videoFrame}
     visualZoom={props.visualZoom} scale={props.scale} keyboard={props.keyboard} onActionFocus={props.onActionFocus}
     onSpace={props.onSpace} onFeedback={props.onFeedback}/>;
   if (f.page !== undefined) return <If when={!failed()} else={<PreviewStatus name={f.name} size={byteLabel(f.size)}
     reason={noticeReason({kind:"failed",code:"invalid-pdf"},f.zh)}/>}>
-    <PdfPreview request={f.request} count={f.pageCount!}
+    <PdfPreview headerInset={0} railWidth={props.railWidth} onSidebar={props.onSidebar} request={f.request} count={f.pageCount!}
       textAvailable={!!(f.pdfText || f.pdfTextPage)} textByPage={f.pdfTextPage === true}
       first={{page:f.page,image:f.image!,width:f.width!,height:f.height!,imageWidth:f.imageWidth,imageHeight:f.imageHeight}}
       zh={f.zh} onReady={() => {}} onError={() => failed.set(true)} onActionFocus={props.onActionFocus}
       scale={props.scale} visualZoom={props.visualZoom} onFeedback={props.onFeedback}/>
   </If>;
   if (f.image) return <ImagePreview src={pathToFileURL(join(dirname(dirname(f.request)),f.image)).href}
-    width={f.width!} height={f.height!} pixelWidth={f.imageWidth} pixelHeight={f.imageHeight}
+    font={f.font} width={f.width!} height={f.height!} pixelWidth={f.imageWidth} pixelHeight={f.imageHeight}
     zh={f.zh} keyboard={props.keyboard} visualZoom={props.visualZoom} scale={props.scale}
     onFeedback={props.onFeedback} onActionFocus={props.onActionFocus} onZoomChange={() => {}}
     onReady={() => {}} onError={() => props.onFeedback(f.zh ? "无法显示图像" : "Couldn’t display the image")}/>;
@@ -313,7 +323,7 @@ function NestedPreview(props:{file:Item; scale:number; visualZoom:VisualZoom; op
   cleanup(() => props.onSearchEditor(undefined));
   return <View style={stack}>
     <View accessibilityElementsHidden={props.searchOpen} style={{...stack,display:props.searchOpen ? "none" : "flex"}}>
-      <MarkdownPreview body={f.body!} styles={markdownStyles} office workbook={/\.xlsx$/i.test(f.name)}
+      <MarkdownPreview headerInset={0} railWidth={props.railWidth} onSidebar={props.onSidebar} body={f.body!} styles={markdownStyles} office workbook={/\.xlsx?$/i.test(f.name)}
         zh={f.zh} request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides}
         scale={props.scale} openingSize={props.openingSize} onReady={() => {}} onActionFocus={props.onActionFocus}/>
     </View>

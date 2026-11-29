@@ -190,7 +190,7 @@ test("first paint uses a bounded prefix, then headings get exact virtualized jum
   assert.deepEqual(result.outline.map(entry => result.sections[entry.section].document.blocks[0]), headings);
   assert.deepEqual(formatted(planMarkdownPreview(source, () => ({blocks}))).outline, []);
   assert.deepEqual(formatted(planMarkdownPreview(source, () => ({blocks:[headings[0], paragraph(text(body.repeat(50)))]}),
-    undefined, true)).outline, []);
+    undefined, true)).outline.map(entry => entry.section), [0]);
 });
 
 test("a long code line degrades even in a short document, without touching the prose", () => {
@@ -294,4 +294,12 @@ test("an unrecognized sentinel falls back to the full parse", () => {
 
 test("an empty serialization is rejected instead of silently hiding an oversized block", () => {
   assert.throws(() => plainBlockText([[{ type: "list", items: [] }]], 0, () => " \n"), /no plain-text representation/);
+});
+
+test("outline opens above five jump targets or above three pages with any target", async () => {
+  const {autoOpenOutline} = await import("./markdown-preview-plan.ts");
+  assert.equal(autoOpenOutline(5,false),false);
+  assert.equal(autoOpenOutline(6,false),true);
+  assert.equal(autoOpenOutline(1,true),true);
+  assert.equal(autoOpenOutline(0,true),false);
 });
