@@ -102,4 +102,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Preview.ps1 
 
 This uses the official prebuilt Windows runtime and the Windows .NET Framework C# compiler bundled with the OS. No local Rust compilation or third-party runtime is required. The build produces `Preview.zip`, an unpacked `Preview` folder, and `Preview.iss` (plus `Preview-Setup.exe` when Inno Setup `ISCC.exe` is installed).
 
+To generate the local multi-format test dataset (`test-data/`, git-ignored) with small/medium/large samples across all supported types and edge cases:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Generate-TestDataset.ps1 -Clean
+```
+
 Preview source is [MIT-licensed](LICENSE). The archive includes notices for NSH's prebuilt runner (Apache-2.0) and the [bundled configuration parsers](docs/CONFIG-PARSER-LICENSES.txt).

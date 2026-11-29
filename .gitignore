@@ -1,3 +1,4 @@
 /app/.nsh/
 /dist/
 /.validation-runtime/
+/test-data/
