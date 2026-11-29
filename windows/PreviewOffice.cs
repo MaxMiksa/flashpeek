@@ -37,15 +37,27 @@ internal sealed partial class PreviewOffice
     internal static string Read(Stream file, string ext, bool zh, Func<bool> current, Dictionary<string, object> data,
         Func<Stream, string, Func<bool>, object> stageImage = null)
     {
-        if (ext == "doc" || ext == "xls" || ext == "ppt") return Legacy;
+        bool legacy = ext == "doc" || ext == "xls" || ext == "ppt";
         byte[] magic = new byte[8], compound = { 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1 };
         if (PreviewRequest.Read(file, magic) != magic.Length) throw new InvalidDataException();
         // Password-encrypted Open XML uses an OLE compound wrapper, not an OOXML ZIP.
+        var clock = Stopwatch.StartNew();
+        if (legacy)
+        {
+            if (!magic.SequenceEqual(compound)) return Legacy;
+            var office = new PreviewOffice(zh, current, clock);
+            var storage = new Compound(file, office);
+            if (storage.Has("EncryptedPackage") || storage.Has("EncryptionInfo")) return Protected;
+            string failure = ext == "doc" ? office.BinaryWord(storage) :
+                ext == "xls" ? office.BinaryExcel(storage) : office.BinarySlides(storage);
+            if (failure != null) return failure;
+            office.Finish(ext, data);
+            return null;
+        }
         if (magic.SequenceEqual(compound)) return Protected;
         if (magic[0] != 'P' || magic[1] != 'K' || magic[2] != 3 || magic[3] != 4) throw new InvalidDataException();
-        var clock = Stopwatch.StartNew();
         var checksums = new List<uint>();
-        var flags = PreviewOverview.CentralDirectory(file, () => current() && clock.ElapsedMilliseconds < 700, checksums);
+        var flags = PreviewOverview.CentralDirectory(file, () => current() && clock.ElapsedMilliseconds < 3500, checksums);
         if (flags.Any(flag => (flag & 1) != 0)) return Protected;
         file.Position = 0;
         using (var zip = new ZipArchive(file, ZipArchiveMode.Read, true))
@@ -63,22 +75,30 @@ internal sealed partial class PreviewOffice
                 if (office.output.Empty) return "office-limit";
                 office.output.Truncated = true;
             }
-            if (office.output.Empty)
-                office.output.Add(zh ? "没有可预览的文本内容。" : "No previewable text.");
-            data["body"] = office.output.ToString();
-            data["bodyFormat"] = "office-markdown";
-            data["truncated"] = office.output.Truncated;
-            if (ext == "pptx") data["officeSlides"] = office.slideHints;
-            if (ext == "xlsx") data["officeSheets"] = office.sheetHints;
-            if (office.images.Count > 0) data["officeImages"] = office.images;
+            office.Finish(ext, data);
             return null;
         }
     }
 
-    private PreviewOffice(ZipArchive zip, List<uint> checksums, bool zh, Func<bool> current, Stopwatch clock,
-        Func<Stream, string, Func<bool>, object> stageImage)
+    private void Finish(string ext, Dictionary<string, object> data)
+    {
+        if (output.Empty) output.Add(Local("No previewable text.", "没有可预览的文本内容。"));
+        data["body"] = output.ToString();
+        data["bodyFormat"] = "office-markdown";
+        data["truncated"] = output.Truncated;
+        if (ext.StartsWith("ppt", StringComparison.Ordinal)) data["officeSlides"] = slideHints;
+        if (ext.StartsWith("xls", StringComparison.Ordinal)) data["officeSheets"] = sheetHints;
+        if (images.Count > 0) data["officeImages"] = images;
+    }
+
+    private PreviewOffice(bool zh, Func<bool> current, Stopwatch clock)
     {
         this.zh = zh; this.current = current; this.clock = clock;
+    }
+
+    private PreviewOffice(ZipArchive zip, List<uint> checksums, bool zh, Func<bool> current, Stopwatch clock,
+        Func<Stream, string, Func<bool>, object> stageImage) : this(zh,current,clock)
+    {
         this.stageImage = stageImage;
         for (int i = 0; i < zip.Entries.Count; i++)
         {
@@ -91,7 +111,7 @@ internal sealed partial class PreviewOffice
 
     private void VerifyTime()
     {
-        if (!current() || clock.ElapsedMilliseconds >= 700) throw new TimeoutException();
+        if (!current() || clock.ElapsedMilliseconds >= 3500) throw new TimeoutException();
     }
 
     private void Xml(string path, string local, XNamespace ns, Action<XmlReader> visit)

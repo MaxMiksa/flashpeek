@@ -206,7 +206,7 @@ test("Office Markdown is explicit, inert, and cannot carry a save capability", (
   assert.equal(isOfficeMarkdown(office), true);
   assert.equal(validOfficeFields(office), true);
   for (const changed of [{editable:true}, {editable:false}, {saveMode:"manual"}, {body:undefined},
-    {bodyFormat:undefined}, {bodyFormat:"html"}, {name:"report.md"}, {name:"report.doc"}, {truncated:"false"}])
+    {bodyFormat:undefined}, {bodyFormat:"html"}, {name:"report.md"}, {truncated:"false"}])
     assert.equal(validOfficeFields({...office, ...changed}), false);
   assert.equal(validOfficeFields({name:"budget.xls", notice:{kind:"unsupported"}}), true);
   assert.equal(validOfficeFields({name:"notes.md", body:"Ordinary Markdown", editable:true}), true);
@@ -236,7 +236,9 @@ test("native media request accepts only allowlisted, bounded staging assets", ()
   for (const asset of ["../media.flac", "https://example.invalid/media.flac", "media.flac:ads", "media.mp4"])
     assert.equal(isPlayback({...audio,asset},16000), false);
   assert.equal(isPlayback(video,mediaByteLimit + 1), false);
-  assert.equal(isPlayback({...video,width:3840},16000), false);
+  assert.equal(isPlayback({...video,width:3840,height:2160},16000), true);
+  assert.equal(isPlayback({...video,width:4096,height:2160},16000), true);
+  assert.equal(isPlayback({...video,width:4096,height:2198},16000), false);
   assert.equal(isPlayback({...audio,durationMs:0},16000), false);
 });
 
@@ -307,4 +309,29 @@ test("notices accept only known kinds and localize unknown codes by kind", () =>
   assert.equal(noticeReason({kind:"limit", code:"constructor"}, false), noticeReason({kind:"limit"}, false));
   assert.deepEqual(previewWindowSize({notice:true}), {width:420,height:200});
   assert.deepEqual(previewWindowSize({notice:true}, {width:360,height:240}), {width:240,height:160});
+});
+
+test("the atlas is sanitized in full and cannot mix paged source with its visual", async () => {
+  const hooks = registerHooks({resolve(specifier, context, next) {
+    return next(specifier.startsWith("./") && !/\.[a-z]+$/.test(specifier) ? specifier + ".ts" : specifier, context);
+  }});
+  const dir = await mkdtemp(join(tmpdir(), "atlas-"));
+  try {
+    const {previewPayload} = await import("./preview-payload.ts");
+    const {inertSvg} = await import("./visual-source.ts");
+    assert.ok(inertSvg("<svg>" + "<g/>".repeat(32767) + "</svg>"));
+    assert.equal(inertSvg("<svg>" + "<g/>".repeat(32768) + "</svg>"),undefined);
+    assert.equal(inertSvg("<svg>" + "<g>".repeat(48) + "</g>".repeat(48) + "</svg>"),undefined);
+    const atlas = await readFile(new URL("../test-data/07-svg-03-large-layered-atlas.svg",import.meta.url),"utf8");
+    await writeFile(join(dir,"source.txt"),atlas);
+    const data = {name:"atlas.svg",size:Buffer.byteLength(atlas),body:"",visualSource:{kind:"svg",staged:true}};
+    const request = join(dir,"request.previewreq");
+    const item = await previewPayload({...data},request);
+    assert.equal(item.body,atlas);
+    assert.ok(item.svgPreview.src.startsWith("data:image/svg+xml,"));
+    assert.equal(item.editable,false);
+    await assert.rejects(previewPayload({...data,textPaging:{}},request));
+    await writeFile(join(dir,"source.txt"),atlas.replace("</svg>", "<script/></svg>"));
+    assert.equal((await previewPayload({...data},request)).svgPreview,undefined);
+  } finally { hooks.deregister(); await rm(dir,{recursive:true,force:true}); }
 });

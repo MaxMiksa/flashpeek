@@ -1,4 +1,4 @@
-"""Offline Windows media regressions. Requires FFmpeg and Pillow on PATH."""
+"""Offline Windows media regressions. Uses FFmpeg, Pillow and the dataset generator’s Python dependencies."""
 
 import argparse
 import contextlib
@@ -98,6 +98,74 @@ class Consoles:
         print(f"Preview chain conhost.exe: 0 observed ({self.samples} process snapshots, 5 ms polling).")
 
 
+def check_binary_office(root, samples, inspect):
+    import runpy
+    compound = runpy.run_path(str(Path(__file__).with_name("generate-test-dataset.py")))["compound_document"]
+    doc = next(samples.glob("17-edge-07-*"))
+    assert "Preview legacy binary document" in inspect(doc)["body"]
+    # Give the fixture's paragraph mark a built-in Heading 2 PAPX run.
+    word = bytearray(4096)
+    template = doc.read_bytes()
+    fib = template.index(b"\xec\xa5\xc1\x00")
+    word[:] = template[fib:fib+4096]
+    text = "Heading sample\r"
+    word[1024:1024+len(text)*2] = text.encode("utf-16le")
+    struct.pack_into("<I", word, 76, len(text))
+    table = struct.pack("<BIIIHIH", 2, 16, 0, len(text), 0, 1024, 0)
+    struct.pack_into("<II", word, 154+13*8, len(table), 12)
+    table += struct.pack("<3I", 1024, 1024+len(text)*2, 4)
+    struct.pack_into("<IIB", word, 2048, 1024, 1024+len(text)*2, 250)
+    struct.pack_into("<BH", word, 2548, 2, 2)
+    word[2559] = 1
+    headed = root / "heading.doc"
+    compound(headed, {"0Table": table, "WordDocument": word})
+    assert inspect(headed)["body"] == "## Heading sample"
+    cycle = bytearray(doc.read_bytes())
+    sector = struct.unpack_from("<I", cycle, 48)[0]
+    fat = struct.unpack_from("<I", cycle, 76)[0]
+    struct.pack_into("<I", cycle, (fat + 1) * 512 + sector * 4, sector)
+    bad = root / "cycle.doc"
+    bad.write_bytes(cycle)
+    assert inspect(bad)["notice"]["code"] == "invalid-office"
+
+    def record(kind, body=b""):
+        return struct.pack("<HH", kind, len(body)) + body
+    def bof(kind):
+        return record(0x809, struct.pack("<HH", 0x600, kind) + bytes(12))
+    def bounds(at):
+        return record(0x85, struct.pack("<IBBBB", at, 0, 0, 4, 0) + b"Grid")
+    sst = record(0xfc, struct.pack("<IIHB", 1, 1, 5, 0) + b"Nor") + record(0x3c, b"\x00th")
+    globals_ = bof(5) + record(0xe0, bytes(20)) + record(0xe0, struct.pack("<HH", 0, 14) + bytes(16)) + sst
+    offset = len(globals_ + bounds(0) + record(10))
+    cell = struct.pack("<HHH", 0, 0, 0)
+    values = record(0xfd, cell + bytes(4)) + record(0x203, struct.pack("<HHHd", 1, 0, 0, 42.5))
+    values += record(0x205, struct.pack("<HHHBB", 1, 1, 0, 1, 0))
+    values += record(6, struct.pack("<HHHd", 2, 0, 0, 1234) + bytes(8))
+    values += record(0x203, struct.pack("<HHHd", 3, 0, 1, 1))  # 1900-01-01, not OLE day 1
+    values += record(0x27e, struct.pack("<HHHi", 4, 0, 0, 777 << 2 | 2))
+    sheet = bof(16) + values + record(0xe5, struct.pack("<5H", 1, 0, 0, 0, 1)) + record(10)
+    xls = root / "sheet.xls"
+    compound(xls, {"Workbook": globals_ + bounds(offset) + record(10) + sheet})
+    payload = inspect(xls)
+    assert payload["officeSheets"][0]["name"] == "Grid" and payload["officeSheets"][0]["merges"]
+    assert all(s in payload["body"] for s in ("North", "42", "TRUE", "1234", "777", r"1900\-01\-01"))
+    compound(xls, {"Workbook": bof(5) + record(0x2f, bytes(12)) + record(10)})
+    assert inspect(xls)["notice"]["code"] == "office-protected"
+
+    def atom(kind, body, flags=0):
+        return struct.pack("<HHI", flags, kind, len(body)) + body
+    listing = b"".join(atom(1011, struct.pack("<I", i) + bytes(16)) for i in (3, 2))
+    document = atom(1000, atom(4080, listing, 15), 15)
+    first = atom(1006, atom(4000, "Second page".encode("utf-16le")), 15)
+    slides = document + first + atom(1006, atom(4008, b"First page"), 15)
+    directory = atom(6002, struct.pack("<4I", 3 << 20 | 1, 0, len(document), len(document + first)))
+    edit = atom(4085, bytes(12) + struct.pack("<II", len(slides), 1) + bytes(8))
+    current = atom(4086, struct.pack("<III", 20, 0xe391c05f, len(slides + directory)) + bytes(12))
+    ppt = root / "deck.ppt"
+    compound(ppt, {"Current User": current, "PowerPoint Document": slides + directory + edit})
+    assert [s["title"] for s in inspect(ppt)["officeSlides"]] == ["First page", "Second page"]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("test_workspace", type=Path, nargs="?", help="Offline test workspace printed by Test-Preview.ps1")
@@ -120,10 +188,32 @@ def main():
             if root.drive.casefold() != opts.cross_volume_root.resolve().drive.casefold() else None)
 
         def inspect(path, staging=requests):
-            return json.loads(run(suite / "RequestTests.exe", "--inspect", path, staging, suite / "PreviewMedia.exe"))
+            import ctypes
+            raw = run(suite / "RequestTests.exe", "--inspect", path, staging, suite / "PreviewMedia.exe")
+            try:
+                return json.loads(raw)
+            except UnicodeDecodeError:
+                return json.loads(raw.decode("cp" + str(ctypes.windll.kernel32.GetOEMCP())))
 
+        samples = Path(__file__).resolve().parents[1] / "test-data"
+        atlas = inspect(next(samples.glob("07-svg-03-*")))
+        assert atlas["visualSource"] == {"kind": "svg", "staged": True} and "textPaging" not in atlas
+        edge = root / "boundary.svg"
+        edge.write_bytes(b"<svg>" + b" " * ((2 << 20) - 11) + b"</svg>")
+        assert inspect(edge)["visualSource"]["staged"]
+        with edge.open("ab") as stream:
+            stream.write(b" ")
+        paged = inspect(edge)
+        assert "textPaging" in paged and "visualSource" not in paged
+        for _ in range(3):
+            ms, book = elapsed(lambda: inspect(next(samples.glob("10-xlsx-03-*"))))
+            assert len(book["officeSheets"]) == 5 and book["bodyFormat"] == "office-markdown" and book["truncated"]
+            print(f"Large XLSX: {len(book['officeSheets'])} sheets, {ms:.0f} ms including process startup")
+        movie = inspect(next(samples.glob("13-video-03-*")))
+        assert movie["media"]["width"] == 3840 and movie["media"]["height"] == 2160 and "poster" not in movie
+        check_binary_office(root, samples, inspect)
         mp4 = root / "poster.mp4"
-        encode("-f", "lavfi", "-i", "color=c=blue:s=3840x2160:r=2", "-t", "1",
+        encode("-f", "lavfi", "-i", "color=c=blue:s=4224x2160:r=2", "-t", "1",
                "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", mp4)
         with Consoles() as consoles:
             check_cli(suite)
@@ -144,7 +234,7 @@ def main():
                     separate.append(elapsed(old_poster)[0])
                     jpg.unlink()
         consoles.report()
-        report("4K MP4 native probe+poster / probe-or-poster", merged, separate)
+        report("Over-limit MP4 native probe+poster / probe-or-poster", merged, separate)
         for extension in ("mp4", "m4v", "mov", "mkv", "webm"):
             path = root / ("poster." + extension)
             if extension == "webm":
@@ -153,7 +243,7 @@ def main():
                 encode("-i", mp4, "-c", "copy", path)
             rendered = inspect(path)
             assert rendered.get("poster") and "media" not in rendered, (extension, rendered)
-            assert (rendered["width"], rendered["height"]) == (3840, 2160), rendered
+            assert (rendered["width"], rendered["height"]) == (4224, 2160), rendered
             assert rendered["imageWidth"] <= 2048 and rendered["imageWidth"] * rendered["imageHeight"] <= 3_000_000
 
         timed = root / "timed.mp4"
@@ -245,7 +335,7 @@ def main():
             assert (modern["width"], modern["height"]) == (64, 32), modern
         else:
             assert modern["notice"]["code"] == "image-codec-unavailable" and modern["noticeDetail"], modern
-        print("Backend media: five 4K posters, timestamped frames, 128 MiB playback, animated originals and AVIF passed."
+        print("Backend media: five over-limit posters, timestamped frames, 128 MiB playback, animated originals and AVIF passed."
               + (" Cross-volume playback passed." if cross_requests else ""))
 
 

@@ -212,7 +212,7 @@ internal static class PreviewOverview
     {
         var result = new Summary("zip");
         var watch = Stopwatch.StartNew();
-        Func<bool> withinBudget = () => current() && watch.ElapsedMilliseconds < 600;
+        Func<bool> withinBudget = () => current() && watch.ElapsedMilliseconds < 2000;
         // Framework ZipArchive exposes sizes and decoded names, but not encryption bits.
         // Bound and verify the central directory before allowing its eager enumeration.
         var names = new List<string>();

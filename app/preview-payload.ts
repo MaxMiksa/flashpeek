@@ -1,4 +1,4 @@
-import { lstat } from "fs/promises";
+import { lstat, readFile } from "fs/promises";
 import { dirname, join } from "path";
 import { isFontSpecimen, isOfficeMarkdown, isOverview, isPlayback, isRaster, isTextPaging, isVisualSource,
   stagedTextLimit as textLimit, validFolderPages, validOfficeFields, whole, type FolderPages, type FontSpecimen,
@@ -24,7 +24,7 @@ export type Item = {
 };
 
 export async function previewPayload(value: unknown, request: string, supersedes?: string, nested = false): Promise<Item> {
-  const data = value as Item;
+  let data = value as Item;
   if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid request");
   const has = (key: keyof Item) => data[key] !== undefined;
   if (typeof data.name !== "string" || data.name.length > 255 ||
@@ -52,6 +52,15 @@ export async function previewPayload(value: unknown, request: string, supersedes
       (has("notice") ? !isNotice(data.notice) : has("image") ? !isRaster(data) :
         has("overview") ? !isOverview(data.overview) : has("media") ? !isPlayback(data.media, data.size) :
           typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
+  if (data.visualSource?.kind === "svg" && data.visualSource.staged) {
+    if (data.body !== "" || data.truncated || data.size > 2 * 1024 * 1024) throw Error("Invalid SVG request");
+    const path = join(dirname(request), "source.txt");
+    const info = await lstat(path);
+    if (!info.isFile() || info.size > 3 * data.size) throw Error("Invalid SVG source");
+    const body = await readFile(path, "utf8");
+    if (body.length > 2 * 1024 * 1024) throw Error("Invalid SVG source");
+    data = {...data, body};
+  }
   const readOnlyReason = data.notice || data.textPaging ? undefined : readOnlyFrom({...data, encoding:data.encoding?.toLowerCase()});
   const canEdit = !nested && !data.textPaging && !isOfficeMarkdown(data) && !readOnlyReason && data.visualSource?.kind !== "svg" &&
     typeof data.body === "string" && !data.truncated;

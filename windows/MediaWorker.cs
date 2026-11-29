@@ -133,7 +133,7 @@ internal static class MediaWorker
         Dictionary<string, object> result;
         string status = Run(worker, "probe-or-poster \"" + source + "\" \"" + poster + "\" --ext " + ext +
             (asset == null ? "" : " --stage \"" + asset + "\""), "media-failed", current,
-            out result, null, cancellation, asset == null ? 1400 : 2500);
+            out result, null, cancellation, asset != null ? 6500 : new FileInfo(source).Length >= 8 * 1024 * 1024 ? 4000 : 1600);
         if (status != null) return status;
         object decision;
         if (kind == "video" && result.TryGetValue("poster", out decision) && Object.Equals(decision, true))
@@ -145,7 +145,7 @@ internal static class MediaWorker
         duration = PositiveInt(result, "durationMs");
         int w = PositiveInt(result, "width"), h = PositiveInt(result, "height");
         if (duration == 0 || duration > 604800000 || (kind == "video"
-            ? w == 0 || h == 0 || w > 2048 || h > 2048 || w * h > 3000000
+            ? w == 0 || h == 0 || w > 4096 || h > 4096 || w * h > 9000000
             : w != 0 || h != 0)) return "media-failed";
         data["media"] = new { kind, asset = "media." + ext, durationMs = duration, width = w, height = h };
         return null;
@@ -156,7 +156,7 @@ internal static class MediaWorker
     {
         Dictionary<string, object> result;
         return Run(worker, "stage-playback \"" + source + "\" \"" + output + "\"", "media-failed",
-            current, out result, null, cancellation, 2500);
+            current, out result, null, cancellation, 6500);
     }
 
     internal static string PdfText(string worker, string source, string temporary, Func<bool> current, WaitHandle stop, int page)

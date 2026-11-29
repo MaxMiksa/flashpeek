@@ -20,7 +20,7 @@ internal sealed partial class PreviewRequest : IDisposable
     private static readonly HashSet<string> TextNames = new HashSet<string>(
         new[] { "readme", "license", "dockerfile", "makefile", ".gitignore", ".gitattributes", ".env.example" },
         StringComparer.OrdinalIgnoreCase);
-    private static readonly string[] Markers = { "request.previewreq", "request.tmp", "preparing", "presented", "ready",
+    private static readonly string[] Markers = { "source.txt", "request.previewreq", "request.tmp", "preparing", "presented", "ready",
         "ready.tmp", "failed", "open", "locate", "closed", "recycle", "recycle.tmp", "blocked", "save.json", "save.tmp",
         "save-result.json", "save-result.tmp", "media.tmp", "visual.gif", "visual.webp", "cancelled",
         "navigate.json", "navigate.tmp", "navigate-result.json", "navigate-result.tmp",
@@ -207,7 +207,7 @@ internal sealed partial class PreviewRequest : IDisposable
                         }
                         else
                         {
-                            failure = ReadText(stream, version.Length, source, ext,
+                            failure = request.ReadText(stream, version.Length, source, ext,
                                 editMode, readOnly, writable, redirected,
                                 version, data, out request.edit, out request.textPaging) ? null : "invalid-text";
                             if (request.textPaging != null && linked != null) request.textPaging.LinkedPath = linked.ResolvedPath;
@@ -480,13 +480,14 @@ internal sealed partial class PreviewRequest : IDisposable
             using (new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete)) { }
     }
 
-    private static bool ReadText(FileStream stream, long size, string path, string ext, string editMode,
+    private bool ReadText(FileStream stream, long size, string path, string ext, string editMode,
         bool readOnly, bool writable, bool redirected,
         PreviewEdit.Version version, Dictionary<string, object> data, out PreviewEdit edit, out TextSession paging)
     {
         edit = null;
         paging = null;
-        var bytes = new byte[(int)Math.Min(size, PreviewEdit.TextLimit)];
+        bool fullSvg = ext == "svg" && size <= 2 * 1024 * 1024;
+        var bytes = new byte[(int)Math.Min(size, fullSvg ? size : PreviewEdit.TextLimit)];
         int count = Read(stream, bytes);
         bool truncated = size != count || !writable && stream.Length != count;
         int bom = count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
@@ -534,7 +535,7 @@ internal sealed partial class PreviewRequest : IDisposable
                 if (c == '\n') lf = true;
                 else if (i + 1 < length && chars[i + 1] == '\n') { crlf = true; i++; }
                 else cr = true;
-                if (lines < PreviewEdit.LineLimit) chars[write++] = '\n';
+                if (fullSvg || lines < PreviewEdit.LineLimit) chars[write++] = '\n';
                 else truncated = true;
                 lines++;
                 column = 0;
@@ -542,7 +543,7 @@ internal sealed partial class PreviewRequest : IDisposable
             else
             {
                 if (Char.IsControl(c) && c != '\t' || c == '\uFFFE' || c == '\uFFFF') return false;
-                if (lines <= PreviewEdit.LineLimit && column < PreviewEdit.ColumnLimit)
+                if (fullSvg || lines <= PreviewEdit.LineLimit && column < PreviewEdit.ColumnLimit)
                     chars[write++] = c;
                 else if (lines <= PreviewEdit.LineLimit && column == PreviewEdit.ColumnLimit)
                 {
@@ -556,14 +557,23 @@ internal sealed partial class PreviewRequest : IDisposable
         data["truncated"] = truncated;
         data["body"] = new string(chars, 0, write);
         data["encoding"] = encodingName;
-        if (size > PreviewEdit.TextLimit)
+        if (size > PreviewEdit.TextLimit && !fullSvg)
         {
             paging = new TextSession { Encoding = encodingName, Bom = bom, Size = size, Version = version,
                 Head = (string)data["body"] };
             paging.End = paging.Prefix(bytes, count);
             data["textPaging"] = paging.Page("head", 0, paging.End);
         }
-        if (ext == "svg") data["visualSource"] = new { kind = "svg" }; // Inert text; consumer must sanitize before rendering.
+        if (fullSvg && !truncated)
+        {
+            if (size > PreviewEdit.TextLimit)
+            {
+                File.WriteAllText(Path.Combine(directory, "source.txt"), (string)data["body"], Utf8);
+                data["body"] = "";
+                data["visualSource"] = new { kind = "svg", staged = true };
+            }
+            else data["visualSource"] = new { kind = "svg" };
+        } // Inert text; consumer must sanitize before rendering.
         // The caller has already pinned and validated the path used to open it.
         string reason = redirected ? "directory-link" :
             encodingName != "utf-8" ? "non-utf8" : truncated ? "truncated" :

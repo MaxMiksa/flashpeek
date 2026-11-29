@@ -839,8 +839,8 @@ bool playable(IMFSourceReader* reader, bool video, Size& dimensions, ULONGLONG& 
     check(reader->GetNativeMediaType(stream, 0, &native));
     if (video) {
         check(MFGetAttributeSize(native.Get(), MF_MT_FRAME_SIZE, &dimensions.w, &dimensions.h));
-        if (!dimensions.w || !dimensions.h || dimensions.w > 2048 || dimensions.h > 2048 ||
-            dimensions.w * dimensions.h > 3000000) {
+        if (!dimensions.w || !dimensions.h || dimensions.w > 4096 || dimensions.h > 4096 ||
+            dimensions.w * dimensions.h > 9000000) {
             if (fallback) return false;
             throw Limit::Pixels;
         }
@@ -875,7 +875,7 @@ ULONGLONG canonicalPcmDuration(Source* source) {
 }
 
 void probeOrPoster(const wchar_t* path, std::wstring_view ext, const wchar_t* output, const wchar_t* staged) {
-    auto source = openLocal(path, maxVideoRead);
+    auto source = openLocal(path, 128ull << 20);
     if (source->Length() > (128ull << 20)) throw Limit::Bytes;
     if (output && ext == L"wav") {
         const auto duration = canonicalPcmDuration(source.Get());
@@ -1009,12 +1009,12 @@ static int runMedia(int argc, wchar_t** argv) {
     }
     try {
         if (mode == L"stage-playback") {
-            const File job(startLimits(48ull << 20, 2400));
+            const File job(startLimits(48ull << 20, 6000));
             stagePlayback(argv[2], argv[3]);
             std::puts("{}");
             return 0;
         }
-        const DWORD milliseconds = combined && argc == 8 ? 2400 : (combined || mode == L"probe" || mode == L"poster") ? 1250 :
+        const DWORD milliseconds = combined && argc == 8 ? 6000 : (combined || mode == L"probe") ? 3500 : mode == L"poster" ? 1250 :
             mode == L"video-frame" ? 1100 : 5000;
         const File job(startLimits((combined || mode == L"poster" || mode == L"probe" || mode == L"video-frame" ||
             mode == L"raw" ? 256ull : 160ull) << 20, milliseconds));

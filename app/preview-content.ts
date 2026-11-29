@@ -7,7 +7,7 @@ const videoAsset = /^media\.(?:mp4|m4v|mov|webm|mkv)$/;
 export type OverviewRow = {name: string; directory: boolean; encrypted: boolean; size: number; packed: number; modified: number;
   cloud?: boolean; link?: boolean; partial?: boolean; extractable?: boolean; sizeKnown?: boolean | null};
 export type FolderPages = {count: number; total: number};
-export type VisualSource = {kind: "svg"} | {kind: "gif" | "webp"; asset: string; width: number; height: number};
+export type VisualSource = {kind: "svg"; staged?:true} | {kind: "gif" | "webp"; asset: string; width: number; height: number};
 export type Overview = {
   kind: "folder" | "zip" | "rar" | "7z"; files: number; folders: number; total: number; bytes: number; packedBytes: number;
   compression: number | null; truncated: boolean; timedOut: boolean; listLimited: boolean; skipped: number;
@@ -42,9 +42,10 @@ export function whole(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): v
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 }
 
-export function validPixels(width: unknown, height: unknown, staged = false) {
-  const side = staged ? 2048 : 12000;
-  return whole(width, 1, side) && whole(height, 1, side) && width * height <= (staged ? 3_000_000 : 50_000_000);
+export function validPixels(width: unknown, height: unknown, staged: boolean | "video" = false) {
+  const side = staged === "video" ? 4096 : staged ? 2048 : 12000;
+  const pixels = staged === "video" ? 9_000_000 : staged ? 3_000_000 : 50_000_000;
+  return whole(width, 1, side) && whole(height, 1, side) && width * height <= pixels;
 }
 
 export function isRaster(value: unknown): value is Raster {
@@ -100,7 +101,7 @@ export function parseFolderPage(value: unknown, paging: FolderPages, page: numbe
 
 export function isVisualSource(value: unknown, body: boolean, raster: boolean): value is VisualSource {
   const v = record(value);
-  return !!v && (v.kind === "svg" ? body && !raster && v.asset === undefined :
+  return !!v && (v.kind === "svg" ? body && !raster && v.asset === undefined && (v.staged === undefined || v.staged === true) :
     raster && (v.kind === "gif" || v.kind === "webp") && v.asset === "visual." + v.kind &&
     validPixels(v.width, v.height, true));
 }
@@ -119,7 +120,6 @@ export function parseArchiveReply(value: unknown, revision: number) {
 }
 
 const officeName = /\.(?:docx?|xlsx?|pptx?)$/i;
-const openXmlName = /\.(?:docx|xlsx|pptx)$/i;
 export function isOfficeMarkdown(value: unknown) {
   const v = record(value);
   return v?.bodyFormat === "office-markdown";
@@ -129,11 +129,11 @@ export function validOfficeFields(value: unknown) {
   const v = record(value);
   if (!v || typeof v.name !== "string") return false;
   if (!validHints(v.officeImages, 16, /\.docx$/i, imageHint) ||
-      !validHints(v.officeSheets, 64, /\.xlsx$/i, sheetHint) ||
-      !validHints(v.officeSlides, 256, /\.pptx$/i, (slide, index) =>
+      !validHints(v.officeSheets, 64, /\.xlsx?$/i, sheetHint) ||
+      !validHints(v.officeSlides, 256, /\.pptx?$/i, (slide, index) =>
         slide.index === index + 1 && shortText(slide.title, 160) && shortText(slide.snippet, 240))) return false;
   if (isOfficeMarkdown(v))
-    return openXmlName.test(v.name) && typeof v.body === "string" && typeof v.truncated === "boolean" &&
+    return officeName.test(v.name) && typeof v.body === "string" && typeof v.truncated === "boolean" &&
       v.editable === undefined && v.saveMode === undefined;
   if (v.bodyFormat !== undefined) return false;
   return !officeName.test(v.name) || (v.body === undefined && v.editable === undefined && v.saveMode === undefined);
@@ -232,7 +232,7 @@ export function isPlayback(value: unknown, size: unknown): value is Playback {
   const v = record(value);
   if (!v || typeof v.asset !== "string" || !whole(size, 16, mediaByteLimit) || !whole(v.durationMs, 1, maxDurationMs)) return false;
   return v.kind === "audio" ? audioAsset.test(v.asset) && v.width === 0 && v.height === 0 :
-    v.kind === "video" && videoAsset.test(v.asset) && validPixels(v.width, v.height, true);
+    v.kind === "video" && videoAsset.test(v.asset) && validPixels(v.width, v.height, "video");
 }
 
 export function pageTarget(page: number, count: number, step: -1 | 1) {

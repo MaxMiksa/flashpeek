@@ -310,6 +310,9 @@ internal sealed partial class PreviewOffice
             }
             try
             {
+                // On a tiny part, keep the trailing mergeCells metadata, even for a sparse
+                // row outside the viewport. Never drain a large worksheet for it.
+                bool smallPart = parts.ContainsKey(target.Target) && parts[target.Target].Entry.Length <= 65536;
                 Xml(target.Target, "worksheet", S, xml => Children(xml, item => {
                     if (Is(item, "dimension", S))
                     {
@@ -334,12 +337,13 @@ internal sealed partial class PreviewOffice
                     });
                     else if (Is(item, "sheetData", S))
                     {
-                        int row = 0;
+                        int row = 0, visitedCells = 0, visibleText = 0;
                         Children(item, r => {
                             if (!Is(r, "row", S)) return;
                             string index = r.GetAttribute("r");
                             row = index == null ? row + 1 : Positive(index, 1048576);
                             if (row > 1048576) throw new InvalidDataException();
+                            if (row > RowLimit) { sheet.Rows = Math.Max(sheet.Rows, row); if (smallPart) return; throw new XmlLimit(); }
                             bool canInferRow = index == null;
                             int col = 0;
                             Children(r, c => {
@@ -357,7 +361,8 @@ internal sealed partial class PreviewOffice
                                 if (col > 16384) throw new InvalidDataException();
                                 sheet.Rows = Math.Max(sheet.Rows, row);
                                 sheet.Columns = Math.Max(sheet.Columns, col);
-                                if (row > RowLimit || col > ExcelColumns) return;
+                                if (row > RowLimit || ++visitedCells > RowLimit * ExcelColumns) throw new XmlLimit();
+                                if (col > ExcelColumns) return;
                                 var cell = Element(c);
                                 string t = (string)cell.Attribute("t"), value = (string)cell.Element(S + "v");
                                 if (t == "s" && value != null)
@@ -391,6 +396,8 @@ internal sealed partial class PreviewOffice
                                 string[] rowCells;
                                 if (!sheet.Cells.TryGetValue(row, out rowCells)) sheet.Cells.Add(row, rowCells = new string[ExcelColumns]);
                                 rowCells[col - 1] = value;
+                                visibleText += Math.Min(ExcelCellText, (value ?? "").Length);
+                                if (visibleText > PreviewEdit.TextLimit) throw new XmlLimit();
                                 if (cellHintBudget > 0)
                                 {
                                     --cellHintBudget;

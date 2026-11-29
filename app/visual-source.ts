@@ -26,7 +26,7 @@ function safeAttribute(key: string, value: string) {
 }
 
 export function inertSvg(raw: string) {
-  if (!raw || raw.length > 160 * 1024) return;
+  if (!raw || raw.length > 2 * 1024 * 1024) return;
   const body = raw.replace(/^\uFEFF/, "")
     .replace(/^\s*<\?xml\s+version=["']1\.0["'](?:\s+encoding=["']UTF-8["'])?\s*\?>/i, "");
   const stack: string[] = [];
@@ -48,7 +48,7 @@ export function inertSvg(raw: string) {
     const parsed = /^(\/?)([A-Za-z][A-Za-z0-9]*)(?=\s|\/?$)([\s\S]*)$/.exec(body.slice(start + 1, end));
     if (!parsed) return;
     const [,closing, tag, tail] = parsed;
-    if (!shapes.has(tag) || ++count > 8192) return;
+    if (!shapes.has(tag) || (!closing && ++count > 32768)) return;
     if (closing) {
       if (tail.trim() || stack.pop() !== tag) return;
       if (tag !== "title" && tag !== "desc") markup += "</" + tag + ">";
