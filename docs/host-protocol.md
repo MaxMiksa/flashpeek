@@ -46,6 +46,17 @@ The host owns cleanup. Keep staged assets available while displayed, remove comp
 2. The host validates the revision, page bounds, and unchanged original file identity, stages the rendered `image-<64 hex>.png` or `.jpg` in its request namespace, and atomically replaces `pdf-page-result.json` via `pdf-page-result.tmp` with `{ revision, status: "ok", page, pageCount, image, width, height, imageWidth, imageHeight }` (or `{ revision, status: "invalid" | "failed" }`).
 3. Keep the current and previous page images live until the viewer adopts the new snapshot, then clean up command, result, and temporary files with the request.
 
+### Optional PDF text extraction
+
+Hosts that support text extraction for text-based PDFs (no OCR for image-only/scanned PDFs) can set `pdfText: true` alongside `page` and `pageCount` in `request.previewreq`.
+
+1. On demand, the viewer atomically renames `pdf-text.tmp` to `pdf-text.json` containing UTF-8 JSON `{ revision }` (at most 256 bytes, strictly increasing integer `revision` in `1..9007199254740991`, one outstanding request per session).
+2. The host validates the active selection and unchanged original file identity, runs bounded extraction (e.g. 1.8 s worker budget; viewer waits up to 2.8 s), and atomically publishes `pdf-text-result.json` via `pdf-text-result.tmp` (UTF-8 JSON up to 96 KiB).
+3. Reply payloads:
+   - `{ revision, status: "ok" | "truncated", text }`: Extracted text (at most 16,000 UTF-16 code units).
+   - `{ revision, status: "empty" | "failed" | "timeout" | "invalid" }`: `empty` when no extractable text exists, `failed` on extraction failure or changed source file, `timeout` on extraction timeout, and `invalid` when a valid `revision` carries invalid fields. Stale or unrecognizable revisions are ignored without replying.
+4. On close or cancellation, the host stops publishing results, cancels in-flight extraction, and retries cleanup of command, result, and temporary files after worker handles are released.
+
 ## Optional keyboard fallback
 
 If the host still receives `Esc` or a second `Space` on the same selection while Preview is visible, it can launch `Preview.exe` with `--dismiss-preview=<absolute request path>` (plus `--space` as a second argument for Space, which leaves the preview open while editing). Send this only for the current request whose `ready` marker contains `dismiss-v1`.
