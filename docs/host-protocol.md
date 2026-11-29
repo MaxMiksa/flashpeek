@@ -51,7 +51,7 @@ The host owns cleanup. Keep staged assets available while displayed, remove comp
 Hosts that support text extraction for text-based PDFs (no OCR for image-only/scanned PDFs) can set `pdfText: true` alongside `page` and `pageCount` in `request.previewreq`.
 
 1. On demand, the viewer atomically renames `pdf-text.tmp` to `pdf-text.json` containing UTF-8 JSON `{ revision }` (at most 256 bytes, strictly increasing integer `revision` in `1..9007199254740991`; at most one in-flight request plus one queued retry when the previous command file has been taken, with separate 2.8 s queue and reply wait budgets).
-2. The host validates the active selection and unchanged original file identity, runs bounded extraction (e.g. 1.8 s worker budget; viewer waits up to 2.8 s), and atomically publishes `pdf-text-result.json` via `pdf-text-result.tmp` (UTF-8 JSON up to 96 KiB).
+2. The host validates the active selection and unchanged original file identity, runs bounded extraction (e.g. 1.8 s worker budget; viewer waits up to 2.8 s for a reply after publishing the command), and atomically publishes `pdf-text-result.json` via `pdf-text-result.tmp` (UTF-8 JSON up to 96 KiB).
 3. Reply payloads:
    - `{ revision, status: "ok" | "truncated", text }`: Extracted text (at most 16,000 UTF-16 code units).
    - `{ revision, status: "empty" | "failed" | "timeout" | "invalid" }`: `empty` when no extractable text exists, `failed` on extraction failure or changed source file, `timeout` on extraction timeout, and `invalid` when a valid `revision` carries invalid fields. Stale or unrecognizable revisions are ignored without replying.
