@@ -35,7 +35,7 @@ internal sealed partial class PreviewOffice
     }
 
     internal static string Read(Stream file, string ext, bool zh, Func<bool> current, Dictionary<string, object> data,
-        Func<Stream, string, Func<bool>, object> stageImage = null)
+        Func<Stream, string, Func<bool>, object> stageImage = null, Func<byte[], string> stageFrame = null)
     {
         bool legacy = ext == "doc" || ext == "xls" || ext == "ppt";
         byte[] magic = new byte[8], compound = { 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1 };
@@ -64,6 +64,7 @@ internal sealed partial class PreviewOffice
         {
             if (zip.Entries.Count != flags.Count) throw new InvalidDataException();
             var office = new PreviewOffice(zip, checksums, zh, current, clock, stageImage);
+            office.stageFrame = stageFrame;
             try
             {
                 if (ext == "docx") office.Word();
@@ -111,7 +112,7 @@ internal sealed partial class PreviewOffice
 
     private void VerifyTime()
     {
-        if (!current() || clock.ElapsedMilliseconds >= 3500) throw new TimeoutException();
+        if (!current() || clock.ElapsedMilliseconds >= 3500 || renderTime.IsRunning && renderTime.ElapsedMilliseconds >= 4200) throw new TimeoutException();
     }
 
     private void Xml(string path, string local, XNamespace ns, Action<XmlReader> visit)

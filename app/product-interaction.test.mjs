@@ -108,7 +108,7 @@ test("adjacent-file bindings yield to editing, search, PDF paging and zoomed ima
   assert.deepEqual(navigationKeys(undefined, idle), {});
   assert.deepEqual(navigationKeys({previous:false,next:true}, idle), {"alt+right":"next",right:"next"});
   for (const mode of ["editing", "input"]) assert.deepEqual(navigationKeys(both, {...idle,[mode]:true}), {});
-  for (const mode of ["pdf", "zoomed"]) assert.deepEqual(navigationKeys(both, {...idle,[mode]:true}),
+  for (const mode of ["pdf", "slides", "zoomed"]) assert.deepEqual(navigationKeys(both, {...idle,[mode]:true}),
     {"alt+left":"previous","alt+right":"next"});
 });
 

@@ -224,13 +224,27 @@ internal static partial class RequestTests
         using (var zip = new ZipArchive(File.Create(slides), ZipArchiveMode.Create))
         {
             AddPart(zip, "ppt/presentation.xml", "<p:presentation xmlns:p='" + p + "' xmlns:r='" + officeRel +
-                "'><p:sldIdLst><p:sldId r:id='s'/></p:sldIdLst></p:presentation>");
+                "'><p:sldIdLst><p:sldId r:id='s'/></p:sldIdLst><p:sldSz cx='9144000' cy='5143500'/></p:presentation>");
             AddPart(zip, "ppt/_rels/presentation.xml.rels", "<Relationships xmlns='" + rel + "'><Relationship Id='s' Type='" +
                 officeRel + "/slide' Target='slides/slide1.xml'/></Relationships>");
+            AddPart(zip, "ppt/slides/_rels/slide1.xml.rels","<Relationships xmlns='"+rel+"'><Relationship Id='l' Type='"+
+                officeRel+"/slideLayout' Target='../slideLayouts/layout.xml'/><Relationship Id='v' Type='"+officeRel+
+                "/image' Target='../media/graphic.svg'/></Relationships>");
+            AddPart(zip,"ppt/slideLayouts/layout.xml","<p:sldLayout xmlns:p='"+p+"' xmlns:a='"+a+
+                "'><p:cSld><p:bg><p:bgPr><a:solidFill><a:schemeClr val='accent1'/></a:solidFill></p:bgPr></p:bg>"+
+                "<p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type='title'/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm>"+
+                "<a:off x='4572000' y='0'/><a:ext cx='4572000' cy='914400'/></a:xfrm></p:spPr></p:sp></p:spTree></p:cSld></p:sldLayout>");
+            AddPart(zip,"ppt/theme/theme1.xml","<a:theme xmlns:a='"+a+"'><a:themeElements><a:clrScheme>"+
+                "<a:accent1><a:srgbClr val='CCDDFF'/></a:accent1></a:clrScheme></a:themeElements></a:theme>");
+            AddPart(zip,"ppt/media/graphic.svg","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' onload='untrusted()'>"+
+                "<path fill='#006633' d='M0 0H10V10H0Z'/><image href='https://example.invalid/a'/>"+
+                "<script><rect width='10' height='10' fill='red'/></script></svg>");
             AddPart(zip, "ppt/slides/slide1.xml", "<p:sld xmlns:p='" + p + "' xmlns:a='" + a +
                 "'><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type='title'/></p:nvPr></p:nvSpPr>" +
-                "<p:txBody><a:p><a:r><a:t>Overview &amp; Scope</a:t></a:r></a:p></p:txBody></p:sp>" +
-                "<p:sp><p:txBody><a:p><a:r><a:t>First line</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>");
+                "<p:spPr><a:solidFill><a:srgbClr val='FF0000'/></a:solidFill></p:spPr><p:txBody><a:p><a:r><a:t>Overview &amp; Scope</a:t></a:r></a:p></p:txBody></p:sp>" +
+                "<p:sp><p:txBody><a:p><a:r><a:t>First line</a:t></a:r></a:p></p:txBody></p:sp>"+
+                "<p:pic><p:blipFill><a:blip xmlns:r='"+officeRel+"' r:embed='v'/></p:blipFill><p:spPr><a:xfrm>"+
+                "<a:off x='8229600' y='0'/><a:ext cx='914400' cy='914400'/></a:xfrm></p:spPr></p:pic></p:spTree></p:cSld></p:sld>");
         }
         WritePdfObjects(pdf, new[] { "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 110 100] /Contents 4 0 R >>", PdfStream("0 0 0 rg 0 0 20 20 re f") });
@@ -261,8 +275,34 @@ internal static partial class RequestTests
         using (var request = PreviewRequest.Stage(slides, root, worker))
         {
             var slide = At((ArrayList)ReadSessionFile(request, "request.previewreq")["officeSlides"], 0);
+            using (var frame = new Bitmap(Path.Combine(root,(string)ObjectAt(slide,"frame")["asset"]))) {
+                Require(frame.Width == 1024 && frame.Height == 576,"16:9 presentation frame");
+                Require(frame.GetPixel(2,2).ToArgb()==Color.FromArgb(204,221,255).ToArgb(),"layout background uses theme color");
+                Require(frame.GetPixel(600,98).ToArgb()==Color.Red.ToArgb(),"omitted title transform inherits layout bounds");
+                Require(frame.GetPixel(1000,98).ToArgb()==Color.FromArgb(0,102,51).ToArgb(),"inert vector paints above prior shape");
+            }
             Require((int)slide["index"] == 1 && (string)slide["title"] == "Overview & Scope" && (string)slide["snippet"] == "First line",
                 "PowerPoint emits a plain-text, one-based slide outline");
+        }
+        // Exercise the real request/cache lifetime, not just XML parsing.
+        if (Directory.Exists("test-data")) foreach (string deck in Directory.GetFiles("test-data","*.pptx"))
+        using (var request = PreviewRequest.Stage(Path.GetFullPath(deck),root,worker)) {
+            var pages = (ArrayList)ReadSessionFile(request,"request.previewreq")["officeSlides"];
+            var match = System.Text.RegularExpressions.Regex.Match(deck,@"-(\d+)-slides\.pptx$");
+            if (match.Success) Require(pages.Count == Int32.Parse(match.Groups[1].Value),"all fixture pages");
+            foreach(Dictionary<string,object> page in pages) {
+                Require(page.ContainsKey("frame"),deck + " frame " + page["index"]);
+                var frame = ObjectAt(page,"frame");
+                using (var bmp = new Bitmap(Path.Combine(root,(string)frame["asset"]))) {
+                    Require(bmp.Width == (int)frame["width"] && bmp.Height == (int)frame["height"],"frame dimensions match PNG");
+                    bool painted=false;
+                    int corner=bmp.GetPixel(0,0).ToArgb();
+                    for(int y=0;y<bmp.Height && !painted;y+=4)
+                        for(int x=0;x<bmp.Width;x+=4) if(bmp.GetPixel(x,y).ToArgb()!=corner) {painted=true; break;}
+                    Require(painted,"fixture slide has visible content: " + deck);
+                }
+            }
+            Console.WriteLine(Path.GetFileName(deck) + ": " + pages.Count + " rendered slides");
         }
         CheckNestedArchive(fixture, root, worker, new[] { pdf, word, excel, slides },
             new[] { "pageCount", "officeImages", "officeSheets", "officeSlides" });

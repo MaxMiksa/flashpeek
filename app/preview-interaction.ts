@@ -14,13 +14,13 @@ export function videoSeekTarget(time:number, duration:number, direction:-1 | 1) 
   return Math.max(0, Math.min(duration, time + direction * 5));
 }
 
-export function navigationKeys(flags: Navigable | undefined, state: {editing:boolean; input:boolean; pdf:boolean; video?:boolean; zoomed:boolean}) {
+export function navigationKeys(flags: Navigable | undefined, state: {editing:boolean; input:boolean; pdf:boolean; slides?:boolean; video?:boolean; zoomed:boolean}) {
   const bindings: Record<string, Direction> = {};
   if (!flags || state.editing || state.input) return bindings;
   for (const [key, direction] of [["left", "previous"], ["right", "next"]] as const) {
     if (!flags[direction]) continue;
     bindings["alt+" + key] = direction;
-    if (!state.pdf && !state.video && !state.zoomed) bindings[key] = direction;
+    if (!state.pdf && !state.slides && !state.video && !state.zoomed) bindings[key] = direction;
   }
   return bindings;
 }

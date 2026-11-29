@@ -80,6 +80,14 @@ export async function previewPayload(value: unknown, request: string, supersedes
     const info = await lstat(join(dirname(request), next.media.asset));
     if (!info.isFile() || info.size !== next.size) throw Error("Invalid staged media");
   }
+  if (next.officeSlides?.some(page => page.frame)) {
+    const root = dirname(dirname(request));
+    next.officeSlides = await Promise.all(next.officeSlides.map(async page => {
+      if (!page.frame) return page;
+      const info = await optionalStat(join(root, page.frame.asset)).catch(() => null);
+      return info?.isFile() && info.size > 0 && info.size <= 4 * 1024 * 1024 ? page : {...page,frame:undefined};
+    }));
+  }
   if (next.officeImages) {
     const root = dirname(dirname(request));
     const allowed = await Promise.all(next.officeImages.map(async image => {

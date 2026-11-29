@@ -108,6 +108,8 @@ function openingContent(f:Item, headerPinned:boolean, table?:ReturnType<typeof p
     {width:f.media.width,height:f.media.height,footer:96 + header};
   if (f.image || f.svgPreview) return {width:f.width ?? f.svgPreview!.width,height:f.height ?? f.svgPreview!.height,
     footer:header + (f.font ? fontFooterHeight : f.page !== undefined ? 44 : 0)};
+  const slide = f.officeSlides?.find(page => page.frame)?.frame;
+  if (slide) return {width:slide.width,height:slide.height,footer:chrome.height + space.xs};
   if (table) return {panel:gridPanel(table.headers.length,table.rows.length,new Map(),false)};
   if (isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name)) {
     const grid = worksheetPreview(f.body ?? "")[0]?.grid;
@@ -206,7 +208,7 @@ function App() {
   let needsKeyTarget = false;
   let openingSize = minWindow;
   let rootBase = minWindow, sidebar = 0, railBase:typeof minWindow | undefined;
-  const railWidth = signal(0), nestedVideo = signal(false);
+  const railWidth = signal(0), nestedArrowKeys = signal(false);
   let windowBase = minWindow;
   let decoded: ImageBudget | undefined;
   let initialTable: ReturnType<typeof parseDelimited> | undefined;
@@ -857,7 +859,7 @@ function App() {
         updateVisualZoom(openingSize,scale());
         item.set(next);
         railWidth.set(0);
-        nestedVideo.set(false);
+        nestedArrowKeys.set(false);
         editorFocused.set(false);
         saveStatus.set("editable");
         sourceMode.set(invalidTable);
@@ -966,7 +968,7 @@ function App() {
     const f = item();
     if (!f || dismissing()) return;
     const keys = navigationKeys(f.navigable, {editing:editing(), input:searchInputFocused(),
-      video:f.media?.kind === "video" || nestedVideo(), pdf:f.pageCount !== undefined || extension(f) === "pdf", zoomed:imageZoomed()});
+      slides:extension(f) === "pptx" && !!f.officeSlides?.length || nestedArrowKeys(), video:f.media?.kind === "video", pdf:f.pageCount !== undefined || extension(f) === "pdf", zoomed:imageZoomed()});
     if (!Object.keys(keys).length) return;
     return keymap.bind(Object.fromEntries(Object.entries(keys).map(([key, direction]) =>
       [key, () => { if (key.startsWith("alt+") || !editorFocused()) navigate(direction); }])),
@@ -1116,7 +1118,7 @@ function App() {
           f.overview ? <OverviewPreview headerInset={headerInset()} railWidth={railWidth()} onSidebar={sidebarChanged}
             onEntry={entry => {
               if (item() !== f) return;
-              nestedVideo.set(entry?.nested?.media?.kind === "video");
+              nestedArrowKeys.set(entry?.nested?.media?.kind === "video" || entry?.ext === "pptx" && !!entry.nested?.officeSlides?.length);
               const work = win.state()?.display?.visibleBounds.size;
               const content = entry?.nested ? openingContent(entry.nested,true) : entry?.image ??
                 (entry?.body !== undefined ? {body:entry.body,markdown:false,lineNumbers:false} : {notice:true as const});
@@ -1147,7 +1149,7 @@ function App() {
           f.image ? imageView() : <>
           {() => !sourceMode() && markdown ? <View accessibilityElementsHidden={formattedSearch()}
             style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex"}}>
-            <MarkdownPreview onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles}
+            <MarkdownPreview keyboard={() => ext === "pptx" && !searchOpen()} onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles}
               office={isOfficeMarkdown(f)} workbook={isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name)}
               openingSize={openingSize} zh={f.zh} onActionFocus={actionFocused.set}
               request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides} scale={scale()}

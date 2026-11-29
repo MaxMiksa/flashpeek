@@ -94,6 +94,8 @@ internal sealed partial class PreviewRequest
                     created = true;
                     input.CopyTo(file);
                 }
+                bool forSlide = mode.StartsWith("slide:", StringComparison.Ordinal);
+                if (forSlide) mode = mode.Substring(6);
                 string kind;
                 var result = new Dictionary<string, object>();
                 if (officeImageOutputBytes <= 0 || officeImagePixels <= 0 ||
@@ -101,6 +103,7 @@ internal sealed partial class PreviewRequest
                     !current()) return null;
                 int bytes = (int)new FileInfo(output).Length, pixels = (int)result["imageWidth"] * (int)result["imageHeight"];
                 if (bytes > officeImageOutputBytes || pixels > officeImagePixels) return null;
+                if (forSlide) { officeImageOutputBytes -= bytes; officeImagePixels -= pixels; return File.ReadAllBytes(output); }
                 var lease = cache.Stage(Path.GetDirectoryName(directory), kind, null, output);
                 officeImages.Add(lease);
                 officeImageOutputBytes -= bytes;

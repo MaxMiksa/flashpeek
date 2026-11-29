@@ -111,7 +111,7 @@ internal sealed partial class PreviewRequest : IDisposable
             bool zip = ext == "zip";
             bool archive = PreviewOverview.IsArchive(ext);
             bool office = PreviewOffice.Supports(ext), readingCatalog = false;
-            if (cache == null && (mode != null || playback != null || office && worker != null))
+            if (cache == null && (mode != null || playback != null || office && (ext == "pptx" || worker != null)))
                 cache = new PreviewImages(pdf);
             string failure;
             Action start = begin == null ? (Action)null : () => {
@@ -182,7 +182,11 @@ internal sealed partial class PreviewRequest : IDisposable
                             failure = PreviewOffice.Read(stream, ext, (bool)data["zh"], current, data,
                                 worker == null ? (Func<Stream, string, Func<bool>, object>)null :
                                     (input, imageMode, running) => request.StageOfficeImage(input, imageMode, worker, cache,
-                                        running, cancellationSignals));
+                                        running, cancellationSignals), bytes => {
+                                    var lease = cache.Stage(root, "png", bytes, null);
+                                    request.officeImages.Add(lease);
+                                    return lease.Name;
+                                });
                         }
                         else if (playback != null)
                         {

@@ -84,6 +84,11 @@ test("Office images, sheet styling, slide outlines and archive child IDs stay wi
   assert.ok(validOfficeFields({...office,name:"Excel.xlsx",officeSheets:[sheet]}));
   assert.ok(!validOfficeFields({...office,name:"Excel.xlsx",officeSheets:[{...sheet,cells:[{...sheet.cells[0],row:121}]}]}));
   assert.ok(validOfficeFields({...office,name:"Deck.pptx",officeSlides:[{index:1,title:"Title",snippet:"Excerpt"}]}));
+  const page = {index:1,title:"Title",snippet:"Excerpt",frame:{asset,width:1024,height:576}};
+  assert.ok(validOfficeFields({...office,name:"Deck.pptx",officeSlides:[page]}));
+  for (const frame of [{...page.frame,asset:"../" + asset},{...page.frame,width:0},{...page.frame,height:1025}])
+    assert.ok(!validOfficeFields({...office,name:"Deck.pptx",officeSlides:[{...page,frame}]}));
+  assert.ok(!validOfficeFields({...office,name:"Deck.ppt",officeSlides:[page]}));
   assert.equal(slideSections("## 第 1/2 页 · 首页\n\nHello\n## 第 2/2 页\nLater").get(2),"## 第 2/2 页\nLater");
   const base = {revision:1,status:"ok",name:"Report.pdf",size:999,asset:"archive-item-" + "a".repeat(32) + ".pdf"};
   const uuid = "8a35daca-6845-4bed-b8c3-23620120ca51";

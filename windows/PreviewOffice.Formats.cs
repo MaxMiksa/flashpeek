@@ -516,6 +516,11 @@ internal sealed partial class PreviewOffice
         var ids = new List<string>();
         int count = 0;
         Xml(part, "presentation", P, xml => Children(xml, list => {
+            if (Is(list, "sldSz", P)) {
+                int w, h;
+                if (Int32.TryParse(list.GetAttribute("cx"), out w) && Int32.TryParse(list.GetAttribute("cy"), out h) &&
+                    w >= 914400 && h >= 914400 && w <= 51206400 && h <= 51206400) { slideCx = w; slideCy = h; }
+            }
             if (!Is(list, "sldIdLst", P)) return;
             Children(list, slide => {
                 if (!Is(slide, "sldId", P)) return;
@@ -533,14 +538,17 @@ internal sealed partial class PreviewOffice
             var content = new List<string>();
             string titleHint = null, snippetHint = null;
             bool limited = false;
+            XElement tree = null, background = null;
             try
             {
                 readingOutline = true;
                 Xml(target.Target, "sld", P, xml => Children(xml, common => {
                     if (!Is(common, "cSld", P)) return;
                     Children(common, shapes => {
+                        if (Is(shapes, "bg", P)) background = Element(shapes);
                         if (!Is(shapes, "spTree", P)) return;
-                        foreach (var shape in Element(shapes).Descendants().Where(x => x.Name == P + "sp" || x.Name == A + "tc"))
+                        tree = Element(shapes);
+                        foreach (var shape in tree.Descendants().Where(x => x.Name == P + "sp" || x.Name == A + "tc"))
                         {
                             var body = shape.Element(shape.Name == P + "sp" ? P + "txBody" : A + "txBody");
                             if (body == null) continue;
@@ -574,7 +582,9 @@ internal sealed partial class PreviewOffice
             catch (XmlLimit) { limited = output.Truncated = true; }
             catch (TimeoutException) { if (!output.Full || !current()) throw; break; }
             finally { readingOutline = false; }
-            slideHints.Add(new { index = i + 1, title = titleHint ?? snippetHint ?? "", snippet = snippetHint ?? titleHint ?? "" });
+            var hint = new Dictionary<string, object> { {"index", i + 1}, {"title", titleHint ?? snippetHint ?? ""}, {"snippet", snippetHint ?? titleHint ?? ""} };
+            if (tree != null) RenderSlide(target.Target, tree, background, hint);
+            slideHints.Add(hint);
             if (output.Full) continue;
             var page = (i + 1).ToString(CultureInfo.InvariantCulture) + "/" + count.ToString(CultureInfo.InvariantCulture);
             output.Add("## " + Local("Slide " + page, "第 " + page + " 页") +

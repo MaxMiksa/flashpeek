@@ -323,7 +323,7 @@ function NestedPreview(props:{railWidth:number; onSidebar:(width:number) => void
   cleanup(() => props.onSearchEditor(undefined));
   return <View style={stack}>
     <View accessibilityElementsHidden={props.searchOpen} style={{...stack,display:props.searchOpen ? "none" : "flex"}}>
-      <MarkdownPreview headerInset={0} railWidth={props.railWidth} onSidebar={props.onSidebar} body={f.body!} styles={markdownStyles} office workbook={/\.xlsx?$/i.test(f.name)}
+      <MarkdownPreview keyboard={() => /\.pptx$/i.test(f.name) && !props.searchOpen} headerInset={0} railWidth={props.railWidth} onSidebar={props.onSidebar} body={f.body!} styles={markdownStyles} office workbook={/\.xlsx?$/i.test(f.name)}
         zh={f.zh} request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides}
         scale={props.scale} openingSize={props.openingSize} onReady={() => {}} onActionFocus={props.onActionFocus}/>
     </View>

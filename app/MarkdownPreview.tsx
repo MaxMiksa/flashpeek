@@ -1,4 +1,4 @@
-import { batch, cleanup, Image, List, reduceMotion, Scroll, signal, Text, View } from "nsh";
+import { batch, cleanup, effect, keymap, Image, List, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import type { Bounds, ListRef } from "nsh";
 import { Button, Editor, TextView } from "nsh/base";
 import type { TextViewCustomNode, TextViewImage, TextViewStyles, TextViewTable } from "nsh/base";
@@ -59,7 +59,7 @@ function PlainBlock(props: { readText: () => string; onFailure: () => void; scal
   </View>;
 }
 
-type PreviewProps = { headerInset?:number; railWidth?:number; onSidebar?:(width:number) => void; body: string; styles: TextViewStyles; office?: boolean; workbook?: boolean; zh: boolean;
+type PreviewProps = { keyboard?:()=>boolean; headerInset?:number; railWidth?:number; onSidebar?:(width:number) => void; body: string; styles: TextViewStyles; office?: boolean; workbook?: boolean; zh: boolean;
   openingSize: Bounds["size"]; scale:number; request:string;
   officeImages?:OfficeImage[]; officeSheets?:OfficeSheet[]; officeSlides?:OfficeSlide[];
   onReady: (plain: boolean) => void; onActionFocus: (focused: boolean) => void };
@@ -320,15 +320,28 @@ function SlidesPreview(props:PreviewProps & {slides:OfficeSlide[]}) {
   const sections = slideSections(props.body), selected = signal(props.slides[0].index);
   const n = (size:number) => size * props.scale;
   let ready:number | undefined;
-  cleanup(() => cancelAnimationFrame(ready));
+  const visual = props.slides.some(slide => slide.frame);
+  const failed = signal(0);
+  let list:ListRef | undefined;
+  const turn = (delta:number) => {
+    const page = Math.max(1, Math.min(props.slides.length,selected()+delta));
+    selected.set(page);
+    list?.scrollToIndex({index:page-1,viewPosition:0.5,animated:false});
+  };
+  effect(() => props.keyboard?.() && props.slides.length > 1 ?
+    keymap.bind({left:()=>turn(-1),up:()=>turn(-1),right:()=>turn(1),down:()=>turn(1)}, {when:"always",overFocused:true}) : undefined);
+  cleanup(() => { cancelAnimationFrame(ready); if (visual) props.onSidebar?.(0); });
   return <View style={{flex:1,minHeight:0,width:"100%",paddingTop:(props.headerInset ?? chrome.height) + space.xs,flexDirection:"row"}}
     onLayout={({bounds}) => {
-      if (ready === undefined && bounds.size.width > 0) ready = requestAnimationFrame(() => props.onReady(false));
+      if (ready === undefined && bounds.size.width > 0) ready = requestAnimationFrame(() => {
+        props.onReady(false);
+        if (visual) props.onSidebar?.(150);
+      });
     }}>
-    <List each={props.slides} keyExtractor={slide => String(slide.index)} estimatedItemSize={n(88)}
+    <List ref={ref => { list=ref; }} each={props.slides} keyExtractor={slide => String(slide.index)} estimatedItemSize={n(88)}
       accessibilityLabel={props.zh ? "幻灯片导航" : "Slide navigation"}
       onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
-      style={{flexDirection:"column",width:n(150),maxWidth:"40%",borderRightWidth:1,borderColor:palette.line,paddingHorizontal:n(space.xs)}}>
+      style={{flexDirection:"column",width:n(visual ? props.railWidth ?? 150 : 150),maxWidth:"40%",borderRightWidth:1,borderColor:palette.line,paddingHorizontal:n(space.xs)}}>
       {slide => <Button accessibilityLabel={`${props.zh ? "幻灯片" : "Slide"} ${slide().index}: ${slide().title}`}
         selected={selected() === slide().index} onPress={() => selected.set(slide().index)}
         style={{...stack,minHeight:n(86),justifyContent:"center",padding:n(space.sm),gap:n(space.xs),
@@ -341,11 +354,14 @@ function SlidesPreview(props:PreviewProps & {slides:OfficeSlide[]}) {
           {slide().snippet}</Text> : null}
       </Button>}
     </List>
-    <Each of={[selected()]} key={index => index}>{index => <Scroll style={{flex:1,minWidth:0}}
+    <Each of={[selected()]} key={index => index}>{index => <>{() => props.slides[index()-1].frame && failed() !== index() ?
+      <Image src={pathToFileURL(join(dirname(dirname(props.request)),props.slides[index()-1].frame!.asset)).href}
+        accessibilityLabel={props.slides[index()-1].title} fadeDuration={0} onError={() => failed.set(index())}
+        style={{flex:1,minWidth:0,height:"100%",objectFit:"contain"}}/> : <Scroll style={{flex:1,minWidth:0}}
       contentStyle={{...stack,paddingHorizontal:n(space.lg),paddingVertical:n(space.sm)}}>
       {sections.has(index()) ? <TextView markdown={sections.get(index())!} options={officeOptions}
         links="report" selectable styles={readingStyles(props.styles,props.scale)}/> :
         <Text style={{color:palette.fg,fontSize:n(type.body)}}>{props.zh ? "此页超出正文预览范围。" : "This slide is outside the excerpt."}</Text>}
-    </Scroll>}</Each>
+    </Scroll>}</>}</Each>
   </View>;
 }

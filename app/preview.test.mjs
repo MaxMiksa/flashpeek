@@ -65,14 +65,14 @@ test("opening width trades near-cap wrapping for height without stretching short
   const paragraph = "字".repeat(53);
   const compact = previewWindowSize(markdown("# Hello\n\nA short note."), work);
   assert.deepEqual(compact,{width:400,height:220});
-  const nearCap = Array(7).fill(paragraph).join("\n\n");
+  const nearCap = Array(8).fill(paragraph).join("\n\n");
   const size = previewWindowSize(markdown(nearCap), work);
   assert.ok(size.width > 760 && size.width <= 920);
   assert.ok(size.height <= 420);
   const long = previewWindowSize(markdown(Array(65).fill(paragraph).join("\n\n")), work);
   assert.ok(long.width > 760 && long.width < 920);
-  assert.equal(long.height, 600);
-  assert.deepEqual(previewWindowSize({panel:{width:800,height:800}},work,{width:900,height:600}),{width:600,height:400});
+  assert.equal(long.height, 675);
+  assert.deepEqual(previewWindowSize({panel:{width:800,height:800}},work,{width:900,height:600}),{width:675,height:450});
 });
 
 test("the outline threshold measures wrapped content at the opening width, strictly above two heights", () => {
@@ -175,7 +175,7 @@ test("folder overview accepts bounded rows and reports partial totals independen
   assert.equal(isOverview({...folder, total:5001, files:5000}), false);
   assert.equal(isOverview({...folder, entries:[{...row, name:"../../one.txt"}]}), false);
   assert.equal(isOverview({...folder, entries:[{...row, encrypted:true}]}), false);
-  assert.deepEqual(previewWindowSize({panel:{width:630,height:520}}, {width:800,height:600}), {width:533,height:400});
+  assert.deepEqual(previewWindowSize({panel:{width:630,height:520}}, {width:800,height:600}), {width:600,height:450});
 });
 
 test("ZIP uses inert entry paths and checks catalog size, encryption and ratios", () => {
@@ -308,7 +308,7 @@ test("notices accept only known kinds and localize unknown codes by kind", () =>
   assert.equal(noticeReason({kind:"limit", code:"cloud-only"}, false), "Download this cloud file before previewing it.");
   assert.equal(noticeReason({kind:"limit", code:"constructor"}, false), noticeReason({kind:"limit"}, false));
   assert.deepEqual(previewWindowSize({notice:true}), {width:420,height:200});
-  assert.deepEqual(previewWindowSize({notice:true}, {width:360,height:240}), {width:240,height:160});
+  assert.deepEqual(previewWindowSize({notice:true}, {width:360,height:240}), {width:270,height:180});
 });
 
 test("the atlas is sanitized in full and cannot mix paged source with its visual", async () => {

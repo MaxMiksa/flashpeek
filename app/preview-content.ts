@@ -26,7 +26,7 @@ export type OfficeCell = {row:number; column:number; type:"text" | "number" | "d
 export type OfficeMerge = {row:number; column:number; endRow:number; endColumn:number};
 export type OfficeSheet = {name:string; columns:{index:number; label:string; widthChars:number}[]; cells:OfficeCell[];
   merges?:OfficeMerge[]};
-export type OfficeSlide = {index:number; title:string; snippet:string};
+export type OfficeSlide = {index:number; title:string; snippet:string; frame?:{asset:string; width:number; height:number}};
 export type FontSpecimen = {name:string; family:string; weight:number; style:string; hasCjk:boolean};
 export const stagedTextLimit = 160 * 1024;
 export const pdfTextLimit = 16_000;
@@ -131,7 +131,8 @@ export function validOfficeFields(value: unknown) {
   if (!validHints(v.officeImages, 16, /\.docx$/i, imageHint) ||
       !validHints(v.officeSheets, 64, /\.xlsx?$/i, sheetHint) ||
       !validHints(v.officeSlides, 256, /\.pptx?$/i, (slide, index) =>
-        slide.index === index + 1 && shortText(slide.title, 160) && shortText(slide.snippet, 240))) return false;
+        slide.index === index + 1 && shortText(slide.title, 160) && shortText(slide.snippet, 240) &&
+        (slide.frame === undefined || (/\.pptx$/i.test(v.name as string) && slideFrame(slide.frame))))) return false;
   if (isOfficeMarkdown(v))
     return officeName.test(v.name) && typeof v.body === "string" && typeof v.truncated === "boolean" &&
       v.editable === undefined && v.saveMode === undefined;
@@ -150,6 +151,11 @@ function records(value:unknown, max:number, validate:(v:Record<string, unknown>,
     const v = record(item);
     return v !== null && validate(v, index);
   });
+}
+function slideFrame(value:unknown) {
+  const f = record(value);
+  return !!f && typeof f.asset === "string" && /^image-[a-f0-9]{64}\.png$/.test(f.asset) &&
+    whole(f.width,1,1024) && whole(f.height,1,1024);
 }
 function imageHint(v:Record<string, unknown>) {
   return v.imageWidth !== undefined && v.imageHeight !== undefined && isRaster({...v,image:v.asset});
