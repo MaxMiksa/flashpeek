@@ -5,6 +5,7 @@ import ctypes as ct
 from ctypes import wintypes as wt
 from io import BytesIO
 from pathlib import Path
+import re
 import struct
 from zipfile import ZipFile
 
@@ -44,17 +45,18 @@ def frames_from_ico(data):
     return frames
 
 
-def verify_transparent_frame(data, size, label):
+def verify_transparent_frame(data, size, rgb, label):
     with Image.open(BytesIO(data)) as image:
-        require(image.format == "PNG" and image.size == size, f"{label}: invalid PNG frame")
-        rgba = image.convert("RGBA")
+        require(image.format == "PNG" and image.size == size and image.mode == "RGBA",
+                f"{label}: invalid RGBA PNG frame")
         w, h = size
         corners = ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1))
-        require(all(rgba.getpixel(point)[3] == 0 for point in corners),
+        require(all(image.getpixel(point)[3] == 0 for point in corners),
                 f"{label}: expected four fully transparent corners")
-        require(any(color == (0x1C, 0x27, 0x4C, 255) for _, color in rgba.getcolors(w * h)),
-                f"{label}: missing opaque #1C274C foreground")
-        alpha = rgba.getchannel("A")
+        colors = [color for _, color in image.getcolors(w * h) if color[3]]
+        require((*rgb, 255) in colors and all(color[:3] == rgb for color in colors),
+                f"{label}: unexpected foreground color or missing opaque eye")
+        alpha = image.getchannel("A")
         if w == 256:
             require(alpha.getpixel((w // 2, h // 8)) == 0,
                     f"{label}: expected clear space between brackets")
@@ -63,6 +65,7 @@ def verify_transparent_frame(data, size, label):
                 _, peak = alpha.crop((x, y, x + w // 4, y + h // 4)).getextrema()
                 require(0 < peak <= 128 and (w != 256 or peak == 128),
                         f"{label}: expected a 50%-opacity bracket")
+        return alpha.tobytes()
 
 
 def verify_tray_frame(data, size, rgb, label):
@@ -157,13 +160,24 @@ def main():
     root = Path(__file__).resolve().parents[1]
     assets = root / "assets" / "icons"
     product = args.output / "Preview"
-    ico = (assets / "preview.ico").read_bytes()
-    frames = frames_from_ico(ico)
-    require(set(frames) == {(size, size) for size in SIZES}, "Unexpected icon dimensions")
-    for size, data in frames.items():
-        verify_transparent_frame(data, size, f"preview.ico {size[0]}px")
-    require(frames[256, 256] == (assets / "preview-256.png").read_bytes(), "256px PNG differs from ICO")
-    print("Standalone PNG and all seven ICO frames: transparent corners and opaque #1C274C verified")
+    icons = {name: (assets / name).read_bytes()
+             for name in ("preview.ico", "preview-light.ico", "preview-dark.ico")}
+    require(icons["preview.ico"] == icons["preview-light.ico"], "Default ICO differs from the light ICO")
+    require((assets / "preview-256.png").read_bytes() == (assets / "preview-light-256.png").read_bytes(),
+            "Default PNG differs from the light PNG")
+    app_alphas = {}
+    for theme, (_, _, rgb) in zip(("light", "dark"), TRAY_ICONS):
+        filename = f"preview-{theme}.ico"
+        themed_frames = frames_from_ico(icons[filename])
+        require(set(themed_frames) == {(size, size) for size in SIZES}, f"{filename}: unexpected icon dimensions")
+        require(themed_frames[256, 256] == (assets / f"preview-{theme}-256.png").read_bytes(),
+                f"{filename}: 256px frame differs from the standalone PNG")
+        for size, data in themed_frames.items():
+            label = f"{filename} {size[0]}px"
+            alpha = verify_transparent_frame(data, size, rgb, label)
+            require(alpha == app_alphas.setdefault(size, alpha), f"{label}: silhouettes differ by theme")
+        print(f"{filename}: seven single-color transparent PNG frames and standalone PNG verified")
+    frames = frames_from_ico(icons["preview.ico"])
 
     tray_alphas = {}
     for group_id, filename, rgb in TRAY_ICONS:
@@ -172,9 +186,8 @@ def main():
         for size, data in tray.items():
             label = f"{filename} {size[0]}px"
             alpha = verify_tray_frame(data, size, rgb, label)
-            if size in frames:
-                with Image.open(BytesIO(frames[size])) as image:
-                    require(alpha == image.getchannel("A").tobytes(), f"{label}: differs from the eye-scan silhouette")
+            if size in app_alphas:
+                require(alpha == app_alphas[size], f"{label}: differs from the PNG silhouette")
             require(alpha == tray_alphas.setdefault(size, alpha), f"{label}: tray silhouettes differ by theme")
         require(frame_groups(product / "PreviewHotkey.exe", group_id) == [tray],
                 f"PreviewHotkey.exe: embedded icon {group_id} differs from {filename}")
@@ -188,14 +201,38 @@ def main():
         require(expected in actual, f"{exe}: embedded icon differs from the package icon")
         print(f"{exe}: verified {len(expected)} embedded frames")
 
-    require((product / "preview.ico").read_bytes() == ico, "Unpacked portable icon differs")
     with ZipFile(args.output / "Preview.zip") as archive:
-        members = [name for name in archive.namelist() if Path(name).name == "preview.ico"]
-        require(len(members) == 1 and archive.read(members[0]) == ico, "ZIP icon missing or different")
-    lines = (args.output / "Preview.iss").read_text(encoding="utf-8-sig").splitlines()
+        entries = [name for name in archive.namelist() if Path(name).name == "Preview.exe"]
+        require(len(entries) == 1, "ZIP has no unique Preview.exe")
+        prefix = entries[0][:-len("Preview.exe")]
+        for filename, ico in icons.items():
+            require((product / filename).read_bytes() == ico, f"{filename}: unpacked portable icon differs")
+            member = prefix + filename
+            require(archive.namelist().count(member) == 1 and archive.read(member) == ico,
+                    f"{filename}: ZIP icon missing, duplicated, or different")
+    iss = (args.output / "Preview.iss").read_text(encoding="utf-8-sig")
+    sections = dict(re.findall(r"^\[(\w+)\]\n(.*?)(?=^\[|\Z)", iss, re.M | re.S))
     for line in (r"SetupIconFile=Preview\preview.ico", r"UninstallDisplayIcon={app}\preview.ico"):
-        require(line in lines, f"Preview.iss: missing {line}")
-    print("Portable directory, ZIP, and installer icon directives verified")
+        require(line in sections["Setup"].splitlines(), f"Preview.iss: missing {line}")
+    require(r'IconFilename: "{app}\preview.ico"' in sections["Icons"], "Start shortcut uses a different icon")
+    files = sections["Files"]
+    require(r'Source: "Preview\*"; DestDir: "{app}"; Excludes: "install-manifest.json,\preview.ico"' in files,
+            "Installer must distribute both theme ICOs without copying the portable default")
+    for theme, check in (("light", "not UseDarkIcon"), ("dark", "UseDarkIcon")):
+        entry = (fr'Source: "Preview\preview-{theme}.ico"; DestDir: "{{app}}"; '
+                 f'DestName: "preview.ico"; Flags: ignoreversion; Check: {check}')
+        require(entry in files.splitlines(), f"Installer does not select the {theme} ICO")
+    code = " ".join(sections["Code"].split())
+    require(r"ThemeKey = 'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize';" in code,
+            "Installer reads the wrong theme registry key")
+    require(("Result := False; "
+             "if RegQueryDWordValue(HKCU, ThemeKey, 'SystemUsesLightTheme', Light) then Result := Light = 0 "
+             "else if RegQueryDWordValue(HKCU, ThemeKey, 'AppsUseLightTheme', Light) then Result := Light = 0;") in code,
+            "Installer must prefer the system theme, fall back to the apps theme, and default to light")
+    require("DarkIcon := IsSystemDarkTheme();" in code
+            and "function UseDarkIcon(): Boolean; begin Result := DarkIcon; end;" in code,
+            "Installer file selection does not use the detected theme")
+    print("Portable directory, ZIP, and installer theme selection verified")
     setup = args.output / "Preview-Setup.exe"
     if setup.is_file():
         require(frames in frame_groups(setup), f"{setup.name}: embedded icon differs from the package icon")

@@ -97,6 +97,28 @@ function ConvertTo-TrayDib([Drawing.Bitmap]$frame, [Drawing.Color]$color) {
     } finally { $dib.Dispose() }
 }
 
+function ConvertTo-IconPng([Drawing.Bitmap]$frame, [Drawing.Color]$color) {
+    # GDI+ resamples premultiplied pixels; restore the exact RGB while keeping the shared alpha silhouette.
+    $rect = [Drawing.Rectangle]::new(0, 0, $frame.Width, $frame.Height)
+    $bits = $frame.LockBits($rect, 'ReadWrite', 'Format32bppArgb')
+    try {
+        $pixels = [byte[]]::new($bits.Stride * $frame.Height)
+        [Runtime.InteropServices.Marshal]::Copy($bits.Scan0, $pixels, 0, $pixels.Length)
+        for ($i = 0; $i -lt $pixels.Length; $i += 4) {
+            if ($pixels[$i + 3] -eq 0) { continue }
+            $pixels[$i] = $color.B
+            $pixels[$i + 1] = $color.G
+            $pixels[$i + 2] = $color.R
+        }
+        [Runtime.InteropServices.Marshal]::Copy($pixels, 0, $bits.Scan0, $pixels.Length)
+    } finally { $frame.UnlockBits($bits) }
+    $stream = [IO.MemoryStream]::new()
+    try {
+        $frame.Save($stream, [Drawing.Imaging.ImageFormat]::Png)
+        return ,$stream.ToArray()
+    } finally { $stream.Dispose() }
+}
+
 function Write-Ico([string]$path, [int[]]$dimensions, [hashtable]$frames) {
     $ico = [IO.BinaryWriter]::new([IO.File]::Create($path))
     try {
@@ -132,7 +154,8 @@ try {
     $css = "  <style>`n    @media (prefers-color-scheme: dark) { .preview-adaptive-logo { fill: $dark; } }`n  </style>"
     Write-Svg 'preview-adaptive.svg' ($svg.Replace('<svg ', '<svg class="preview-adaptive-logo" ').Replace("`n$symbol", "`n$css`n$symbol"))
 
-    $frames = @{}
+    $lightFrames = @{}
+    $darkFrames = @{}
     $trayLightFrames = @{}
     $trayDarkFrames = @{}
     $darkInk = [Drawing.ColorTranslator]::FromHtml($dark)
@@ -140,11 +163,8 @@ try {
         $frame = New-IconFrame $size
         try {
             if ($size -in $sizes) {
-                $stream = [IO.MemoryStream]::new()
-                try {
-                    $frame.Save($stream, [Drawing.Imaging.ImageFormat]::Png)
-                    $frames[$size] = $stream.ToArray()
-                } finally { $stream.Dispose() }
+                $lightFrames[$size] = ConvertTo-IconPng $frame $ink
+                $darkFrames[$size] = ConvertTo-IconPng $frame $darkInk
             }
             if ($size -in $traySizes) {
                 $trayLightFrames[$size] = ConvertTo-TrayDib $frame $ink
@@ -152,8 +172,12 @@ try {
             }
         } finally { $frame.Dispose() }
     }
-    [IO.File]::WriteAllBytes((Join-Path $iconDir 'preview-256.png'), $frames[256])
-    Write-Ico (Join-Path $iconDir 'preview.ico') $sizes $frames
+    [IO.File]::WriteAllBytes((Join-Path $iconDir 'preview-light-256.png'), $lightFrames[256])
+    [IO.File]::WriteAllBytes((Join-Path $iconDir 'preview-dark-256.png'), $darkFrames[256])
+    Write-Ico (Join-Path $iconDir 'preview-light.ico') $sizes $lightFrames
+    Write-Ico (Join-Path $iconDir 'preview-dark.ico') $sizes $darkFrames
+    Copy-Item -LiteralPath (Join-Path $iconDir 'preview-light.ico') -Destination (Join-Path $iconDir 'preview.ico')
+    Copy-Item -LiteralPath (Join-Path $iconDir 'preview-light-256.png') -Destination (Join-Path $iconDir 'preview-256.png')
     Write-Ico (Join-Path $trayDir 'preview-tray.ico') $traySizes $trayLightFrames
     Write-Ico (Join-Path $trayDir 'preview-tray-dark.ico') $traySizes $trayDarkFrames
 } finally {

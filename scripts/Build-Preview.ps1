@@ -20,6 +20,7 @@ if (Test-Path -LiteralPath $nshOutput) { throw 'Choose a new output directory.' 
 $nshSource = Join-Path $PSScriptRoot '..\app'
 $previewIconDir = Join-Path $PSScriptRoot '..\assets\icons'
 $previewIcon = (Get-Item -LiteralPath (Join-Path $previewIconDir 'preview.ico')).FullName
+$previewIconFiles = 'preview.ico','preview-light.ico','preview-dark.ico'
 $previewVersion = (Get-Content -Raw -LiteralPath (Join-Path $nshSource 'nsh.json') | ConvertFrom-Json).version
 if ($previewVersion -cnotmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z') { throw 'app/nsh.json must contain a semantic version.' }
 $previewFeed = $null
@@ -77,7 +78,9 @@ try {
     Copy-Item -LiteralPath $nshLicense -Destination (Join-Path $nshProduct 'NSH-LICENSE-APACHE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $nshProduct 'LICENSE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../docs/CONFIG-PARSER-LICENSES.txt') -Destination $nshProduct
-    Copy-Item -LiteralPath $previewIcon,(Join-Path $previewIconDir 'ICON-LICENSE.txt') -Destination $nshProduct
+    foreach ($previewAsset in ($previewIconFiles + 'ICON-LICENSE.txt')) {
+        Copy-Item -LiteralPath (Join-Path $previewIconDir $previewAsset) -Destination $nshProduct
+    }
     'Preview bundles the prebuilt Windows runner from NSH v0.7.2 (Longbridge, Apache-2.0). Source: https://github.com/longbridge/nsh/tree/v0.7.2' |
         Set-Content -LiteralPath (Join-Path $nshProduct 'THIRD-PARTY-NOTICE.txt') -Encoding UTF8
     Add-Type -AssemblyName System.IO.Compression
@@ -95,8 +98,8 @@ try {
             $independentEntry = $independentFile.FullName.Substring($nshProduct.Length + 1).Replace('\','/')
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,$independentFile.FullName,$nshPrefix+$independentEntry) | Out-Null
         }
-        foreach ($nshDoc in 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','ICON-LICENSE.txt','preview.ico','PreviewHotkey.exe','PreviewRequestHost.exe','PreviewMedia.exe','PreviewUpdater.exe') {
-            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $nshDoc),$nshPrefix+$nshDoc) | Out-Null
+        foreach ($previewFile in ($previewIconFiles + 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','ICON-LICENSE.txt','PreviewHotkey.exe','PreviewRequestHost.exe','PreviewMedia.exe','PreviewUpdater.exe')) {
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $previewFile),$nshPrefix+$previewFile) | Out-Null
         }
     } finally { $nshZip.Dispose() }
 } finally {

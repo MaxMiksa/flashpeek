@@ -19,8 +19,13 @@ Name: addtopath; Description: "Add Preview to my PATH (enables the preview comma
 Name: hotkey; Description: "Enable the Space shortcut and start it when I sign in"; Flags: unchecked
 
 [Files]
-Source: "Preview\*"; DestDir: "{app}"; Excludes: "install-manifest.json"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "Preview\*"; DestDir: "{app}"; Excludes: "install-manifest.json,\preview.ico"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "Preview\preview-light.ico"; DestDir: "{app}"; DestName: "preview.ico"; Flags: ignoreversion; Check: not UseDarkIcon
+Source: "Preview\preview-dark.ico"; DestDir: "{app}"; DestName: "preview.ico"; Flags: ignoreversion; Check: UseDarkIcon
 Source: "installer-input\install-manifest.json"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{userprograms}\Preview"; Filename: "{app}\Preview.exe"; WorkingDir: "{app}"; IconFilename: "{app}\preview.ico"
 
 [Run]
 Filename: "{app}\PreviewHotkey.exe"; Tasks: hotkey; Flags: nowait runhidden
@@ -33,6 +38,26 @@ const
   PathOwner = 'AddedToPath';
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   HotkeyName = 'PreviewHotkey';
+  ThemeKey = 'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize';
+
+var
+  DarkIcon: Boolean;
+
+function IsSystemDarkTheme(): Boolean;
+var
+  Light: Cardinal;
+begin
+  Result := False;
+  if RegQueryDWordValue(HKCU, ThemeKey, 'SystemUsesLightTheme', Light) then
+    Result := Light = 0
+  else if RegQueryDWordValue(HKCU, ThemeKey, 'AppsUseLightTheme', Light) then
+    Result := Light = 0;
+end;
+
+function UseDarkIcon(): Boolean;
+begin
+  Result := DarkIcon;
+end;
 
 function SamePath(A, B: String): Boolean;
 begin
@@ -120,7 +145,9 @@ begin
   if WizardIsTaskSelected('addtopath') and ((Pos(';', Target) <> 0) or (Pos('%', Target) <> 0)) then
     Result := 'To add Preview to PATH, choose a folder without semicolons or percent signs.'
   else if not StopHotkey() then
-    Result := 'Preview could not stop its keyboard listener. Close Preview and try again.';
+    Result := 'Preview could not stop its keyboard listener. Close Preview and try again.'
+  else
+    DarkIcon := IsSystemDarkTheme();
 end;
 
 procedure CurStepChanged(Step: TSetupStep);
