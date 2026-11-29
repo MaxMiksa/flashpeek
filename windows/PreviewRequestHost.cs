@@ -18,6 +18,7 @@ internal unsafe sealed class PreviewRequestHost
     private readonly PreviewImages images = new PreviewImages();
     private readonly Shared* shared;
     private PreviewRequest pending, active;
+    private string activeSelection;
     private Input pendingInput;
     private long started;
     private bool pendingLaunched, pendingRetried;
@@ -174,7 +175,8 @@ internal unsafe sealed class PreviewRequestHost
                     ? new[] { stop, wake, recycling.ProcessExit } : signals;
                 long time = clock.ElapsedMilliseconds;
                 int wait = recycling != null ? recycling.Remaining(time) :
-                    pending != null ? (int)Math.Max(0, started + 10000 - time) : Timeout.Infinite;
+                    pending != null ? (int)Math.Max(0, started + 10000 - time) :
+                    active != null && active.AwaitingReplacement ? 1000 : Timeout.Infinite;
                 if (deferred != null)
                 {
                     int untilDeferred = (int)Math.Max(0, deferredDue - time);
@@ -216,7 +218,8 @@ internal unsafe sealed class PreviewRequestHost
             string selected = selection.Read(view);
             if (!Current(input) || !view.StillFocused()) return;
             if (active != null && view.View == DismissView &&
-                String.Equals(selected, active.Original, StringComparison.OrdinalIgnoreCase) &&
+                (String.Equals(selected, activeSelection, StringComparison.OrdinalIgnoreCase) ||
+                 String.Equals(selected, active.Original, StringComparison.OrdinalIgnoreCase)) &&
                 active.CanDismiss())
             {
                 active.Launch(viewer, true, key == Space);
@@ -288,10 +291,24 @@ internal unsafe sealed class PreviewRequestHost
 
     private void CheckReplies()
     {
+        if (active != null)
+        {
+            int generation = Volatile.Read(ref shared->Sequence);
+            var next = active.CheckReplacement(mediaWorker, Wake,
+                () => !stop.WaitOne(0) && pending == null && generation == Volatile.Read(ref shared->Sequence),
+                images, signals);
+            if (next != null)
+            {
+                active.Dispose();
+                active = next;
+                Wake();
+            }
+        }
         if (active != null && (active.Has("open") || active.Has("locate") || active.Has("closed") || active.Has("failed")))
         {
             var done = active;
             active = null;
+            activeSelection = null;
             DismissView = IntPtr.Zero;
             using (done)
                 if (done.Has("open") || done.Has("locate")) done.HandleFileAction();
@@ -336,10 +353,11 @@ internal unsafe sealed class PreviewRequestHost
         {
             if (active != null) active.Dispose();
             active = pending;
+            activeSelection = active.Original;
             pending = null;
             DismissView = active.CanDismiss() ? pendingInput.View.View : IntPtr.Zero;
             pendingInput = null;
-            if (active.HasPdf && (active.Has("pdf-page.json") || active.Has(PreviewRequest.PdfTextCommand))) Wake();
+            Wake(); // Commands can arrive between the ready marker and promotion.
             if (!scheduledCleanup)
             {
                 scheduledCleanup = true;

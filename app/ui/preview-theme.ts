@@ -8,6 +8,7 @@ export const palette = {
   inlineCode: "#26282c",
   codeBlock: "#1d1f22",
   frosted: "#17181bd1",
+  frostedFade: "#17181b8f",
   glassEdge: "#ffffff24",
   floatingControl: "#151619cf",
   popup: "#25262a",
@@ -18,6 +19,8 @@ export const palette = {
   warning: "#ffdc9e",
   warningSurface: "#332a1c",
   warningLine: "#6d5634",
+  selected: "#304744",
+  highlight: "#373225",
   transparent: "#00000000",
 };
 
@@ -31,4 +34,5 @@ export const shortcuts = {
   edit: { key: "mod+e", label: "Ctrl+E" },
   file: { key: "mod+shift+o", label: "Ctrl+Shift+O" },
   autoHide: { key: "mod+shift+h", label: "Ctrl+Shift+H" },
+  pin: { key: "mod+shift+t", label: "Ctrl+Shift+T" },
 } as const;

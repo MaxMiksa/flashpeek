@@ -1,6 +1,6 @@
 import { parseJsonc, parseToml, parseYaml } from "./config-parsers.mjs";
 
-// Validate structured config edits before publishing a save to the Windows host.
+// Validate structured config edits before publishing any save payload.
 export function validConfig(ext, body) {
   try {
     switch (ext) {

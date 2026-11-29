@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import {mkdtemp, readFile, rename, rm, writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {setTimeout as sleep} from "node:timers/promises";
+import {test} from "node:test";
+import {validConfig} from "./config-syntax.mjs";
+import {readOnlyFrom, readOnlyLabel} from "./preview-notice.ts";
+import {isOverview, isVisualSource, parseArchiveReply, parseFolderPage, validFolderPages} from "./preview-content.ts";
+import {canReloadDraft, catalogMatches, configExtension, cycleMatch, findMatches, hasUnsavedDraft, isNavigable,
+  isNewVersion, launchMonitor, navigationKeys, parseDelimited, replacementReply} from "./preview-interaction.ts";
+import {requestOperation} from "./request-files.ts";
+import {inertSvg} from "./visual-source.ts";
+import {entryImageSize, entryText} from "./staged-entry.ts";
+
+test("structured edits use the real config suffix or normalized hint, irrespective of request namespace", () => {
+  for (const [file, hint, broken, valid] of [
+    ["settings.JSON", "txt", '{ "x": }', '{"x":1}'],
+    ["settings.jsonc", "text", "{ /* */", "{ /* */ }"],
+    ["settings.yaml", "txt", "x: [", "x: [1]"],
+    ["settings.toml", "txt", "x = [", "x = [1]"],
+    ["unknown", ".INI", "[broken", "[test]\nx=1"],
+  ]) {
+    assert.equal(validConfig(configExtension(file, hint), broken), false);
+    assert.equal(validConfig(configExtension(file, hint), valid), true);
+  }
+});
+
+test("read-only flags fail closed, including newer unknown reasons", () => {
+  assert.equal(readOnlyFrom({readOnly:{readOnlyReason:"hard-link"}}), "hard-link");
+  assert.equal(readOnlyFrom({readOnlyReason:"directory-link"}), "directory-link");
+  assert.equal(readOnlyFrom({readOnly:{readOnlyReason:"future"}}), "unknown");
+  assert.equal(readOnlyFrom({encoding:"gb18030"}), "non-utf8");
+  assert.match(readOnlyLabel("non-utf8", true, "gb18030"), /GB18030/);
+  assert.equal(readOnlyFrom({encoding:"utf-8",truncated:true}), "truncated");
+  assert.equal(readOnlyFrom({encoding:"utf-8"}), undefined);
+});
+
+test("cold monitor hints resolve physical pixels on a negative-origin HiDPI screen", () => {
+  const make = (x, w, h, scaleFactor) => ({bounds:{origin:{x,y:0},size:{width:w,height:h}},
+    visibleBounds:{origin:{x,y:0},size:{width:w,height:h - 32}},scaleFactor});
+  const primary = make(0, 1920, 1080, 1), secondary = make(-1280, 1280, 720, 1.5);
+  const hint = JSON.stringify({bounds:[-1920,0,0,1080],workArea:[-1920,0,0,1032]});
+  assert.deepEqual(launchMonitor(hint, [primary, secondary]), {display:secondary,work:secondary.visibleBounds});
+  assert.equal(launchMonitor("{}", [primary]), undefined);
+});
+
+test("delimited preview handles multiline cells, escaped quotes, separators and ragged rows", () => {
+  assert.deepEqual(parseDelimited('A,B\r\n"a,b","one\n""two"""\r\n3,\r\n', ","), {
+    headers:["A","B"], rows:[["a,b",'one\n"two"'],["3",""]],
+  });
+  assert.deepEqual(parseDelimited("a\tb\n1\t2\t3", "\t"), {headers:["a","b",""],rows:[["1","2","3"]]});
+  assert.equal(parseDelimited('a,b\n"broken', ","), null);
+});
+
+test("literal matching preserves UTF-16 offsets and navigation wraps", () => {
+  assert.deepEqual(findMatches("🙂İ.a .A", ".a"), [{start:3,end:5},{start:6,end:8}]);
+  assert.equal(cycleMatch(0, 2, -1), 1);
+  const catalog = catalogMatches(["one.one", "...", "ONE"], x => x, "one");
+  assert.equal(catalog.count, 3);
+  assert.deepEqual([0,1,2,3].map(i => catalog.row(i)), [0,0,2,-1]);
+});
+
+test("folder and archive replies allow only bounded rows and staged archive basenames", () => {
+  const row = {name:"Cloud folder",directory:true,encrypted:false,size:120,packed:0,modified:1,cloud:true,partial:true};
+  const overview = {kind:"folder",total:500,files:0,folders:500,bytes:0,packedBytes:0,skipped:0,
+    truncated:true,timedOut:false,listLimited:true,compression:null,entries:Array(500).fill(row)};
+  assert.equal(isOverview(overview), true);
+  assert.equal(validFolderPages({count:2,total:501}, overview), true);
+  assert.deepEqual(parseFolderPage([row], {count:2,total:501}, 2), [row]);
+  assert.equal(parseFolderPage([{...row, name:"../x"}], {count:2,total:501}, 2), null);
+  assert.equal(parseArchiveReply({revision:2,status:"ok",name:"example.txt",asset:"../example.txt",size:2},2), "failed");
+  const reply = {status:"ok",revision:2,name:"notes.txt",asset:"archive-item-" + "f".repeat(32) + ".txt",size:2};
+  assert.deepEqual(parseArchiveReply(reply,2), {name:reply.name,asset:reply.asset,size:2});
+  assert.equal(parseArchiveReply({revision:3,status:"failed"},2), null);
+});
+
+test("archive subpreviews keep executable bytes inert and reject excessive image dimensions", () => {
+  assert.equal(entryText("test.cmd", Buffer.from("@echo off\r\n")), "@echo off\n");
+  assert.equal(entryText("test.exe", Buffer.from("@echo off\r\n")), undefined);
+  assert.equal(entryText("test.txt", Uint8Array.of(0xff, 0)), undefined);
+  const gif = Buffer.concat([Buffer.from("GIF89a"), Buffer.from([16,0,16,0])]);
+  assert.deepEqual(entryImageSize(gif, "gif"), {width:16,height:16});
+  gif.writeUInt16LE(8192, 6);
+  assert.equal(entryImageSize(gif, "gif"), undefined);
+});
+
+test("native visual sources must stay inside staging, and SVG accepts only inert markup", () => {
+  assert.equal(isVisualSource({kind:"gif",asset:"visual.gif",width:20,height:20},false,true), true);
+  assert.equal(isVisualSource({kind:"gif",asset:"../visual.gif",width:20,height:20},false,true), false);
+  assert.match(inertSvg('<svg viewBox="0 0 2000 1000"><rect width="10" height="10" fill="#555"/></svg>').src, /^data:image\/svg\+xml,/);
+  for (const fragment of ['<script/>','<image href="file:///c:/secret"/>','<foreignObject/>',
+    '<path fill="url(https://example.com)"/>','<rect onclick="alert(1)"/>','<g style="fill:red"/>','<!DOCTYPE svg>'])
+    assert.equal(inertSvg('<svg>' + fragment + '</svg>'), undefined, fragment);
+});
+
+test("update availability follows semantic version precedence", () => {
+  assert.equal(isNewVersion("1.0.0", "1.0.0-rc.9"), true);
+  assert.equal(isNewVersion("1.0.0-rc.10", "1.0.0-rc.9"), true);
+  assert.equal(isNewVersion("1.0.0+different", "1.0.0"), false);
+  assert.equal(isNewVersion("0.9.9", "1.0.0"), false);
+});
+
+test("adjacent-file bindings yield to editing, search, PDF paging and zoomed images", () => {
+  const idle = {editing:false,input:false,pdf:false,zoomed:false};
+  const both = {previous:true,next:true};
+  assert.equal(isNavigable({previous:true,next:"true"}), false);
+  assert.deepEqual(navigationKeys(undefined, idle), {});
+  assert.deepEqual(navigationKeys({previous:false,next:true}, idle), {"alt+right":"next",right:"next"});
+  for (const mode of ["editing", "input"]) assert.deepEqual(navigationKeys(both, {...idle,[mode]:true}), {});
+  for (const mode of ["pdf", "zoomed"]) assert.deepEqual(navigationKeys(both, {...idle,[mode]:true}),
+    {"alt+left":"previous","alt+right":"next"});
+});
+
+test("switching never discards a draft and reload only replaces the confirmed conflict draft", () => {
+  const edit = {value:"draft",saved:"old",status:"conflict"};
+  assert.equal(hasUnsavedDraft(edit), true);
+  assert.equal(hasUnsavedDraft({value:"old",saved:"old",pending:Promise.resolve()}), true);
+  assert.equal(hasUnsavedDraft({value:"old",saved:"old"}), false);
+  assert.equal(canReloadDraft(edit, "draft"), true);
+  assert.equal(canReloadDraft({...edit,value:"newer draft"}, "draft"), false);
+  assert.equal(canReloadDraft({...edit,pending:true}, "draft"), false);
+  assert.equal(canReloadDraft({...edit,status:"saved"}, "draft"), false);
+});
+
+test("navigate and reload publish atomic commands and only accept matching sibling UUIDs", {timeout:3000}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "preview-replacement-"));
+  const request = join(dir, "request.previewreq"), id = "a1234567-1234-1234-1234-123456789abc";
+  try {
+    for (const [operation, command] of [["navigate", {revision:1,direction:"next"}], ["reload", {revision:2}]]) {
+      const revision = command.revision;
+      const result = join(dir, operation + "-result.json"), temp = result + ".tmp";
+      const parse = reply => replacementReply(reply, revision);
+      await writeFile(result, JSON.stringify({revision:revision - 1,status:"ok",request:id}));
+      assert.equal(parse({revision:revision - 1,status:"ok",request:id}), null);
+      assert.equal(parse({revision,status:"ok",request:"../" + id}), "failed");
+      assert.equal(parse({revision,status:"unavailable"}), "unavailable");
+      const host = async () => {
+        let payload;
+        for (let i = 0; i < 100 && payload === undefined; i++) {
+          payload = await readFile(join(dir, operation + ".json"), "utf8").catch(error => {
+            if (error.code !== "ENOENT") throw error;
+          });
+          if (payload === undefined) await sleep(10);
+        }
+        assert.notEqual(payload, undefined, "host observed the atomic command");
+        assert.deepEqual(JSON.parse(payload), command);
+        await writeFile(temp, JSON.stringify({revision,status:"ok",request:id}));
+        await rename(temp, result);
+      };
+      const [reply] = await Promise.all([requestOperation(request, operation, command, parse, () => true), host()]);
+      assert.deepEqual(reply, {request:id});
+    }
+  } finally { await rm(dir, {recursive:true,force:true}); }
+});

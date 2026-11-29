@@ -68,3 +68,11 @@ Set `editable: true` for automatic saving, or `saveMode: "manual"` for saving on
 1. After a short idle delay (autosave) or `Ctrl+S` (manual), Preview atomically writes `save.json` via `save.tmp` containing `{ revision, body }` (LF line endings).
 2. The host validates bounds, active authority, and unchanged file identity, then writes the replacement.
 3. The host atomically publishes `save-result.json` via `save-result.tmp` with `{ revision, status }` where `status` is `saved`, `conflict`, `limit`, `invalid`, or `error`.
+
+## Optional host actions (navigation, reload, archive entry, per-page PDF text)
+
+- **Neighbor navigation**: Hosts may expose `navigable` and handle `navigate.json` (`{ revision, direction: "previous" | "next" }`) by staging and publishing the neighboring file in the same directory to the active preview window.
+- **In-place reload**: Hosts may expose `reloadable` and handle `reload.json` (`{ revision }`) by re-reading the current file from disk and publishing a fresh revision (used for recovering from external modification conflicts).
+- **Archive single-entry preview**: For archive overviews with `extractable` entries, the viewer may write `archive-entry.json` (`{ revision, index }`, 0-based) and read the staged bounded copy (up to 32 MiB) without full archive extraction.
+- **Per-page PDF text**: When `pdfTextPage: true` is present, `pdf-text.json` accepts `{ revision, page }` (1-based) to extract text for the current page rather than only a document-wide prefix.
+- **Additional optional metadata**: `encoding` (detected text encoding), `readOnlyReason` (generalized read-only explanation), `locatable` / `locate` (separate Open and Locate actions), `visualSource` (animated image or SVG source), `noticeDetail` (e.g. missing codec hint), `folderPages` (`{ count, total }` with `folder-page-N.json`), and `archiveFormat`.

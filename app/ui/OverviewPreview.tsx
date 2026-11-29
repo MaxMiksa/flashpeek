@@ -1,6 +1,18 @@
-import { List, Text, View } from "nsh";
-import type { Overview, OverviewRow } from "../preview-content";
-import { Icon } from "./PreviewChrome";
+import { List, Text, View, cleanup, computed, effect, signal } from "nsh";
+import type { ListRef } from "nsh/types";
+import { Button, Editor } from "nsh/base";
+import type { EditorRef } from "nsh/base";
+import { lstat, readFile } from "fs/promises";
+import { dirname, join } from "path";
+import { pathToFileURL } from "url";
+import { parseArchiveReply, parseFolderPage, type FolderPages, type Overview, type OverviewRow } from "../preview-content";
+import { catalogMatches, cycleMatch } from "../preview-interaction";
+import { boundedJson, requestOperation } from "../request-files";
+import { entryImageSize, entryText } from "../staged-entry";
+import { inertSvg } from "../visual-source";
+import { ChromeTextButton, Icon, PreviewNotice, PreviewStatus } from "./PreviewChrome";
+import { ImagePreview } from "./ImagePreview";
+import type { SearchNavigation } from "./SearchBar";
 import { chrome, palette, space, type } from "./preview-theme";
 
 export function byteLabel(bytes: number) {
@@ -22,50 +34,221 @@ const sizeStyle = {width:68,textAlign:"right",fontSize:type.chrome,color:palette
   fontVariant:["tabular-nums"] as ["tabular-nums"]} as const;
 const rightStyle = (zip: boolean) => ({...sizeStyle,width:zip ? 76 : 117});
 
-function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boolean}) {
+function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boolean;
+  active:boolean; onOpen?:() => void; busy:boolean}) {
   const folder = props.kind === "folder";
-  return <View style={rowStyle} role="row" accessibilityLabel={props.row().encrypted
-    ? (props.zh ? "已加密：" : "Encrypted: ") + props.row().name : undefined}>
+  const labels = () => [
+    props.row().cloud ? (props.zh ? "云端" : "Cloud") : "",
+    props.row().link ? (props.zh ? "链接" : "Link") : "",
+    props.row().partial ? (props.zh ? "部分" : "Partial") : "",
+  ].filter(Boolean).join(" · ");
+  const cells = () => <>
     <Icon name={props.row().directory ? "folder" : "file"}/>
     <Text style={nameStyle}>{props.row().name}</Text>
+    {labels() ? <Text style={{fontSize:type.chrome,color:palette.secondary,numberOfLines:1}}>{labels()}</Text> : null}
     {props.row().encrypted ? <Icon name="lock" size={14}/> : null}
-    <Text style={sizeStyle}>{props.row().directory ? "—" : byteLabel(props.row().size)}</Text>
+    <Text style={sizeStyle}>{!folder && props.row().directory || props.row().sizeKnown === false ? "—" :
+      byteLabel(props.row().size)}</Text>
     {props.kind === "7z" ? null : <Text style={rightStyle(!folder)}>{folder ? modified(props.row().modified) :
       props.row().directory ? "—" : byteLabel(props.row().packed)}</Text>}
-  </View>;
+  </>;
+  return props.onOpen ?
+    <Button accessibilityLabel={(props.zh ? "预览 " : "Preview ") + props.row().name} onPress={props.onOpen}
+      disabled={props.busy}
+      style={{...rowStyle,backgroundColor:props.active ? palette.highlight : palette.transparent}}
+      hoverStyle={{backgroundColor:palette.hover}} activeStyle={{backgroundColor:palette.pressed}}
+      focusVisibleStyle={{backgroundColor:palette.hover}}>{cells()}</Button> :
+    <View style={{...rowStyle,backgroundColor:props.active ? palette.highlight : palette.transparent}} role="row"
+      accessibilityLabel={props.row().encrypted ? (props.zh ? "已加密：" : "Encrypted: ") + props.row().name : undefined}>
+      {cells()}
+    </View>;
 }
 
-export function OverviewPreview(props: {overview: Overview; zh: boolean}) {
+type Sort = "name" | "size" | "modified";
+type EntryView = {name:string; size:number; ext:string; body?:string; truncated?:boolean; image?:{src:string;width:number;height:number}};
+
+export function OverviewPreview(props: {overview: Overview; zh: boolean; request:string; folderPages?:FolderPages;
+  archiveEntry?:true; archiveFormat?:string; search:SearchNavigation; searchOpen:boolean;
+  onActionFocus:(focus:boolean) => void; onFeedback:(label:string) => void; onZoomChange:(zoomed:boolean) => void}) {
   const data = props.overview, zh = props.zh, folder = data.kind === "folder";
+  const rows = signal(data.entries.map((row, index) => ({row,index})));
+  const sort = signal<{key:Sort; asc:boolean} | null>(null);
+  const loading = signal(false), page = signal(1), pageFailed = signal(false), archiveBusy = signal(false);
+  const entry = signal<EntryView | undefined>(undefined);
+  const paging = props.folderPages, dir = dirname(props.request);
+  const matchIndex = signal(0);
+  let archiveRevision = 0, list: ListRef | undefined, live = true, searchFrame: number | undefined;
+  let entryEditor: EditorRef | undefined;
+  const ordered = computed(() => {
+    const mode = sort(), items = rows();
+    if (!mode) return items;
+    return [...items].sort((a,b) => {
+      const byName = a.row.name.localeCompare(b.row.name);
+      const compare = mode.key === "name" ? byName : a.row[mode.key] - b.row[mode.key];
+      return (mode.asc ? compare : -compare) || byName || a.index - b.index;
+    });
+  });
+  const matches = computed(() => catalogMatches(ordered(), item => item.row.name, props.search.query()));
+  const active = () => props.searchOpen && !entry() ? matches().row(matchIndex()) : -1;
+  function reveal(index: number) {
+    cancelAnimationFrame(searchFrame);
+    if (index === -1) return;
+    searchFrame = requestAnimationFrame(() => list?.scrollToIndex({index,animated:false,viewPosition:0.5}));
+  }
+  effect(() => {
+    if (entry()) { props.search.report(0,0); return; }
+    const hits = matches();
+    matchIndex.set(0);
+    props.search.report(hits.count, hits.count ? 1 : 0);
+    reveal(hits.row(0));
+  });
+  effect(() => {
+    props.search.register(step => {
+      if (entry()) { entryEditor?.run(step === 1 ? "findNext" : "findPrevious"); return; }
+      const hits = matches();
+      if (!hits.count) return;
+      const index = cycleMatch(matchIndex(), hits.count, step);
+      matchIndex.set(index);
+      props.search.report(hits.count, index + 1);
+      reveal(hits.row(index));
+    });
+    return () => props.search.register(undefined);
+  });
+  cleanup(() => { live = false; cancelAnimationFrame(searchFrame); });
+  effect(() => {
+    // Ordinary folders sort/search over all their staged rows. Very large
+    // folders stay page-by-page so a keystroke cannot pull unbounded data.
+    if (paging && paging.total <= 5000 && (sort() || props.search.query()) &&
+        !loading() && !pageFailed() && page() < paging.count) void more();
+  });
+  function orderBy(key: Sort) {
+    sort.update(mode => ({key, asc:mode?.key === key ? !mode.asc : key === "name"}));
+  }
+  async function more() {
+    if (!live || !paging || page() >= paging.count || loading()) return;
+    loading.set(true);
+    pageFailed.set(false);
+    const value = page() + 1;
+    try {
+      const next = parseFolderPage(await boundedJson(join(dir, "folder-page-" + value + ".json"), 1024 * 1024), paging, value);
+      if (!next) throw Error();
+      if (live) {
+        rows.update(items => items.concat(next.map((row, index) => ({row,index:items.length + index}))));
+        page.set(value);
+      }
+    } catch { if (live) {
+      pageFailed.set(true);
+      props.onFeedback(zh ? "无法加载更多条目" : "Couldn’t load more entries");
+    } }
+    finally { if (live) loading.set(false); }
+  }
+  async function openEntry(index: number) {
+    if (!live || !props.archiveEntry || archiveBusy() || entry()) return;
+    archiveBusy.set(true);
+    const revision = ++archiveRevision;
+    try {
+      const reply = await requestOperation(props.request, "archive-entry", {revision,index},
+        value => parseArchiveReply(value, revision), () => live);
+      if (reply === "failed") throw Error();
+      if (!live) return;
+      const path = join(dir, reply.asset);
+      const info = await lstat(path);
+      if (!info.isFile() || info.size !== reply.size) throw Error();
+      const ext = /\.[^.]+$/.exec(reply.name)?.[0].slice(1).toLowerCase() ?? "";
+      const selected: EntryView = {name:reply.name,size:reply.size,ext};
+      if (info.size <= 8 * 1024 * 1024 && (info.size <= 512 * 1024 || /^(?:png|jpe?g|gif|webp)$/.test(ext))) {
+        const bytes = await readFile(path);
+        if (bytes.length !== info.size) throw Error();
+        const dimensions = entryImageSize(bytes, ext);
+        if (dimensions) selected.image = {...dimensions, src:pathToFileURL(path).href};
+        else if (bytes.length <= 512 * 1024) {
+          const limit = 160 * 1024;
+          selected.truncated = info.size > limit;
+          selected.body = entryText(reply.name, bytes.subarray(0,limit), selected.truncated);
+          if (ext === "svg" && selected.body && !selected.truncated) selected.image = inertSvg(selected.body);
+        }
+      }
+      if (live) entry.set(selected);
+    } catch { if (live) props.onFeedback(zh ? "无法预览此归档条目" : "Couldn’t preview this archive entry"); }
+    finally { if (live) archiveBusy.set(false); }
+  }
+  const nameLabel = zh ? "名称" : "Name", sizeLabel = zh ? "大小" : "Size", timeLabel = zh ? "修改时间" : "Modified";
+  const sortName = (label:string, key:Sort) => label + (sort()?.key === key ? sort()?.asc ? " ↑" : " ↓" : "");
   const packed = data.kind === "zip" || data.kind === "rar";
   const stats = !folder
     ? (zh ? `${data.total} 个条目 · ${data.folders} 个文件夹` : `${data.total} entries · ${data.folders} folders`)
     : (zh ? `${data.files} 个文件 · ${data.folders} 个子文件夹` : `${data.files} files · ${data.folders} folders`);
   const sizes = packed ? `${byteLabel(data.bytes)} → ${byteLabel(data.packedBytes)}` : byteLabel(data.bytes);
   const rate = data.compression === null ? "" : (zh ? "压缩率 " : "Savings ") + `${(100 * data.compression).toFixed(1)}%`;
-  const footnote = [data.timedOut ? (zh ? "扫描超时，仅显示已扫描项目" : "Scan timed out; totals are partial") :
+  const footnote = [data.timedOut ? (zh ? "扫描超时，统计不完整" : "Scan timed out; totals are partial") :
     data.truncated ? (zh ? "达到扫描上限，统计不完整" : "Scan limit reached; totals are partial") : "",
-    data.listLimited ? (zh ? "仅列出前 500 项" : "First 500 entries listed") : "",
+    data.listLimited && !paging ? (zh ? "仅列出前 500 项" : "First 500 entries listed") : "",
     data.skipped ? (zh ? `跳过 ${data.skipped} 项` : `${data.skipped} items skipped`) : ""].filter(Boolean).join(" · ");
-  return <View style={{flex:1,minHeight:0,paddingTop:chrome.height}}>
+  return <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
+    style={{flex:1,minHeight:0,paddingTop:props.searchOpen ? 0 : chrome.height}}>
+    {() => {
+      const item = entry();
+      if (!item) return null;
+      return <View style={{flex:1,minHeight:0}}>
+        <View style={{flexDirection:"row",gap:space.xs,alignItems:"center",paddingHorizontal:space.sm,
+          borderBottomWidth:1,borderColor:palette.line}}>
+          <ChromeTextButton label={zh ? "返回压缩包目录" : "Back to archive"}
+            onPress={() => { entryEditor = undefined; entry.set(undefined); }}/>
+          <Text style={nameStyle}>{item.name}</Text>
+        </View>
+        {item.image ? <ImagePreview {...item.image} zh={zh} keyboard={() => !props.searchOpen}
+          onReady={() => {}} onError={() => entry.set({...item,image:undefined})} onFeedback={props.onFeedback}
+          onActionFocus={props.onActionFocus} onZoomChange={props.onZoomChange}/> :
+          item.body !== undefined ? <View style={{flex:1,minHeight:0,padding:space.sm}}>
+            <Editor readOnly softWrap activeLine={false} scrollBeyondLastLine={false}
+              ref={ref => { entryEditor = ref; }}
+              search={props.searchOpen ? {query:props.search.query()} : null}
+              onSearchChange={({result}) => { if (props.searchOpen) props.search.report(result.count,
+                result.current == null ? 0 : result.current + 1); }}
+              style={{flex:1,backgroundColor:palette.canvas}} value={item.body} language={item.ext}/>
+            {item.truncated ? <PreviewNotice docked label={zh ? "仅显示条目开头" : "Showing only the beginning"}/> : null}
+          </View> : <PreviewStatus name={item.name} size={byteLabel(item.size)}
+            reason={zh ? "此条目已提取，但不支持在压缩包内预览。" : "This entry was extracted, but its format can’t be previewed inside the archive."}/>}
+      </View>;
+    }}
+    <View accessibilityElementsHidden={!!entry()} style={{flex:1,minHeight:0,display:entry() ? "none" : "flex"}}>
     <View style={{minHeight:64,justifyContent:"center",gap:space.xs,paddingHorizontal:space.lg,paddingVertical:space.sm}}>
-      <Text style={{color:palette.fg,fontSize:type.body,fontWeight:"600"}}>{stats}</Text>
+      <Text style={{color:palette.fg,fontSize:type.body,fontWeight:"600"}}>
+        {folder ? stats : (props.archiveFormat ?? data.kind).toUpperCase() + " · " + stats}
+      </Text>
       <Text style={{color:palette.fg,fontSize:type.chrome}}>{rate ? `${sizes}  ·  ${rate}` : sizes}</Text>
     </View>
     <View style={{...rowStyle,backgroundColor:palette.notice,borderTopWidth:1}}>
-      <Text style={nameStyle}>{folder ? (zh ? "顶层名称" : "Top-level name") : (zh ? "路径" : "Path")}</Text>
-      <Text style={sizeStyle}>{folder ? (zh ? "大小" : "Size") : (zh ? "原始大小" : "Original")}</Text>
-      {data.kind === "7z" ? null : <Text style={rightStyle(!folder)}>{folder ? (zh ? "修改时间" : "Modified") :
-        (zh ? "压缩后" : "Packed")}</Text>}
+      {folder ? <>
+        <View style={{flex:1,alignItems:"flex-start"}}><ChromeTextButton label={sortName(nameLabel,"name")} onPress={() => orderBy("name")}/></View>
+        <View style={{width:68,alignItems:"flex-end"}}><ChromeTextButton label={sortName(sizeLabel,"size")} onPress={() => orderBy("size")}/></View>
+        <View style={{width:117,alignItems:"flex-end"}}><ChromeTextButton label={sortName(timeLabel,"modified")} onPress={() => orderBy("modified")}/></View>
+      </> : <>
+        <Text style={nameStyle}>{zh ? "路径" : "Path"}</Text>
+        <Text style={sizeStyle}>{zh ? "原始大小" : "Original"}</Text>
+        {data.kind === "7z" ? null : <Text style={rightStyle(true)}>{zh ? "压缩后" : "Packed"}</Text>}
+      </>}
     </View>
-    <List each={data.entries} role="table" accessibilityLabel={zh ? "条目" : "Entries"} focusable smoothWheel
+    <List each={ordered()} keyExtractor={value => String(value.index)} ref={ref => { list = ref; }}
+      estimatedItemSize={32} role="table" accessibilityLabel={zh ? "条目" : "Entries"} focusable smoothWheel
       style={{flex:1,minHeight:0}}
       empty={() => <Text style={{padding:space.lg,fontSize:type.body,color:palette.fg}}>
         {zh ? "没有可显示的条目" : "No entries to show"}
       </Text>}>
-      {row => <Entry row={row} kind={data.kind} zh={zh}/>}
+      {(value, index) => <Entry row={() => value().row} kind={data.kind} zh={zh}
+        active={active() === index()} busy={archiveBusy()}
+        onOpen={props.archiveEntry && value().row.extractable ? () => void openEntry(value().index) : undefined}/>}
     </List>
     {footnote ? <Text style={{paddingHorizontal:space.lg,paddingVertical:space.sm,borderTopWidth:1,borderColor:palette.line,
       fontSize:type.chrome,color:palette.fg}}>{footnote}</Text> : null}
+    {paging ? <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",
+      paddingHorizontal:space.lg,borderTopWidth:1,borderColor:palette.line}}>
+      <Text style={{color:palette.secondary,fontSize:type.chrome}}>
+        {page() < paging.count && (sort() || props.searchOpen) ? (zh ? "已加载条目 · " : "Loaded entries · ") : ""}{rows().length} / {paging.total}
+      </Text>
+      {page() < paging.count ? <ChromeTextButton label={loading() ? (zh ? "正在加载…" : "Loading…") : (zh ? "加载更多" : "Load more")}
+        disabled={loading()} onPress={() => void more()}/> : null}
+    </View> : null}
+    </View>
   </View>;
 }

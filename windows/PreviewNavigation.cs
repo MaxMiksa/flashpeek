@@ -1,31 +1,50 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
 
 internal sealed partial class PreviewRequest
 {
-    internal static object Neighbors(string source)
+    internal sealed class AdjacentFiles
     {
-        string previous = null, next = null;
+        public string previous, next;
+    }
+
+    internal static AdjacentFiles Neighbors(string source, Func<bool> current = null, bool filesOnly = false)
+    {
+        var neighbors = new AdjacentFiles();
         string parent = Path.GetDirectoryName(source);
+        string name = Path.GetFileName(source), previousName = null, nextName = null;
         if (parent != null && IsLocalPath(source))
         {
             using (PreviewOverview.PinParents(source))
                 foreach (var item in new DirectoryInfo(parent).EnumerateFileSystemInfos())
                 {
+                    if (current != null && !current()) return null;
                     if ((item.Attributes & (FileAttributes.Hidden | FileAttributes.System |
                         FileAttributes.Device | FileAttributes.ReparsePoint | Cloud)) != 0) continue;
+                    if (filesOnly && item is DirectoryInfo) continue;
                     var ext = item.Extension.TrimStart('.').ToLowerInvariant();
                     if (!(item is DirectoryInfo) && !TextExtensions.Contains(ext) && !TextNames.Contains(item.Name) &&
                         MediaWorker.Mode(ext) == null && MediaWorker.PlaybackKind(ext) == null &&
                         !PreviewOffice.Supports(ext) && !PreviewOverview.IsArchive(ext)) continue;
-                    int order = CompareNames(item.Name, Path.GetFileName(source));
-                    if (order < 0 && (previous == null || CompareNames(item.Name, Path.GetFileName(previous)) > 0)) previous = item.FullName;
-                    if (order > 0 && (next == null || CompareNames(item.Name, Path.GetFileName(next)) < 0)) next = item.FullName;
+                    int order = CompareNames(item.Name, name);
+                    if (order < 0 && (previousName == null || CompareNames(item.Name, previousName) > 0))
+                    { previousName = item.Name; neighbors.previous = item.FullName; }
+                    if (order > 0 && (nextName == null || CompareNames(item.Name, nextName) < 0))
+                    { nextName = item.Name; neighbors.next = item.FullName; }
                 }
         }
-        return new { previous, next };
+        return neighbors;
+    }
+
+    private AdjacentFiles FindAdjacent(Func<bool> current)
+    {
+        var clock = Stopwatch.StartNew();
+        try { return Neighbors(Original, () => current() && clock.ElapsedMilliseconds < 200, filesOnly: true); }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
     }
 
     private static int CompareNames(string a, string b)

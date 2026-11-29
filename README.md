@@ -19,7 +19,7 @@ Preview ships in two forms:
 
 ### File Explorer and the desktop
 
-Double-click `PreviewHotkey.exe` to enable previews for this Windows session. To start it now and automatically at Windows sign-in, run `.\PreviewHotkey.exe --enable` from the Preview folder in PowerShell. Run `.\PreviewHotkey.exe --disable` to stop it and turn off automatic startup. If QuickLook or PowerToys Peek also uses plain **Space**, disable or change that shortcut in the other app.
+Double-click `PreviewHotkey.exe` to enable previews for this Windows session. A lightweight tray icon shows running status and lets you toggle sign-in startup, check for updates (installed builds), or exit. To manage it from PowerShell, run `.\PreviewHotkey.exe --enable`, `--disable`, `--status`, or `--stop`. If QuickLook or PowerToys Peek also uses plain **Space**, disable or change that shortcut in the other app.
 
 Select one local file or folder in File Explorer or on the desktop and press **Space**. Supported text files can be edited in Preview. The shortcut does not apply to file dialogs, search boxes, or rename fields.
 
@@ -44,33 +44,35 @@ Supported options:
 - `--close`: Dismiss the currently active preview window.
 - `-h` / `--help`, `-v` / `--version`: Print usage or version information.
 
+When a target file is cloud-only, locked, or permission-restricted, CLI displays the same compact status card as File Explorer instead of failing silently, and supports both Open and Locate actions.
+
 ### External apps
 
 Any external application can integrate with Preview using the standard [host protocol](docs/host-protocol.md) or the CLI, without requiring `PreviewHotkey.exe`.
 
 ### Updates
 
-- **Installed builds**: `PreviewUpdater.exe --check` checks for updates and `PreviewUpdater.exe --update` verifies SHA-256 checksums before applying an update.
+- **Installed builds**: `PreviewHotkey.exe` checks for updates in the background and records pending updates so the tray icon and preview top bar show a subtle update prompt. `PreviewUpdater.exe --check` checks manually and `PreviewUpdater.exe --update` verifies SHA-256 checksums, applies the update, and cleans up temporary installer files.
 - **Portable builds**: Close the preview window, stop `.\PreviewHotkey.exe --stop` if running, replace the folder contents, and restart the listener.
 
 ## Supported content
 
 Preview is self-contained across File Explorer, the desktop, CLI, and external hosts, and never falls back to external preview apps:
 
-- **Documents & code**: Rendered Markdown (`.md`, `.markdown`), UTF-8 plain text, and syntax-highlighted source code.
+- **Documents, tables & code**: Rendered Markdown (`.md`, `.markdown`), CSV/TSV aligned table preview (with source toggle), UTF-8 / UTF-16 / GBK / GB18030 plain text (non-UTF-8 shown read-only), and syntax-highlighted source code.
 - **Office documents (read-only)**: `.docx` (headings, paragraphs, lists, tables), `.xlsx` (multi-sheet cached values up to 120 × 24 per sheet), and `.pptx` (numbered slides in presentation order) with zero Office/WPS dependency. Legacy binary Office formats (`.doc`, `.xls`, `.ppt`) and password-protected files display a clear status card.
-- **PDF**: Multi-page PDF preview with on-demand page rendering and button/keyboard navigation (`←`/`→`, `PageUp`/`PageDown`).
-- **Static images**: JPEG (up to 50 MP), PNG, WebP, BMP, first-frame GIF, ICO, and TIFF. Large images are downscaled before display.
-- **Audio & video playback**: Local playback with play/pause, seek bar, duration, volume, and mute for common audio (`.mp3`, `.wav`, `.m4a`, `.flac`, `.ogg`, `.aac`, `.wma`) and video (`.mp4`, `.m4v`, `.mov`, `.webm`, `.mkv`) formats using bounded staged copies. Unsupported codecs fall back to a poster frame or status card.
-- **Folders & archives (read-only)**: Folder overview (file/folder counts, total size, bounded directory listing) and read-only catalog inspection for `.zip`, `.rar` (RAR4/RAR5), and `.7z` archives (up to 500 entries, never extracted to disk).
+- **PDF**: Multi-page PDF preview with on-demand page rendering, zoom, page jump, keyboard/wheel navigation (`←`/`→`, `PageUp`/`PageDown`), and on-demand per-page text extraction (`Ctrl+Shift+C`).
+- **Images & vector graphics**: Static and animated images (JPEG up to 50 MP, PNG, WebP, BMP, GIF, ICO, TIFF, SVG, and WIC-supported HEIC/AVIF) with zoom, drag-to-pan, 90° rotation, and `Ctrl+C` image copy.
+- **Audio & video playback**: Local playback with play/pause (`Space`), seek bar, duration, volume, and mute for common audio (`.mp3`, `.wav`, `.m4a`, `.flac`, `.ogg`, `.aac`, `.wma`) and video (`.mp4`, `.m4v`, `.mov`, `.webm`, `.mkv`) formats. Oversized videos or unsupported codecs automatically fall back to a poster frame or a clear status card.
+- **Folders & archives (read-only)**: Breadth-first folder overview (top-level items first, sortable by name/size/modified time, paginated, showing cloud placeholders) and read-only catalog inspection for `.zip` (with Windows OEM/GBK filename support), `.rar` (RAR4/RAR5), `.7z`, and `.tar`/`.gz`/`.tgz`/`.bz2`/`.xz` archives, including bounded single-entry preview without full extraction.
 
 When a local file is unsupported, exceeds current preview limits, or fails to load, Preview opens a compact status card explaining why and offering the standard Open or Locate action.
 
 ## Use the preview window
 
-Preview opens at no more than two thirds of its screen's width and height. Images fit without being stretched or cropped. Short documents open compactly, prose wraps to a readable width, and code and tables get more width when needed. Longer documents scroll. The opening limits do not restrict manual resizing; the text follows the window width.
+Preview opens on the active monitor (following File Explorer or the pointer) at no more than two thirds of that screen's width and height. Images fit without being stretched or cropped. Short documents open compactly, prose wraps to a readable width, and code and tables get more width when needed. Longer documents scroll. The opening limits do not restrict manual resizing; the text follows the window width.
 
-By default the title bar is hidden. Move the pointer into the top quarter to reveal the file name and size. The action icons remain visible: hover over one to see its name and shortcut. Use **Ctrl+Shift+O** to open or show the original file, and **Ctrl+Shift+H** to pin or auto-hide the bar. Preview remembers the choice across entry points.
+By default the title bar is hidden while keeping the top edge draggable. Move the pointer into the top quarter to reveal the file name and size. The action icons remain visible: hover over one to see its name and shortcut. Use **Ctrl+Shift+O** to open or show the original file, **Ctrl+Shift+H** to pin or auto-hide the bar, **Ctrl+Shift+T** to keep the window always on top, and **Ctrl+F** for in-page search across text, Markdown, Office documents, folders, and archives. Use **Alt+← / Alt+→** (or **← / →** when not editing, paging PDF, or zoomed in) to step through neighboring files in the same folder.
 
 If Windows keeps focus in the original file list, **Esc** and **Space** still work on the same selected item. Preview does not take focus back after you switch apps. The window process exits on close. Only the lightweight shortcut listener stays in the background if enabled; it does not replace the built-in Explorer preview pane or preload files.
 
@@ -78,13 +80,13 @@ Long Markdown previews render the sections near the viewport as you scroll. Expe
 
 ## Edit text
 
-Editable Markdown opens in **Preview** mode. Click the **Edit** or **Preview** icon, or press **Ctrl+E** to switch between formatted Markdown and its source. Click the text of other editable files to edit them. **Ctrl+Z** undoes and **Ctrl+Y** redoes changes until you close Preview. If the file changes on disk, Preview keeps your draft instead of overwriting the other changes.
+Editable Markdown opens in **Preview** mode. Click the **Edit** or **Preview** icon, or press **Ctrl+E** to switch between formatted Markdown and its source. Click the text of other editable files to edit them. **Ctrl+Z** undoes and **Ctrl+Y** redoes changes until you close Preview. If the file changes on disk, Preview keeps your draft instead of overwriting the other changes and offers quick actions to copy your draft or reload the latest version from disk.
 
-All entry points use the same save modes for complete, writable UTF-8 files up to 160 KiB (unless `--read-only` is specified):
+All entry points use the same save modes and config syntax validation for complete, writable UTF-8 files up to 160 KiB (unless `--read-only` is specified):
 
-- **Autosave**: `.md`, `.markdown`, `.txt`, `.text`, `.rst`, `.adoc`, `.org`, `.log`, `.csv`, `.tsv`, extensionless `README` and `LICENSE`, `.json`, `.jsonc`, `.yaml`, `.yml`, `.toml`, `.ini`, `.gitignore`, `.gitattributes`, and `.env.example`. Structured configs with invalid syntax stay in the editor without being written to disk.
-- **Ctrl+S only**: `.js`, `.ts`, `.py`, `.sh`, `.ps1`, `Dockerfile`, and `Makefile`. Closing the preview never saves a manual draft on your behalf.
-- Other source files, actual `.env` variants, Office documents, archives, folders, images, truncated previews, and redirected or hard-linked files are read-only. Files with mixed line endings stay read-only so Preview doesn't silently change their format. See [local memory measurements](docs/text-autosave.md).
+- **Autosave**: `.md`, `.markdown`, `.txt`, `.text`, `.rst`, `.adoc`, `.org`, `.log`, `.csv`, `.tsv`, extensionless `README` and `LICENSE`, `.json`, `.jsonc`, `.yaml`, `.yml`, `.toml`, `.ini`, `.gitignore`, `.gitattributes`, and `.env.example`. Structured configs with invalid syntax stay in the editor without being written to disk across all entry points.
+- **Ctrl+S only**: `.js`, `.ts`, `.tsx`, `.jsx`, `.py`, `.sh`, `.ps1`, `.html`, `.css`, `.scss`, `.less`, `.xml`, `.sql`, `.rs`, `.go`, `.java`, `.cs`, `.cpp`, `.c`, `.h`, `.hpp`, `.bat`, `.cmd`, `.vue`, `.svelte`, `Dockerfile`, and `Makefile`. Closing the preview never saves a manual draft on your behalf.
+- Other source files, non-UTF-8 encodings, actual `.env` variants, Office documents, archives, folders, images, truncated previews, mixed line endings, and redirected or hard-linked files are read-only with a clear reason banner. See [local memory measurements](docs/text-autosave.md).
 
 ## Build and test on Windows
 

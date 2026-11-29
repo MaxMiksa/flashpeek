@@ -1,6 +1,6 @@
-import { Image, View, batch, computed, effect, keymap, mount, signal } from "nsh";
+import { Clipboard, View, batch, computed, effect, keymap, mount, signal } from "nsh";
 import type { MouseEvent } from "nsh";
-import { AlertDialog, Editor } from "nsh/base";
+import { AlertDialog, Editor, TextView } from "nsh/base";
 import type { EditorRef } from "nsh/base";
 import { Application, currentWindow, displays } from "nsh/desktop";
 import { lstat, readFile, rename, stat, unlink, writeFile } from "fs/promises";
@@ -9,30 +9,44 @@ import process from "process";
 import { pathToFileURL } from "url";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { ImageBudget, skipHighlighting } from "./load-budget";
-import { isOfficeMarkdown, isOverview, isPlayback, isRaster, validOfficeFields, whole, type Overview, type Playback } from "./preview-content";
+import { isOfficeMarkdown, isOverview, isPlayback, isRaster, isVisualSource, validFolderPages,
+  validOfficeFields, whole, type FolderPages, type Overview, type Playback, type VisualSource } from "./preview-content";
 import { minWindow, previewWindowSize } from "./preview-layout";
-import { isNotice, isReadOnlyReason, noticeReason, readOnlyLabel, type Notice, type ReadOnlyReason } from "./preview-notice";
-import { optionalStat, requestCancelled, waitForRequest } from "./request-files";
+import { isNotice, noticeReason, readOnlyFrom, readOnlyLabel, type Notice, type ReadOnlyReason } from "./preview-notice";
+import { boundedJson, optionalStat, requestCancelled, requestOperation, waitForRequest } from "./request-files";
 import { PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
 import { MediaPreview } from "./ui/MediaPreview";
 import { OverviewPreview } from "./ui/OverviewPreview";
 import { PdfPreview } from "./ui/PdfPreview";
+import { ImagePreview } from "./ui/ImagePreview";
+import { SearchBar, type SearchNavigation } from "./ui/SearchBar";
+import { PreviewGrid } from "./ui/PreviewGrid";
 import { chrome, motion, palette, shortcuts, space, type } from "./ui/preview-theme";
+import { canReloadDraft, configExtension, hasUnsavedDraft, isNavigable, isNewVersion, launchMonitor,
+  navigationKeys, parseDelimited, replacementReply, type Direction, type Navigable } from "./preview-interaction";
+import { inertSvg } from "./visual-source";
+import { canParseMarkdownForSearch, markdownOptions } from "./markdown-preview-plan";
+import manifest from "./nsh.json";
 
 type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
   image?: string; width?: number; height?: number; body?: string; ext?: string; truncated?: boolean;
   bodyFormat?: "office-markdown";
   imageWidth?: number; imageHeight?: number; poster?: boolean; pageCount?: number; page?: number;
-  pdfText?: true;
-  overview?: Overview; media?: Playback;
-  editable?: boolean; saveMode?: "manual"; notice?: Notice; readOnlyReason?: ReadOnlyReason;
+  pdfText?: true; pdfTextPage?: true;
+  overview?: Overview; media?: Playback; folderPages?: FolderPages; archiveEntry?: true; archiveFormat?: string;
+  editable?: boolean; saveMode?: "manual"; notice?: Notice; noticeDetail?: string;
+  readOnlyReason?: ReadOnlyReason; encoding?: string; visualSource?: VisualSource; locatable?: boolean;
+  navigable?: Navigable; reloadable?: true; supersedes?: string;
+  svgPreview?: ReturnType<typeof inertSvg>;
 };
+type DismissAction = "closed" | "open" | "locate";
 type SaveStatus = "editable" | "dirty" | "saving" | "saved" | "conflict" | "limit" | "invalid" | "error";
 type Draft = {
   item: Item; value: string; saved: string; revision: number; status: SaveStatus;
   timer?: ReturnType<typeof setTimeout>; pending?: Promise<boolean>;
 };
+type Replacement = {from:Item; direction:Direction} | {from:Item; edit:Draft; value:string};
 const saveDelay = 450;
 const textLimit = 160 * 1024;
 const dismissArg = "--dismiss-preview=";
@@ -50,7 +64,7 @@ function requestPath(input: string) {
   return join(requestRoot, ...relative.split("/"));
 }
 
-function mark(request: string, kind: "presented" | "ready" | "failed" | "open" | "closed" | "recycle" | "blocked",
+function mark(request: string, kind: "presented" | "ready" | "failed" | DismissAction | "recycle" | "blocked",
     pid = "") {
   const dir = dirname(request);
   if (kind !== "ready" && kind !== "recycle") return writeFile(join(dir, kind), "").catch(() => {});
@@ -79,7 +93,12 @@ function sizeLabel(size: number) {
 }
 
 function extension(f: Item) {
-  return typeof f.ext === "string" ? f.ext.toLowerCase() : "";
+  return typeof f.ext === "string" && f.ext ? f.ext.toLowerCase() : /\.([^.]+)$/.exec(f.name.toLowerCase())?.[1] ?? "";
+}
+
+function delimiter(f: Item) {
+  const ext = /\.(csv|tsv)$/i.exec(f.name)?.[1].toLowerCase() ?? extension(f);
+  return ext === "csv" ? "," : ext === "tsv" ? "\t" : undefined;
 }
 
 function isMarkdown(f: Item) {
@@ -111,6 +130,15 @@ async function readAutoHide() {
   }
 }
 
+async function pendingUpdate() {
+  const local = process.env.LOCALAPPDATA;
+  if (!local || !/^[a-z]:[\\/]/i.test(local)) return "";
+  try {
+    const value = await boundedJson(join(local, "Preview", "update-state.json"), 8192) as {version?: unknown} | null;
+    return isNewVersion(value?.version, manifest.version) ? value.version : "";
+  } catch { return ""; }
+}
+
 function saveLabel(status: SaveStatus, zh: boolean, manual: boolean) {
   switch (status) {
     case "editable": return manual
@@ -130,25 +158,40 @@ function App() {
   const win = currentWindow();
   const item = signal<Item | null>(null);
   const saveStatus = signal<SaveStatus>("editable");
-  const markdownBody = signal("");
-  const markdownSource = signal(false);
-  const markdownEditorMounted = signal(false);
+  const pinned = signal(true);
+  const update = signal("");
+  const feedback = signal("");
+  const viewBody = signal("");
+  const sourceMode = signal(false);
+  const sourceEditorMounted = signal(false);
   const plainMarkdown = signal(false);
   const autoHide = signal(true);
   const hoverTop = signal(false);
   const actionFocused = signal(false);
   const showSaved = signal(false);
-  const chromeVisible = computed(() => !autoHide() || hoverTop());
+  const searchOpen = signal(false), searchQuery = signal("");
+  const searchInputFocused = signal(false), imageZoomed = signal(false);
+  const searchCount = signal({count:0, current:0});
+  let searchEditor: EditorRef | undefined;
+  let listSearch: ((step: 1 | -1) => void) | undefined;
+  let mediaSpace: (() => void) | undefined;
+  let returnFocus: EditorRef | undefined;
+  let searchFocus: (() => void) | undefined;
+  const chromeVisible = computed(() => !autoHide() || hoverTop() || actionFocused() || searchOpen());
+  const monitorHint = process.env.PREVIEW_LAUNCH_MONITOR;
+  let firstWindow = true;
   const preferenceReady = readAutoHide().then(value => autoHide.set(value));
   let preferenceWrite = Promise.resolve();
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
+  let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
   let viewportHeight = 0;
   let openingSize = minWindow;
   const decoded = new ImageBudget();
   let serial = 0, lastRequest = "", timer: ReturnType<typeof setTimeout>;
   let queued: {request: string; ticket: number} | undefined;
   let reading = false;
+  let replacing = false, replacementRevision = 0;
   let recycle = "";
   const runnerPid = readRunnerPid();
   const recycleMarks = new Map<string, Promise<void>>();
@@ -158,11 +201,49 @@ function App() {
     return sent;
   }
   let draft: Draft | undefined;
-  let markdownEditor: EditorRef | undefined;
+  let sourceEditor: EditorRef | undefined;
   const editorFocused = signal(false);
-  const editing = () => markdownSource() || editorFocused();
+  const editing = () => Boolean(item()?.editable && (sourceMode() || editorFocused()));
   let paintedRequest = "";
   const dismissing = signal(false);
+  function togglePin() {
+    const enabled = !pinned();
+    win.set({level:enabled ? "floating" : "normal"});
+    pinned.set(enabled);
+  }
+  function showFeedback(label: string) {
+    clearTimeout(feedbackTimer);
+    feedback.set(label);
+    feedbackTimer = setTimeout(() => feedback.set(""), 2100);
+  }
+  function resetSearch() {
+    searchOpen.set(false);
+    searchInputFocused.set(false);
+    searchQuery.set("");
+    searchCount.set({count:0,current:0});
+    returnFocus = undefined;
+  }
+  function closeSearch() {
+    const focus = returnFocus, active = item();
+    batch(resetSearch);
+    if (focus) requestAnimationFrame(() => { if (item() === active) focus.focus(); });
+  }
+  function openSearch() {
+    if (searchOpen()) searchFocus?.();
+    else {
+      returnFocus = editorFocused() ? sourceEditor : undefined;
+      searchOpen.set(true);
+    }
+  }
+  function searchMove(step: 1 | -1) {
+    if (item()?.overview && listSearch) listSearch(step);
+    else searchEditor?.run(step === 1 ? "findNext" : "findPrevious");
+  }
+  const search: SearchNavigation = {
+    query:searchQuery,
+    report:(count, current) => searchCount.set({count,current}),
+    register:move => { listSearch = move; },
+  };
   function toggleAutoHide() {
     if (!item() || dismissing()) return;
     const enabled = !autoHide();
@@ -201,12 +282,20 @@ function App() {
     clearTimeout(savedTimer);
     showSaved.set(false);
     actionFocused.set(false);
+    clearTimeout(feedbackTimer);
+    feedback.set("");
+    resetSearch();
+    searchEditor = undefined;
+    searchFocus = undefined;
+    listSearch = undefined;
+    mediaSpace = undefined;
+    imageZoomed.set(false);
   }
   function arm(delay = 500) {
     clearTimeout(timer);
     timer = setTimeout(() => Application.quit(), delay);
   }
-  async function hide(open = false) {
+  async function hide(action: DismissAction = "closed") {
     const closing = ++serial;
     clearTimeout(timer);
     if (queued) void mark(queued.request, "closed");
@@ -214,18 +303,18 @@ function App() {
     const request = item()?.request;
     if (draft) clearTimeout(draft.timer);
     draft = undefined;
-    markdownEditor = undefined;
+    sourceEditor = undefined;
     win.hide();
     batch(() => {
       resetChrome();
       item.set(null);
       editorFocused.set(false);
-      markdownBody.set("");
-      markdownSource.set(false);
-      markdownEditorMounted.set(false);
+      viewBody.set("");
+      sourceMode.set(false);
+      sourceEditorMounted.set(false);
       plainMarkdown.set(false);
     });
-    if (request) await mark(request, open ? "open" : "closed");
+    if (request) await mark(request, action);
     if (!recycle && closing === serial) arm(0);
   }
   function setStatus(edit: Draft, status: SaveStatus) {
@@ -238,31 +327,137 @@ function App() {
     });
     if (status === "saved") savedTimer = setTimeout(() => showSaved.set(false), 1600);
   }
-  function setMarkdownSource(source: boolean) {
+  function setSourceMode(source: boolean) {
+    const f = item();
     const edit = draft;
-    if (dismissing() || !edit || !isMarkdown(edit.item) || markdownSource() === source) return;
+    if (dismissing() || !f || !(f.visualSource?.kind === "svg" || delimiter(f) && f.body !== undefined ||
+        isMarkdown(f) && f.editable) || sourceMode() === source) return;
+    const sep = delimiter(f);
+    if (!source && sep && !parseDelimited(edit?.value ?? f.body ?? "", sep)) {
+      showFeedback(f.zh ? "表格格式无效，已保留源码视图" : "Invalid table format; staying in source view");
+      return;
+    }
+    if (searchOpen()) resetSearch();
     if (!source) {
-      markdownEditor?.blur();
+      sourceEditor?.blur();
       batch(() => {
-        markdownBody.set(edit.value);
-        markdownSource.set(false);
-        if (!edit.pending && edit.value === edit.saved) markdownEditorMounted.set(false);
+        if (edit) viewBody.set(edit.value);
+        sourceMode.set(false);
+        if (!edit || !edit.pending && edit.value === edit.saved) sourceEditorMounted.set(false);
       });
     } else {
       batch(() => {
-        markdownEditorMounted.set(true);
-        markdownSource.set(true);
+        sourceEditorMounted.set(true);
+        sourceMode.set(true);
       });
       requestAnimationFrame(() => {
-        if (draft === edit && markdownSource()) markdownEditor?.focus();
+        if (item() === f && sourceMode()) sourceEditor?.focus();
       });
     }
   }
-  function toggleMarkdownSource() {
-    setMarkdownSource(!markdownSource());
+  function toggleSourceMode() {
+    setSourceMode(!sourceMode());
   }
   function openFile() {
-    if (item()) void dismiss(true).catch(() => {});
+    const active = item();
+    if (!active || !active.openable && active.locatable === false) return;
+    void dismiss(active.openable || active.locatable === undefined ? "open" : "locate").catch(() => {});
+  }
+  function locateFile() {
+    if (item()?.locatable) void dismiss("locate").catch(() => {});
+  }
+  async function copyDraft() {
+    const edit = draft;
+    if (!edit || edit.status !== "conflict") return;
+    const zh = edit.item.zh;
+    const result = await Clipboard.writeText(edit.value).catch(() => "failed");
+    if (draft === edit) showFeedback(result === "failed" ? (zh ? "无法复制草稿" : "Couldn’t copy the draft")
+      : (zh ? "草稿已复制" : "Draft copied"));
+  }
+  async function reloadFile() {
+    const edit = draft;
+    if (!edit || edit.status !== "conflict" || dismissing()) return;
+    if (edit.item.reloadable) {
+      await replace({from:edit.item, edit, value:edit.value});
+      return;
+    }
+    const zh = edit.item.zh;
+    // Older or non-participating hosts can still offer a safe way out.
+    dismissing.set(true);
+    try {
+      const result = await AlertDialog.show({
+        title:zh ? "重新打开以查看磁盘版本" : "Reopen to see the disk version",
+        description:zh ? "当前入口不能在原窗口重新读取文件。可先复制草稿，或关闭并丢弃草稿，再从原入口重新打开。"
+          : "This session can’t reload in place. Copy your draft first, or close and discard it, then reopen from the original entry point.",
+        closeOnEscape:true,
+        actions:[
+          {id:"keep",label:zh ? "保留草稿" : "Keep draft",role:"cancel"},
+          {id:"copy",label:zh ? "复制草稿" : "Copy draft"},
+        {id:"close",label:edit.item.locatable ? (zh ? "丢弃并定位文件" : "Discard and locate file") :
+          (zh ? "关闭并丢弃" : "Close and discard"),role:"destructive"},
+        ],
+      });
+      if (draft !== edit) return;
+      if (result.action === "copy") await copyDraft();
+      else if (result.action === "close") await hide(edit.item.locatable ? "locate" : "closed");
+    } finally { dismissing.set(false); }
+  }
+  function navigate(direction: Direction) {
+    const from = item();
+    if (!from?.navigable?.[direction] || dismissing() || editing() || searchInputFocused()) return;
+    if (hasUnsavedDraft(draft)) {
+      showFeedback(from.zh ? "请先保存修改，再切换文件" : "Save your changes before switching files");
+      return;
+    }
+    void replace({from, direction});
+  }
+  async function replace(change: Replacement) {
+    const {from} = change;
+    if (replacing || reading || queued || item() !== from || paintedRequest !== from.request) return;
+    const reload = "edit" in change;
+    const allowed = () => !dismissing() && (reload
+      ? draft === change.edit && canReloadDraft(draft, change.value)
+      : !hasUnsavedDraft(draft));
+    if (!allowed()) return;
+    replacing = true;
+    const ticket = serial;
+    const current = () => ticket === serial && item() === from && !recycle;
+    const revision = ++replacementRevision;
+    let result: "unavailable" | "image-budget" | "failed" | undefined;
+    try {
+      const reply = await requestOperation(from.request, reload ? "reload" : "navigate",
+        reload ? {revision} : {revision, direction:change.direction},
+        value => replacementReply(value, revision), current);
+      if (typeof reply === "string") result = reply;
+      else if (current()) {
+        const request = requestPath(join(dirname(dirname(from.request)), reply.request, "request.previewreq"));
+        if (!request || request === from.request) throw Error("Invalid replacement");
+        result = await load(request, ticket, {from, allowed, reload});
+      }
+    } catch { result = "failed"; }
+    finally { replacing = false; }
+    if (!current()) return;
+    const zh = from.zh;
+    showFeedback(!allowed() && !reload ? (zh ? "已保留未保存的修改" : "Unsaved changes kept") :
+      reload ? (zh ? "无法重新加载磁盘版本，草稿已保留" : "Couldn’t reload the disk version. Draft kept.") :
+      result === "image-budget" ? (zh ? "图像预览已达上限，请重新打开以继续" : "Image preview limit reached. Reopen Preview to continue.") :
+      result === "unavailable" ? (zh ? "该方向没有可预览的文件" : "No file to preview in that direction.") :
+      (zh ? "无法切换文件" : "Couldn’t switch files"));
+  }
+  async function offerUpdate() {
+    const active = item();
+    if (!active || !update() || dismissing()) return;
+    const zh = active.zh;
+    dismissing.set(true);
+    try {
+      await AlertDialog.show({
+        title:zh ? "新版本 v" + update() : "Version " + update() + " is available",
+        description:zh ? "请从 Preview 托盘菜单安装更新，或在安装目录运行 PreviewUpdater.exe --update。"
+          : "Use the Preview tray menu to install the update, or run PreviewUpdater.exe --update from the installation folder.",
+        closeOnEscape:true,
+        actions:[{id:"ok", label:zh ? "知道了" : "OK", role:"cancel"}],
+      });
+    } finally { dismissing.set(false); }
   }
   function schedule(edit: Draft) {
     clearTimeout(edit.timer);
@@ -308,25 +503,21 @@ function App() {
       setStatus(edit, "limit");
       return Promise.resolve(false);
     }
-    // Shell requests are validated here before writing the payload. Other hosts own their validation.
-    const relative = edit.item.request.replace(/\\/g, "/").slice(requestPrefix.length);
+    const ext = configExtension(edit.item.name, edit.item.ext);
     setStatus(edit, "saving");
     const submit = async (): Promise<SaveStatus> => {
-      if (relative.startsWith("windows/")) {
-        const ext = extension(edit.item);
-        if (ext === "json") {
-          try { JSON.parse(body); } catch { return "invalid"; }
-        } else if (ext === "jsonc" || ext === "yaml" || ext === "yml" || ext === "toml" || ext === "ini") {
-          const { validConfig } = await import("./config-syntax.mjs");
-          if (!validConfig(ext, body)) return "invalid";
-        }
+      if (ext === "json") {
+        try { JSON.parse(body); } catch { return "invalid"; }
+      } else if (ext) {
+        const { validConfig } = await import("./config-syntax.mjs");
+        if (!validConfig(ext, body)) return "invalid";
       }
       return draft === edit ? send(edit, body) : "error";
     };
     const task = submit().catch((): SaveStatus => "error").then(status => {
       edit.pending = undefined;
       if (status === "saved") edit.saved = body;
-      if (draft === edit && !markdownSource() && edit.value === edit.saved) markdownEditorMounted.set(false);
+      if (draft === edit && !sourceMode() && edit.value === edit.saved) sourceEditorMounted.set(false);
       const newer = edit.value !== body;
       setStatus(edit, status === "conflict" || !newer ? status : edit.value === edit.saved
         ? "saved" : edit.item.saveMode === "manual" ? "dirty" : "saving");
@@ -336,7 +527,7 @@ function App() {
     edit.pending = task;
     return task;
   }
-  async function dismiss(open = false) {
+  async function dismiss(action: DismissAction = "closed") {
     if (dismissing()) return;
     dismissing.set(true);
     try {
@@ -360,7 +551,7 @@ function App() {
           break;
         }
       }
-      await hide(open);
+      await hide(action);
     } finally {
       dismissing.set(false);
     }
@@ -369,10 +560,21 @@ function App() {
     if (item() !== f || paintedRequest === f.request) return;
     paintedRequest = f.request;
     // Activate only once rendered; a failed image should not steal focus from its host.
-    void mark(f.request, "presented").then(() => { if (item() === f) return mark(f.request, "ready"); });
+    void mark(f.request, "presented").then(async () => {
+      if (item() !== f) return;
+      await mark(f.request, "ready");
+      if (f.supersedes) await mark(f.supersedes, "closed");
+    });
   }
   function failed(f: Item) {
     if (item()?.request !== f.request) return;
+    if (f.supersedes) {
+      const notice: Item = {...f, image:undefined, notice:{kind:"failed", code:f.page === undefined ? "invalid-image" : "invalid-pdf"}};
+      imageZoomed.set(false);
+      item.set(notice);
+      requestAnimationFrame(() => painted(notice));
+      return;
+    }
     batch(() => {
       resetChrome();
       item.set(null);
@@ -406,10 +608,12 @@ function App() {
       reading = false;
     }
   }
-  async function load(request: string, ticket: number) {
+  async function load(request: string, ticket: number,
+      handoff?: {from:Item; allowed:() => boolean; reload:boolean}): Promise<"image-budget" | undefined> {
     const stale = () => {
-      if (ticket === serial && !recycle) return false;
-      if (recycle) void markRecycle(request);
+      if (ticket === serial && !recycle && (!handoff || item() === handoff.from)) return false;
+      if (handoff) void mark(request, "blocked");
+      else if (recycle) void markRecycle(request);
       else void mark(request, "closed");
       return true;
     };
@@ -422,22 +626,37 @@ function App() {
       const payload = await readFile(request, "utf8");
       if (stale()) return;
       const data = JSON.parse(payload);
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid request");
       const has = (key: string) => data[key] !== undefined;
       if (typeof data.name !== "string" || data.name.length > 255 ||
           !validOfficeFields(data) ||
           !Number.isSafeInteger(data.size) || data.size < 0 ||
           Number(has("notice")) + Number(has("image")) + Number(has("body")) + Number(has("overview")) + Number(has("media")) !== 1 ||
-          (has("readOnlyReason") && (!isReadOnlyReason(data.readOnlyReason) || has("notice"))) ||
+          (has("encoding") && (typeof data.encoding !== "string" || !/^[a-z\d-]{1,24}$/i.test(data.encoding))) ||
+          (has("locatable") && typeof data.locatable !== "boolean") ||
+          (has("navigable") && !isNavigable(data.navigable)) ||
+          (has("reloadable") && data.reloadable !== true && data.reloadable !== false) ||
+          (has("noticeDetail") && (typeof data.noticeDetail !== "string" || data.noticeDetail.length > 1000)) ||
           (has("pageCount") && (!has("image") || data.poster === true || !whole(data.pageCount, 1, 0x7fffffff))) ||
           (has("page") && (!has("pageCount") || !whole(data.page, 1, data.pageCount))) ||
           (has("pdfText") && (data.pdfText !== true || !has("page"))) ||
+          (has("pdfTextPage") && (data.pdfTextPage !== true || !has("page"))) ||
+          (has("visualSource") && (!isVisualSource(data.visualSource, has("body"), has("image")) || has("page"))) ||
+          (has("folderPages") && !validFolderPages(data.folderPages, data.overview)) ||
+          (has("archiveEntry") && (data.archiveEntry !== true || !has("overview") || data.overview?.kind === "folder")) ||
+          (has("archiveFormat") && (!has("overview") || !/^(?:zip|rar|7z|tar|gz|tgz|bz2|xz)$/.test(data.archiveFormat))) ||
           (has("notice") ? !isNotice(data.notice) : has("image") ? !isRaster(data) :
             has("overview") ? !isOverview(data.overview) : has("media") ? !isPlayback(data.media, data.size) :
               typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
       await preferenceReady;
-      const canEdit = !isOfficeMarkdown(data) && !has("readOnlyReason") && typeof data.body === "string" && !data.truncated;
+      const readOnlyReason = data.notice ? undefined : readOnlyFrom({...data, encoding:data.encoding?.toLowerCase()});
+      const canEdit = !isOfficeMarkdown(data) && !readOnlyReason && data.visualSource?.kind !== "svg" &&
+        typeof data.body === "string" && !data.truncated;
       const manual = canEdit && data.saveMode === "manual";
-      const next: Item = { ...data, request, saveMode: manual ? "manual" : undefined,
+      const next: Item = { ...data, request, readOnlyReason, saveMode: manual ? "manual" : undefined,
+        zh:data.zh === true, openable:data.openable === true,
+        reloadable:data.reloadable === true ? true : undefined, supersedes:handoff?.from.request,
+        svgPreview:data.visualSource?.kind === "svg" && !data.truncated ? inertSvg(data.body) : undefined,
         editable: canEdit && (manual || data.editable === true) };
       if (next.image) {
         const info = await lstat(join(dirname(dirname(request)), next.image));
@@ -447,16 +666,26 @@ function App() {
         const info = await lstat(join(dirname(request), next.media.asset));
         if (!info.isFile() || info.size !== next.size) throw Error("Invalid staged media");
       }
+      if (next.visualSource && next.visualSource.kind !== "svg") {
+        const info = await optionalStat(join(dirname(request), next.visualSource.asset));
+        if (!info?.isFile() || info.size < 1 || info.size > 32 * 1024 * 1024) next.visualSource = undefined;
+      }
       const [stopped, present] = await Promise.all([requestCancelled(request), optionalStat(request)]);
       if (stopped || !present) { abandon(); return; }
       if (stale()) return;
-      if (dismissing() || draft && (draft.pending || draft.value !== draft.saved)) {
+      if (handoff?.reload && (next.name !== handoff.from.name || next.body === undefined || next.truncated))
+        throw Error("Invalid reload payload");
+      if (handoff ? !handoff.allowed() : dismissing() || hasUnsavedDraft(draft)) {
         void mark(request, "blocked");
         return;
       }
       const old = item()?.request;
       if (next.image && !decoded.reserve(join(dirname(dirname(request)), next.image),
         next.imageWidth ?? next.width!, next.imageHeight ?? next.height!)) {
+        if (handoff) {
+          void mark(request, "blocked");
+          return "image-budget";
+        }
         recycle = request;
         await Promise.all([hide(), markRecycle(request)]);
         Application.quit();
@@ -467,37 +696,52 @@ function App() {
       draft = next.editable
         ? {item:next, value:next.body!, saved:next.body!, revision:0, status:"editable"}
         : undefined;
-      markdownEditor = undefined;
+      sourceEditor = undefined;
       const state = win.state();
       const screens = displays();
-      const display = state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
+      const preferred = firstWindow ? launchMonitor(monitorHint, screens) : undefined;
+      const display = preferred?.display ?? state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
+      const svg = next.svgPreview;
+      const sep = next.body !== undefined ? delimiter(next) : undefined;
+      const invalidTable = Boolean(sep && !parseDelimited(next.body!, sep));
       const content = next.notice ? {notice:true as const} : next.overview
         ? {panel:{width:630,height:Math.min(520, 160 + next.overview.entries.length * 32)}} : next.media
         ? {panel:next.media.kind === "audio" ? {width:460,height:300} : {width:Math.max(460, Math.min(800, next.media.width)),
           height:Math.max(300, Math.min(600, next.media.height + 110))}} : next.image
-        ? {width:next.width!,height:next.height!,footer:next.page && next.pageCount! > 1 ? 44 : undefined} :
+        ? {width:next.width!,height:next.height!,footer:next.page !== undefined ? 44 : undefined} : svg ? svg :
+        delimiter(next) && next.body !== undefined ? {panel:{width:630,height:420}} :
         {body:next.body!,markdown:isMarkdown(next),lineNumbers:editorHasLineNumbers(extension(next))};
-      const size = previewWindowSize(content, display?.bounds.size, display?.visibleBounds.size);
-      openingSize = size;
+      const work = preferred?.work ?? display?.visibleBounds;
+      const size = previewWindowSize(content, display?.bounds.size, work?.size);
+      openingSize = handoff && state ? state.bounds.size : size;
       batch(() => {
         resetChrome();
         item.set(next);
         editorFocused.set(false);
         saveStatus.set("editable");
-        markdownSource.set(false);
-        markdownEditorMounted.set(false);
+        sourceMode.set(invalidTable);
+        sourceEditorMounted.set(invalidTable);
         plainMarkdown.set(false);
-        markdownBody.set(!next.image && isMarkdown(next) ? next.body ?? "" : "");
+        viewBody.set(next.body ?? "");
       });
-      if (old && old !== request) void mark(old, "closed");
-      win.set({ title: next.name + " — Preview",
-        minSize:{width:Math.min(size.width, minWindow.width),height:Math.min(size.height, minWindow.height)} });
-      win.setBounds({ size });
-      win.center(display ? {display:display.id} : undefined);
-      win.show();
+      if (!handoff) {
+        if (old && old !== request) void mark(old, "closed");
+        win.set({ minSize:{width:Math.min(size.width, minWindow.width),height:Math.min(size.height, minWindow.height)} });
+        if (work) {
+          win.setBounds({size,origin:{x:Math.round(work.origin.x + (work.size.width - size.width) / 2),
+            y:Math.round(work.origin.y + (work.size.height - size.height) / 2)}});
+        } else {
+          win.setBounds({size});
+          win.center();
+        }
+        firstWindow = false;
+        win.show();
+      }
+      win.set({title: next.name + " — Preview"});
+      void pendingUpdate().then(value => { if (item() === next) update.set(value); });
       requestAnimationFrame(() => {
         if (item() !== next) return;
-        if (!next.image && !isMarkdown(next)) painted(next);
+        if (!next.image && (!isMarkdown(next) || sep || next.visualSource?.kind === "svg") && !svg) painted(next);
       });
     } catch {
       if (stale()) return;
@@ -518,7 +762,11 @@ function App() {
     }
     const request = requestPath(arg.slice(dismissArg.length));
     if (!request || request !== item()?.request) return;
-    if (args[1] !== "--space" || !editing()) void dismiss().catch(() => {});
+    if (args[1] === "--space") {
+      if (item()?.media) { mediaSpace?.(); return; }
+      if (editing() || searchOpen() || actionFocused()) return;
+    } else if (searchOpen()) { closeSearch(); return; }
+    void dismiss().catch(() => {});
   });
   Application.on("quit", async () => {
     const request = item()?.request;
@@ -530,23 +778,41 @@ function App() {
   win.on("focusChange", ({focused}) => { if (!focused) clearHover(); });
   effect(() => {
     if (!item() || dismissing()) return;
-    return keymap.bind("escape", () => { void dismiss().catch(() => {}); },
+    return keymap.bind("escape", () => { if (searchOpen()) closeSearch(); else void dismiss().catch(() => {}); },
       { when: "always", overFocused: true });
   });
   effect(() => {
-    if (!item() || editing() || dismissing() || actionFocused()) return;
-    return keymap.bind("space", () => { if (item() && !editing() && !actionFocused())
-      void dismiss().catch(() => {}); },
+    if (!item() || editing() || dismissing() || actionFocused() || searchOpen()) return;
+    return keymap.bind("space", () => {
+      if (item()?.media) mediaSpace?.();
+      else if (item() && !editing() && !actionFocused()) void dismiss().catch(() => {});
+    },
       { when: "always", forFocus: true, overFocused: true });
   });
   keymap.bind("mod+s", () => { if (draft && !dismissing()) void save(draft); }, { when: "always", overFocused: true });
   effect(() => {
     if (!item() || dismissing()) return;
     return keymap.bind({
-      [shortcuts.edit.key]: toggleMarkdownSource,
+      [shortcuts.edit.key]: toggleSourceMode,
       [shortcuts.file.key]: openFile,
       [shortcuts.autoHide.key]: toggleAutoHide,
+      [shortcuts.pin.key]: togglePin,
     }, { when: "always", overFocused: true });
+  });
+  effect(() => {
+    const f = item();
+    if (!f || dismissing() || !(f.overview || f.body !== undefined)) return;
+    return keymap.bind("mod+f", openSearch, {when:"always",overFocused:true});
+  });
+  effect(() => {
+    const f = item();
+    if (!f || dismissing()) return;
+    const keys = navigationKeys(f.navigable, {editing:editing(), input:searchInputFocused(),
+      pdf:f.pageCount !== undefined || extension(f) === "pdf", zoomed:imageZoomed()});
+    if (!Object.keys(keys).length) return;
+    return keymap.bind(Object.fromEntries(Object.entries(keys).map(([key, direction]) =>
+      [key, () => { if (key.startsWith("alt+") || !editorFocused()) navigate(direction); }])),
+      {when:"notEditing", repeat:true});
   });
   if (!reading) arm();
 
@@ -557,7 +823,26 @@ function App() {
       const f = item();
       if (!f) return null;
       const ext = extension(f);
-      const markdown = isMarkdown(f);
+      const sep = f.body !== undefined ? delimiter(f) : undefined;
+      const svgMode = f.visualSource?.kind === "svg";
+      const markdown = !svgMode && !sep && isMarkdown(f);
+      const svg = f.svgPreview;
+      const grid = computed(() => sep ? parseDelimited(viewBody(), sep) : null);
+      const ordinaryEditor = () => !svgMode && !markdown && !grid();
+      const textMode = () => ordinaryEditor() || sourceMode();
+      const formattedSearch = () => !f.overview && searchOpen() && !textMode() && f.body !== undefined;
+      let plainSearchCache: {source:string; text:string} | undefined;
+      function plainSearchText() {
+        const body = viewBody();
+        if (plainSearchCache?.source === body) return plainSearchCache.text;
+        let text = body;
+        try {
+          if (markdown && canParseMarkdownForSearch(body)) text = TextView.plainText(TextView.parse(body,
+            isOfficeMarkdown(f) ? {...markdownOptions,links:false,math:false} : markdownOptions)) || body;
+        } catch { /* Keep the staged source searchable if formatting fails. */ }
+        plainSearchCache = {source:body,text};
+        return text;
+      }
       let needsPlainSource: boolean | undefined;
       const plainSource = () => needsPlainSource ??= f.body !== undefined && skipHighlighting(f.body);
       const paging = f.page !== undefined && (f.pageCount ?? 0) > 1;
@@ -566,59 +851,117 @@ function App() {
         if (f.editable && (status !== "editable" && (status !== "saved" || showSaved()) ||
             status === "editable" && f.saveMode === "manual" && editing())) {
           const warning = status === "conflict" || status === "limit" || status === "invalid" || status === "error";
-          return <PreviewNotice warning={warning} label={saveLabel(status, f.zh, f.saveMode === "manual")}/>;
+          return <PreviewNotice warning={warning} docked={status === "conflict"}
+            label={saveLabel(status, f.zh, f.saveMode === "manual")}
+            actions={status === "conflict" ? [
+              {label:f.zh ? "重新加载磁盘版本" : "Reload disk version", onPress:() => void reloadFile().catch(() => {})},
+              {label:f.zh ? "复制当前草稿" : "Copy current draft", onPress:() => void copyDraft()},
+            ] : undefined} onActionFocus={actionFocused.set}/>;
         }
         const info = [
-          f.readOnlyReason ? readOnlyLabel(f.readOnlyReason, f.zh) : null,
+          f.readOnlyReason ? readOnlyLabel(f.readOnlyReason, f.zh, f.encoding) : null,
           f.poster === true ? (f.zh ? "视频封面" : "Video poster") : null,
           f.pageCount === undefined || paging ? null : f.pageCount === 1 ? "PDF" :
             (f.zh ? `PDF · 第 1/${f.pageCount} 页` : `PDF · Page 1 of ${f.pageCount}`),
-          f.truncated ? (f.zh ? (isOfficeMarkdown(f) ? "部分预览" : "仅预览开头") : "Partial preview") : null,
-          (!markdown || markdownSource() ? plainSource() : plainMarkdown()) ? (f.zh ? "纯文本" : "Plain text") : null,
+          f.truncated && f.readOnlyReason !== "truncated" ? (f.zh ? (isOfficeMarkdown(f) ? "部分预览" : "仅预览开头") : "Partial preview") : null,
+          (textMode() ? plainSource() : plainMarkdown()) ? (f.zh ? "纯文本" : "Plain text") : null,
+          sep && !grid() ? (f.zh ? "无法显示表格，已显示源码" : "Table unavailable; showing source") : null,
         ].filter(Boolean).join(" · ");
         return info ? <PreviewNotice label={info} docked={Boolean(f.readOnlyReason)}/> : null;
       };
-      const textEditor = () => <View style={{flex:1,minHeight:0,paddingTop:chrome.height + space.xs,
-        paddingHorizontal:space.sm}}>
+      function reportSearch({result}: {result: {count:number;current?:number | null}}) {
+        if (item() === f && searchOpen()) search.report(result.count, result.current == null ? 0 : result.current + 1);
+      }
+      const textEditor = (searchOnly = false) => <View style={{flex:1,minHeight:0,paddingHorizontal:space.sm}}>
         <Editor style={{flex:1,backgroundColor:palette.canvas}}
-        ref={markdown ? ref => { if (item() === f) markdownEditor = ref; } : undefined}
-        onFocus={f.editable && !markdown ? () => { if (item() === f) editorFocused.set(true); } : undefined}
-        onBlur={f.editable && !markdown ? () => { if (item() === f) editorFocused.set(false); } : undefined}
-        defaultValue={f.editable ? draft?.value ?? f.body ?? "" : undefined}
-        value={f.editable ? undefined : f.body ?? ""} language={plainSource() ? undefined : ext || f.name}
-        onChange={f.editable ? event => changed(f, event.value) : undefined}
-        readOnly={!f.editable} autoClose={!f.editable} activeLine={false} scrollBeyondLastLine={false}
-        lineNumbers={editorHasLineNumbers(ext)} softWrap/>
+          ref={ref => {
+            if (item() !== f) return;
+            if (!searchOnly) sourceEditor = ref;
+            if (searchOnly || textMode()) searchEditor = ref;
+          }}
+          onFocus={() => { if (item() === f) editorFocused.set(true); }}
+          onBlur={() => { if (item() === f) editorFocused.set(false); }}
+          defaultValue={!searchOnly && f.editable ? draft?.value ?? f.body ?? "" : undefined}
+          value={searchOnly ? plainSearchText() : f.editable ? undefined : f.body ?? ""}
+          language={searchOnly || plainSource() ? undefined : ext || f.name}
+          onChange={!searchOnly && f.editable ? event => changed(f, event.value) : undefined}
+          search={searchOpen() && (searchOnly || textMode()) ? {query:searchQuery()} : null}
+          onSearchChange={reportSearch}
+          readOnly={searchOnly || !f.editable} autoClose={searchOnly || !f.editable}
+          activeLine={false} scrollBeyondLastLine={false}
+          lineNumbers={!searchOnly && editorHasLineNumbers(ext)} softWrap/>
       </View>;
+      const visual = () => f.image ? {
+        src:pathToFileURL(join(dirname(dirname(f.request)), f.image)).href,
+        width:f.width!,height:f.height!,pixelWidth:f.imageWidth ?? f.width!,pixelHeight:f.imageHeight ?? f.height!,
+        animated:f.visualSource && f.visualSource.kind !== "svg"
+          ? pathToFileURL(join(dirname(f.request), f.visualSource.asset)).href : undefined,
+      } : svg;
+      const imageView = () => <ImagePreview {...visual()!} zh={f.zh} keyboard={() => !searchOpen()}
+        onReady={() => painted(f)} onError={() => f.image ? failed(f) : painted(f)}
+        onFeedback={showFeedback} onActionFocus={actionFocused.set} onZoomChange={imageZoomed.set}/>;
+      const switchable = () => svgMode || !!sep && (Boolean(grid()) || Boolean(f.editable)) || markdown && Boolean(f.editable);
       return <View style={{flex:1,minHeight:0}}>
-        <PreviewChrome name={f.name} size={f.overview?.kind === "folder" ? "" : sizeLabel(f.size)} zh={f.zh} image={Boolean(f.image)}
-          openable={f.openable} folder={f.overview?.kind === "folder"} visible={chromeVisible()}
-          autoHide={autoHide()} markdownEditable={markdown && Boolean(f.editable)} source={markdownSource()}
-          onActionFocus={actionFocused.set}
-          onToggleAutoHide={toggleAutoHide} onToggleSource={toggleMarkdownSource}
+        <PreviewChrome name={f.name} size={f.overview?.kind === "folder" ? "" : sizeLabel(f.size)} zh={f.zh}
+          image={Boolean(f.image || svgMode && !sourceMode() || f.media?.kind === "video")}
+          openable={f.openable} locatable={f.locatable} folder={f.overview?.kind === "folder"} visible={chromeVisible()}
+          autoHide={autoHide()} switchable={switchable()} source={sourceMode()}
+          sourceLabel={svgMode || sep ? (f.zh ? "源码" : "Source") : undefined}
+          pinned={pinned()} update={update()} onUpdate={() => void offerUpdate().catch(() => {})}
+          onActionFocus={actionFocused.set} onPin={togglePin} onLocate={locateFile}
+          onToggleAutoHide={toggleAutoHide} onToggleSource={toggleSourceMode}
           onFileAction={openFile} onClose={() => { void dismiss().catch(() => {}); }}/>
-        {f.notice ? <PreviewStatus name={f.name} size={sizeLabel(f.size)} reason={noticeReason(f.notice, f.zh)}/> :
-          f.overview ? <OverviewPreview overview={f.overview} zh={f.zh}/> :
+        {searchOpen() ? <View style={{paddingTop:chrome.height}}>
+          <SearchBar zh={f.zh} query={searchQuery()} current={searchCount().current} count={searchCount().count}
+            onQuery={value => { if (value !== searchQuery()) batch(() => {
+              searchCount.set({count:0,current:0}); searchQuery.set(value);
+            }); }}
+            onMove={searchMove} onClose={closeSearch} onInputFocus={searchInputFocused.set}
+            onFocusHandle={focus => { searchFocus = focus; }}/>
+        </View> : null}
+        {f.notice ? <PreviewStatus name={f.name} size={sizeLabel(f.size)} reason={noticeReason(f.notice, f.zh)} detail={f.noticeDetail}/> :
+          f.overview ? <OverviewPreview overview={f.overview} zh={f.zh} request={f.request} folderPages={f.folderPages}
+            archiveEntry={f.archiveEntry} archiveFormat={f.archiveFormat} search={search} searchOpen={searchOpen()}
+            onActionFocus={actionFocused.set} onFeedback={showFeedback} onZoomChange={imageZoomed.set}/> :
           f.media ? <MediaPreview media={f.media} name={f.name} size={f.size} zh={f.zh}
-            src={pathToFileURL(join(dirname(f.request), f.media.asset)).href} onActionFocus={actionFocused.set}/> :
-          f.page !== undefined ? <PdfPreview request={f.request} count={f.pageCount!} textAvailable={f.pdfText === true}
+            src={pathToFileURL(join(dirname(f.request), f.media.asset)).href} onActionFocus={actionFocused.set}
+            onSpace={toggle => { if (item() === f) mediaSpace = toggle; }}/> :
+          f.page !== undefined ? <PdfPreview request={f.request} count={f.pageCount!}
+            textAvailable={!!(f.pdfText || f.pdfTextPage)} textByPage={f.pdfTextPage === true}
             first={{page:f.page!,image:f.image!,width:f.width!,height:f.height!,imageWidth:f.imageWidth,imageHeight:f.imageHeight}}
-            zh={f.zh} onReady={() => painted(f)} onError={() => failed(f)} onActionFocus={actionFocused.set}/> :
-          f.image ? <View style={{flex:1,minHeight:0,backgroundColor:palette.imageCanvas}}>
-          <Image src={pathToFileURL(join(dirname(dirname(f.request)),f.image)).href}
-            style={{width:"100%",height:"100%",objectFit:"contain"}}
-            onLoad={() => painted(f)} onError={() => failed(f)}/>
-        </View> : markdown ? <>
-          {() => !markdownSource() ? <MarkdownPreview body={markdownBody()} styles={markdownStyles}
-            office={isOfficeMarkdown(f)} workbook={isOfficeMarkdown(f) && /\.xlsx$/i.test(f.name)}
-            openingSize={openingSize} zh={f.zh} onActionFocus={actionFocused.set}
-            onReady={plain => { if (item() === f) plainMarkdown.set(plain); painted(f); }}/> : null}
-          {() => markdownEditorMounted() ? <View accessibilityElementsHidden={!markdownSource()}
-            style={{flex:1,display:markdownSource() ? "flex" : "none"}}>
+            zh={f.zh} onReady={() => painted(f)} onError={() => failed(f)} onActionFocus={actionFocused.set}
+            onFeedback={showFeedback}/> :
+          f.image ? imageView() : <>
+          {() => !sourceMode() && markdown ? <View accessibilityElementsHidden={formattedSearch()}
+            style={{flex:1,minHeight:0,display:formattedSearch() ? "none" : "flex"}}>
+            <MarkdownPreview body={viewBody()} styles={markdownStyles}
+              office={isOfficeMarkdown(f)} workbook={isOfficeMarkdown(f) && /\.xlsx$/i.test(f.name)}
+              openingSize={openingSize} zh={f.zh} onActionFocus={actionFocused.set}
+              onReady={plain => { if (item() === f) plainMarkdown.set(plain); painted(f); }}/>
+          </View> : null}
+          {() => !sourceMode() && !formattedSearch() && svgMode ? svg ? imageView() :
+            <PreviewStatus name={f.name} size={sizeLabel(f.size)}
+              reason={f.zh ? "无法安全显示此 SVG，请查看源码。" : "This SVG can’t be rendered safely. View its source instead."}/> : null}
+          {() => {
+            if (sourceMode()) return null;
+            const data = grid();
+            return data ? <View accessibilityElementsHidden={formattedSearch()}
+              style={{flex:1,minHeight:0,display:formattedSearch() ? "none" : "flex",
+                paddingTop:chrome.height + space.xs,paddingHorizontal:space.sm}}>
+              <PreviewGrid grid={{headers:data.headers,rowCount:data.rows.length,readRow:i => data.rows[i]}}
+                label={f.zh ? "分隔文本表格" : "Delimited text table"} openingWidth={openingSize.width}
+                openingHeight={openingSize.height - chrome.height} onActionFocus={actionFocused.set}/>
+            </View> : null;
+          }}
+          {() => (ordinaryEditor() || sourceEditorMounted()) && f.body !== undefined ?
+            <View accessibilityElementsHidden={!textMode()}
+              style={{flex:1,minHeight:0,display:textMode() ? "flex" : "none",paddingTop:searchOpen() ? space.xs : chrome.height + space.xs}}>
             {textEditor()}
           </View> : null}
-        </> : textEditor()}
+          {() => formattedSearch() ? textEditor(true) : null}
+        </>}
         {!f.notice && notice}
+        {feedback() ? <PreviewNotice label={feedback()}/> : null}
       </View>;
     }}
   </View>;

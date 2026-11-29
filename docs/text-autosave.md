@@ -1,6 +1,6 @@
 # Text autosave: Windows memory check
 
-Enabling editing did not materially increase memory when showing the same source text. These local measurements predate the integration with formatted Markdown. They cover only the Preview process, not the whole Codex session or peak memory during extended editing.
+Enabling editing did not materially increase memory when showing the same source text. These local measurements predate the integration with formatted Markdown. They cover only the Preview process, not an external host session or peak memory during extended editing.
 
 - **4 KiB Markdown:** private memory 82.81 → 82.68 MiB; working set 92.43 → 91.76 MiB.
 - **128 KiB TXT:** private memory 82.20 → 81.01 MiB; working set 87.32 → 87.50 MiB.

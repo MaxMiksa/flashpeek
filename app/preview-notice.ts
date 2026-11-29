@@ -2,6 +2,17 @@ export type Notice = { kind: "unsupported" | "limit" | "failed"; code?: string }
 
 const readOnlyReasons = {
   "directory-link": ["Opened through a directory link or junction; read-only preview.", "此文件通过目录联接或符号链接打开，当前仅支持只读预览。"],
+  "non-utf8": ["Converted from {encoding} for preview. The original is not edited.", "已从 {encoding} 转码预览，不修改原文件。"],
+  truncated: ["Only the beginning is shown; editing is disabled.", "仅显示文件开头，不可编辑。"],
+  "mixed-line-endings": ["Mixed line endings; editing is disabled to preserve the file.", "文件混用换行符，为保留原格式，不可编辑。"],
+  "cr-line-endings": ["This file uses CR line endings; editing is disabled.", "文件使用 CR 换行符，不可编辑。"],
+  "hard-link": ["This file has hard links; editing is disabled.", "文件存在硬链接，不可编辑。"],
+  "requested-read-only": ["Opened in read-only mode.", "以只读模式打开。"],
+  "unsupported-extension": ["This file type can be previewed, but not edited.", "此文件类型仅支持预览，不可编辑。"],
+  "file-read-only": ["The file is marked read-only.", "文件具有只读属性。"],
+  "write-unavailable": ["Preview doesn’t have permission to write this file.", "Preview 没有此文件的写入权限。"],
+  "snapshot-changed": ["The file changed while opening. Reopen it to edit the latest version.", "文件在打开时已变更，请重新打开后再编辑。"],
+  unknown: ["This file is available as a read-only preview.", "此文件仅支持只读预览。"],
 } as const;
 
 export type ReadOnlyReason = keyof typeof readOnlyReasons;
@@ -10,8 +21,18 @@ export function isReadOnlyReason(value: unknown): value is ReadOnlyReason {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(readOnlyReasons, value);
 }
 
-export function readOnlyLabel(reason: ReadOnlyReason, zh: boolean) {
-  return readOnlyReasons[reason][zh ? 1 : 0];
+export function readOnlyLabel(reason: ReadOnlyReason, zh: boolean, encoding?: string) {
+  return readOnlyReasons[reason][zh ? 1 : 0].replace("{encoding}",
+    encoding?.toUpperCase() ?? (zh ? "非 UTF-8 编码" : "a non-UTF-8 encoding"));
+}
+
+export function readOnlyFrom(value: {readOnly?: unknown; readOnlyReason?: unknown; encoding?: string; truncated?: boolean}): ReadOnlyReason | undefined {
+  const nested = value.readOnly as {readOnlyReason?: unknown} | undefined;
+  const reason = nested?.readOnlyReason ?? value.readOnlyReason;
+  if (isReadOnlyReason(reason)) return reason;
+  if (value.readOnly !== undefined || reason !== undefined) return "unknown";
+  if (value.encoding && value.encoding !== "utf-8") return "non-utf8";
+  return value.truncated === true ? "truncated" : undefined;
 }
 
 export function isNotice(value: unknown): value is Notice {
@@ -29,6 +50,7 @@ const reasons = {
   "too-many-pixels": ["This file’s dimensions exceed the preview limit.", "文件的尺寸超出预览限制。"],
   "invalid-text": ["This file isn’t valid UTF-8 text.", "此文件不是有效的 UTF-8 文本。"],
   "invalid-image": ["This image couldn’t be decoded.", "无法解码此图片。"],
+  "image-codec-unavailable": ["Windows lacks a decoder for this image.", "Windows 缺少此图片所需的解码器。"],
   "invalid-pdf": ["The first page of this PDF couldn’t be displayed.", "无法显示此 PDF 的第一页。"],
   "media-failed": ["This media couldn’t be played or previewed.", "无法播放或预览此媒体。"],
   "invalid-zip": ["This ZIP archive is damaged or incomplete.", "此 ZIP 压缩包已损坏或不完整。"],

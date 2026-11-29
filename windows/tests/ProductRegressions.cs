@@ -20,6 +20,7 @@ internal static partial class RequestTests
         {
             CheckTextAndActions(fixture, root);
             CheckTopLevel(fixture, root);
+            CheckSessionReplacement(fixture, root, worker);
             CheckArchiveEntries(fixture, root, worker);
             CheckCurrentPdfPage(fixture, root, worker);
             Require(EmptyStaging(root), "all product regression requests cleaned up");
@@ -149,6 +150,106 @@ internal static partial class RequestTests
         File.WriteAllText(Path.Combine(dir, "archive-entry.json"), "{\"revision\":" + revision + ",\"index\":" + index + "}");
         request.CheckArchiveEntry(() => true);
         return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(dir, "archive-entry-result.json")));
+    }
+
+    private static Dictionary<string, object> ReadSessionFile(PreviewRequest request, string name)
+    {
+        return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+            File.ReadAllText(Path.Combine(Path.GetDirectoryName(request.RequestPath), name)));
+    }
+
+    private static void WriteSessionFile(PreviewRequest request, string name, string value)
+    {
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(request.RequestPath), name), value);
+    }
+
+    private static string OfferReplacement(PreviewRequest request, string worker, string action, string command, string status)
+    {
+        WriteSessionFile(request, action + ".json", command);
+        Require(request.CheckReplacement(worker, () => {}, () => true) == null,
+            "a proposal does not take over before the viewer acknowledges it");
+        var reply = ReadSessionFile(request, action + "-result.json");
+        Require((string)reply["status"] == status, action + " returns " + status);
+        return (string)reply["request"];
+    }
+
+    private static PreviewRequest AcceptReplacement(PreviewRequest request, string worker, string id)
+    {
+        Guid parsed;
+        Require(Guid.TryParseExact(id, "D", out parsed) && request.AwaitingReplacement &&
+            request.CheckReplacement(worker, () => {}, () => true) == null, "a staged sibling remains pending before ready");
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(request.RequestPath)), id, "ready"), "");
+        var adopted = request.CheckReplacement(worker, () => {}, () => true);
+        Require(adopted != null && !request.AwaitingReplacement && Path.GetFileName(Path.GetDirectoryName(adopted.RequestPath)) == id,
+            "acknowledgement transfers the successor lease to the active session");
+        return adopted;
+    }
+
+    private static void CheckSessionReplacement(string fixture, string root, string worker)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(fixture, "session-files")).FullName;
+        string first = Path.Combine(folder, "item2.txt"), second = Path.Combine(folder, "item10.txt"),
+            third = Path.Combine(folder, "item11.txt"), hidden = Path.Combine(folder, "item3.txt");
+        foreach (var path in new[] { first, second, third, hidden, Path.Combine(folder, "item4.bin") })
+            File.WriteAllText(path, Path.GetFileName(path));
+        File.SetAttributes(hidden, FileAttributes.Hidden);
+        Directory.CreateDirectory(Path.Combine(folder, "item5"));
+        foreach (bool cli in new[] { false, true })
+        {
+            using (var start = PreviewRequest.Stage(first, root, readOnly: cli, language: "zh", cliActions: cli))
+            {
+                var flags = (Dictionary<string, object>)ReadSessionFile(start, "request.previewreq")["navigable"];
+                Require(!(bool)flags["previous"] && (bool)flags["next"], "first visible file exposes only next");
+                WriteSessionFile(start, "ready", "");
+                Require(OfferReplacement(start, worker, "navigate", "{\"revision\":1,\"direction\":\"previous\"}", "unavailable") == null,
+                    "directory boundary never wraps");
+                OfferReplacement(start, worker, "navigate", "{\"revision\":2,\"direction\":\"next\",\"path\":\"elsewhere\"}", "invalid");
+                WriteSessionFile(start, "navigate.json", "{\"revision\":2,\"direction\":\"next\"}");
+                Require(start.CheckReplacement(worker, () => {}, () => true) == null && !start.AwaitingReplacement,
+                    "stale command cannot overwrite a reply or stage a successor");
+                var id = OfferReplacement(start, worker, "navigate", "{\"revision\":3,\"direction\":\"next\"}", "ok");
+                using (var middle = AcceptReplacement(start, worker, id))
+                {
+                    var payload = ReadSessionFile(middle, "request.previewreq");
+                    Require(middle.Original == second && (string)payload["body"] == "item10.txt" &&
+                        (bool)payload["zh"] && payload.ContainsKey("locatable") == cli && payload.ContainsKey("editable") != cli,
+                        "natural ordering skips hidden, unsupported and directory entries, preserving entry-point options");
+                    var rejected = OfferReplacement(middle, worker, "navigate", "{\"revision\":1,\"direction\":\"previous\"}", "ok");
+                    string rejectedDir = Path.Combine(root, rejected);
+                    File.WriteAllText(Path.Combine(rejectedDir, "blocked"), "");
+                    Require(middle.CheckReplacement(worker, () => {}, () => true) == null &&
+                        !Directory.Exists(rejectedDir) && File.Exists(middle.RequestPath), "blocked handoff keeps the active snapshot");
+                    var forward = OfferReplacement(middle, worker, "navigate", "{\"revision\":2,\"direction\":\"next\"}", "ok");
+                    using (var end = AcceptReplacement(middle, worker, forward))
+                    {
+                        Require(end.Original == third, "second navigation advances from the newly active file");
+                        var back = OfferReplacement(end, worker, "navigate", "{\"revision\":1,\"direction\":\"previous\"}", "ok");
+                        using (var previous = AcceptReplacement(end, worker, back))
+                            Require(previous.Original == second, "previous returns from the end");
+                    }
+                }
+            }
+            using (var start = PreviewRequest.Stage(third, root, cliActions: cli))
+            {
+                Require((bool)ReadSessionFile(start, "request.previewreq")["reloadable"], "editable text exposes reload");
+                WriteSessionFile(start, "ready", "");
+                File.WriteAllText(third, "external");
+                Require(Save(start, 1, "draft") == "conflict", "external writes cannot be overwritten by a stale draft");
+                File.Delete(third);
+                OfferReplacement(start, worker, "reload", "{\"revision\":1}", "failed");
+                Require(!start.AwaitingReplacement && File.Exists(start.RequestPath), "unavailable disk file keeps the conflict snapshot");
+                File.WriteAllText(third, "latest disk version");
+                var id = OfferReplacement(start, worker, "reload", "{\"revision\":2}", "ok");
+                using (var refreshed = AcceptReplacement(start, worker, id))
+                {
+                    Require(refreshed.Original == third && (string)ReadSessionFile(refreshed, "request.previewreq")["body"] ==
+                        "latest disk version" && File.ReadAllText(third) == "latest disk version", "reload reads rather than writes the original");
+                    Require(Save(refreshed, 1, "new draft") == "saved" && File.ReadAllText(third) == "new draft",
+                        "reloaded editor saves against the new disk baseline");
+                }
+            }
+            File.WriteAllText(third, "item11.txt");
+        }
     }
 
     private static void CheckArchiveEntries(string fixture, string root, string worker)

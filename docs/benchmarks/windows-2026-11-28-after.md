@@ -2,7 +2,7 @@
 
 **在保持空闲常驻低于 10 MB 的前提下，Preview 六连切延迟从 469 ms 降至 115 ms、4K 视频封面峰值专用内存从 883 MB 降至 171 MB（降幅 80.6%），此前被拒的 EXIF 旋转图、2400 万像素照片和 PDF 均已打通。**
 
-按 [Windows 预览基准 v1](../windows-preview-benchmark.md) 在同一台机器、同一套合成素材上复跑 Preview 5 轮：Windows 11 25H2（26200.9974）、Ryzen 9 7845HX、约 32 GB 内存。对照旧基线（[windows-2026-11-28.md](windows-2026-11-28.md)，Preview `e27bbbd` / Better-Codex `beba83f`）与优化后版本（Preview `ec13bf0` / Better-Codex `644bb23`）。本轮未重跑 QuickLook 与 PowerToys Peek，直接引用同日同机基线数据作参考。
+按 [Windows 预览基准 v1](../windows-preview-benchmark.md) 在同一台机器、同一套合成素材上复跑 Preview 5 轮：Windows 11 25H2（26200.9974）、Ryzen 9 7845HX、约 32 GB 内存。对照旧基线（[windows-2026-11-28.md](windows-2026-11-28.md)，Preview `e27bbbd` / external host `beba83f`）与优化后版本（Preview `ec13bf0` / external host `644bb23`）。本轮未重跑 QuickLook 与 PowerToys Peek，直接引用同日同机基线数据作参考。
 
 ## 核心结果
 

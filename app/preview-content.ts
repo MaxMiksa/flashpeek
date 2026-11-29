@@ -4,7 +4,10 @@ const maxDurationMs = 604_800_000;
 const audioAsset = /^media\.(?:mp3|wav|m4a|flac|ogg|aac|wma)$/;
 const videoAsset = /^media\.(?:mp4|m4v|mov|webm|mkv)$/;
 
-export type OverviewRow = {name: string; directory: boolean; encrypted: boolean; size: number; packed: number; modified: number};
+export type OverviewRow = {name: string; directory: boolean; encrypted: boolean; size: number; packed: number; modified: number;
+  cloud?: boolean; link?: boolean; partial?: boolean; extractable?: boolean; sizeKnown?: boolean | null};
+export type FolderPages = {count: number; total: number};
+export type VisualSource = {kind: "svg"} | {kind: "gif" | "webp"; asset: string; width: number; height: number};
 export type Overview = {
   kind: "folder" | "zip" | "rar" | "7z"; files: number; folders: number; total: number; bytes: number; packedBytes: number;
   compression: number | null; truncated: boolean; timedOut: boolean; listLimited: boolean; skipped: number;
@@ -47,22 +50,57 @@ export function isOverview(value: unknown): value is Overview {
   const max = v.kind === "folder" ? 5_000 : 50_000;
   if (!whole(v.total, 0, max) || !whole(v.files, 0, v.total) || !whole(v.folders, 0, v.total) ||
       v.files + v.folders !== v.total || !whole(v.bytes) || !whole(v.packedBytes) ||
-      !whole(v.skipped, 0, max) || v.entries.length > Math.min(v.total, 500) ||
+      !whole(v.skipped, 0, max) || v.entries.length > Math.min(v.kind === "folder" ? max : v.total, 500) ||
       typeof v.truncated !== "boolean" || typeof v.timedOut !== "boolean" || typeof v.listLimited !== "boolean" ||
       v.timedOut && !v.truncated) return false;
-  const archive = v.kind !== "folder";
   const packed = v.kind === "zip" || v.kind === "rar";
   if (!packed && v.packedBytes !== 0) return false;
   const ratio = packed && v.bytes > 0 && (v.kind === "zip" || !v.truncated) ? 1 - v.packedBytes / v.bytes : null;
   if (ratio === null ? v.compression !== null : typeof v.compression !== "number" || !Number.isFinite(v.compression) ||
       Math.abs(v.compression - ratio) > 1e-9 * Math.max(1, Math.abs(ratio))) return false;
-  return v.entries.every(row => {
+  return validOverviewRows(v.entries, v.kind === "folder", packed, v.bytes, v.packedBytes);
+}
+
+function validOverviewRows(rows: unknown[], folder: boolean, packed: boolean, bytes: number, packedBytes: number) {
+  return rows.every(row => {
     const e = record(row);
     return e && typeof e.name === "string" && e.name.length > 0 && e.name.length <= 256 &&
-      (archive || !/[\\/]/.test(e.name)) && typeof e.directory === "boolean" && typeof e.encrypted === "boolean" &&
-      (packed || !e.encrypted) && whole(e.size, 0, v.bytes as number) &&
-      whole(e.packed, 0, v.packedBytes as number) && whole(e.modified, -62_135_596_800_000, 253_402_300_799_999);
+      (!folder || !/[\\/]/.test(e.name)) && typeof e.directory === "boolean" && typeof e.encrypted === "boolean" &&
+      (packed || !e.encrypted) && whole(e.size, 0, folder ? Number.MAX_SAFE_INTEGER : bytes) &&
+      whole(e.packed, 0, packedBytes) && whole(e.modified, -62_135_596_800_000, 253_402_300_799_999) &&
+      ["cloud", "link", "partial", "extractable"].every(key => e[key] === undefined || typeof e[key] === "boolean") &&
+      (e.sizeKnown == null || typeof e.sizeKnown === "boolean") &&
+      (!e.extractable || !folder && !e.directory && !e.encrypted);
   });
+}
+
+export function validFolderPages(value: unknown, overview: Overview | undefined): value is FolderPages {
+  const v = record(value);
+  return overview?.kind === "folder" && overview.entries.length === 500 && !!v &&
+    whole(v.total, 501) && v.count === Math.ceil(v.total / 500);
+}
+
+export function parseFolderPage(value: unknown, paging: FolderPages, page: number): OverviewRow[] | null {
+  return whole(page, 2, paging.count) && Array.isArray(value) &&
+    value.length === Math.min(500, paging.total - (page - 1) * 500) &&
+    validOverviewRows(value, true, false, 0, 0) ? value : null;
+}
+
+export function isVisualSource(value: unknown, body: boolean, raster: boolean): value is VisualSource {
+  const v = record(value);
+  return !!v && (v.kind === "svg" ? body && !raster && v.asset === undefined :
+    raster && (v.kind === "gif" || v.kind === "webp") && v.asset === "visual." + v.kind &&
+    validPixels(v.width, v.height, true));
+}
+
+export function parseArchiveReply(value: unknown, revision: number) {
+  const v = record(value);
+  if (!v || v.revision !== revision) return null;
+  if (v.status !== "ok" || typeof v.asset !== "string" ||
+      !/^archive-item-[0-9a-f]{32}(?:\.[a-z0-9]{1,11})?$/.test(v.asset) ||
+      typeof v.name !== "string" || !v.name || v.name.length > 255 || /[\\/:\x00-\x1f]/.test(v.name) ||
+      !whole(v.size, 0, 32 * 1024 * 1024)) return "failed" as const;
+  return {asset:v.asset, name:v.name, size:v.size};
 }
 
 const officeName = /\.(?:docx?|xlsx?|pptx?)$/i;

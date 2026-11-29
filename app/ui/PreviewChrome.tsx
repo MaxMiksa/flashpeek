@@ -21,6 +21,16 @@ const icons = {
   volume: '<path d="M11 5 6 9H3v6h3l5 4Zm4 4a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/>',
   mute: '<path d="M11 5 6 9H3v6h3l5 4Zm5 5 5 5m0-5-5 5"/>',
   audio: '<path d="M3 11v2m3-5v8m3-12v16m3-18v20m3-18v16m3-12v8m3-5v2"/>',
+  top: '<path d="M4 4h16M8 12l4-4 4 4m-4-4v12"/>',
+  hideBar: '<path d="M4 5h16m-16 3h16M9 15l3 3 3-3"/>',
+  showBar: '<path d="M4 5h16m-16 3h16m-11 9 3-3 3 3"/>',
+  zoomIn: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5M7 10h6m-3-3v6"/>',
+  zoomOut: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5M7 10h6"/>',
+  fit: '<path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/>',
+  rotate: '<path d="M19 10a7 7 0 1 0-1 7m2-13v6h-6"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  update: '<path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/>',
+  locate: '<circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>',
 };
 type IconName = keyof typeof icons;
 const glyphs = Object.fromEntries(Object.entries(icons).map(([key, path]) => [key,
@@ -50,32 +60,44 @@ function Hint(props: { label: string; shortcut: string }) {
 }
 
 export function ChromeButton(props: { label: string; icon: IconName; shortcut?: string; scrim?: boolean;
-  disabled?: boolean; primary?: boolean; onPress?: () => void }) {
+  disabled?: boolean; primary?: boolean; selected?: boolean; onPress?: () => void }) {
   return <Button accessibilityLabel={props.label} accessibilityHint={props.shortcut} onPress={props.onPress} disabled={props.disabled}
+    selected={props.selected}
     tooltip={<Hint label={props.label} shortcut={props.shortcut ?? ""}/>}
-    style={{...controlStyle,backgroundColor:props.primary ? palette.line : props.scrim ? palette.floatingControl : palette.transparent}}
+    style={{...controlStyle,backgroundColor:props.selected ? palette.selected : props.primary ? palette.line :
+      props.scrim ? palette.floatingControl : palette.transparent}}
     disabledStyle={{opacity:0.45}}
     hoverStyle={hoverStyle} activeStyle={pressedStyle} focusVisibleStyle={focusStyle}>
     <Icon name={props.icon}/>
   </Button>;
 }
 
+export function ChromeTextButton(props: {label:string; onPress:() => void; disabled?:boolean}) {
+  return <Button onPress={props.onPress} disabled={props.disabled} accessibilityLabel={props.label}
+    style={{...controlStyle,width:undefined,paddingHorizontal:space.sm}}
+    hoverStyle={hoverStyle} activeStyle={pressedStyle} focusVisibleStyle={focusStyle} disabledStyle={{opacity:0.45}}>
+    <Text style={{color:palette.fg,fontSize:type.chrome,numberOfLines:1}}>{props.label}</Text>
+  </Button>;
+}
+
 export function PreviewChrome(props: {
-  name: string; size: string; zh: boolean; image: boolean; openable: boolean; folder?: boolean;
+  name: string; size: string; zh: boolean; image: boolean; openable: boolean; folder?: boolean; locatable?: boolean;
   visible: boolean;
-  autoHide: boolean; markdownEditable: boolean; source: boolean;
+  autoHide: boolean; switchable: boolean; source: boolean; sourceLabel?: string; pinned:boolean; update:string;
   onActionFocus: (focused: boolean) => void;
   onToggleAutoHide: () => void; onFileAction: () => void; onToggleSource: () => void; onClose: () => void;
+  onPin:() => void; onLocate:() => void; onUpdate:() => void;
 }) {
-  const fileAction = props.folder && props.openable ? (props.zh ? "打开文件夹" : "Open folder") :
-    props.openable ? (props.zh ? "打开文件" : "Open file") : (props.zh ? "定位文件" : "Show file");
-  const fileIcon = props.openable ? "open" : "folder";
-  const mode = () => props.source ? (props.zh ? "预览" : "Preview") : (props.zh ? "编辑" : "Edit");
+  const fileAction = () => props.folder && props.openable ? (props.zh ? "打开文件夹" : "Open folder") :
+    props.openable ? (props.zh ? "打开文件" : "Open file") : (props.zh ? "定位文件" : "Locate file");
+  const legacyAction = () => props.openable || props.locatable !== false;
+  const mode = () => props.source ? (props.zh ? "预览" : "Preview") : props.sourceLabel ?? (props.zh ? "编辑" : "Edit");
   const pin = () => props.autoHide ? (props.zh ? "固定顶部栏" : "Pin top bar")
     : (props.zh ? "自动隐藏顶部栏" : "Auto-hide top bar");
   const scrim = () => props.image && !props.visible;
   const right = space.sm;
-  const actionSpace = (props.markdownEditable ? 4 : 3) * (chrome.control + space.xs);
+  const actionSpace = () => (3 + Number(legacyAction()) + Number(Boolean(props.locatable && props.openable)) +
+    Number(props.switchable) + Number(Boolean(props.update))) * (chrome.control + space.xs);
   const barMounted = signal(false);
   effect(() => {
     if (props.visible) {
@@ -91,6 +113,9 @@ export function PreviewChrome(props: {
     }
   });
   return <>
+    <View desktop={{windowDrag:!props.visible}} accessibilityElementsHidden
+      style={{position:"absolute",top:0,left:0,right:right + actionSpace(),height:12,zIndex:2,
+        pointerEvents:props.visible ? "none" : "auto"}}/>
     <View accessibilityElementsHidden={!props.visible}
       style={{position:"absolute",top:0,left:0,right:0,height:chrome.height,zIndex:2,
         pointerEvents:props.visible ? "box-none" : "none",
@@ -100,10 +125,11 @@ export function PreviewChrome(props: {
         transitionTimingFunction:props.visible ? motion.easeOut : motion.easeIn}}>
       <If when={barMounted()}>
         <View accessibilityElementsHidden style={{position:"absolute",top:0,bottom:0,left:0,right:0,
-          pointerEvents:"none",backgroundColor:palette.frosted,backdropFilter:`blur(${chrome.blur}px)`,
+          pointerEvents:"none",backgroundImage:"linear-gradient(180deg, " + palette.frosted + ", " + palette.frostedFade + ")",
+          backdropFilter:`blur(${chrome.blur}px)`,
           borderBottomWidth:1,borderColor:palette.glassEdge}}/>
         <View desktop={{windowDrag:props.visible}}
-          style={{position:"absolute",top:0,bottom:0,left:0,right:right + actionSpace,
+          style={{position:"absolute",top:0,bottom:0,left:0,right:right + actionSpace(),
             flexDirection:"row",alignItems:"center",paddingLeft:space.lg,gap:space.md}}>
           <Text style={{fontSize:type.chrome,fontWeight:"600",color:palette.fg,flexShrink:1,minWidth:0,
             numberOfLines:1,textOverflow:"ellipsis-middle"}}>{props.name}</Text>
@@ -114,12 +140,19 @@ export function PreviewChrome(props: {
     <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
       style={{position:"absolute",zIndex:3,top:(chrome.height - chrome.control) / 2,right,
         flexDirection:"row",gap:space.xs,pointerEvents:"box-none"}}>
-      {props.markdownEditable ? <ChromeButton label={mode()} icon={props.source ? "preview" : "edit"}
+      {props.update ? <ChromeButton label={props.zh ? "新版本 v" + props.update : "New version v" + props.update}
+        icon="update" scrim={scrim()} onPress={props.onUpdate}/> : null}
+      {props.switchable ? <ChromeButton label={mode()} icon={props.source ? "preview" : props.sourceLabel ? "text" : "edit"}
         shortcut={shortcuts.edit.label} scrim={scrim()} onPress={props.onToggleSource}/> : null}
-      <ChromeButton label={fileAction} icon={fileIcon} shortcut={shortcuts.file.label}
-        scrim={scrim()} onPress={props.onFileAction}/>
-      <ChromeButton label={pin()} icon={props.autoHide ? "pin" : "unpin"} shortcut={shortcuts.autoHide.label}
+      {legacyAction() ? <ChromeButton label={fileAction()} icon={props.openable ? "open" : "locate"} shortcut={shortcuts.file.label}
+        scrim={scrim()} onPress={props.onFileAction}/> : null}
+      {props.locatable && props.openable ? <ChromeButton label={props.zh ? "定位文件" : "Locate file"} icon="locate"
+        scrim={scrim()} onPress={props.onLocate}/> : null}
+      <ChromeButton label={pin()} icon={props.autoHide ? "showBar" : "hideBar"} shortcut={shortcuts.autoHide.label}
         scrim={scrim()} onPress={props.onToggleAutoHide}/>
+      <ChromeButton label={props.pinned ? (props.zh ? "取消窗口置顶" : "Unpin window") : (props.zh ? "窗口置顶" : "Always on top")}
+        icon={props.pinned ? "pin" : "unpin"} selected={props.pinned} shortcut={shortcuts.pin.label}
+        scrim={scrim()} onPress={props.onPin}/>
       {/* The frameless host keeps native resize/close shortcuts without drawing a second caption button. */}
       <ChromeButton label={props.zh ? "关闭" : "Close"} icon="close" shortcut="Esc / Alt+F4"
         scrim={scrim()} onPress={props.onClose}/>
@@ -127,21 +160,27 @@ export function PreviewChrome(props: {
   </>;
 }
 
-export function PreviewNotice(props: { label: string; warning?: boolean; docked?: boolean }) {
+export function PreviewNotice(props: { label: string; warning?: boolean; docked?: boolean;
+  actions?: {label:string; onPress:() => void}[]; onActionFocus?: (focused:boolean) => void }) {
   return <View accessibilityLiveRegion={props.warning ? "assertive" : "polite"}
     role={props.warning ? "alert" : undefined}
     style={props.docked
-      ? {paddingHorizontal:space.md,paddingBottom:space.md,alignItems:"flex-end",pointerEvents:"none"}
+      ? {paddingHorizontal:space.md,paddingBottom:space.md,alignItems:"flex-end",pointerEvents:props.actions ? "box-none" : "none"}
       : {position:"absolute",zIndex:1,bottom:space.md,left:space.md,right:space.md,alignItems:"flex-end",pointerEvents:"none"}}>
-    <View style={{maxWidth:"100%",paddingVertical:space.xs,paddingHorizontal:space.sm,
+    <View onFocusIn={() => props.onActionFocus?.(true)} onFocusOut={() => props.onActionFocus?.(false)}
+      style={{maxWidth:"100%",paddingVertical:space.xs,paddingHorizontal:space.sm,
+      flexDirection:"row",alignItems:"center",flexWrap:"wrap",gap:space.xs,
       backgroundColor:props.warning ? palette.warningSurface : palette.notice,
       borderWidth:1,borderColor:props.warning ? palette.warningLine : palette.line,borderRadius:radius.control}}>
-      <Text style={{fontSize:type.chrome,color:props.warning ? palette.warning : palette.fg}}>{props.label}</Text>
+      <Text style={{maxWidth:"100%",flexShrink:1,fontSize:type.chrome,color:props.warning ? palette.warning : palette.fg}}>{props.label}</Text>
+      <Each of={props.actions ?? []} key={action => action.label}>
+        {action => <ChromeTextButton label={action().label} onPress={() => action().onPress()}/>}
+      </Each>
     </View>
   </View>;
 }
 
-export function PreviewStatus(props: { name: string; size: string; reason: string }) {
+export function PreviewStatus(props: { name: string; size: string; reason: string; detail?: string }) {
   return <View style={{flex:1,justifyContent:"center",paddingTop:chrome.height,paddingBottom:space.md,
     paddingHorizontal:space.lg}}>
     <View style={{gap:space.xs,padding:space.md,backgroundColor:palette.notice,
@@ -152,6 +191,7 @@ export function PreviewStatus(props: { name: string; size: string; reason: strin
         <Text style={{fontSize:type.chrome,color:palette.secondary,flexShrink:0}}>{props.size}</Text>
       </View>
       <Text style={{fontSize:type.body,color:palette.warning}}>{props.reason}</Text>
+      {props.detail ? <Text style={{fontSize:type.chrome,color:palette.fg}}>{props.detail}</Text> : null}
     </View>
   </View>;
 }

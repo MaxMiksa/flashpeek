@@ -19,7 +19,7 @@ function PlayerSlider(props: {label: string; value: number; max: number; step: n
 }
 
 export function MediaPreview(props: {media: Playback; src: string; name: string; size: number; zh: boolean;
-  onActionFocus: (focused: boolean) => void}) {
+  onActionFocus: (focused: boolean) => void; onSpace: (toggle: (() => void) | undefined) => void}) {
   const initial = transport(props.media.durationMs / 1000), state = signal(initial);
   const ready = signal(false), failed = signal(false);
   const zh = props.zh, isVideo = props.media.kind === "video";
@@ -82,6 +82,7 @@ export function MediaPreview(props: {media: Playback; src: string; name: string;
   }
 
   effect(() => {
+    props.onSpace(togglePlay);
     if (!isVideo) {
       try {
         audio = new AudioPlayer(props.src, {volume:initial.volume});
@@ -95,13 +96,14 @@ export function MediaPreview(props: {media: Playback; src: string; name: string;
       live = false;
       clearTimeout(timer);
       disposeAudio();
+      props.onSpace(undefined);
     };
   });
 
   const position = () => state().scrubbing ?? state().time;
   return <If when={!failed()} else={<PreviewStatus name={props.name} size={byteLabel(props.size)}
     reason={noticeReason({kind:"failed",code:"media-failed"},zh)}/> }>
-    <View style={{flex:1,minHeight:0,paddingTop:chrome.height,backgroundColor:palette.imageCanvas}}>
+    <View style={{flex:1,minHeight:0,paddingTop:isVideo ? 0 : chrome.height,backgroundColor:palette.imageCanvas}}>
       <View style={{flex:1,minHeight:0,alignItems:"center",justifyContent:"center"}}>
         {isVideo ? <Video src={props.src} paused={!state().playing} controls={false} volume={state().volume} muted={state().muted}
           style={{width:"100%",height:"100%",objectFit:"contain"}} ref={value => { video = value; }}

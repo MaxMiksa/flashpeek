@@ -40,22 +40,22 @@ Windows 11 x64，电源和显示设置保持不变。需要 Python 3.11+、[Pyth
 ```powershell
 $bench = Join-Path $PWD '.validation-runtime/benchmark-v1'
 ./scripts/benchmark/Prepare.ps1 -Workspace $bench `
-  -BetterCodexRepo 'D:/Max/Projects/Dev/Better-Codex' -BetterCodexRef beba83f `
+  -HostRepo 'D:/Max/Projects/Dev/external host' -HostRef beba83f `
   -PreviewRef e27bbbd -QuickLookArchive 'D:/Download/QuickLook-4.5.0.7z' `
   -NshExe 'D:/Apps/NSH/bin/nsh.exe'
 
 $peek = Join-Path $env:LOCALAPPDATA 'PowerToys/WinUI3Apps/PowerToys.Peek.UI.exe'
 python scripts/benchmark/run.py run --workspace $bench --fixtures "$bench/fixtures" `
-  --preview "$bench/package/BetterCodexPreview/BetterCodexPreview.exe" `
+  --preview "$bench/package/Preview/Preview.exe" `
   --bridge "$bench/bridge/src/interface/workspace_tree/preview-bridge.cjs" `
   --quicklook "$bench/quicklook/QuickLook.exe" --peek $peek `
-  --preview-listener 'D:/Apps/BetterCodexPreview/PreviewHotkey.exe' `
+  --preview-listener 'D:/Apps/Preview/PreviewHotkey.exe' `
   --preview-commit e27bbbd --bridge-commit beba83f --quicklook-version 4.5.0 --peek-version 0.97.2 `
   --output "$bench/run.jsonl" --trials 5
 python scripts/benchmark/run.py summary "$bench/run.jsonl"
 ```
 
-- 试验开始前关闭已有预览窗口；以提交快照构建 Preview，仅改变应用 ID 和临时文件作用域，生产 Preview 不接收这些请求。计时走真实 Better-Codex 文件准备流程，不把准备成本挪到计时之前。其已运行的 Node 宿主不计入进程树内存；Explorer 的独立快捷键监听器单独读数。
+- 试验开始前关闭已有预览窗口；以提交快照构建 Preview，仅改变应用 ID 和临时文件作用域，生产 Preview 不接收这些请求。计时走真实 external host 文件准备流程，不把准备成本挪到计时之前。其已运行的 Node 宿主不计入进程树内存；Explorer 的独立快捷键监听器单独读数。
 - QuickLook 不安装、不设开机项；只在便携配置中关闭自动更新检查，显示任务栏项以便统一观察标题。Peek 使用预先安装的本机版本和直接命令，不启用系统快捷键。已运行的 PowerToys 共享宿主不计入 Peek 专属进程；该设置下不测 Peek 快捷键待机占用。
 - 随机化每轮的应用和素材顺序，记录同机热文件缓存条件。每轮 QuickLook 仅预启一次，后续结果包含缓存和保留内存；`reopen` 是同文件专用的热重开。`cold` 只保证新预览进程，不等于开机首次。Peek 直接命令没有公开的关闭／替换接口，自动化不把强制结束算作关闭，也不并排发多个进程冒充切换。
 - 输出逐次 JSONL，原始单位毫秒与字节。在日志中 `title` 只表示观察到文件名对应的窗口，`rejected` 只表示 Preview 的接入层没有交给此渲染器；不代表上游回退软件不能打开。`preview_internal_ready_ms` 只用于 Preview 自己的回归对照。

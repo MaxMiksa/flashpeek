@@ -22,7 +22,9 @@ internal sealed partial class PreviewRequest : IDisposable
         StringComparer.OrdinalIgnoreCase);
     private static readonly string[] Markers = { "request.previewreq", "request.tmp", "preparing", "presented", "ready",
         "ready.tmp", "failed", "open", "locate", "closed", "recycle", "recycle.tmp", "blocked", "save.json", "save.tmp",
-        "save-result.json", "save-result.tmp", "media.tmp", "visual.gif", "visual.webp", "cancelled" };
+        "save-result.json", "save-result.tmp", "media.tmp", "visual.gif", "visual.webp", "cancelled",
+        "navigate.json", "navigate.tmp", "navigate-result.json", "navigate-result.tmp",
+        "reload.json", "reload.tmp", "reload-result.json", "reload-result.tmp" };
     internal const FileAttributes Cloud = FileAttributes.Offline | (FileAttributes)0x00440000; // RecallOnOpen / RecallOnDataAccess
     private const FileAttributes NonFile = FileAttributes.Directory | FileAttributes.Device;
 
@@ -92,6 +94,9 @@ internal sealed partial class PreviewRequest : IDisposable
         if (folder && source.Length > 3) source = source.TrimEnd('\\');
         root = root ?? EnsureRoot();
         var request = NewRequest(root, source, Metadata(source, language, folder));
+        request.readOnlyRequested = readOnly;
+        request.strictAccessRequested = strictAccess;
+        request.cliActionsRequested = cliActions;
         if (cliActions) request.metadata["locatable"] = true;
         bool staged = false, ownsCache = cache == null;
         bool pdf = !folder && String.Equals(Path.GetExtension(source), ".pdf", StringComparison.OrdinalIgnoreCase);
@@ -239,6 +244,8 @@ internal sealed partial class PreviewRequest : IDisposable
                     data["noticeDetail"] = (bool)data["zh"] ? "请安装 Windows HEIF 图像扩展及相应的 HEVC/AV1 解码器。" :
                         "Install Windows HEIF Image Extensions and the matching HEVC or AV1 codec.";
             }
+            request.completeText = data.ContainsKey("body") && !Object.Equals(true, data.ContainsKey("truncated") ? data["truncated"] : null);
+            request.AddReplacementCapabilities(data, current);
             staged = request.Publish(data, () => current() && (publish == null || publish()) && current());
             if (staged && request.derivativeKey != null && request.image != null)
                 cache.Remember(root, request.derivativeKey.Value, request.image, data);
@@ -403,11 +410,16 @@ internal sealed partial class PreviewRequest : IDisposable
     {
         var request = NewRequest(Path.GetDirectoryName(directory), Original, metadata);
         request.openDefault = openDefault;
+        request.readOnlyRequested = readOnlyRequested;
+        request.strictAccessRequested = strictAccessRequested;
+        request.cliActionsRequested = cliActionsRequested;
         bool staged = false;
         try
         {
             string code = MediaWorker.Failure(MediaWorker.Mode(Path.GetExtension(Original).TrimStart('.').ToLowerInvariant()));
-            staged = request.Publish(request.Notice("failed", code), current);
+            var data = request.Notice("failed", code);
+            request.AddReplacementCapabilities(data, current);
+            staged = request.Publish(data, current);
             return staged ? request : null;
         }
         finally { if (!staged) request.Dispose(); }
@@ -690,6 +702,7 @@ internal sealed partial class PreviewRequest : IDisposable
         watcher = new FileSystemWatcher(directory) { NotifyFilter = NotifyFilters.FileName };
         watcher.Created += (sender, entry) => changed();
         watcher.Renamed += (sender, entry) => changed();
+        watcher.Error += (sender, entry) => changed();
         watcher.EnableRaisingEvents = true;
     }
 
@@ -834,6 +847,7 @@ internal sealed partial class PreviewRequest : IDisposable
 
     public void Dispose()
     {
+        DropReplacement();
         var session = pdf;
         if (watcher != null) { watcher.Dispose(); watcher = null; }
         if (image != null) { image.Dispose(); image = null; }

@@ -1,0 +1,110 @@
+import { Clipboard, Image, OffscreenCanvas, Text, View, batch, effect, keymap, signal } from "nsh";
+import { currentWindow } from "nsh/desktop";
+import { readFile } from "fs/promises";
+import { Buffer } from "buffer";
+import { fileURLToPath } from "url";
+import { ChromeButton, PreviewStatus } from "./PreviewChrome";
+import { palette, space, type } from "./preview-theme";
+
+export function ImagePreview(props: {src:string; animated?:string; width:number; height:number;
+  pixelWidth?:number; pixelHeight?:number; keyboard:() => boolean; zh:boolean;
+  onReady:() => void; onError:() => void; onActionFocus:(focus:boolean) => void; onFeedback:(label:string) => void;
+  onZoomChange:(zoomed:boolean) => void}) {
+  const size = signal({width:0,height:0}), zoom = signal(1), quarter = signal(0);
+  const pan = signal({x:0,y:0}), actual = signal(false), current = signal(props.animated ?? props.src);
+  const broken = signal(false), loaded = signal(false);
+  const win = currentWindow(), zh = props.zh;
+  let pointer: {x:number;y:number} | undefined, live = true;
+  effect(() => () => { live = false; props.onZoomChange(false); });
+  effect(() => { props.onZoomChange(actual() || zoom() !== 1); });
+  const odd = () => quarter() % 2 === 1;
+  const pixelWidth = props.pixelWidth ?? props.width, pixelHeight = props.pixelHeight ?? props.height;
+  const fit = () => Math.max(0.00001, Math.min(size().width / (odd() ? props.height : props.width),
+    size().height / (odd() ? props.width : props.height)));
+  const scale = () => actual() ? pixelWidth / props.width / (win.state()?.scaleFactor ?? 1) : fit() * zoom();
+  const width = () => props.width * scale(), height = () => actual() ?
+    pixelHeight / (win.state()?.scaleFactor ?? 1) : props.height * scale();
+  const overflow = () => ({x:Math.max(0, ((odd() ? height() : width()) - size().width) / 2),
+    y:Math.max(0, ((odd() ? width() : height()) - size().height) / 2)});
+  const canPan = () => overflow().x > 0.5 || overflow().y > 0.5;
+  const offset = () => {
+    const bounds = overflow();
+    return {x:Math.max(-bounds.x, Math.min(bounds.x, pan().x)), y:Math.max(-bounds.y, Math.min(bounds.y, pan().y))};
+  };
+  function reset() {
+    batch(() => { actual.set(false); zoom.set(1); pan.set({x:0,y:0}); });
+  }
+  function zoomBy(factor: number) {
+    const value = Math.max(1, Math.min(8, scale() / fit() * factor));
+    batch(() => {
+      const position = offset();
+      actual.set(false);
+      zoom.set(value);
+      pan.set(value === 1 ? {x:0,y:0} : position);
+    });
+  }
+  async function copy() {
+    if (!loaded() || broken()) return;
+    try {
+      let src = props.src;
+      if (src.startsWith("file:")) {
+        const ext = /[.]([a-z]+)$/i.exec(src)?.[1];
+        const bytes = await readFile(fileURLToPath(src));
+        if (!live || bytes.length > 12 * 1024 * 1024) throw Error();
+        src = "data:image/" + (ext === "jpg" ? "jpeg" : ext) + ";base64," + Buffer.from(bytes).toString("base64");
+      } else if (src.startsWith("data:image/svg+xml,")) {
+        const canvas = new OffscreenCanvas(props.width, props.height);
+        canvas.getContext("2d").drawImage(src, 0, 0, props.width, props.height);
+        const image = await canvas.convertToBlob({scale:1});
+        src = "data:image/png;base64," + Buffer.from(await image.arrayBuffer()).toString("base64");
+      }
+      if (!live) return;
+      await Clipboard.writeImage(src);
+      if (live) props.onFeedback(zh ? "图像已复制" : "Image copied");
+    } catch { if (live) props.onFeedback(zh ? "无法复制此图像" : "Couldn’t copy this image"); }
+  }
+  effect(() => props.keyboard() ? keymap.bind("mod+c", () => void copy(), {when:"always",overFocused:true}) : undefined);
+  return <View style={{flex:1,minHeight:0,backgroundColor:palette.imageCanvas,overflow:"hidden"}}>
+    <View focusable={false} style={{flex:1,minHeight:0,cursor:canPan() ? "grab" : "default"}}
+      onLayout={({bounds}) => size.set(bounds.size)}
+      onWheel={e => { if (e.delta.y) zoomBy(Math.exp(-Math.sign(e.delta.y) * Math.min(0.45, Math.abs(e.delta.y) *
+        (e.deltaMode === "lines" ? 0.18 : 0.009)))); }}
+      onPress={e => {
+        if (e.clickCount !== 2) return;
+        if (actual() || zoom() !== 1) reset();
+        else actual.set(true);
+      }}
+      onPressDown={e => { if (canPan()) pointer = e.pagePosition; }}
+      onPressUp={() => { pointer = undefined; }}
+      onMouseLeave={() => { pointer = undefined; }}
+      onMouseMove={e => {
+        if (!pointer || e.pressedButton !== "left") { pointer = undefined; return; }
+        const p = offset(), next = e.pagePosition;
+        pan.set({x:p.x + next.x - pointer.x,y:p.y + next.y - pointer.y});
+        pointer = next;
+      }}>
+      {broken() ? <PreviewStatus name="SVG" size="" reason={zh ? "无法显示图像，请查看源码。" : "The image couldn’t be displayed. View its source."}/> :
+        <Image src={current()} fadeDuration={0}
+          style={{position:"absolute",left:(size().width - width()) / 2 + offset().x,top:(size().height - height()) / 2 + offset().y,
+            width:width(),height:height(),objectFit:"contain",rotate:quarter() * 90,pointerEvents:"none"}}
+          onLoad={() => { loaded.set(true); props.onReady(); }}
+          onError={() => {
+            if (current() !== props.src) current.set(props.src);
+            else { broken.set(true); props.onError(); }
+          }}/>}
+    </View>
+    {!broken() ? <View role="toolbar" onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
+      style={{position:"absolute",bottom:space.sm,left:space.sm,flexDirection:"row",alignItems:"center",gap:space.xs}}>
+      <ChromeButton icon="zoomOut" label={zh ? "缩小" : "Zoom out"} scrim disabled={scale() <= fit()} onPress={() => zoomBy(1 / 1.25)}/>
+      <ChromeButton icon="zoomIn" label={zh ? "放大" : "Zoom in"} scrim disabled={scale() >= fit() * 8} onPress={() => zoomBy(1.25)}/>
+      <ChromeButton icon="fit" label={zh ? "自适应" : "Fit image"} scrim disabled={!actual() && zoom() === 1} onPress={reset}/>
+      <ChromeButton icon="rotate" label={zh ? "旋转 90°" : "Rotate 90°"} scrim
+        onPress={() => batch(() => { quarter.update(value => (value + 1) % 4); pan.set({x:0,y:0}); })}/>
+      <ChromeButton icon="copy" label={zh ? "复制图像" : "Copy image"} shortcut="Ctrl+C" scrim disabled={!loaded()} onPress={() => void copy()}/>
+      {actual() || zoom() !== 1 ? <Text style={{backgroundColor:palette.floatingControl,color:palette.fg,
+        paddingHorizontal:space.sm,paddingVertical:space.xs,fontSize:type.chrome}}>
+        {String(actual() ? 100 : Math.round(scale() * (win.state()?.scaleFactor ?? 1) * props.width / pixelWidth * 100)) + "%"}
+      </Text> : null}
+    </View> : null}
+  </View>;
+}

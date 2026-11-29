@@ -23,11 +23,12 @@
   "capabilities": {
     "application": true,
     "audio": true,
-    "process": { "env": ["PREVIEW_LAUNCH"] },
+    "clipboard": true,
+    "process": { "env": ["PREVIEW_LAUNCH", "PREVIEW_LAUNCH_MONITOR", "LOCALAPPDATA"] },
     "openUrl": {"schemes":["http","https"]},
     "windows": {"kinds":["normal"],"levels":["normal","floating"],"max":1},
     "fs": {
-      "read":["${dataDir}/requests","${dataDir}/top-bar.preference"],
+      "read":["${dataDir}/requests","${dataDir}/top-bar.preference","${homeDir}/AppData/Local/Preview/update-state.json"],
       "write":["${dataDir}/requests","${dataDir}/top-bar.preference","${dataDir}/top-bar.preference.tmp"]
     }
   }

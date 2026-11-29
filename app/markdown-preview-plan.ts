@@ -179,6 +179,10 @@ function tableRanges(lines: string[]) {
   return { oversized, hasTable };
 }
 
+export function canParseMarkdownForSearch(source: string) {
+  return !tableRanges(source.split(/\r\n?|\n/)).oversized.length && !oversizedUtf8(source, 0, source.length);
+}
+
 function prescan(source: string) {
   const lines = source.split(/\r\n?|\n/);
   const offsets = [0];

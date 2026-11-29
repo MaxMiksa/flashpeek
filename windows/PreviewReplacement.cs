@@ -1,0 +1,136 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+internal sealed partial class PreviewRequest
+{
+    private bool readOnlyRequested, strictAccessRequested, cliActionsRequested, completeText;
+    private long navigationRevision, reloadRevision;
+    private PreviewRequest replacement;
+    private Stopwatch replacementAge;
+    internal bool AwaitingReplacement { get { return replacement != null; } }
+
+    private void AddReplacementCapabilities(Dictionary<string, object> data, Func<bool> current)
+    {
+        var adjacent = FindAdjacent(current);
+        if (adjacent != null)
+            data["navigable"] = new { previous = adjacent.previous != null, next = adjacent.next != null };
+        if (edit != null) data["reloadable"] = true;
+    }
+
+    private bool Finished()
+    {
+        return Has("open") || Has("locate") || Has("closed") || Has("failed") || Has("cancelled");
+    }
+
+    private void DropReplacement()
+    {
+        var abandoned = replacement;
+        replacement = null;
+        if (abandoned != null) abandoned.Dispose();
+    }
+
+    // A fresh staging UUID is the next snapshot. The previous request owns it until
+    // the viewer acknowledges it; merely writing a reply never retires the old draft.
+    internal PreviewRequest CheckReplacement(string worker, Action wake, Func<bool> current,
+        PreviewImages cache = null, WaitHandle[] cancellationSignals = null)
+    {
+        if (replacement != null)
+        {
+            if (!Has("open") && !Has("locate") && !Has("failed") && !Has("cancelled") &&
+                (replacement.Has("ready") || replacement.Has("closed") ||
+                 replacement.Has("open") || replacement.Has("locate")))
+            {
+                var adopted = replacement;
+                replacement = null;
+                return adopted;
+            }
+            if (Finished() || replacement.Has("failed") || replacement.Has("blocked") ||
+                replacementAge.ElapsedMilliseconds >= 15000) DropReplacement();
+            else return null;
+        }
+        if (!Has("ready") || Finished() || !current()) return null;
+        bool reload = Has("reload.json");
+        string operation = reload ? "reload" : "navigate";
+        if (!reload && !Has("navigate.json")) return null;
+        try
+        {
+            long revision;
+            Dictionary<string, object> command;
+            using (PreviewOverview.PinParents(directory))
+            using (PreviewOverview.Pin(directory))
+                command = TakeCommand(Path.Combine(directory, operation + ".json"), out revision);
+            if (command == null || revision <= (reload ? reloadRevision : navigationRevision)) return null;
+            if (reload) reloadRevision = revision;
+            else navigationRevision = revision;
+
+            object direction;
+            string target = null, status = "invalid";
+            Func<bool> active = () => current() && !Finished();
+            var deadline = Stopwatch.StartNew();
+            Func<bool> staging = () => active() && deadline.ElapsedMilliseconds < 8000;
+            if (reload && command.Count == 1 && edit != null)
+            {
+                status = "failed";
+                target = Original;
+            }
+            else if (!reload && command.Count == 2 && command.TryGetValue("direction", out direction) &&
+                (Object.Equals(direction, "previous") || Object.Equals(direction, "next")))
+            {
+                var adjacent = FindAdjacent(staging);
+                status = adjacent == null ? "failed" : "unavailable";
+                if (adjacent != null) target = Object.Equals(direction, "previous") ? adjacent.previous : adjacent.next;
+            }
+
+            PreviewRequest candidate = null;
+            try
+            {
+                if (target != null && staging())
+                {
+                    status = "failed";
+                    try
+                    {
+                        using (PreviewOverview.PinParents(target))
+                            candidate = Stage(target, Path.GetDirectoryName(directory), worker, current: staging,
+                                cache: cache, cancellationSignals: cancellationSignals, readOnly: readOnlyRequested,
+                                strictAccess: strictAccessRequested, cliActions: cliActionsRequested,
+                                language: (bool)metadata["zh"] ? "zh" : "en");
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    if (candidate != null && (!reload || candidate.completeText))
+                    {
+                        candidate.Watch(wake);
+                        replacementAge = Stopwatch.StartNew();
+                        replacement = candidate;
+                        candidate = null;
+                        status = "ok";
+                    }
+                }
+                if (!active()) { DropReplacement(); return null; }
+                string id = replacement == null ? null : Path.GetFileName(replacement.directory);
+                using (PreviewOverview.PinParents(directory))
+                using (PreviewOverview.Pin(directory))
+                    PublishReplacement(operation, revision, status, id);
+            }
+            finally { if (candidate != null) candidate.Dispose(); }
+        }
+        catch (IOException) { DropReplacement(); }
+        catch (UnauthorizedAccessException) { DropReplacement(); }
+        return null;
+    }
+
+    private void PublishReplacement(string operation, long revision, string status, string request)
+    {
+        string result = Path.Combine(directory, operation + "-result.json"), temp = result + ".tmp";
+        File.Delete(temp);
+        var payload = new JavaScriptSerializer().Serialize(new { revision, status, request });
+        using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        using (var writer = new StreamWriter(stream, Utf8)) writer.Write(payload);
+        if (File.Exists(result)) File.Replace(temp, result, null);
+        else File.Move(temp, result);
+    }
+}

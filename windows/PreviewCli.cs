@@ -192,10 +192,10 @@ internal sealed class PreviewCli
     {
         string folder = AppDomain.CurrentDomain.BaseDirectory;
         string viewer = Path.Combine(folder, "Preview.exe");
+        string worker = Path.Combine(folder, "PreviewMedia.exe");
         string root = PreviewRequest.EnsureRoot(cli: true);
         PreviewRequest.SchedulePrune(cli: true);
-        var request = PreviewRequest.Stage(Target, root,
-            Path.Combine(folder, "PreviewMedia.exe"), readOnly: ReadOnly, language: Language, cliActions: true);
+        var request = PreviewRequest.Stage(Target, root, worker, readOnly: ReadOnly, language: Language, cliActions: true);
         if (request == null) throw new IOException("Could not stage the local file.");
         try
         {
@@ -204,8 +204,9 @@ internal sealed class PreviewCli
             {
                 for (;;)
                 {
-                    request.Watch(() => { try { changed.Set(); } catch (ObjectDisposedException) { } });
-                    if (LaunchAndServe(request, viewer, changed, opened)) return 0;
+                    Action wake = () => { try { changed.Set(); } catch (ObjectDisposedException) { } };
+                    request.Watch(wake);
+                    if (LaunchAndServe(ref request, viewer, worker, changed, wake, opened)) return 0;
                     if (!retried && request.Has("recycle"))
                     {
                         var clock = Stopwatch.StartNew();
@@ -237,7 +238,8 @@ internal sealed class PreviewCli
         }
     }
 
-    private static bool LaunchAndServe(PreviewRequest request, string viewer, AutoResetEvent changed, Action opened)
+    private static bool LaunchAndServe(ref PreviewRequest request, string viewer, string worker,
+        AutoResetEvent changed, Action wake, Action opened)
     {
         using (var launch = request.StartViewer(viewer))
         {
@@ -248,6 +250,16 @@ internal sealed class PreviewCli
             {
                 for (;;)
                 {
+                    if (ready && runner != null && !runner.HasExited)
+                    {
+                        var next = request.CheckReplacement(worker, wake, () => !runner.HasExited,
+                            cancellationSignals: new WaitHandle[] { changed });
+                        if (next != null)
+                        {
+                            request.Dispose();
+                            request = next;
+                        }
+                    }
                     if (request.Has("closed") || request.Has("open") || request.Has("locate"))
                     {
                         if (request.Has("open") || request.Has("locate")) request.HandleFileAction();
