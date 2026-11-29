@@ -58,7 +58,7 @@ internal sealed partial class PreviewRequest
 
     private string PreparePlayback(string root, PreviewImages cache, long length, string decoderPath,
         PreviewEdit.Version version, string worker, string ext, string kind, Func<bool> current,
-        Dictionary<string, object> data, WaitHandle[] cancellation, bool forceCopy)
+        Dictionary<string, object> data, WaitHandle[] cancellation, bool forceCopy, Action started)
     {
         if (length > MediaWorker.PlaybackByteLimit) return "too-large";
         if (length < 16) return "media-failed";
@@ -81,7 +81,7 @@ internal sealed partial class PreviewRequest
             string status;
             int duration;
             try { status = MediaWorker.Probe(worker, decoderPath, ext, kind, current, data, cancellation, out duration,
-                poster, copy ? staged : null); }
+                poster, copy ? staged : null, started); }
             catch (IOException) { return "media-failed"; }
             catch (System.ComponentModel.Win32Exception) { return "media-failed"; }
             catch (InvalidOperationException) { return "media-failed"; }

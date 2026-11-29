@@ -1,0 +1,154 @@
+param([Parameter(Mandatory)][string]$PackageDir, [switch]$WithViewer)
+$ErrorActionPreference = 'Stop'
+# Exercise both actual launchers, the CLR broker, and its long-lived edit worker.
+# By default substitute only the renderer. Interactive acceptance uses an isolated
+# window plus --new-window; never issue a global --close or stop another installation.
+$tempBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$fixture = Join-Path $tempBase ('preview-cli-pipes-' + [Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($fixture)
+try {
+    $entryDir = $fixture
+    if ($WithViewer) {
+        # Launch in place so NSH doesn't register a disposable executable for
+        # its file association. Match a unique document before any dismissal.
+        $entryDir = (Resolve-Path -LiteralPath $PackageDir).Path
+    }
+    $runner = Join-Path $entryDir 'Preview.Runner.exe'
+    if (!$WithViewer) {
+        foreach ($name in 'Preview.exe','PreviewRequestHost.exe') {
+            Copy-Item -LiteralPath (Join-Path $PackageDir $name) -Destination $fixture
+        }
+        $source = Join-Path $fixture 'Probe.cs'
+        @'
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Threading;
+internal static class Probe {
+    static int Main(string[] args) {
+        if (args.Length != 1) return 2;
+        string session = Path.GetDirectoryName(args[0]), test = AppDomain.CurrentDomain.BaseDirectory;
+        // Bind this headless stand-in by the same exact-executable PID check as a comparison viewer.
+        File.WriteAllText(Path.Combine(session, "isolated"), Process.GetCurrentProcess().Id.ToString());
+        File.WriteAllText(Path.Combine(session, "ready"), "");
+        File.WriteAllText(Path.Combine(test, "started.tmp"), session);
+        File.Move(Path.Combine(test, "started.tmp"), Path.Combine(test, "started"));
+        try {
+            var timer = Stopwatch.StartNew();
+            while (!File.Exists(Path.Combine(test, "release")) && timer.ElapsedMilliseconds < 20000)
+                Thread.Sleep(20);
+        } finally { File.WriteAllText(Path.Combine(session, "closed"), ""); }
+        return 0;
+    }
+}
+'@ | Set-Content -LiteralPath $source
+        & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$runner" $source
+        if ($LASTEXITCODE -ne 0) { throw 'Could not compile the headless runner probe.' }
+    }
+    $target = Join-Path $fixture ('pipe sample ' + [guid]::NewGuid().ToString('N') + '.txt')
+    [IO.File]::WriteAllText($target, 'CLI pipe regression')
+    $started = Join-Path $fixture 'started'
+    $release = Join-Path $fixture 'release'
+    $sessions = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'dev.preview.windows\requests\cli\v2\sessions'
+    function Close-TestViewer([string]$directory) {
+        # MainWindowHandle may refer to the NSH IPC window. Address the exact
+        # acknowledged session instead of guessing the foreground HWND.
+        $close = [Diagnostics.ProcessStartInfo]::new((Join-Path $entryDir 'Preview.exe'))
+        $close.UseShellExecute = $false
+        $close.ArgumentList.Add('--dismiss-preview=' + (Join-Path $directory 'request.previewreq'))
+        $proc = [Diagnostics.Process]::Start($close)
+        try { if (!$proc.WaitForExit(3500) -or $proc.ExitCode -ne 0) { throw 'Targeted viewer dismissal failed.' } }
+        finally { $proc.Dispose() }
+    }
+    foreach ($waitMode in $false,$true) {
+        $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $entryDir 'Preview.exe'), ('"{0}"' -f $target))
+        if ($WithViewer) { $info.Arguments += ' --new-window' }
+        if ($waitMode) { $info.Arguments += ' --wait' }
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardOutput = $info.RedirectStandardError = $true
+        $launchedUtc = [DateTime]::UtcNow
+        $cli = [Diagnostics.Process]::Start($info)
+        $viewer = $session = $null
+        try {
+            $stdout = $cli.StandardOutput.ReadToEndAsync()
+            $stderr = $cli.StandardError.ReadToEndAsync()
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            while (!$session -and $timer.ElapsedMilliseconds -lt 10000) {
+                if ($WithViewer) {
+                    foreach ($candidate in (Get-ChildItem -LiteralPath $sessions -Directory -ErrorAction SilentlyContinue)) {
+                        if ($candidate.CreationTimeUtc -lt $launchedUtc -or
+                            !(Test-Path -LiteralPath (Join-Path $candidate.FullName 'ready'))) { continue }
+                        $marker = Get-Content -LiteralPath (Join-Path $candidate.FullName 'isolated') -ErrorAction SilentlyContinue
+                        if ($marker -notmatch '^[1-9][0-9]*$') { continue }
+                        $proc = Get-Process -Id ([int]$marker) -ErrorAction SilentlyContinue
+                        if (!$proc -or $proc.Path -ne $runner) { continue }
+                        $document = Get-Content -LiteralPath (Join-Path $candidate.FullName 'request.previewreq') -Raw | ConvertFrom-Json
+                        if ($document.name -ceq [IO.Path]::GetFileName($target)) {
+                            $session = $candidate.FullName; $viewer = $proc; break
+                        }
+                    }
+                } elseif (Test-Path -LiteralPath $started) { $session = [IO.File]::ReadAllText($started) }
+                if ($session -or ($cli.HasExited -and $cli.ExitCode -ne 0)) { break }
+                Start-Sleep -Milliseconds 20
+            }
+            if (!$session) {
+                if ($stderr.IsCompleted) { throw "Runner never acknowledged the request: $($stderr.Result)" }
+                throw 'Runner never acknowledged the request.'
+            }
+            if ($waitMode) {
+                if ($cli.WaitForExit(500)) { throw '--wait returned before the runner closed.' }
+                if ($WithViewer) {
+                    Close-TestViewer $session
+                } else { [IO.File]::WriteAllText($release, '') }
+            }
+            if (!$cli.WaitForExit(3500)) { throw "CLI process did not exit (wait=$waitMode)." }
+            if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr), 1500)) {
+                throw "CLI exited with a pipe still open (stdout EOF=$($stdout.IsCompleted), stderr EOF=$($stderr.IsCompleted), wait=$waitMode)."
+            }
+            if ($cli.ExitCode -ne 0 -or $stdout.Result -or $stderr.Result) {
+                throw "Unexpected CLI result: $($cli.ExitCode) stdout=$($stdout.Result) stderr=$($stderr.Result)"
+            }
+            if (!$waitMode) {
+                $runnerId = [int][IO.File]::ReadAllText((Join-Path $session 'isolated'))
+                if ((Get-Process -Id $runnerId -ErrorAction Stop).Path -ne $runner) { throw 'Probe is not alive at pipe EOF.' }
+            }
+        } finally {
+            if ($WithViewer) {
+                if (!$waitMode -and $session -and $viewer -and !$viewer.HasExited) { Close-TestViewer $session }
+            } else { [IO.File]::WriteAllText($release, '') }
+            $cli.Dispose()
+        }
+        $timer.Restart()
+        while ((Test-Path -LiteralPath $session) -and $timer.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 40 }
+        if (Test-Path -LiteralPath $session) { throw 'Worker did not clean its session after close.' }
+        if (!$WithViewer) { Remove-Item -LiteralPath $started,$release }
+        Write-Host "CLI process exit and stdout/stderr EOF verified (wait=$waitMode)."
+    }
+    $info.Arguments = '--invalid-pipe-test-option'
+    $cli = [Diagnostics.Process]::Start($info)
+    try {
+        $stdout = $cli.StandardOutput.ReadToEndAsync()
+        $stderr = $cli.StandardError.ReadToEndAsync()
+        if (!$cli.WaitForExit(3500) -or ![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout,$stderr), 1500) -or
+            $cli.ExitCode -ne 2 -or $stdout.Result -or $stderr.Result -notmatch 'unexpected option') {
+            throw 'Expected the argument diagnostic on stderr and empty stdout.'
+        }
+        Write-Host 'CLI diagnostics still go to stderr.'
+    } finally { $cli.Dispose() }
+} finally {
+    # Allow normal protocol cleanup even after a timeout; never touch other installations.
+    if (!$WithViewer) { [IO.File]::WriteAllText((Join-Path $fixture 'release'), '') }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $owned = @(Get-Process -Name Preview,Preview.Runner,PreviewRequestHost -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and (Split-Path -Parent $_.Path) -eq $fixture })
+        if ($owned.Count) { Start-Sleep -Milliseconds 50 }
+    } while ($owned.Count -and $timer.ElapsedMilliseconds -lt 5000)
+    $owned | Stop-Process -Force -ErrorAction SilentlyContinue
+    foreach ($item in $owned) { [void]$item.WaitForExit(2000) }
+    $resolved = (Get-Item -LiteralPath $fixture).FullName
+    if ($resolved -eq $fixture -and (Split-Path -Parent $resolved) -eq $tempBase.TrimEnd('\')) {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}

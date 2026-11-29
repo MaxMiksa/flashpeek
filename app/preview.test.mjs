@@ -237,6 +237,9 @@ test("native media request accepts only allowlisted, bounded staging assets", ()
     assert.equal(isPlayback({...audio,asset},16000), false);
   assert.equal(isPlayback(video,mediaByteLimit + 1), false);
   assert.equal(isPlayback({...video,width:3840,height:2160},16000), true);
+  assert.equal(isPlayback({...video,width:3840,height:2160,cover:true},16000), true);
+  assert.equal(isPlayback({...video,cover:"../cover.jpg"},16000), false);
+  assert.equal(isPlayback({...audio,cover:true},16000), false);
   assert.equal(isPlayback({...video,width:4096,height:2160},16000), true);
   assert.equal(isPlayback({...video,width:4096,height:2198},16000), false);
   assert.equal(isPlayback({...audio,durationMs:0},16000), false);

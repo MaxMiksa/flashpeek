@@ -126,7 +126,7 @@ def check_binary_office(root, samples, inspect):
     struct.pack_into("<I", cycle, (fat + 1) * 512 + sector * 4, sector)
     bad = root / "cycle.doc"
     bad.write_bytes(cycle)
-    assert inspect(bad)["notice"]["code"] == "invalid-office"
+    assert inspect(bad)["notice"]["code"] == "office-legacy"
 
     def record(kind, body=b""):
         return struct.pack("<HH", kind, len(body)) + body

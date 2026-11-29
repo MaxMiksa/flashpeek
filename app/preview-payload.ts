@@ -77,8 +77,10 @@ export async function previewPayload(value: unknown, request: string, supersedes
     if (!info.isFile() || info.size < 1 || info.size > 12 * 1024 * 1024) throw Error("Invalid staged image");
   }
   if (next.media) {
-    const info = await lstat(join(dirname(request), next.media.asset));
+    const [info, cover] = await Promise.all([lstat(join(dirname(request), next.media.asset)),
+      next.media.cover ? lstat(join(dirname(request),"media-cover.jpg")) : undefined]);
     if (!info.isFile() || info.size !== next.size) throw Error("Invalid staged media");
+    if (cover && (!cover.isFile() || !cover.size || cover.size > 12 * 1024 * 1024)) throw Error("Invalid video cover");
   }
   if (next.officeSlides?.some(page => page.frame)) {
     const root = dirname(dirname(request));
@@ -101,7 +103,8 @@ export async function previewPayload(value: unknown, request: string, supersedes
     if (!info?.isFile() || info.size < 1 || info.size > 32 * 1024 * 1024) next.visualSource = undefined;
   }
   if (nested && !(next.media || next.page !== undefined || next.image && (next.poster === true || /\.pdf$/i.test(next.name)) ||
-      isOfficeMarkdown(next) || next.notice))
+      next.overview && next.overview.kind !== "folder" && !next.archiveEntry && !next.folderPages &&
+        !next.overview.entries.some(row => row.extractable) || isOfficeMarkdown(next) || next.notice))
     throw Error("Invalid nested preview");
   return next;
 }

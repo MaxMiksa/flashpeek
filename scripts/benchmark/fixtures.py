@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 import random
+import shutil
 import subprocess
 from zipfile import ZipFile, ZIP_DEFLATED
 
@@ -14,6 +15,7 @@ def generate(root, ffmpeg):
         (root / name).write_text(body, encoding="utf-8", newline="\n")
 
     write("small.txt", "PREVIEW BENCHMARK CONTENT\n" + "Plain text. 中文. 0123456789.\n" * 80)
+    shutil.copyfile(Path(__file__).with_name("word97.doc"), root / "word97.doc")
     write("code.ts", "export const benchmark = 'PREVIEW BENCHMARK CONTENT';\n" +
           "".join(f"export const row{i}: number = {i} * 3; // benchmark\n" for i in range(1400)))
     write("reading.md", "# PREVIEW BENCHMARK CONTENT\n" + "".join(
@@ -73,6 +75,11 @@ def generate(root, ffmpeg):
                         "-i", str(root / "video-source.png"), "-t", "2", "-an", "-c:v", "libx264",
                         "-threads", "4", "-preset", "veryfast", "-pix_fmt", "yuv420p",
                         "-movflags", "+faststart", str(root / "video-4k.mp4")], check=True)
+        # The original UHD file now qualifies for playback. Exercise the real
+        # still fallback separately with a 4096-wide frame above 9 MP.
+        subprocess.run([ffmpeg, "-v", "error", "-y", "-i", str(root / "video-source.png"),
+                        "-vf", "scale=4096:2304", "-c:v", "libx264", "-threads", "4",
+                        "-pix_fmt", "yuv420p", str(root / "video-4k-poster.mp4")], check=True)
     poster.convert("RGB").save(root / "document.pdf", resolution=120)
     (root / "broken.png").write_bytes(b"\x89PNG\r\n\x1a\ninvalid benchmark fixture")
     (root / "unsupported.bin").write_bytes(bytes(range(256)) * 32)
@@ -93,12 +100,13 @@ def generate(root, ffmpeg):
     subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
                     "sine=frequency=440:sample_rate=48000:duration=6", "-af", "volume=0.5",
                     "-c:a", "pcm_s16le", str(root / "audio.wav")], check=True)
-    subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
-                    "color=c=red:s=1920x1080:r=24:d=0.75", "-f", "lavfi", "-i",
-                    "color=c=blue:s=1920x1080:r=24:d=0.75",
+    for label, size in (("video-playback","1920x1080"),("playback-uhd","3840x2160")):
+        subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+                    f"color=c=red:s={size}:r=24:d=0.75", "-f", "lavfi", "-i",
+                    f"color=c=blue:s={size}:r=24:d=0.75",
                     "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0", "-an", "-c:v", "libx264",
                     "-threads", "4", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-                    "-movflags", "+faststart", str(root / "video-playback.mp4")], check=True)
+                    "-movflags", "+faststart", str(root / (label+".mp4"))], check=True)
 
 
 def office(root):

@@ -791,6 +791,7 @@ function App() {
     };
     const abandon = () => { if (!stale() && !item()) Application.quit(); };
     try {
+      const preferences = loadPreferences();
       const status = await waitForRequest(request, () => ticket === serial && !recycle);
       if (stale()) return;
       if (!status) { abandon(); return; }
@@ -802,7 +803,7 @@ function App() {
       const next = await previewPayload(value, request, handoff?.from.request);
       const sep = next.body !== undefined && !next.textPaging ? delimiter(next) : undefined;
       const markdown = isMarkdown(next) && next.visualSource?.kind !== "svg" && !next.textPaging && !sep;
-      const [settings] = await Promise.all([loadPreferences(), prepareVisuals(next, markdown, !!sep)]);
+      const [settings] = await Promise.all([preferences, prepareVisuals(next, markdown, !!sep)]);
       if (stale()) return;
       const [stopped, present] = await Promise.all([requestCancelled(request), optionalStat(request)]);
       if (stopped || !present) { abandon(); return; }
@@ -890,7 +891,7 @@ function App() {
       win.set({title: next.name + " — Preview"});
       requestAnimationFrame(() => {
         if (item() !== next) return;
-        if (!next.image && !markdown && !next.svgPreview) painted(next);
+        if (!next.image && !markdown && !next.svgPreview && !next.media?.cover) painted(next);
       });
     } catch {
       if (stale()) return;
@@ -1068,6 +1069,7 @@ function App() {
           search={searchOpen() && (searchOnly || textMode()) ? {query:searchQuery()} : null}
           onSearchChange={reportSearch}
           readOnly={searchOnly || !f.editable} autoClose={searchOnly || !f.editable}
+          folding={!searchOnly && editorHasLineNumbers(ext)} indentGuides={!searchOnly && editorHasLineNumbers(ext)}
           activeLine={false} scrollBeyondLastLine={false}
           lineNumbers={!searchOnly && editorHasLineNumbers(ext)} softWrap/>
       </View>;
@@ -1138,7 +1140,7 @@ function App() {
             onActionFocus={actionFocused.set} onFeedback={showFeedback} onZoomChange={imageZoomed.set}/> :
           f.media ? <MediaPreview headerInset={headerInset()} media={f.media} name={f.name} size={f.size} zh={f.zh}
             request={f.request} frameEnabled={f.videoFrame} visualZoom={visualZoom()} scale={scale()}
-            keyboard={() => !searchOpen()} onFeedback={showFeedback}
+            keyboard={() => !searchOpen()} onFeedback={showFeedback} onCoverReady={() => painted(f)}
             src={pathToFileURL(join(dirname(f.request), f.media.asset)).href} onActionFocus={actionFocused.set}
             onSpace={toggle => { if (item() === f) mediaSpace = toggle; }}/> :
           f.page !== undefined ? <PdfPreview onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} request={f.request} count={f.pageCount!}

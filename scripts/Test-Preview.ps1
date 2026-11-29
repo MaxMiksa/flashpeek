@@ -66,6 +66,11 @@ if (!$ProductRegressionsOnly) {
         if ($LASTEXITCODE -ne 0) { throw 'PreviewRequestHost compilation failed.' }
     }
 }
+if ($PSCmdlet.ParameterSetName -eq 'Package') {
+    & (Join-Path $PSScriptRoot 'Test-PreviewCliPipes.ps1') -PackageDir $PackageDir
+} elseif (!$ProductRegressionsOnly) {
+    & (Join-Path $PSScriptRoot 'Test-PreviewCliPipes.ps1') -PackageDir $testRoot
+}
 foreach ($suite in @(
     @{ Main = 'RequestTests'; Directory = $windows; Source = 'tests\RequestTests.cs'; Extra = @($versionSource, (Join-Path $windows 'tests\CatalogTests.cs'), (Join-Path $windows 'tests\ProductRegressions.cs'), (Join-Path $windows 'tests\BackendFeatureTests.cs')); Args = @($testRoot, $media) }
     @{ Main = 'UpdaterTests'; Directory = $updater; Source = 'tests\UpdaterTests.cs'; Extra = @(); Args = @($testRoot) }

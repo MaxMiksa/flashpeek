@@ -62,8 +62,11 @@ internal static class PreviewRar
                     uint attrs = U32(header, 28);
                     bool directory = (flags & 0xe0) == 0xe0 ||
                         (header[15] <= 2 ? (attrs & 0x10) != 0 : (attrs & 0xf000) == 0x4000);
-                    Add(result, Name4(header, nameStart, nameBytes, (flags & 0x200) != 0), directory,
-                        (flags & 4) != 0, size, packed, (flags & 3) != 0);
+                    bool regular = header[15] <= 2 ? (attrs & 0x458) == 0 :
+                        header[15] == 3 && (attrs & 0xf000) == 0x8000;
+                    Add(result, Name4(header, nameStart, nameBytes, (flags & 0x200) != 0).Replace('\\', '/'), directory,
+                        (flags & 4) != 0, size, packed, (flags & 3) != 0, regular,
+                        source.Position, header[25] == 0x30 && (flags & 0x8010) == 0x8000 ? (uint?)U32(header,16) : null);
                 }
             }
             else if (type == 0x7b)
@@ -123,25 +126,28 @@ internal static class PreviewRar
             else if (type == 2)
             {
                 ulong fileFlags = VInt(header, ref pos, fields), size = VInt(header, ref pos, fields);
-                VInt(header, ref pos, fields); // attributes
+                ulong attrs = VInt(header, ref pos, fields);
                 if ((fileFlags & 2) != 0) Advance(ref pos, 4, fields);
-                if ((fileFlags & 4) != 0) Advance(ref pos, 4, fields);
-                VInt(header, ref pos, fields); // compression information
-                VInt(header, ref pos, fields); // host OS
+                uint? dataCrc = null;
+                if ((fileFlags & 4) != 0) { Advance(ref pos, 4, fields); dataCrc = U32(header, pos-4); }
+                ulong compression = VInt(header, ref pos, fields), host = VInt(header, ref pos, fields);
                 ulong nameLength = VInt(header, ref pos, fields);
                 if (nameLength == 0 || nameLength > (ulong)(fields - pos)) throw new InvalidDataException();
                 string name = Utf8.GetString(header, pos, (int)nameLength);
-                bool encrypted = false;
+                bool encrypted = false, regular = host == 0 ? (attrs & 0x458) == 0 : host == 1 && (attrs & 0xf000) == 0x8000;
                 for (pos = fields; pos < end;)
                 {
                     ulong recordSize = VInt(header, ref pos, end);
                     if (recordSize == 0 || recordSize > (ulong)(end - pos)) throw new InvalidDataException();
                     int next = pos + (int)recordSize;
-                    encrypted |= VInt(header, ref pos, next) == 1;
+                    ulong record = VInt(header, ref pos, next);
+                    encrypted |= record == 1;
+                    if (record == 5 || record > 6 || record == 0) regular = false;
                     pos = next;
                 }
                 if ((fileFlags & 8) != 0) { size = 0; result.truncated = true; }
-                Add(result, name, (fileFlags & 1) != 0, encrypted, size, packed, (flags & 24) != 0);
+                Add(result, name, (fileFlags & 1) != 0, encrypted, size, packed, (flags & 24) != 0, regular,
+                    source.Position, (compression & 0x3ff) <= 1 && (fileFlags & ~7UL) == 0 && (flags & ~7UL) == 0 ? dataCrc : null);
             }
             else if (type == 5)
             {
@@ -164,7 +170,7 @@ internal static class PreviewRar
         if (src >= end) return fallback.GetString(header, start, zero - start);
         int high = header[src++] << 8, flags = 0, left = 0;
         var name = new StringBuilder();
-        while (src < end && name.Length < 256)
+        while (src < end && name.Length <= 2048)
         {
             if (left == 0) { flags = header[src++]; left = 4; }
             int mode = (flags >> (2 * --left)) & 3;
@@ -179,7 +185,7 @@ internal static class PreviewRar
                 int adjust = 0, prefix = 0, run = (value & 127) + 2;
                 if ((value & 128) != 0) { index = src; Advance(ref src, 1, end); adjust = header[index]; prefix = high; }
                 if (run > zero - start - name.Length) throw new InvalidDataException();
-                for (int i = 0; i < run && name.Length < 256; i++)
+                for (int i = 0; i < run; i++)
                     name.Append((char)(prefix | ((header[start + name.Length] + adjust) & 255)));
             }
         }
@@ -187,15 +193,20 @@ internal static class PreviewRar
     }
 
     private static void Add(PreviewOverview.Summary result, string name, bool directory, bool encrypted,
-        ulong size, ulong packed, bool split)
+        ulong size, ulong packed, bool split, bool regular, long offset, uint? storedCrc)
     {
         if (name.Length == 0 || size > Int64.MaxValue || packed > Int64.MaxValue) throw new InvalidDataException();
         result.truncated |= split;
-        string path = name.Replace('\\', '/');
-        result.AddArchive(new PreviewOverview.Row { name = PreviewOverview.DisplayName(name),
+        var row = new PreviewOverview.Row { name = PreviewOverview.DisplayName(name),
             directory = directory, encrypted = encrypted, size = (long)size, packed = (long)packed,
-            Selector = !directory && !encrypted && !split && size <= PreviewRequest.ArchiveEntryLimit &&
-                name.Length < 255 && PreviewRequest.SafeEntryName(path) ? path : null });
+            Selector = regular && !directory && !encrypted && !split && size <= PreviewRequest.ArchiveEntryLimit &&
+                packed <= PreviewRequest.ArchiveEntryLimit && PreviewRequest.SafeEntryName(name) ? name : null };
+        if (row.Selector != null && storedCrc.HasValue && size == packed)
+        {
+            row.StoredOffset = offset;
+            row.StoredCrc = storedCrc;
+        }
+        result.AddArchive(row);
     }
 
     private static bool CheckBudget(Func<bool> current, Stopwatch clock, int blocks, int bytes, PreviewOverview.Summary result)

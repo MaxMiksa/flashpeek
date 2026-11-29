@@ -56,6 +56,7 @@ internal sealed partial class PreviewOffice
         int plc = I32(table,p+1); p += 5;
         Need(plc == end-p && plc >= 4 && (plc-4)%12 == 0 && I32(table,p) == 0);
         int pieces = (plc-4)/12, descriptors = p+4*(pieces+1);
+        Need(I32(table,p+4*pieces) >= main);
         var text = new StringBuilder();
         var headings = new Dictionary<int,int>();
         for (int i=0; i<pieces; ++i)

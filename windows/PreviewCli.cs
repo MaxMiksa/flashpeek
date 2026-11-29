@@ -2,9 +2,11 @@ using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 internal sealed class PreviewCli
 {
@@ -137,28 +139,102 @@ internal sealed class PreviewCli
 
     private int StartWorker()
     {
-        // Keep the save handler alive even when the CLI returns or is interrupted.
-        // Do not leak the terminal's redirected pipes into that background process.
-        MakeStreamsPrivate();
+        // The edit worker outlives this CLI. Framework Process.Start with redirection
+        // inherits *all* inheritable handles, not just the three GetStdHandle values.
         string command = "--cli-worker --path \"" + Target + (Target.EndsWith("\\", StringComparison.Ordinal) ? "\\" : "") + "\"" + (ReadOnly ? " --read-only" : "") +
             (Language == null ? "" : " --lang " + Language) + (Wait ? " --wait" : "") +
             (NewWindow || Environment.GetEnvironmentVariable("PREVIEW_CLI_NEW_WINDOW") == "1" ? " --new-window" : "");
-        using (var process = Process.Start(new ProcessStartInfo(typeof(PreviewCli).Assembly.Location, command) {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-            RedirectStandardError = true, RedirectStandardInput = true, StandardOutputEncoding = Encoding.UTF8
-        }))
+        using (var replies = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable))
+        using (var process = SpawnWorker(command, replies.ClientSafePipeHandle))
+        using (var reader = new StreamReader(replies, Encoding.UTF8))
         {
-            process.StandardInput.Close();
-            process.BeginErrorReadLine();
-            string reply = process.StandardOutput.ReadLine();
+            replies.DisposeLocalCopyOfClientHandle();
+            string reply = reader.ReadLine();
             if (reply != "ready") throw new IOException(reply ?? "The preview worker exited before opening the file.");
             if (!Wait) return 0;
-            string error = process.StandardOutput.ReadLine();
-            process.WaitForExit();
-            if (process.ExitCode != 0) throw new IOException(error ?? "The preview worker exited unexpectedly.");
+            string error = reader.ReadLine();
+            uint code;
+            if (WaitForSingleObject(process, UInt32.MaxValue) != 0 || !GetExitCodeProcess(process, out code))
+                throw new Win32Exception();
+            if (code != 0) throw new IOException(error ?? "The preview worker exited unexpectedly.");
             return 0;
         }
     }
+
+    // Pass only a private status writer and NUL. Neither the shell's pipes nor
+    // any duplicate opened by the runtime can reach this worker or its children.
+    private static unsafe SafeFileHandle SpawnWorker(string arguments, SafePipeHandle writer)
+    {
+        const int handleList = 0x20002, useStdHandles = 0x100;
+        const uint extendedStartup = 0x80000, noWindow = 0x08000000;
+        var security = new SecurityAttributes { size = Marshal.SizeOf(typeof(SecurityAttributes)), inherit = 1 };
+        using (var nul = CreateFile("NUL", 0xc0000000, 3, ref security, 3, 0, IntPtr.Zero))
+        {
+            if (nul.IsInvalid) throw new Win32Exception();
+            IntPtr size = IntPtr.Zero;
+            InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+            if (size == IntPtr.Zero) throw new Win32Exception();
+            var list = Marshal.AllocHGlobal(size);
+            bool initialized = false;
+            try
+            {
+                if (!InitializeProcThreadAttributeList(list, 1, 0, ref size)) throw new Win32Exception();
+                initialized = true;
+                // The attribute list borrows the array; its address must remain stable.
+                IntPtr* handles = stackalloc IntPtr[2];
+                handles[0] = writer.DangerousGetHandle();
+                handles[1] = nul.DangerousGetHandle();
+                if (!UpdateProcThreadAttribute(list, 0, (IntPtr)handleList, (IntPtr)handles,
+                    (IntPtr)(2 * IntPtr.Size), IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
+                var startup = new StartupInfoEx {
+                    size = Marshal.SizeOf(typeof(StartupInfoEx)), flags = useStdHandles,
+                    input = handles[1], output = handles[0], error = handles[1], attributes = list
+                };
+                string exe = typeof(PreviewCli).Assembly.Location;
+                ProcessInfo child;
+                if (!CreateProcess(exe, new StringBuilder("\"" + exe + "\" " + arguments), IntPtr.Zero, IntPtr.Zero,
+                    true, noWindow | extendedStartup, IntPtr.Zero, null, ref startup, out child))
+                    throw new Win32Exception();
+                using (new SafeFileHandle(child.thread, true))
+                    return new SafeFileHandle(child.process, true);
+            }
+            finally
+            {
+                if (initialized) DeleteProcThreadAttributeList(list);
+                Marshal.FreeHGlobal(list);
+                GC.KeepAlive(writer);
+            }
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes { public int size; public IntPtr descriptor; public int inherit; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StartupInfoEx {
+        public int size; public IntPtr reserved, desktop, title;
+        public int x, y, width, height, columns, rows, fill, flags;
+        public short show, reservedCount;
+        public IntPtr reservedBytes, input, output, error, attributes;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInfo { public IntPtr process, thread; public uint pid, tid; }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(string path, uint access, uint share, ref SecurityAttributes sa,
+        uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool UpdateProcThreadAttribute(IntPtr list, int flags, IntPtr attribute, IntPtr value,
+        IntPtr size, IntPtr previous, IntPtr returned);
+    [DllImport("kernel32.dll")]
+    private static extern void DeleteProcThreadAttributeList(IntPtr list);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateProcess(string exe, StringBuilder cmd, IntPtr sa, IntPtr ta, bool inherit,
+        uint flags, IntPtr environment, string cwd, ref StartupInfoEx startup, out ProcessInfo child);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(SafeFileHandle process, uint timeout);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(SafeFileHandle process, out uint code);
 
     internal static int Worker(string[] args)
     {
@@ -205,11 +281,17 @@ internal sealed class PreviewCli
         string viewer = Path.Combine(folder, "Preview.exe");
         string worker = Path.Combine(folder, "PreviewMedia.exe");
         string root = PreviewRequest.EnsureRoot(cli: true);
-        var request = PreviewRequest.Stage(Target, root, worker, readOnly: ReadOnly, language: Language, cliActions: true);
-        if (request == null) throw new IOException("Could not stage the local file.");
-        request.ForceNewWindow = NewWindow;
+        Process early = null;
+        PreviewRequest request = null;
         try
         {
+            request = PreviewRequest.Stage(Target, root, worker, readOnly: ReadOnly, language: Language, cliActions: true,
+                begin: candidate => {
+                    candidate.ForceNewWindow = NewWindow;
+                    early = candidate.StartViewer(viewer);
+                });
+            if (request == null) throw new IOException("Could not stage the local file.");
+            request.ForceNewWindow = NewWindow;
             bool retried = false, fallback = false;
             bool announced = false;
             Action announce = () => {
@@ -225,7 +307,9 @@ internal sealed class PreviewCli
                     Action wake = () => { try { changed.Set(); } catch (ObjectDisposedException) { } };
                     request.Watch(wake);
                     var launched = request;
-                    if (LaunchAndServe(ref request, viewer, worker, changed, wake, announce)) return 0;
+                    var firstLaunch = early;
+                    early = null;
+                    if (LaunchAndServe(ref request, viewer, worker, changed, wake, announce, firstLaunch)) return 0;
                     if (launched != request) { retried = false; fallback = false; }
                     if (!retried && request.Has("recycle"))
                     {
@@ -256,14 +340,15 @@ internal sealed class PreviewCli
         }
         finally
         {
-            using (request) request.Cancel();
+            if (early != null) early.Dispose();
+            if (request != null) using (request) request.Cancel();
         }
     }
 
     private static bool LaunchAndServe(ref PreviewRequest request, string viewer, string worker,
-        AutoResetEvent changed, Action wake, Action opened)
+        AutoResetEvent changed, Action wake, Action opened, Process firstLaunch)
     {
-        using (var launch = request.StartViewer(viewer))
+        using (var launch = firstLaunch ?? request.StartViewer(viewer))
         {
             var clock = Stopwatch.StartNew();
             bool ready = false;

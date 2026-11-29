@@ -225,8 +225,8 @@ internal static partial class RequestTests
             bool began = false;
             using (PreviewRequest.Stage(broken, root, worker, begin: candidate => { CheckPlaceholder(root); began = true; }))
             {
-                Require(!began && !File.Exists(Path.Combine(RequestDirectories(root).Single(), "request.tmp")),
-                    "playback and poster negotiation publishes a complete request, not a short-lived placeholder");
+                Require(began && !File.Exists(Path.Combine(RequestDirectories(root).Single(), "request.tmp")),
+                    "media worker starts viewer in parallel, then atomically replaces the validated placeholder even on failure");
                 RequireNotice(ReadRequest(root), "failed", "media-failed");
             }
             CheckCancelled(large, root, worker, false);

@@ -20,7 +20,7 @@ internal sealed partial class PreviewRequest : IDisposable
     private static readonly HashSet<string> TextNames = new HashSet<string>(
         new[] { "readme", "license", "dockerfile", "makefile", ".gitignore", ".gitattributes", ".env.example" },
         StringComparer.OrdinalIgnoreCase);
-    private static readonly string[] Markers = { "source.txt", "request.previewreq", "request.tmp", "preparing", "presented", "ready",
+    private static readonly string[] Markers = { "source.txt", "media-cover.jpg", "request.previewreq", "request.tmp", "preparing", "presented", "ready",
         "ready.tmp", "failed", "open", "locate", "closed", "recycle", "recycle.tmp", "blocked", "save.json", "save.tmp",
         "save-result.json", "save-result.tmp", "media.tmp", "visual.gif", "visual.webp", "cancelled",
         "navigate.json", "navigate.tmp", "navigate-result.json", "navigate-result.tmp",
@@ -174,7 +174,7 @@ internal sealed partial class PreviewRequest : IDisposable
                         {
                             readingCatalog = !zip;
                             failure = request.StageArchive(stream, decoderPath, linked != null ? linked.ResolvedPath : null,
-                                ext, worker, version, data, current);
+                                ext, worker, version, data, current, archiveName != null);
                         }
                         else if (office)
                         {
@@ -191,7 +191,7 @@ internal sealed partial class PreviewRequest : IDisposable
                         else if (playback != null)
                         {
                             failure = request.PreparePlayback(root, cache, version.Length, decoderPath, version, worker, ext,
-                                playback, current, data, cancellationSignals, forceCopy: archiveName != null);
+                                playback, current, data, cancellationSignals, forceCopy: archiveName != null, started: start);
                         }
                         else if (mode != null)
                         {

@@ -13,7 +13,7 @@ export type Overview = {
   compression: number | null; truncated: boolean; timedOut: boolean; listLimited: boolean; skipped: number;
   entries: OverviewRow[];
 };
-export type Playback = {kind: "audio" | "video"; asset: string; durationMs: number; width: number; height: number};
+export type Playback = {kind: "audio" | "video"; asset: string; durationMs: number; width: number; height: number; cover?:true};
 export type Raster = {image: string; width: number; height: number; imageWidth?: number; imageHeight?: number};
 export type PdfCommand = {revision: number; page: number};
 export type PdfFrame = Raster & {page: number};
@@ -237,6 +237,7 @@ export function adjacentFrame(positionMs:number, durationMs:number, direction:-1
 export function isPlayback(value: unknown, size: unknown): value is Playback {
   const v = record(value);
   if (!v || typeof v.asset !== "string" || !whole(size, 16, mediaByteLimit) || !whole(v.durationMs, 1, maxDurationMs)) return false;
+  if (v.cover !== undefined && (v.cover !== true || v.kind !== "video")) return false;
   return v.kind === "audio" ? audioAsset.test(v.asset) && v.width === 0 && v.height === 0 :
     v.kind === "video" && videoAsset.test(v.asset) && validPixels(v.width, v.height, "video");
 }

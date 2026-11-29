@@ -63,7 +63,7 @@ const reasons = {
   "archive-limit": ["This archive’s entry list exceeds the preview limit.", "此压缩包的条目清单超出预览上限。"],
   "invalid-office": ["This Office document is damaged or isn’t valid Open XML.", "此 Office 文档已损坏，或不是有效的 Open XML 文件。"],
   "office-protected": ["This Office document is password-protected or uses a legacy binary format.", "此 Office 文档受密码保护，或使用旧版二进制格式。"],
-  "office-legacy": ["Legacy Office files can’t be previewed. Save a copy as DOCX, XLSX, or PPTX.", "无法预览旧版 Office 文件。请另存为 DOCX、XLSX 或 PPTX。"],
+  "office-legacy": ["Couldn’t read text from this file. Try saving a copy as DOCX, XLSX, or PPTX.", "无法读取此文件中的文本。可尝试另存为 DOCX、XLSX 或 PPTX。"],
   "office-limit": ["This Office document exceeds the safe preview limit.", "此 Office 文档超出安全预览上限。"],
   timeout: ["Preparing this preview took too long.", "准备预览超时。"],
   "cloud-only": ["Download this cloud file before previewing it.", "请先将此云端文件下载到本机。"],

@@ -1,5 +1,9 @@
 #include "MediaSupport.h"
 #include <winternl.h>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace preview_media {
@@ -127,6 +131,64 @@ static void commitOutput(HANDLE file) {
     checkWin(SetFileInformationByHandle(file, FileDispositionInfoEx, &keep, sizeof(keep)));
 }
 
+static void readBlock(HANDLE input, BYTE* buffer, DWORD count) {
+    DWORD n = 0;
+    checkWin(ReadFile(input, buffer, count, &n, nullptr));
+    require(n == count);
+}
+
+static void writeBlock(HANDLE output, const BYTE* buffer, DWORD count) {
+    DWORD n = 0;
+    checkWin(WriteFile(output, buffer, count, &n, nullptr));
+    require(n == count);
+}
+
+// Overlap one read with one write, on the same two validated handles. Slots
+// remain occupied until WriteFile returns. Neither path is ever reopened.
+static void pipelinePlayback(HANDLE input, HANDLE output, ULONGLONG length) {
+    constexpr DWORD block = 2 << 20;
+    const std::unique_ptr<BYTE[]> slots(new BYTE[2 * block]);
+    std::mutex mutex;
+    std::condition_variable changed;
+    unsigned queued = 0;
+    bool stopped = false;
+    std::exception_ptr writeFailure;
+    auto stop = [&] {
+        { std::lock_guard<std::mutex> lock(mutex); stopped = true; }
+        changed.notify_one();
+    };
+    auto writer = std::thread([&] {
+        try {
+            for (ULONGLONG at = 0; at < length; at += block) {
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    changed.wait(lock, [&] { return stopped || queued != 0; });
+                    if (stopped) return;
+                }
+                writeBlock(output, slots.get() + ((at / block) % 2) * block,
+                    static_cast<DWORD>(std::min<ULONGLONG>(length - at, block)));
+                { std::lock_guard<std::mutex> lock(mutex); --queued; }
+                changed.notify_one();
+            }
+        } catch (...) { writeFailure = std::current_exception(); stop(); }
+    });
+    try {
+        for (ULONGLONG at = 0; at < length; at += block) {
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                changed.wait(lock, [&] { return stopped || queued < 2; });
+                if (stopped) break;
+            }
+            readBlock(input, slots.get() + ((at / block) % 2) * block,
+                static_cast<DWORD>(std::min<ULONGLONG>(length - at, block)));
+            { std::lock_guard<std::mutex> lock(mutex); ++queued; }
+            changed.notify_one();
+        }
+    } catch (...) { stop(); writer.join(); throw; }
+    writer.join();
+    if (writeFailure) std::rethrow_exception(writeFailure);
+}
+
 void stagePlayback(const wchar_t* source, const wchar_t* output) {
     ULONGLONG left = 0;
     const File input(openLocalDisk(source, left, true));
@@ -136,16 +198,17 @@ void stagePlayback(const wchar_t* source, const wchar_t* output) {
     const File file(createOutput(output, FILE_SEQUENTIAL_ONLY, FILE_ATTRIBUTE_TEMPORARY));
     // Stream only the default data stream, never copy alternate streams or
     // source attributes. A timeout/kill closes and deletes incomplete output.
-    constexpr DWORD block = 1024 * 1024;
-    const auto buffer = std::make_unique<BYTE[]>(block);
-    while (left) {
-        const auto count = static_cast<DWORD>(std::min<ULONGLONG>(left, block));
-        DWORD read = 0, written = 0;
-        checkWin(ReadFile(input.handle, buffer.get(), count, &read, nullptr));
-        require(read == count);
-        checkWin(WriteFile(file.handle, buffer.get(), count, &written, nullptr));
-        require(written == count);
-        left -= count;
+    if (left >= (16ull << 20)) {
+        pipelinePlayback(input.handle, file.handle, left);
+    } else {
+        const DWORD block = static_cast<DWORD>(std::min<ULONGLONG>(left, 1 << 20));
+        const std::unique_ptr<BYTE[]> buffer(new BYTE[block]);
+        while (left) {
+            const auto count = static_cast<DWORD>(std::min<ULONGLONG>(left, block));
+            readBlock(input.handle, buffer.get(), count);
+            writeBlock(file.handle, buffer.get(), count);
+            left -= count;
+        }
     }
     commitOutput(file.handle);
 }

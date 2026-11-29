@@ -20,7 +20,8 @@ export async function waitForRequest(request: string, current: () => boolean) {
     if (await requestCancelled(request) || !await optionalStat(request)) return null;
     throw Error("Invalid staging marker");
   }
-  const deadline = Date.now() + 3300;
+  // A cross-volume media probe plus bounded copy can run for up to 6.5 s.
+  const deadline = Date.now() + 7000;
   for (;;) {
     const [cancelled, next] = await Promise.all([requestCancelled(request), optionalStat(request)]);
     if (!current() || cancelled || !next) return null;

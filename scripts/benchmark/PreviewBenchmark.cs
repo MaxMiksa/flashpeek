@@ -21,6 +21,7 @@ internal sealed class PreviewBenchmark
     }
 
     private readonly string viewer, worker, fixtures, root;
+    private readonly bool comparison;
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly JavaScriptSerializer replies = new JavaScriptSerializer();
     private readonly BlockingCollection<Command> commands = new BlockingCollection<Command>();
@@ -28,9 +29,10 @@ internal sealed class PreviewBenchmark
     private PreviewRequest active;
     private int generation;
 
-    private PreviewBenchmark(string viewer, string fixtures)
+    private PreviewBenchmark(string viewer, string fixtures, bool comparison)
     {
         this.viewer = Path.GetFullPath(viewer);
+        this.comparison = comparison;
         this.fixtures = Path.GetFullPath(fixtures);
         worker = Path.Combine(Path.GetDirectoryName(this.viewer), "PreviewMedia.exe");
         root = PreviewRequest.EnsureRoot();
@@ -38,9 +40,9 @@ internal sealed class PreviewBenchmark
 
     private static int Main(string[] args)
     {
-        if (args.Length != 2) return 2;
+        if (args.Length != 2 && !(args.Length == 3 && args[2] == "--comparison")) return 2;
         Console.InputEncoding = Console.OutputEncoding = new UTF8Encoding(false);
-        new PreviewBenchmark(args[0], args[1]).Run();
+        new PreviewBenchmark(args[0], args[1], args.Length == 3).Run();
         return 0;
     }
 
@@ -128,18 +130,26 @@ internal sealed class PreviewBenchmark
         bool recycled = false, launched = false;
         string outcome = "cancelled", reason = "superseded";
         object notice = null;
-        object content = null;
+        object content = null, frontendTrace = null;
         double? readyElapsed = null;
         string result = null;
+        double launchAt = -1;
         var request = PreviewRequest.Stage(file, root, worker, current, begin: candidate => {
+            candidate.ForceNewWindow = comparison;
+            launchAt = clock.Elapsed.TotalMilliseconds - start;
             candidate.Launch(viewer);
             launched = true;
         }, cache: cache);
+        double stagedAt = clock.Elapsed.TotalMilliseconds - start;
         try
         {
             if (request != null && (launched || current()))
             {
-                if (!launched) request.Launch(viewer);
+                if (!launched) {
+                    request.ForceNewWindow = comparison;
+                    launchAt = clock.Elapsed.TotalMilliseconds - start;
+                    request.Launch(viewer);
+                }
                 long deadline = clock.ElapsedMilliseconds + 2200;
                 for (;; Thread.Sleep(15))
                 {
@@ -153,6 +163,10 @@ internal sealed class PreviewBenchmark
                         reason = null;
                         // Like the old driver, time the marker, not JSON inspection.
                         readyElapsed = clock.Elapsed.TotalMilliseconds - start;
+                        // Only the optional trace bundle populates this existing marker.
+                        var presented = new FileInfo(Path.Combine(Path.GetDirectoryName(active.RequestPath), "presented"));
+                        if (presented.Exists && presented.Length > 0 && presented.Length < 2048)
+                            frontendTrace = replies.DeserializeObject(File.ReadAllText(presented.FullName));
                         var payload = replies.Deserialize<Dictionary<string, object>>(File.ReadAllText(active.RequestPath));
                         payload.TryGetValue("notice", out notice);
                         content = Describe(payload);
@@ -199,7 +213,8 @@ internal sealed class PreviewBenchmark
             }
         }
         double elapsedMs = readyElapsed ?? clock.Elapsed.TotalMilliseconds - start;
-        Send(new { command.id, result, elapsedMs, diagnostic = new { outcome, stage = "request", reason, recycled }, notice, content });
+        Send(new { command.id, result, elapsedMs, launchAt, stagedAt, parallel = launched,
+            diagnostic = new { outcome, stage = "request", reason, recycled }, notice, content, frontendTrace });
     }
 
     private static object Describe(Dictionary<string, object> payload)
@@ -221,7 +236,7 @@ internal sealed class PreviewBenchmark
             {
                 var data = (Dictionary<string, object>)item;
                 var info = new Dictionary<string, object>();
-                foreach (string field in new[] { "kind", "width", "height", "durationMs", "files", "folders",
+                foreach (string field in new[] { "kind", "width", "height", "cover", "durationMs", "files", "folders",
                     "truncated", "listLimited" })
                     if (data.TryGetValue(field, out item)) info[field] = item;
                 content[key] = info;

@@ -127,13 +127,14 @@ internal static class MediaWorker
     }
 
     internal static string Probe(string worker, string source, string ext, string kind, Func<bool> current,
-        Dictionary<string, object> data, WaitHandle[] cancellation, out int duration, string poster, string asset = null)
+        Dictionary<string, object> data, WaitHandle[] cancellation, out int duration, string poster, string asset = null,
+        Action started = null)
     {
         duration = 0;
         Dictionary<string, object> result;
         string status = Run(worker, "probe-or-poster \"" + source + "\" \"" + poster + "\" --ext " + ext +
             (asset == null ? "" : " --stage \"" + asset + "\""), "media-failed", current,
-            out result, null, cancellation, asset != null ? 6500 : new FileInfo(source).Length >= 8 * 1024 * 1024 ? 4000 : 1600);
+            out result, started, cancellation, asset != null ? 6500 : new FileInfo(source).Length >= 8 * 1024 * 1024 ? 4000 : 1600);
         if (status != null) return status;
         object decision;
         if (kind == "video" && result.TryGetValue("poster", out decision) && Object.Equals(decision, true))
@@ -147,7 +148,18 @@ internal static class MediaWorker
         if (duration == 0 || duration > 604800000 || (kind == "video"
             ? w == 0 || h == 0 || w > 4096 || h > 4096 || w * h > 9000000
             : w != 0 || h != 0)) return "media-failed";
-        data["media"] = new { kind, asset = "media." + ext, durationMs = duration, width = w, height = h };
+        var media = new Dictionary<string, object> { {"kind",kind}, {"asset","media." + ext},
+            {"durationMs",duration}, {"width",w}, {"height",h} };
+        if (kind == "video" && result.TryGetValue("cover", out decision) && Object.Equals(decision,true))
+        {
+            string format = "jpg";
+            var checkedImage = new Dictionary<string,object>();
+            status = ValidateImage(result, "poster", poster, current, checkedImage, ref format, 1, 0, false);
+            if (status != null) return status;
+            File.Move(poster, Path.Combine(Path.GetDirectoryName(poster), "media-cover.jpg"));
+            media["cover"] = true;
+        }
+        data["media"] = media;
         return null;
     }
 

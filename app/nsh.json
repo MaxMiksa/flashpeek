@@ -13,7 +13,7 @@
     "titleBar": {"style":"hidden","height":44},
     "frame": "none",
     "defaultVisible": false,
-    "defaultSize": {"width":660,"height":650},
+    "defaultSize": {"width":280,"height":200},
     "minSize": {"width":280,"height":200},
     "minimizable": false,
     "maximizable": false,

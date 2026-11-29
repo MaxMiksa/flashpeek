@@ -39,18 +39,27 @@ internal sealed partial class PreviewOffice
     {
         bool legacy = ext == "doc" || ext == "xls" || ext == "ppt";
         byte[] magic = new byte[8], compound = { 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1 };
-        if (PreviewRequest.Read(file, magic) != magic.Length) throw new InvalidDataException();
+        if (PreviewRequest.Read(file, magic) != magic.Length)
+        {
+            if (legacy) return Legacy;
+            throw new InvalidDataException();
+        }
         // Password-encrypted Open XML uses an OLE compound wrapper, not an OOXML ZIP.
         var clock = Stopwatch.StartNew();
         if (legacy)
         {
             if (!magic.SequenceEqual(compound)) return Legacy;
             var office = new PreviewOffice(zh, current, clock);
-            var storage = new Compound(file, office);
-            if (storage.Has("EncryptedPackage") || storage.Has("EncryptionInfo")) return Protected;
-            string failure = ext == "doc" ? office.BinaryWord(storage) :
-                ext == "xls" ? office.BinaryExcel(storage) : office.BinarySlides(storage);
-            if (failure != null) return failure;
+            try
+            {
+                var storage = new Compound(file, office);
+                if (storage.Has("EncryptedPackage") || storage.Has("EncryptionInfo")) return Protected;
+                string failure = ext == "doc" ? office.BinaryWord(storage) :
+                    ext == "xls" ? office.BinaryExcel(storage) : office.BinarySlides(storage);
+                if (failure != null) return failure;
+            }
+            catch (InvalidDataException) { return Legacy; } // Never publish partial text from a malformed stream.
+            catch (NotSupportedException) { return Legacy; }
             office.Finish(ext, data);
             return null;
         }

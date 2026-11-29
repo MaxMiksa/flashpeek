@@ -66,6 +66,51 @@ select = api(gdi, "SelectObject", w.HGDIOBJ, w.HDC, w.HGDIOBJ)
 delete = api(gdi, "DeleteObject", w.BOOL, w.HGDIOBJ)
 delete_dc = api(gdi, "DeleteDC", w.BOOL, w.HDC)
 set_dpi = api(user, "SetProcessDpiAwarenessContext", w.BOOL, w.HANDLE)
+client_rect = api(user, "GetClientRect", w.BOOL, w.HWND, c.POINTER(w.RECT))
+is_hung = api(user, "IsHungAppWindow", w.BOOL, w.HWND)
+
+
+def client_painted(window, expected_rgb=None):
+    """Read target HWND only. Exclude header, side borders and bottom controls."""
+    rect = w.RECT()
+    if not window or is_hung(window) or not client_rect(window, c.byref(rect)):
+        return False
+    width, height = rect.right, rect.bottom
+    if not (100 <= width <= 4096 and 120 <= height <= 4096):
+        return False
+    dc = get_dc(window)
+    if not dc:
+        return False
+    mem, bmp = make_dc(dc), make_bitmap(dc, width, height)
+    try:
+        if not mem or not bmp:
+            return False
+        old = select(mem, bmp)
+        try:
+            if not print_window(window, mem, 3):  # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+                return False
+            if expected_rgb:  # Require fixture content, not player chrome or the outgoing image.
+                p = get_pixel(mem, width // 2, height * 2 // 5)
+                return all(abs(((p >> (8*i)) & 255) - v) < 36 for i, v in enumerate(expected_rgb))
+            low, high = 255, 0
+            for j in range(17):
+                for i in range(29):
+                    p = get_pixel(mem, 12 + (width - 24)*i//29, 52 + (height-92)*j//17)
+                    if p == 0xffffffff:
+                        continue
+                    lum = ((p & 255)*3 + ((p >> 8) & 255)*6 + ((p >> 16) & 255))//10
+                    low, high = min(low, lum), max(high, lum)
+                    if high-low >= 28:
+                        return True
+            return False
+        finally:
+            select(mem, old)
+    finally:
+        if bmp:
+            delete(bmp)
+        if mem:
+            delete_dc(mem)
+        release_dc(window, dc)
 
 
 def viewer_window(pids, fixture):

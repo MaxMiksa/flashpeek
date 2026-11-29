@@ -35,7 +35,7 @@ internal sealed partial class PreviewRequest
                 part.EndsWith(".", StringComparison.Ordinal) || part.EndsWith(" ", StringComparison.Ordinal) ||
                 part.IndexOfAny(invalid) >= 0) return false;
             string stem = part.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
-            if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+            if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || stem == "CONIN$" || stem == "CONOUT$" ||
                 stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal)) &&
                 "123456789¹²³".IndexOf(stem[3]) >= 0) return false;
         }
@@ -43,7 +43,7 @@ internal sealed partial class PreviewRequest
     }
 
     private string StageArchive(FileStream stream, string decoderPath, string linkedPath, string ext, string worker,
-        PreviewEdit.Version version, Dictionary<string, object> data, Func<bool> current)
+        PreviewEdit.Version version, Dictionary<string, object> data, Func<bool> current, bool catalogOnly)
     {
         PreviewOverview.Summary overview;
         string failure = null;
@@ -52,14 +52,17 @@ internal sealed partial class PreviewRequest
         else if (ext == "rar") failure = PreviewRar.Read(stream, current, out overview);
         else
         {
-            using (PreviewOverview.PinParents(decoderPath))
-                failure = ext == "7z" ? PreviewSevenZip.Read(stream, decoderPath, current, out overview) :
-                    PreviewSevenZip.List(decoderPath, current, true, out overview);
+            if (ext != "tar" || !PreviewTar.TryRead(stream, current, out overview))
+            {
+                using (PreviewOverview.PinParents(decoderPath))
+                    failure = ext == "7z" ? PreviewSevenZip.Read(stream, decoderPath, current, out overview) :
+                        PreviewSevenZip.List(decoderPath, current, true, out overview);
+            }
             if ((failure == "archive-unavailable" || failure == "invalid-archive") &&
                 (ext == "gz" || ext == "bz2" || ext == "xz") &&
-                !Original.EndsWith(".tar." + ext, StringComparison.OrdinalIgnoreCase) && RawSignature(stream, ext))
+                !((string)data["name"]).EndsWith(".tar." + ext, StringComparison.OrdinalIgnoreCase) && RawSignature(stream, ext))
             {
-                string name = Path.GetFileNameWithoutExtension(Original);
+                string name = Path.GetFileNameWithoutExtension((string)data["name"]);
                 var row = new PreviewOverview.Row { name = PreviewOverview.DisplayName(name), sizeKnown = false };
                 if (stream.Length <= ArchiveEntryLimit && SafeEntryName(name) && worker != null && File.Exists(worker) &&
                     File.Exists(Path.Combine(Environment.SystemDirectory, "archiveint.dll"))) row.Selector = name;
@@ -72,8 +75,9 @@ internal sealed partial class PreviewRequest
         if (failure != null) return failure;
         data["overview"] = overview;
         if (ext != "zip" && ext != "rar" && ext != "7z") data["archiveFormat"] = ext;
-        if (!overview.truncated && (ext != "rar" || File.Exists(Path.Combine(Environment.SystemDirectory, "tar.exe"))))
-            foreach (var row in overview.entries) row.extractable = row.Selector != null;
+        bool decoder = ext != "rar" || File.Exists(Path.Combine(Environment.SystemDirectory, "tar.exe"));
+        foreach (var row in overview.entries)
+            row.extractable = !catalogOnly && !overview.truncated && row.Selector != null && (decoder || row.StoredOffset >= 0);
         if (overview.entries.Exists(row => row.extractable))
         {
             data["archiveEntry"] = true;
@@ -134,13 +138,14 @@ internal sealed partial class PreviewRequest
                         using (PreviewOverview.PinParents(decoderPath))
                         {
                             var source = opened is PreviewLinkedFile ? ((PreviewLinkedFile)opened).Stream : (FileStream)opened;
-                            string selector = session.Format == "rar" ? RarSelector(decoderPath, row, current) : row.Selector;
+                            string selector = session.Format == "rar" && row.StoredOffset < 0 ? RarSelector(decoderPath, row, current) : row.Selector;
                             bool ok;
                             long size;
                             using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                             {
                                 pendingCreated = true;
-                                ok = session.Raw ? PreviewSevenZip.ExtractRaw(session.Worker, decoderPath, session.Format, output, current) :
+                                ok = row.StoredOffset >= 0 ? CopyStored(source, row, output, current) :
+                                    session.Raw ? PreviewSevenZip.ExtractRaw(session.Worker, decoderPath, session.Format, output, current) :
                                     session.Format == "zip" ? ExtractZip(source, index, row, output, current) :
                                         selector != null && PreviewSevenZip.Extract(decoderPath, selector, output, row.size, current);
                                 size = output.Length;
@@ -148,7 +153,7 @@ internal sealed partial class PreviewRequest
                             if (ok && current())
                             {
                                 string ext = suffix.TrimStart('.');
-                                if (ext == "pdf" || ext == "docx" || ext == "xlsx" || ext == "pptx" ||
+                                if (ext == "pdf" || PreviewOffice.Supports(ext) || PreviewOverview.IsArchive(ext) ||
                                     MediaWorker.PlaybackKind(ext) != null)
                                 {
                                     preview = Stage(pending, Path.GetDirectoryName(directory), session.Worker,
@@ -212,6 +217,25 @@ internal sealed partial class PreviewRequest
         if (PreviewSevenZip.List(path, current, true, out verified) != null || verified.truncated) return null;
         var row = verified.entries.Find(x => x.Selector == chosen.Selector && x.size == chosen.size);
         return row == null ? null : row.Selector;
+    }
+
+    private static bool CopyStored(FileStream source, PreviewOverview.Row row, Stream output, Func<bool> current)
+    {
+        if (row.size < 0 || row.size > ArchiveEntryLimit || row.StoredOffset > source.Length - row.size) return false;
+        var clock = Stopwatch.StartNew();
+        var buffer = new byte[65536];
+        uint crc = uint.MaxValue;
+        source.Position = row.StoredOffset;
+        for (long left = row.size; left > 0;)
+        {
+            if (!current() || clock.ElapsedMilliseconds >= 3500) throw new TimeoutException();
+            int count = source.Read(buffer, 0, (int)Math.Min(left, buffer.Length));
+            if (count == 0) return false;
+            if (row.StoredCrc.HasValue) crc = PreviewOverview.UpdateCrc(crc, buffer, 0, count);
+            output.Write(buffer, 0, count);
+            left -= count;
+        }
+        return !row.StoredCrc.HasValue || ~crc == row.StoredCrc.Value;
     }
 
     private static bool ExtractZip(FileStream source, int index, PreviewOverview.Row row, Stream destination, Func<bool> current)

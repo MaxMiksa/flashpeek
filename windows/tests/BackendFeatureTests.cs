@@ -306,6 +306,209 @@ internal static partial class RequestTests
         }
         CheckNestedArchive(fixture, root, worker, new[] { pdf, word, excel, slides },
             new[] { "pageCount", "officeImages", "officeSheets", "officeSlides" });
+        CheckCatalogOnlyAndStoredMembers(fixture, root, worker);
+        CheckLegacyStreams(fixture, root, worker);
+    }
+
+    private static byte[] Pack(Action<BinaryWriter> write)
+    {
+        using (var bytes = new MemoryStream())
+        using (var writer = new BinaryWriter(bytes)) { write(writer); return bytes.ToArray(); }
+    }
+
+    private static void CheckCatalogOnlyAndStoredMembers(string fixture, string root, string worker)
+    {
+        string inner = Path.Combine(fixture, "inner.zip");
+        using (var zip = new ZipArchive(File.Create(inner), ZipArchiveMode.Create))
+        {
+            AddPart(zip, "deeper.zip", "not opened");
+            AddPart(zip, "../outside.txt", "never extract");
+            AddPart(zip, "plain.txt", "read-only catalog");
+        }
+        string outer = Path.Combine(fixture, "outer.zip");
+        using (var zip = new ZipArchive(File.Create(outer), ZipArchiveMode.Create))
+        using (var input = File.OpenRead(inner))
+        using (var output = zip.CreateEntry("container/inner.zip").Open()) input.CopyTo(output);
+        string slot;
+        using (var request = PreviewRequest.Stage(outer, root, worker))
+        {
+            var reply = ExtractEntry(request, 1, 0);
+            slot = Path.Combine(root, (string)reply["previewRequest"]);
+            var payload = ReadRequestDirectory(slot);
+            var rows = (ArrayList)ObjectAt(payload,"overview")["entries"];
+            Require(rows.Count == 3 && (string)At(rows,0)["name"] == "deeper.zip" &&
+                !payload.ContainsKey("archiveEntry") && !(bool)payload["openable"] &&
+                rows.Cast<Dictionary<string,object>>().All(row => !(bool)row["extractable"]), "nested catalog has no extraction capability");
+            File.WriteAllText(Path.Combine(slot,"ready"), "");
+            File.WriteAllText(Path.Combine(slot,"archive-entry.json"), "{\"revision\":1,\"index\":0}");
+            request.CheckArchiveEntry(() => true);
+            Require(!File.Exists(Path.Combine(slot,"archive-entry-result.json")) &&
+                Directory.GetFiles(slot,"archive-item-*").Length == 0, "nested broker ignores injected entry command");
+            File.Delete(Path.Combine(slot,"archive-entry.json")); // Not owned by this catalog-only session.
+        }
+        Require(!Directory.Exists(slot), "inner catalog removed on close");
+
+        string tar = Path.Combine(fixture,"literal.tar");
+        // Two identical literal names distinguish ordinal bytes from a glob/name lookup.
+        using (var file = File.Create(tar))
+        {
+            Action<string,char,string> append = (name,kind,text) => {
+                var b = new byte[512];
+                Action<int,string> field = (i,v) => Encoding.ASCII.GetBytes(v).CopyTo(b,i);
+                field(0,name); field(100,"0000644"); field(108,"0000000"); field(116,"0000000");
+                field(124,Convert.ToString(text.Length,8).PadLeft(11,'0')); field(136,"00000000000");
+                field(148,"        "); b[156]=(byte)kind;
+                if (kind=='2') field(157,"elsewhere");
+                field(257,"ustar\0" + "00");
+                field(148,Convert.ToString(b.Sum(v => (int)v),8).PadLeft(6,'0')+"\0 ");
+                file.Write(b,0,b.Length);
+                var body = Encoding.ASCII.GetBytes(text); file.Write(body,0,body.Length);
+                int pad=(512-body.Length%512)%512; file.Write(new byte[pad],0,pad);
+            };
+            append("./notes[1].txt",'0',"first"); append("./notes[1].txt",'0',"second");
+            append("other.txt",'2',""); append("../outside.txt",'0',"unsafe");
+            file.Write(new byte[1024],0,1024);
+        }
+        using (var request = PreviewRequest.Stage(tar, root, worker))
+        {
+            var reply = ExtractEntry(request,1,1);
+            Require(File.ReadAllText(Path.Combine(Path.GetDirectoryName(request.RequestPath),(string)reply["asset"]))=="second" &&
+                (string)ExtractEntry(request,2,2)["status"]=="invalid" && (string)ExtractEntry(request,3,3)["status"]=="invalid",
+                "ustar ordinal picks only the intended regular member");
+        }
+        CheckNestedArchive(fixture,root,worker,new[] { tar },new[] { "overview" });
+
+        string rar = Path.Combine(fixture,"stored.rar");
+        byte[] content = Encoding.ASCII.GetBytes("stored member"), nameBytes = Encoding.UTF8.GetBytes("nested/notes[1].txt");
+        uint crc = PreviewOverview.Crc(content,0,content.Length);
+        foreach (bool rar5 in new[] { false, true })
+        foreach (bool intact in new[] { true, false })
+        {
+            using (var f = new BinaryWriter(File.Create(rar)))
+            {
+                f.Write(new byte[] { 82,97,114,33,26,7,(byte)(rar5?1:0) });
+                if (rar5)
+                {
+                    f.Write((byte)0);
+                    Action<byte[]> block = fields => {
+                        byte[] header = new[] { (byte)fields.Length }.Concat(fields).ToArray();
+                        f.Write(PreviewOverview.Crc(header,0,header.Length)); f.Write(header);
+                    };
+                    block(new byte[] { 1,0,0 });
+                    block(Pack(w => {
+                        w.Write(new byte[] { 2,2,(byte)content.Length,4,(byte)content.Length,0 });
+                        w.Write(intact?crc:~crc); w.Write(new byte[] { 0,0,(byte)nameBytes.Length }); w.Write(nameBytes);
+                    }));
+                    f.Write(content); block(new byte[] { 5,0,0 });
+                }
+                else
+                {
+                    Action<byte,ushort,byte[]> block = (kind,flags,fields) => {
+                        byte[] header=Pack(w => { w.Write(kind); w.Write(flags); w.Write((ushort)(fields.Length+7)); w.Write(fields); });
+                        f.Write((ushort)PreviewOverview.Crc(header,0,header.Length)); f.Write(header);
+                    };
+                    block(0x73,0,new byte[6]);
+                    block(0x74,0x8000,Pack(w => {
+                        w.Write(content.Length); w.Write(content.Length); w.Write((byte)2); w.Write(intact?crc:~crc);
+                        w.Write(0); w.Write((byte)29); w.Write((byte)0x30); w.Write((ushort)nameBytes.Length); w.Write(0); w.Write(nameBytes);
+                    }));
+                    f.Write(content); block(0x7b,0,new byte[0]);
+                }
+            }
+            using (var request = PreviewRequest.Stage(rar, root, worker))
+            {
+                var reply=ExtractEntry(request,1,0); string dir=Path.GetDirectoryName(request.RequestPath);
+                Require(intact ? (string)reply["status"]=="ok" && File.ReadAllBytes(Path.Combine(dir,(string)reply["asset"])).SequenceEqual(content) :
+                    (string)reply["status"]=="failed" && Directory.GetFiles(dir,"archive-item-*").Length==0,
+                    "RAR stored member requires matching data CRC");
+            }
+        }
+    }
+
+    // Minimal v3 storage: one directory, up to three regular streams and one FAT.
+    // Padding lives inside each stream, so the tiny fixtures don't need a MiniFAT.
+    private static void CompoundFixture(string file, params KeyValuePair<string,byte[]>[] streams)
+    {
+        int fat = 1 + streams.Length*8;
+        var b = new byte[(fat+2)*512];
+        using (var w = new BinaryWriter(new MemoryStream(b)))
+        {
+            w.Write(new byte[] { 0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1 });
+            w.Seek(24,SeekOrigin.Begin);
+            foreach (ushort x in new ushort[] { 62,3,65534,9,6 }) w.Write(x);
+            w.Seek(44,SeekOrigin.Begin);
+            foreach (int x in new[] { 1,0,0,4096,-2,0,-2,0,fat }) w.Write(x);
+            for (int i=1;i<109;i++) w.Write(-1);
+            for (int id=0;id<=streams.Length;id++)
+            {
+                int p=512+id*128;
+                var name=Encoding.Unicode.GetBytes((id==0?"Root Entry":streams[id-1].Key)+"\0");
+                w.Seek(p,SeekOrigin.Begin); w.Write(name); w.Seek(p+64,SeekOrigin.Begin);
+                w.Write((ushort)name.Length); w.Write((byte)(id==0?5:2)); w.Write((byte)1);
+                w.Write(-1); w.Write(id>0 && id<streams.Length?id+1:-1); w.Write(id==0?1:-1);
+                w.Seek(p+116,SeekOrigin.Begin); w.Write(id==0?-2:(id-1)*8+1); w.Write(id==0?0L:4096L);
+                if (id>0) streams[id-1].Value.CopyTo(b,(2+(id-1)*8)*512);
+            }
+            w.Seek((fat+1)*512,SeekOrigin.Begin);
+            for (int i=0;i<128;i++) w.Write(i==fat?-3:i>fat?-1:i%8==0?-2:i+1);
+        }
+        File.WriteAllBytes(file,b);
+    }
+
+    private static void CheckLegacyStreams(string fixture,string root,string worker)
+    {
+        Func<string,byte[],KeyValuePair<string,byte[]>> stream=(name,b)=>new KeyValuePair<string,byte[]>(name,b);
+        string doc=Path.Combine(fixture,"sample.doc"), xls=Path.Combine(fixture,"sample.xls"), ppt=Path.Combine(fixture,"sample.ppt");
+        const string label="Legacy text";
+        byte[] word=new byte[4096], chars=Encoding.Unicode.GetBytes(label+"\r");
+        using (var w=new BinaryWriter(new MemoryStream(word)))
+        {
+            w.Write((ushort)0xa5ec); w.Write((ushort)0xc1); w.Seek(32,SeekOrigin.Begin); w.Write((ushort)14);
+            w.Seek(62,SeekOrigin.Begin); w.Write((ushort)22); w.Seek(76,SeekOrigin.Begin); w.Write(chars.Length/2);
+            w.Seek(152,SeekOrigin.Begin); w.Write((ushort)34); w.Seek(154+33*8,SeekOrigin.Begin); w.Write(0); w.Write(21);
+            w.Seek(1024,SeekOrigin.Begin); w.Write(chars);
+        }
+        var table=Pack(w => { w.Write((byte)2); w.Write(16); w.Write(0); w.Write(chars.Length/2);
+            w.Write((ushort)0); w.Write(1024); w.Write((ushort)0); });
+        CompoundFixture(doc,stream("0Table",table),stream("WordDocument",word));
+        Func<int,byte[],byte[]> record=(id,payload)=>Pack(w => { w.Write((ushort)id); w.Write((ushort)payload.Length); w.Write(payload); });
+        var eof=record(10,new byte[0]); var bof=record(0x809,new byte[] { 0,6,5,0 });
+        var bounds=Pack(w => { w.Write(bof.Length+4+12+eof.Length); w.Write(new byte[] { 0,0,4,0 }); w.Write(Encoding.ASCII.GetBytes("Grid")); });
+        var workbook=Pack(w => { w.Write(bof); w.Write(record(0x85,bounds)); w.Write(eof);
+            w.Write(record(0x809,new byte[] { 0,6,16,0 })); w.Write(record(0x204,Pack(v => {
+                v.Write(new byte[6]); v.Write((ushort)label.Length); v.Write((byte)0); v.Write(Encoding.ASCII.GetBytes(label));
+            }))); w.Write(eof); });
+        CompoundFixture(xls,stream("Workbook",workbook));
+        Func<int,int,byte[],byte[]> atom=(id,flags,payload)=>Pack(w => { w.Write((ushort)flags); w.Write((ushort)id);
+            w.Write(payload.Length); w.Write(payload); });
+        var document=atom(1000,15,atom(4080,15,atom(1011,0,BitConverter.GetBytes(2))));
+        var slide=atom(1006,15,atom(4000,0,Encoding.Unicode.GetBytes(label)));
+        var refs=atom(6002,0,Pack(w => { w.Write((2<<20)|1); w.Write(0); w.Write(document.Length); }));
+        var edit=atom(4085,0,Pack(w => { w.Write(new byte[12]); w.Write(document.Length+slide.Length); w.Write(1); w.Write(new byte[8]); }));
+        var user=atom(4086,0,Pack(w => { w.Write(20); w.Write(0xe391c05fu); w.Write(document.Length+slide.Length+refs.Length); w.Write(new byte[12]); }));
+        CompoundFixture(ppt,stream("Current User",user),stream("PowerPoint Document",document.Concat(slide).Concat(refs).Concat(edit).ToArray()));
+        var files=new[] { doc,xls,ppt };
+        foreach (string path in files)
+        using (var request=PreviewRequest.Stage(path,root,worker))
+        {
+            var data=ReadSessionFile(request,"request.previewreq"); string text=(string)data["body"];
+            Require(text.Contains(label) && Encoding.UTF8.GetByteCount(text)<=PreviewEdit.TextLimit &&
+                (string)data["bodyFormat"]=="office-markdown" && !data.ContainsKey("editable"), "read-only legacy "+Path.GetExtension(path));
+        }
+        CheckNestedArchive(fixture,root,worker,files,new[] { "body","officeSheets","officeSlides" });
+        word[11]|=1;
+        CompoundFixture(doc,stream("WordDocument",word));
+        CompoundFixture(xls,stream("Workbook",bof.Concat(record(0x2f,new byte[8])).Concat(eof).ToArray()));
+        BitConverter.GetBytes(0xf3d1c4dfu).CopyTo(user,12); CompoundFixture(ppt,stream("Current User",user));
+        foreach (string path in files)
+        {
+            using (var request=PreviewRequest.Stage(path,root,worker))
+                RequireNotice(ReadSessionFile(request,"request.previewreq"),"failed","office-protected");
+            var corrupt=File.ReadAllBytes(path); int fat=BitConverter.ToInt32(corrupt,76);
+            BitConverter.GetBytes(0).CopyTo(corrupt,(fat+1)*512); File.WriteAllBytes(path,corrupt);
+            using (var request=PreviewRequest.Stage(path,root,worker))
+                RequireNotice(ReadSessionFile(request,"request.previewreq"),"unsupported","office-legacy");
+        }
     }
 
     private static void CheckNestedArchive(string fixture, string root, string worker, string[] files, string[] fields)

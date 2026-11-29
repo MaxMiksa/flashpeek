@@ -76,10 +76,13 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
   scale:number; visualZoom:VisualZoom; openingSize:Bounds["size"]; onSpace:(toggle:(() => void) | undefined) => void;
   onActionFocus:(focus:boolean) => void; onFeedback:(label:string) => void; onZoomChange:(zoomed:boolean) => void}) {
   const data = props.overview, zh = props.zh, folder = data.kind === "folder";
-  const rows = signal(data.entries.map((row, index) => ({row,index})));
+  const rows = signal(data.entries.map((row, index) => ({row,index,key:String(index)})));
   const width = signal(props.openingSize.width);
   const loading = signal(false), page = signal(1), pageFailed = signal(false), archiveBusy = signal(false);
   const entry = signal<EntryView | undefined>(undefined);
+  const inner = () => entry()?.nested?.overview;
+  const catalog = () => inner() ?? data;
+  const displayingRows = () => !entry() || !!inner();
   const childSize = signal(props.openingSize);
   let sizedEntry:EntryView | undefined;
   effect(() => {
@@ -95,7 +98,7 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
   let archiveRevision = 0, list: ListRef | undefined, live = true, searchFrame: number | undefined;
   let entryEditor: EditorRef | undefined;
   const ordered = computed(() => {
-    const mode = props.sort, items = rows();
+    const mode = props.sort, items = inner()?.entries.map((row,index) => ({row,index,key:"inner-" + index})) ?? rows();
     if (!mode) return items;
     return [...items].sort((a,b) => {
       const byName = a.row.name.localeCompare(b.row.name);
@@ -104,14 +107,14 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
     });
   });
   const matches = computed(() => catalogMatches(ordered(), item => item.row.name, props.search.query()));
-  const active = () => props.searchOpen && !entry() ? matches().row(matchIndex()) : -1;
+  const active = () => props.searchOpen && displayingRows() ? matches().row(matchIndex()) : -1;
   function reveal(index: number) {
     cancelAnimationFrame(searchFrame);
     if (index === -1) return;
     searchFrame = requestAnimationFrame(() => list?.scrollToIndex({index,animated:false,viewPosition:0.5}));
   }
   effect(() => {
-    if (entry()) { props.search.report(0,0); return; }
+    if (!displayingRows()) { props.search.report(0,0); return; }
     const hits = matches();
     matchIndex.set(0);
     props.search.report(hits.count, hits.count ? 1 : 0);
@@ -119,7 +122,7 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
   });
   effect(() => {
     props.search.register(step => {
-      if (entry()) { entryEditor?.run(step === 1 ? "findNext" : "findPrevious"); return; }
+      if (!displayingRows()) { entryEditor?.run(step === 1 ? "findNext" : "findPrevious"); return; }
       const hits = matches();
       if (!hits.count) return;
       const index = cycleMatch(matchIndex(), hits.count, step);
@@ -145,7 +148,7 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
       const next = parseFolderPage(await boundedJson(join(dir, "folder-page-" + value + ".json"), 1024 * 1024), paging, value);
       if (!next) throw Error();
       if (live) {
-        rows.update(items => items.concat(next.map((row, index) => ({row,index:items.length + index}))));
+        rows.update(items => items.concat(next.map((row, index) => ({row,index:items.length + index,key:String(items.length + index)}))));
         page.set(value);
       }
     } catch { if (live) {
@@ -172,7 +175,7 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
         await prepareVisuals(nested, isOfficeMarkdown(nested));
         if (!live || await requestCancelled(request) || !live) return;
         await publishReady(request);
-        if (live) entry.set({name:reply.name,size:reply.size,ext:"",nested});
+        if (live) entry.set({name:reply.name,size:reply.size,ext:reply.name.split(".").pop()?.toLowerCase() ?? "",nested});
         return;
       }
       const path = join(dir, reply.asset);
@@ -202,34 +205,40 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
     finally { if (live) archiveBusy.set(false); }
   }
   const sp = (points:number) => points * props.scale;
-  const packed = data.kind === "zip" || data.kind === "rar";
+  const packed = () => catalog().kind === "zip" || catalog().kind === "rar";
   const metaScale = () => Math.min(props.scale, Math.max(0.75, width() / 365));
   const wide = () => width() >= 460 * metaScale();
-  const showPacked = () => packed && wide();
-  const stats = !folder
-    ? (zh ? `${data.total} 个条目 · ${data.folders} 个文件夹` : `${data.total} entries · ${data.folders} folders`)
-    : (zh ? `${data.files} 个文件 · ${data.folders} 个子文件夹` : `${data.files} files · ${data.folders} folders`);
-  const sizes = packed ? `${byteLabel(data.bytes)} → ${byteLabel(data.packedBytes)}` : byteLabel(data.bytes);
-  const rate = data.compression === null ? "" : (zh ? "压缩率 " : "Savings ") + `${(100 * data.compression).toFixed(1)}%`;
-  const summary = [folder ? "" : (props.archiveFormat ?? data.kind).toUpperCase(), stats, sizes, rate].filter(Boolean).join(" · ");
-  const footnote = [data.timedOut ? (zh ? "扫描超时，统计不完整" : "Scan timed out; totals are partial") :
-    data.truncated ? (zh ? "达到扫描上限，统计不完整" : "Scan limit reached; totals are partial") : "",
-    data.listLimited && !paging ? (zh ? "仅列出前 500 项" : "First 500 entries listed") : "",
-    data.skipped ? (zh ? `跳过 ${data.skipped} 项` : `${data.skipped} items skipped`) : ""].filter(Boolean).join(" · ");
+  const showPacked = () => packed() && wide();
+  const summary = () => {
+    const data = catalog(), format = inner() ? entry()?.nested?.archiveFormat : props.archiveFormat;
+    const stats = !folder
+      ? (zh ? `${data.total} 个条目 · ${data.folders} 个文件夹` : `${data.total} entries · ${data.folders} folders`)
+      : (zh ? `${data.files} 个文件 · ${data.folders} 个子文件夹` : `${data.files} files · ${data.folders} folders`);
+    const sizes = packed() ? `${byteLabel(data.bytes)} → ${byteLabel(data.packedBytes)}` : byteLabel(data.bytes);
+    const rate = data.compression === null ? "" : (zh ? "压缩率 " : "Savings ") + `${(100 * data.compression).toFixed(1)}%`;
+    return [folder ? "" : (format ?? data.kind).toUpperCase(), stats, sizes, rate].filter(Boolean).join(" · ");
+  };
+  const footnote = () => {
+    const data = catalog();
+    return [data.timedOut ? (zh ? "扫描超时，统计不完整" : "Scan timed out; totals are partial") :
+      data.truncated ? (zh ? "达到扫描上限，统计不完整" : "Scan limit reached; totals are partial") : "",
+      data.listLimited && !paging ? (zh ? "仅列出前 500 项" : "First 500 entries listed") : "",
+      data.skipped ? (zh ? `跳过 ${data.skipped} 项` : `${data.skipped} items skipped`) : ""].filter(Boolean).join(" · ");
+  };
   return <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
     onLayout={({bounds}) => width.set(bounds.size.width)}
     style={{...stack,paddingTop:props.headerInset}}>
     {() => {
       const item = entry();
       if (!item) return null;
-      return <View style={stack}>
+      return <View style={inner() ? column : stack}>
         <View style={{flexDirection:"row",gap:space.xs,alignItems:"center",paddingHorizontal:space.sm,
           borderBottomWidth:1,borderColor:palette.line}}>
           <ChromeTextButton scale={props.scale} label={zh ? "返回压缩包目录" : "Back to archive"}
             onPress={() => { entryEditor = undefined; entry.set(undefined); }}/>
           <Text style={{...nameStyle,fontSize:sp(type.chrome)}}>{item.name}</Text>
         </View>
-        {item.nested ? <NestedPreview railWidth={props.railWidth} onSidebar={props.onSidebar} file={item.nested} scale={props.scale} visualZoom={props.visualZoom}
+        {inner() ? null : item.nested ? <NestedPreview railWidth={props.railWidth} onSidebar={props.onSidebar} file={item.nested} scale={props.scale} visualZoom={props.visualZoom}
           openingSize={childSize()} keyboard={() => !props.searchOpen} onActionFocus={props.onActionFocus}
           onFeedback={props.onFeedback} onSpace={props.onSpace} search={props.search} searchOpen={props.searchOpen}
           onSearchEditor={editor => { entryEditor = editor; }}/> :
@@ -248,10 +257,10 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
             reason={zh ? "此条目已提取，但不支持在压缩包内预览。" : "This entry was extracted, but its format can’t be previewed inside the archive."}/>}
       </View>;
     }}
-    <View accessibilityElementsHidden={!!entry()} style={{...stack,display:entry() ? "none" : "flex"}}>
+    <View accessibilityElementsHidden={!displayingRows()} style={{...stack,display:displayingRows() ? "flex" : "none"}}>
     <View style={{width:"100%",flexDirection:"row",justifyContent:"space-between",alignItems:"center",
       height:38 * metaScale(),flexShrink:0,gap:space.sm,paddingHorizontal:sp(space.lg)}}>
-      <Text accessibilityLabel={summary} style={{...nameStyle,textOverflow:"ellipsis",fontSize:type.chrome * metaScale()}}>{summary}</Text>
+      <Text accessibilityLabel={summary()} style={{...nameStyle,textOverflow:"ellipsis",fontSize:type.chrome * metaScale()}}>{summary()}</Text>
       <OverviewSortControl sort={props.sort} zh={zh} scale={metaScale()} onSort={props.onSort}/>
     </View>
     <View role="row" style={{...rowStyle,minHeight:sp(32),flexShrink:0,gap:sp(space.sm),paddingHorizontal:sp(space.lg),
@@ -262,18 +271,18 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
       {showPacked() ? <Text role="columnheader" style={meta("packed",metaScale())}>{zh ? "压缩后" : "Packed"}</Text> : null}
       <Text role="columnheader" style={meta("modified",metaScale())}>{zh ? "修改时间" : "Modified"}</Text>
     </View>
-    <List each={ordered()} keyExtractor={value => String(value.index)} ref={ref => { list = ref; }}
+    <List each={ordered()} keyExtractor={value => value.key} ref={ref => { list = ref; }}
       estimatedItemSize={sp(32)} role="table" accessibilityLabel={zh ? "条目" : "Entries"} focusable smoothWheel
       style={stack}
       empty={() => <Text style={{padding:space.lg,fontSize:sp(type.body),color:palette.fg}}>
         {zh ? "没有可显示的条目" : "No entries to show"}
       </Text>}>
-      {(value, index) => <Entry row={() => value().row} kind={data.kind} zh={zh}
+      {(value, index) => <Entry row={() => value().row} kind={catalog().kind} zh={zh}
         active={active() === index()} busy={archiveBusy()} scale={props.scale} metaScale={metaScale()} packed={showPacked()} wide={wide()}
-        onOpen={props.archiveEntry && value().row.extractable ? () => void openEntry(value().index) : undefined}/>}
+        onOpen={!inner() && props.archiveEntry && value().row.extractable ? () => void openEntry(value().index) : undefined}/>}
     </List>
-    {footnote ? <Text style={{paddingHorizontal:sp(space.lg),paddingVertical:sp(space.sm),borderTopWidth:1,borderColor:palette.line,
-      fontSize:sp(type.chrome),color:palette.fg}}>{footnote}</Text> : null}
+    {footnote() ? <Text style={{paddingHorizontal:sp(space.lg),paddingVertical:sp(space.sm),borderTopWidth:1,borderColor:palette.line,
+      fontSize:sp(type.chrome),color:palette.fg}}>{footnote()}</Text> : null}
     {paging ? <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",
       paddingHorizontal:sp(space.lg),borderTopWidth:1,borderColor:palette.line}}>
       <Text style={{color:palette.secondary,fontSize:sp(type.chrome)}}>

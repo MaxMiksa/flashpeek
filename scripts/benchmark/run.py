@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import queue
 import random
+import re
 import statistics
 import subprocess
 import threading
@@ -16,15 +17,16 @@ import winreg
 
 import PIL
 import psutil
-from observe_windows import AudioPeak, processes, session, set_dpi, video_color, viewer_window
+from observe_windows import AudioPeak, client_painted, processes, session, set_dpi, video_color, viewer_window
 
 
 HERE = Path(__file__).resolve().parent
 CORE = ("small.txt", "code.ts", "reading.md", "table.md", "small.png", "large.jpg", "large.png",
         "log-8m.log", "log-32m.log", "oversize.jpg", "orientation.jpg", "video-4k.mp4",
         "document.pdf", "broken.png", "unsupported.bin")
-NEW = ("document.docx", "workbook.xlsx", "slides.pptx", "archive.zip", "folder-overview")
-PLAYBACK = ("audio.wav", "video-playback.mp4")
+NEW = ("document.docx", "workbook.xlsx", "slides.pptx", "archive.zip", "folder-overview",
+       "video-4k-poster.mp4", "word97.doc")
+PLAYBACK = ("audio.wav", "video-playback.mp4", "playback-uhd.mp4")
 COLD = ("small.txt", "large.png")
 NAMES = {"preview.exe", "preview.runner.exe", "previewmedia.exe", "previewrequesthost.exe",
          "previewhotkey.exe", "previewupdater.exe", "previewbenchmark.exe"}
@@ -245,6 +247,53 @@ def original_tray():
                 raise RuntimeError("Could not restore the original Preview tray")
 
 
+@contextmanager
+def private_desktop(package, app_id):
+    """Opt-in companion package. Never signal the production listener."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    from observe_windows import api, user
+    if not re.fullmatch(r"dev\.preview\.windows\.bench-[a-f0-9]{32}", app_id):
+        raise RuntimeError("Expected a unique isolated package")
+    if package.parent.name != "isolated" or any(name == "previewbenchmark.exe" for _, _, name in processes()):
+        raise RuntimeError("Expected isolated workspace and no other benchmark")
+    current = api(user, "GetThreadDesktop", w.HANDLE, w.DWORD)(c.windll.kernel32.GetCurrentThreadId())
+    front = api(user, "OpenInputDesktop", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)(0, False, 1)
+    name_of = api(user, "GetUserObjectInformationW", w.BOOL, w.HANDLE, c.c_int, w.LPVOID, w.DWORD, c.POINTER(w.DWORD))
+    def name(h):
+        buf = c.create_unicode_buffer(512)
+        if not h or not name_of(h, 2, buf, c.sizeof(buf), c.byref(w.DWORD())):
+            raise RuntimeError("Cannot verify private desktop")
+        return buf.value
+    try:
+        if name(current).casefold() == name(front).casefold():
+            raise RuntimeError("Do not run a second listener on the input desktop")
+    finally:
+        if front:
+            api(user, "CloseDesktop", w.BOOL, w.HANDLE)(front)
+    # NSH registers this unique ProgID when a window starts.
+    prog = app_id + ".1"
+    base = "Software\\Classes\\"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base + prog):
+            raise RuntimeError("Benchmark ProgID already exists")
+    except FileNotFoundError:
+        pass
+    try:
+        yield
+    finally:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base + ".previewreq\\OpenWithProgids", 0, winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, prog)
+        except FileNotFoundError:
+            pass
+        for part in ("\\shell\\open\\command", "\\shell\\open", "\\shell", "\\DefaultIcon", ""):
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, base + prog + part)
+            except FileNotFoundError:
+                pass
+
+
 class Meter:
     def __init__(self, app, tray=False):
         self.app, self.tray = app, tray
@@ -354,13 +403,27 @@ def outcome(reply):
 
 
 def observe(app, meter, meta, file, start, args, request, direct_title=False):
-    shown, reply = None, None
+    shown, reply, pixels, runner = None, None, None, None
+    capture_ms = visible_title_ms = None
     finish = start + args.timeout
     stable = (None, None)
     while (tick := time.perf_counter()) < finish:
         pids, *stable = meter.sample()
+        if pids and runner is None:
+            runner = time.perf_counter()
         if shown is None and has_title(meta, pids, file, direct_title):
             shown = time.perf_counter()
+        if args.pixels and pixels is None and pids:
+            window = viewer_window(pids, file.name)
+            if window:
+                before = time.perf_counter()
+                if visible_title_ms is None:
+                    visible_title_ms = round((before-start)*1000, 1)
+                expected = ((76, 99, 213) if file.name.startswith("video-4k") else
+                            (16, 165, 138) if file.name == "switch-5.jpg" else None)
+                if client_painted(window, expected):
+                    pixels = time.perf_counter()
+                    capture_ms = round((pixels-before)*1000,1)
         if reply is None:
             reply = app.replies.pop(request, None)
         if reply is not None and shown is not None:
@@ -370,6 +433,13 @@ def observe(app, meter, meta, file, start, args, request, direct_title=False):
             break
         pause(tick)
     return dict(title_ms=round((shown - start) * 1000, 1) if shown else None,
+                client_pixels_ms=round((pixels-start)*1000, 1) if pixels else None,
+                visible_title_ms=visible_title_ms,
+                pixel_capture_ms=capture_ms,
+                first_runner_sample_ms=round((runner-start)*1000, 1) if runner else None,
+                launch_at_ms=(reply or {}).get("launchAt"), staged_at_ms=(reply or {}).get("stagedAt"),
+                preparing_parallel=(reply or {}).get("parallel"),
+                frontend_trace=(reply or {}).get("frontendTrace"),
                 end_private_bytes=stable[0], end_working_set_bytes=stable[1], **outcome(reply))
 
 
@@ -619,7 +689,8 @@ def run(args):
             file.read_bytes()  # Warm file cache, not the viewer.
     rng = random.Random(60317)
     set_dpi(-4)
-    with args.output.open("x", encoding="utf-8") as output, original_tray(), ExitStack() as stack:
+    desktop = private_desktop(args.preview.parent, manifest["id"]) if args.isolated else original_tray()
+    with desktop, args.output.open("x", encoding="utf-8") as output, ExitStack() as stack:
         def emit(row):
             output.write(json.dumps(row, ensure_ascii=True) + "\n")
             output.flush()
@@ -635,7 +706,7 @@ def run(args):
             except OSError as e:
                 audio_error = str(e)
         app = Preview(args.preview, stack.enter_context(pipe(driver, [args.preview, root])), initial, meta.proc.pid)
-        emit(dict(type="run", benchmark="3.1", time=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        emit(dict(type="run", benchmark="3.2", isolated_desktop=args.isolated, pixel_observer=args.pixels, time=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                   os=platform.version(), windows=windows_info(), cpu=os.environ.get("PROCESSOR_IDENTIFIER"),
                   memory=psutil.virtual_memory().total, preview_commit=args.preview_commit,
                   preview_version=manifest["version"], app_id=manifest["id"],
@@ -706,7 +777,7 @@ def summarize(rows):
                 recovered_n=sum(r.get("after_dismiss_private_bytes") == r.get("after_dismiss_working_set_bytes") == 0 for r in rows),
                 title_max_ms=max((r["title_ms"] for r in rows if r.get("title_ms") is not None), default=None),
                 **{key.replace("_bytes", "_mb"): median(rows, key, 1e6 if key.endswith("_bytes") else 1)
-                   for key in ("title_ms", "preview_internal_ready_ms", "playback_ms", "dismiss_title_ms",
+                   for key in ("title_ms", "client_pixels_ms", "launch_at_ms", "staged_at_ms", "preview_internal_ready_ms", "playback_ms", "dismiss_title_ms",
                                "dismiss_resources_ms", "peak_private_bytes", "peak_working_set_bytes",
                                "idle_private_bytes", "idle_working_set_bytes", "after_dismiss_private_bytes",
                                "after_dismiss_working_set_bytes", "sampled_cpu_ms", "intermediate_titles_before_next")})
@@ -733,6 +804,9 @@ if __name__ == "__main__":
     for flag in ("workspace", "preview", "output"):
         measure_cli.add_argument("--" + flag, type=lambda s: Path(s).resolve(), required=True)
     measure_cli.add_argument("--preview-commit")
+    measure_cli.add_argument("--isolated", action="store_true", help="Prepare-Isolated.ps1 companion on a private desktop")
+    measure_cli.add_argument("--pixels", action=argparse.BooleanOptionalAction, default=False,
+                             help="Capture client content; omit in historical title/memory comparison runs")
     measure_cli.add_argument("--working-tree-build", action="store_true")
     measure_cli.add_argument("--powershell", default="pwsh")
     measure_cli.add_argument("--files", nargs="*", choices=CORE + NEW, default=CORE + NEW)

@@ -50,6 +50,9 @@ function documentMetrics(doc: Document, cap: Size) {
   const extent = cap.width * (1 + Math.ceil(cap.height / sourceRow));
   // A bounded list of metrics, not a second Markdown parse or a set of rendered views.
   const blocks: Block[] = [];
+  // Logs often repeat the same fixed-width records. Measure identical rows
+  // once per layout; don't retain a file-sized cache between requests.
+  let lastPlain: string | undefined, lastWidth = 0;
   let preferred = minWidth;
   let start = 0, blankRows = 0;
   let paragraph = 0, paragraphLines = 0, possibleTableHeader = "";
@@ -89,7 +92,8 @@ function documentMetrics(doc: Document, cap: Size) {
     if (!doc.markdown) {
       if (!line) blankRows++;
       else {
-        add(estimatedWidth(line, 14, true, extent), sourceRow, 0, 0, false, blankRows * sourceRow);
+        if (line !== lastPlain) { lastWidth = estimatedWidth(line, 14, true, extent); lastPlain = line; }
+        add(lastWidth, sourceRow, 0, 0, false, blankRows * sourceRow);
         blankRows = 0;
       }
       continue;

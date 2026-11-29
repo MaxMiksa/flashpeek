@@ -614,7 +614,7 @@ ComPtr<IMFMediaType> decodedType(bool video) {
 }
 
 Result renderPoster(IWICImagingFactory* wic, ComPtr<IMFSourceReader>& reader, IStream* output,
-    FrameInfo* frame, LONGLONG editOffset, bool nv12Rejected = false) {
+    FrameInfo* frame, LONGLONG editOffset, bool nv12Rejected = false, bool playbackCover = false) {
     constexpr DWORD video = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
     check(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE));
     check(reader->SetStreamSelection(video, TRUE));
@@ -672,7 +672,12 @@ Result renderPoster(IWICImagingFactory* wic, ComPtr<IMFSourceReader>& reader, IS
     const auto orientation = rotation == MFVideoRotationFormat_90 ? Orientation::clockwise :
         rotation == MFVideoRotationFormat_180 ? Orientation::halfTurn :
         rotation == MFVideoRotationFormat_270 ? Orientation::counterclockwise : Orientation::normal;
-    const auto target = bounded(visible);
+    auto target = bounded(visible);
+    // The paused launch surface isn't the copyable still: playback and frame
+    // stepping keep full source geometry and their existing quality budget.
+    const UINT longest = std::max(target.w, target.h);
+    if (playbackCover && longest > 1280)
+        target = {std::max(1u,target.w * 1280 / longest), std::max(1u,target.h * 1280 / longest)};
     GUID subtype{};
     check(outputType->GetGUID(MF_MT_SUBTYPE, &subtype));
     require(subtype == MFVideoFormat_NV12 || subtype == MFVideoFormat_YUY2);
@@ -903,6 +908,31 @@ void probeOrPoster(const wchar_t* path, std::wstring_view ext, const wchar_t* ou
         std::printf("{\"poster\":true,\"width\":%u,\"height\":%u,\"imageWidth\":%u,\"imageHeight\":%u,\"format\":\"jpg\"}\n",
             result.full.w, result.full.h, result.output.w, result.output.h);
         return;
+    }
+    if (output && video && dimensions.w * dimensions.h > 3000000) {
+        // Use the already-negotiated decoder. Never start a second worker,
+        // and don't turn a playable video into a notice if no still is available.
+        Result cover{};
+        bool published = false;
+        try {
+            ComPtr<IStream> bytes;
+            check(CreateStreamOnHGlobal(nullptr, TRUE, &bytes));
+            ComPtr<IWICImagingFactory> wic;
+            check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
+            cover = renderPoster(wic.Get(), reader, bytes.Get(), nullptr, -1, false, true);
+            publish(bytes.Get(), output);
+            published = true;
+        } catch (HRESULT) {
+            // Do not catch resource-limit failures. Validated staging is
+            // performed outside this block so an I/O failure is not retried.
+        }
+        if (published) {
+            if (staged) stagePlayback(path, staged);
+            std::printf("{\"playable\":true,\"cover\":true,\"durationMs\":%llu,\"width\":%u,\"height\":%u,"
+                "\"imageWidth\":%u,\"imageHeight\":%u,\"format\":\"jpg\"}\n",
+                duration / 10000, cover.full.w, cover.full.h, cover.output.w, cover.output.h);
+            return;
+        }
     }
     reader.Reset();
     if (staged) stagePlayback(path, staged);

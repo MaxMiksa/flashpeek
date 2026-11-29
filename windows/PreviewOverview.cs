@@ -37,6 +37,9 @@ internal static class PreviewOverview
         public bool extractable { get; set; }
         public bool? sizeKnown { get; set; }
         internal string Selector;
+        // Byte ranges are server-only capabilities, never selectors from the UI.
+        internal long StoredOffset = -1;
+        internal uint? StoredCrc;
     }
 
     internal sealed class Summary
