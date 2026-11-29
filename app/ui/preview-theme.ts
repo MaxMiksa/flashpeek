@@ -36,3 +36,13 @@ export const shortcuts = {
   autoHide: { key: "mod+shift+h", label: "Ctrl+Shift+H" },
   pin: { key: "mod+shift+t", label: "Ctrl+Shift+T" },
 } as const;
+
+export const markdownStyles = {
+  root:{fontSize:type.body,lineHeight:24,color:palette.fg},
+  heading1:{fontSize:type.h1,lineHeight:40},
+  heading2:{fontSize:type.h2,lineHeight:32},
+  heading3:{fontSize:type.h3,lineHeight:26},
+  link:{color:palette.link},
+  code:{backgroundColor:palette.inlineCode},
+  codeBlock:{backgroundColor:palette.codeBlock,borderColor:palette.line},
+};

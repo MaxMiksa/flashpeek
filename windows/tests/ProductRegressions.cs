@@ -23,6 +23,10 @@ internal static partial class RequestTests
             CheckSessionReplacement(fixture, root, worker);
             CheckArchiveEntries(fixture, root, worker);
             CheckCurrentPdfPage(fixture, root, worker);
+            CheckTextChunks(fixture, root);
+            CheckRawAndFont(fixture, root, worker);
+            CheckOfficeVisualsAndArchive(fixture, root, worker);
+            CheckWindowRouting(fixture, root, worker);
             Require(EmptyStaging(root), "all product regression requests cleaned up");
             Console.WriteLine("Backend product regressions passed.");
         }

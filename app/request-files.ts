@@ -37,7 +37,41 @@ export async function boundedJson(file: string, maxBytes: number): Promise<unkno
   return JSON.parse(value.replace(/^\uFEFF/, ""));
 }
 
-export async function requestOperation<T>(request: string, operation: "archive-entry" | "navigate" | "reload", command: object,
+const operations = {
+  "archive-entry":[12000, 4096], navigate:[9000, 4096], reload:[9000, 4096],
+  "text-chunk":[4500, 1024 * 1024], "video-frame":[7000, 4096], "pdf-page":[3800, 1024],
+} as const;
+
+export async function publishReady(request:string) {
+  const dir = dirname(request), tmp = join(dir, "ready.tmp");
+  try {
+    await writeFile(tmp, "dismiss-v1");
+    await rename(tmp, join(dir, "ready"));
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
+  }
+}
+
+export async function writePinned(request:string, pid:string | null, current:() => boolean = () => true) {
+  const dir = dirname(request), target = join(dir,"pinned"), tmp = join(dir,"pinned.tmp");
+  if (pid === null) {
+    await unlink(target).catch(error => { if (error?.code !== "ENOENT") throw error; });
+    return;
+  }
+  if (!/^[1-9][0-9]{0,9}$/.test(pid) || Number(pid) > 0xFFFFFFFF) throw Error("Invalid runner PID");
+  if (!current()) return;
+  try {
+    await writeFile(tmp,pid);
+    if (current()) await rename(tmp,target);
+    else await unlink(tmp);
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
+  }
+}
+
+export async function requestOperation<T>(request: string, operation: keyof typeof operations, command: object,
     parse: (reply: unknown) => T | null, current: () => boolean) {
   const dir = dirname(request);
   const file = join(dir, operation + ".json"), tmp = join(dir, operation + ".tmp");
@@ -51,10 +85,10 @@ export async function requestOperation<T>(request: string, operation: "archive-e
     await unlink(tmp).catch(() => {});
     throw error;
   }
-  const deadline = Date.now() + (operation === "archive-entry" ? 5000 : 9000);
+  const [timeout, limit] = operations[operation], deadline = Date.now() + timeout;
   while (current() && Date.now() < deadline) {
     if (await optionalStat(result)) {
-      const reply = parse(await boundedJson(result, 4096));
+      const reply = parse(await boundedJson(result, limit));
       if (reply !== null) return reply;
     }
     await new Promise<void>(resolve => setTimeout(resolve, 60));

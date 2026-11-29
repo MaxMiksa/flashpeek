@@ -72,11 +72,12 @@ export function ChromeButton(props: { label: string; icon: IconName; shortcut?: 
   </Button>;
 }
 
-export function ChromeTextButton(props: {label:string; onPress:() => void; disabled?:boolean}) {
+export function ChromeTextButton(props: {label:string; onPress:() => void; disabled?:boolean; scale?:number}) {
+  const n = (size:number) => size * (props.scale ?? 1);
   return <Button onPress={props.onPress} disabled={props.disabled} accessibilityLabel={props.label}
-    style={{...controlStyle,width:undefined,paddingHorizontal:space.sm}}
+    style={{...controlStyle,width:undefined,height:n(chrome.control),paddingHorizontal:n(space.sm)}}
     hoverStyle={hoverStyle} activeStyle={pressedStyle} focusVisibleStyle={focusStyle} disabledStyle={{opacity:0.45}}>
-    <Text style={{color:palette.fg,fontSize:type.chrome,numberOfLines:1}}>{props.label}</Text>
+    <Text style={{color:palette.fg,fontSize:n(type.chrome),numberOfLines:1}}>{props.label}</Text>
   </Button>;
 }
 

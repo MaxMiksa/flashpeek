@@ -17,6 +17,18 @@ export type Playback = {kind: "audio" | "video"; asset: string; durationMs: numb
 export type Raster = {image: string; width: number; height: number; imageWidth?: number; imageHeight?: number};
 export type PdfCommand = {revision: number; page: number};
 export type PdfFrame = Raster & {page: number};
+export type TextAction = "head" | "prev" | "next" | "tail";
+export type TextPaging = {totalBytes:number; chunkStart:number; chunkEnd:number;
+  hasPrevious:boolean; hasNext:boolean; mode:"head" | "chunk" | "tail"};
+export type OfficeImage = {asset:string; width:number; height:number; imageWidth:number; imageHeight:number};
+export type OfficeCell = {row:number; column:number; type:"text" | "number" | "date" | "boolean" | "error";
+  align:"left" | "center" | "right"; header:boolean; bold:boolean};
+export type OfficeMerge = {row:number; column:number; endRow:number; endColumn:number};
+export type OfficeSheet = {name:string; columns:{index:number; label:string; widthChars:number}[]; cells:OfficeCell[];
+  merges?:OfficeMerge[]};
+export type OfficeSlide = {index:number; title:string; snippet:string};
+export type FontSpecimen = {name:string; family:string; weight:number; style:string; hasCjk:boolean};
+export const stagedTextLimit = 160 * 1024;
 export const pdfTextLimit = 16_000;
 export const pdfTextReplyLimit = 96 * 1024;
 type PdfTextFailure = "empty" | "failed" | "invalid" | "timeout";
@@ -100,7 +112,10 @@ export function parseArchiveReply(value: unknown, revision: number) {
       !/^archive-item-[0-9a-f]{32}(?:\.[a-z0-9]{1,11})?$/.test(v.asset) ||
       typeof v.name !== "string" || !v.name || v.name.length > 255 || /[\\/:\x00-\x1f]/.test(v.name) ||
       !whole(v.size, 0, 32 * 1024 * 1024)) return "failed" as const;
-  return {asset:v.asset, name:v.name, size:v.size};
+  const entry = {asset:v.asset, name:v.name, size:v.size};
+  if (v.previewRequest === undefined) return entry;
+  return typeof v.previewRequest === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v.previewRequest)
+    ? {...entry, previewRequest:v.previewRequest} : "failed" as const;
 }
 
 const officeName = /\.(?:docx?|xlsx?|pptx?)$/i;
@@ -113,11 +128,104 @@ export function isOfficeMarkdown(value: unknown) {
 export function validOfficeFields(value: unknown) {
   const v = record(value);
   if (!v || typeof v.name !== "string") return false;
+  if (!validHints(v.officeImages, 16, /\.docx$/i, imageHint) ||
+      !validHints(v.officeSheets, 64, /\.xlsx$/i, sheetHint) ||
+      !validHints(v.officeSlides, 256, /\.pptx$/i, (slide, index) =>
+        slide.index === index + 1 && shortText(slide.title, 160) && shortText(slide.snippet, 240))) return false;
   if (isOfficeMarkdown(v))
     return openXmlName.test(v.name) && typeof v.body === "string" && typeof v.truncated === "boolean" &&
       v.editable === undefined && v.saveMode === undefined;
   if (v.bodyFormat !== undefined) return false;
   return !officeName.test(v.name) || (v.body === undefined && v.editable === undefined && v.saveMode === undefined);
+
+  function validHints(value:unknown, max:number, ext:RegExp, validate:(hint:Record<string, unknown>, index:number) => boolean) {
+    return value === undefined || (isOfficeMarkdown(v) && ext.test(v!.name as string) &&
+      records(value, max, validate));
+  }
+}
+
+function shortText(value:unknown, max:number) { return typeof value === "string" && value.length <= max; }
+function records(value:unknown, max:number, validate:(v:Record<string, unknown>, index:number) => boolean) {
+  return Array.isArray(value) && value.length <= max && value.every((item, index) => {
+    const v = record(item);
+    return v !== null && validate(v, index);
+  });
+}
+function imageHint(v:Record<string, unknown>) {
+  return v.imageWidth !== undefined && v.imageHeight !== undefined && isRaster({...v,image:v.asset});
+}
+function sheetHint(v:Record<string, unknown>) {
+  return shortText(v.name, 120) && records(v.columns, 64, (col, index) =>
+    col.index === index + 1 && typeof col.label === "string" && /^[A-Z]{1,2}$/.test(col.label) &&
+    typeof col.widthChars === "number" && col.widthChars >= 1 && col.widthChars <= 255) && records(v.cells, 120 * 64, cell =>
+    whole(cell.row, 1, 120) && whole(cell.column, 1, (v.columns as unknown[]).length) &&
+    /^(?:text|number|date|boolean|error)$/.test(String(cell.type)) &&
+    /^(?:left|center|right)$/.test(String(cell.align)) && typeof cell.header === "boolean" && typeof cell.bold === "boolean") &&
+    (v.merges === undefined || validSheetMerges(v.merges, (v.columns as unknown[]).length));
+}
+function validSheetMerges(value:unknown, width:number) {
+  const seen: OfficeMerge[] = [];
+  return records(value, 256, merge => {
+    const { row, column, endRow, endColumn } = merge;
+    if (!whole(row, 1, 120) || !whole(column, 1, width) || !whole(endRow, row, 120) ||
+        !whole(endColumn, column, width) || row === endRow && column === endColumn ||
+        seen.some(span => span.row <= endRow && span.endRow >= row && span.column <= endColumn && span.endColumn >= column))
+      return false;
+    seen.push({row, column, endRow, endColumn});
+    return true;
+  });
+}
+
+export function isFontSpecimen(value:unknown): value is FontSpecimen {
+  const v = record(value);
+  return !!v && shortText(v.name, 513) && shortText(v.family, 256) && whole(v.weight, 1, 1000) &&
+    shortText(v.style, 40) && typeof v.hasCjk === "boolean";
+}
+
+export function isTextPaging(value:unknown, total:unknown): value is TextPaging {
+  const v = record(value);
+  return !!v && whole(total, stagedTextLimit + 1) && v.totalBytes === total &&
+    whole(v.chunkStart, 0, total - 1) && whole(v.chunkEnd, v.chunkStart + 1, total) &&
+    v.chunkEnd - v.chunkStart <= stagedTextLimit + 4 &&
+    v.hasPrevious === (v.chunkStart > 0) && v.hasNext === (v.chunkEnd < total) &&
+    (v.mode === "head" && v.chunkStart === 0 || v.mode === "tail" && v.chunkEnd === total || v.mode === "chunk");
+}
+
+export function parseTextReply(value:unknown, revision:number, total:number, action:TextAction) {
+  const v = record(value);
+  if (!v || v.revision !== revision) return null;
+  if (v.status === "end" || v.status === "changed" || v.status === "invalid" ||
+      v.status === "invalid-text" || v.status === "timeout") return {status:v.status} as const;
+  if (v.status !== "ok" || typeof v.body !== "string" || v.body.length > stagedTextLimit ||
+      typeof v.encoding !== "string" || !/^[a-z\d-]{1,24}$/i.test(v.encoding) ||
+      !isTextPaging(v.textPaging,total) || v.textPaging.mode !== (action === "head" || action === "tail" ? action : "chunk"))
+    return {status:"invalid"} as const;
+  return {status:"ok", body:v.body, encoding:v.encoding, paging:v.textPaging} as const;
+}
+
+export type VideoFrame = Omit<Raster,"image"> & {asset:string; positionMs:number; frameTime100ns:number;
+  nextPositionMs?:number; clipboardStatus?:"ok" | "busy" | "failed"};
+
+export function parseVideoFrame(value:unknown, revision:number, positionMs:number, durationMs:number,
+  copying:boolean): VideoFrame | "failed" | null {
+  const v = record(value);
+  if (!v || v.revision !== revision) return null;
+  if (v.status !== "ok" || typeof v.asset !== "string" || !/^video-frame-[0-9a-f]{32}\.jpg$/.test(v.asset) ||
+      v.positionMs !== positionMs || !whole(v.frameTime100ns, 0, maxDurationMs * 10_000) ||
+      v.nextPositionMs !== undefined && !whole(v.nextPositionMs, positionMs + 1, durationMs) ||
+      !validPixels(v.width, v.height) || v.imageWidth === undefined || v.imageHeight === undefined ||
+      !imageHint({...v,asset:"image-" + "0".repeat(64) + ".jpg"}) ||
+      (copying ? v.clipboardStatus !== "ok" && v.clipboardStatus !== "busy" && v.clipboardStatus !== "failed" :
+        v.clipboardStatus !== undefined)) return "failed";
+  return v as unknown as VideoFrame;
+}
+
+export function adjacentFrame(positionMs:number, durationMs:number, direction:-1 | 1, frame?:VideoFrame) {
+  if (direction === -1) {
+    const previous = frame ? Math.ceil(frame.frameTime100ns / 10_000) - 1 : positionMs - 1;
+    return previous >= 0 ? previous : null;
+  }
+  return frame ? frame.nextPositionMs ?? null : positionMs < durationMs ? positionMs : null;
 }
 
 export function isPlayback(value: unknown, size: unknown): value is Playback {
@@ -184,4 +292,11 @@ export function mediaTime(seconds: number) {
   const s = Math.max(0, Math.floor(seconds));
   const min = Math.floor(s / 60), tail = (s % 60).toString().padStart(2, "0");
   return min >= 60 ? `${Math.floor(min / 60)}:${(min % 60).toString().padStart(2, "0")}:${tail}` : `${min}:${tail}`;
+}
+
+export function byteLabel(bytes: number) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+  let i = 0;
+  while (bytes >= 1024 && i < units.length - 1) { bytes /= 1024; i++; }
+  return `${i === 0 ? bytes : bytes.toFixed(1)} ${units[i]}`;
 }

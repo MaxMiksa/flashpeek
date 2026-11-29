@@ -1,6 +1,7 @@
 #include "MediaSupport.h"
 #include <fcntl.h>
 #include <io.h>
+#include <shellapi.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -13,6 +14,10 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include <dwrite_3.h>
+#pragma comment(lib, "dwrite.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "user32.lib")
 
 using namespace preview_media;
 namespace {
@@ -387,7 +392,14 @@ Result encodeStill(IWICImagingFactory* wic, ComPtr<IWICBitmapSource> bitmap, Siz
     return encode(wic, raster, full, output, mayHaveAlpha && hasAlpha(wic, bitmap.Get(), raster), orientation);
 }
 
+#include "RawPreview.inl"
+#include "FontPreview.inl"
+
 Result image(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std::wstring_view mode, HANDLE job, UINT page) {
+    if (mode == L"raw") {
+        auto source = openLocal(path, 96ull << 20);
+        return rawPreview(wic, source.Get(), output);
+    }
     auto source = openLocal(path, maxImageBytes * 4);
     if (source->Length() > maxImageBytes) throw Limit::Bytes;
     if (mode == L"pdf") {
@@ -564,12 +576,17 @@ Raster videoRaster(IMFMediaBuffer* buffer, IMFMediaType* type, Size full, WICRec
     return result;
 }
 
-const wchar_t* mediaMime(Source* source, std::wstring_view ext);
+const wchar_t* mediaMime(Source* source, std::wstring_view ext, LONGLONG* editOffset = nullptr);
 
-Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std::wstring_view ext) {
-    auto source = openLocal(path, maxVideoRead);
+#include "VideoFrame.inl"
+
+Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std::wstring_view ext,
+    FrameInfo* frame = nullptr) {
+    auto source = openLocal(path, frame ? 128ull << 20 : maxVideoRead);
+    if (frame && source->Length() > (128ull << 20)) throw Limit::Bytes;
     require(ext == L"mp4" || ext == L"m4v" || ext == L"mov" || ext == L"webm" || ext == L"mkv");
-    const auto mime = mediaMime(source.Get(), ext);
+    LONGLONG editOffset = -1;
+    const auto mime = mediaMime(source.Get(), ext, frame ? &editOffset : nullptr);
     Foundation media;
     ComPtr<IMFByteStream> bytes;
     check(MFCreateMFByteStreamOnStreamEx(source.Get(), &bytes));
@@ -580,7 +597,7 @@ Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std
     check(streamInfo->SetString(MF_BYTESTREAM_CONTENT_TYPE, mime));
     ComPtr<IMFAttributes> options;
     check(MFCreateAttributes(&options, 2));
-    check(options->SetUINT32(MF_LOW_LATENCY, TRUE));
+    if (!frame) check(options->SetUINT32(MF_LOW_LATENCY, TRUE));
     check(options->SetUINT32(MF_READWRITE_DISABLE_CONVERTERS, TRUE));
     ComPtr<IMFSourceReader> reader;
     check(MFCreateSourceReaderFromByteStream(bytes.Get(), options.Get(), &reader));
@@ -605,14 +622,15 @@ Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std
         VARIANT option{};
         option.vt = VT_BOOL;
         option.boolVal = VARIANT_TRUE;
-        codecApi->SetValue(&CODECAPI_AVDecVideoThumbnailGenerationMode, &option);
+        if (!frame) codecApi->SetValue(&CODECAPI_AVDecVideoThumbnailGenerationMode, &option);
         option.vt = VT_UI4;
         option.ulVal = 1;
         codecApi->SetValue(&CODECAPI_AVDecNumWorkerThreads, &option);
     }
     codecApi.Reset();
     ComPtr<IMFSample> sample;
-    for (int i = 0; i < 12 && !sample; ++i) {
+    if (frame) sample = seekFrame(reader.Get(), video, *frame, editOffset);
+    else for (int i = 0; i < 12 && !sample; ++i) {
         DWORD flags = 0;
         check(reader->ReadSample(video, 0, nullptr, &flags, nullptr, &sample));
         if (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM)) break;
@@ -643,7 +661,9 @@ Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std
     buffer.Reset();
     sample.Reset();
     reader.Reset();
-    return encode(wic, raster, visible, output, false, orientation);
+    const auto result = encode(wic, raster, visible, output, false, orientation);
+    if (frame && frame->copy) frame->raster = std::make_unique<Raster>(std::move(raster));
+    return result;
 }
 
 DWORD be32(const BYTE* p) {
@@ -659,7 +679,14 @@ void readAt(Source* source, ULONGLONG at, BYTE* bytes, ULONG length) {
 
 // Local ISO/QuickTime media only: reject reference movies and non-self-contained
 // track data references before a native URL-based playback engine sees the file.
-void localTracks(Source* source, ULONGLONG at, ULONGLONG end, int depth, int& budget, bool& found) {
+struct TrackEdit {
+    bool video = false;
+    UINT scale = 0;
+    LONGLONG start = -1;
+};
+
+void localTracks(Source* source, ULONGLONG at, ULONGLONG end, int depth, int& budget, bool& found,
+    LONGLONG* firstVideoEdit, TrackEdit* track = nullptr) {
     require(depth <= 5);
     while (at < end) {
         require(--budget >= 0 && end - at >= 8);
@@ -676,9 +703,40 @@ void localTracks(Source* source, ULONGLONG at, ULONGLONG end, int depth, int& bu
         } else if (!size) size = end - at;
         require(size >= prefix && size <= end - at && std::memcmp(name, "rmra", 4) && std::memcmp(name, "cmov", 4));
         const auto body = at + prefix, next = at + size;
-        if (!std::memcmp(name, "moov", 4) || !std::memcmp(name, "trak", 4) ||
-            !std::memcmp(name, "mdia", 4) || !std::memcmp(name, "minf", 4) || !std::memcmp(name, "dinf", 4))
-            localTracks(source, body, next, depth + 1, budget, found);
+        if (!std::memcmp(name, "trak", 4)) {
+            TrackEdit edit;
+            localTracks(source, body, next, depth + 1, budget, found, firstVideoEdit, firstVideoEdit ? &edit : nullptr);
+            if (firstVideoEdit && *firstVideoEdit == -1 && edit.video) {
+                *firstVideoEdit = 0;
+                if (edit.scale && edit.start > 0 && edit.start / edit.scale < 604800)
+                    *firstVideoEdit = edit.start * 10000000 / edit.scale;
+            }
+        } else if (!std::memcmp(name, "moov", 4) || !std::memcmp(name, "mdia", 4) || !std::memcmp(name, "minf", 4) ||
+            !std::memcmp(name, "dinf", 4) || (track && !std::memcmp(name, "edts", 4)))
+            localTracks(source, body, next, depth + 1, budget, found, firstVideoEdit, track);
+        else if (track && depth == 3 && !std::memcmp(name, "hdlr", 4) && next - body >= 12) {
+            readAt(source, body, header, 12);
+            track->video = !std::memcmp(header + 8, "vide", 4);
+        } else if (track && depth == 3 && !std::memcmp(name, "mdhd", 4) && next - body >= 16) {
+            readAt(source, body, header, 16);
+            if (header[0] == 0) track->scale = be32(header + 12);
+            else if (header[0] == 1 && next - body >= 24) {
+                readAt(source, body + 20, header, 4);
+                track->scale = be32(header);
+            }
+        } else if (track && !std::memcmp(name, "elst", 4) && (next - body == 20 || next - body == 28)) {
+            // A single unit-rate edit is commonly used to hide the initial
+            // presentation offset of B-frames. More complex timelines are
+            // left to the container's Media Foundation source.
+            BYTE edit[28]{};
+            readAt(source, body, edit, static_cast<ULONG>(next - body));
+            if (be32(edit + 4) == 1) {
+                if (edit[0] == 0 && next - body == 20 && be32(edit + 16) == 0x10000 && !(edit[12] & 0x80))
+                    track->start = be32(edit + 12);
+                else if (edit[0] == 1 && next - body == 28 && be32(edit + 24) == 0x10000 &&
+                    be32(edit + 16) == 0) track->start = be32(edit + 20);
+            }
+        }
         else if (!std::memcmp(name, "dref", 4)) {
             require(next - body >= 8);
             readAt(source, body, header, 8);
@@ -695,7 +753,7 @@ void localTracks(Source* source, ULONGLONG at, ULONGLONG end, int depth, int& bu
     }
 }
 
-const wchar_t* mediaMime(Source* source, std::wstring_view ext) {
+const wchar_t* mediaMime(Source* source, std::wstring_view ext, LONGLONG* editOffset) {
     BYTE header[16];
     readAt(source, 0, header, sizeof(header));
     const wchar_t* mime = nullptr;
@@ -703,7 +761,7 @@ const wchar_t* mediaMime(Source* source, std::wstring_view ext) {
         require(ext == L"mov" || !std::memcmp(header + 4, "ftyp", 4));
         int budget = 4096;
         bool selfContained = false;
-        localTracks(source, 0, source->Length(), 0, budget, selfContained);
+        localTracks(source, 0, source->Length(), 0, budget, selfContained, editOffset);
         require(selfContained);
         mime = ext == L"m4a" ? L"audio/mp4" : ext == L"mov" ? L"video/quicktime" : L"video/mp4";
     } else if (ext == L"webm" || ext == L"mkv") {
@@ -838,14 +896,27 @@ void rawArchive(const wchar_t* path, std::wstring_view format) {
 }
 }
 
-int wmain(int argc, wchar_t** argv) {
+static int runMedia(int argc, wchar_t** argv) {
     if (argc < 4) return 2;
     const std::wstring_view mode(argv[1]);
     if (mode != L"jpeg" && mode != L"png" && mode != L"poster" && mode != L"pdf" &&
-        mode != L"pdf-text" && mode != L"probe" && mode != L"archive-raw" && !extendedMode(mode)) return 2;
+        mode != L"pdf-text" && mode != L"probe" && mode != L"archive-raw" && mode != L"stage-playback" &&
+        mode != L"raw" && mode != L"font" && mode != L"video-frame" && !extendedMode(mode)) return 2;
     UINT page = mode == L"pdf-text" ? 0 : 1;
+    FrameInfo frame;
+    FontInfo font;
     std::wstring_view posterExt = L"mp4"; // Original standalone helper invocation.
-    if (mode == L"poster" && argc == 6 && std::wstring_view(argv[4]) == L"--ext") posterExt = argv[5];
+    if (mode == L"video-frame") {
+        if ((argc != 8 && argc != 9) || std::wstring_view(argv[4]) != L"--ext" ||
+            std::wstring_view(argv[6]) != L"--position-ms" || !argv[7][0]) return 2;
+        posterExt = argv[5];
+        frame.positionMs = 0;
+        for (const auto c : std::wstring_view(argv[7])) {
+            if (c < L'0' || c > L'9' || frame.positionMs > (604800000 - (c - L'0')) / 10) return 2;
+            frame.positionMs = frame.positionMs * 10 + c - L'0';
+        }
+        if (argc == 9 && !(frame.copy = std::wstring_view(argv[8]) == L"--copy")) return 2;
+    } else if (mode == L"poster" && argc == 6 && std::wstring_view(argv[4]) == L"--ext") posterExt = argv[5];
     else if (argc != 4) {
         if ((mode != L"pdf" && mode != L"pdf-text") || argc != 6 || std::wstring_view(argv[4]) != L"--page") return 2;
         page = 0;
@@ -856,7 +927,16 @@ int wmain(int argc, wchar_t** argv) {
         if (!page) return 2;
     }
     try {
-        const File job(startLimits((mode == L"poster" || mode == L"probe" ? 256ull : 160ull) << 20));
+        if (mode == L"stage-playback") {
+            const File job(startLimits(48ull << 20, 2400));
+            stagePlayback(argv[2], argv[3]);
+            std::puts("{}");
+            return 0;
+        }
+        const DWORD milliseconds = mode == L"probe" || mode == L"poster" ? 1250 :
+            mode == L"video-frame" ? 1100 : 5000;
+        const File job(startLimits((mode == L"poster" || mode == L"probe" || mode == L"video-frame" ||
+            mode == L"raw" ? 256ull : 160ull) << 20, milliseconds));
         ComApartment apartment;
         if (mode == L"probe") {
             probe(argv[2], argv[3]);
@@ -879,7 +959,9 @@ int wmain(int argc, wchar_t** argv) {
         {
             ComPtr<IWICImagingFactory> wic;
             check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
-            result = mode == L"poster" ? poster(wic.Get(), argv[2], bytes.Get(), posterExt) :
+            result = mode == L"font" ? fontPreview(wic.Get(), argv[2], bytes.Get(), font) :
+                mode == L"poster" || mode == L"video-frame" ?
+                    poster(wic.Get(), argv[2], bytes.Get(), posterExt, mode == L"video-frame" ? &frame : nullptr) :
                 image(wic.Get(), argv[2], bytes.Get(), mode, job.handle, page);
         }
         // Codecs are released before publishing. A stopped worker cannot leave a partial file.
@@ -888,6 +970,18 @@ int wmain(int argc, wchar_t** argv) {
             result.full.w, result.full.h, result.output.w, result.output.h);
         std::printf(",\"format\":\"%s\"", result.format);
         if (result.pageCount) std::printf(",\"pageCount\":%u,\"page\":%u", result.pageCount, page);
+        if (mode == L"font") {
+            std::printf(",\"font\":{\"name\":"); jsonString(font.name);
+            std::printf(",\"family\":"); jsonString(font.family);
+            std::printf(",\"weight\":%u,\"style\":\"%s\",\"hasCjk\":%s}",
+                font.weight, font.style, font.hasCjk ? "true" : "false");
+        }
+        if (mode == L"video-frame") {
+            require(frame.timestamp >= 0);
+            std::printf(",\"frameTime100ns\":%lld", frame.timestamp);
+            if (frame.next >= 0) std::printf(",\"nextPositionMs\":%lld", (frame.next + 9999) / 10000);
+            if (frame.raster) std::printf(",\"clipboardStatus\":\"%s\"", copyDib(*frame.raster));
+        }
         std::printf("}\n");
         return 0;
     } catch (Limit limit) {
@@ -897,4 +991,15 @@ int wmain(int argc, wchar_t** argv) {
         if (hr == STG_E_READFAULT) return static_cast<int>(Limit::Bytes);
     } catch (...) {}
     return 1;
+}
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    int argc = 0;
+    auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return 2;
+    // The CRT initializes stdout/stderr from STARTUPINFO's inherited handles
+    // even for a GUI executable. In particular, don't attach to any console.
+    const int result = runMedia(argc, argv);
+    LocalFree(argv);
+    return result;
 }

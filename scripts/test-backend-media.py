@@ -48,6 +48,21 @@ def main():
             assert (rendered["width"], rendered["height"]) == (3840, 2160), rendered
             assert rendered["imageWidth"] <= 2048 and rendered["imageWidth"] * rendered["imageHeight"] <= 3_000_000
 
+        timed = root / "timed.mp4"
+        encode("-f", "lavfi", "-i", "color=red:s=64x40:r=10:d=1",
+               "-f", "lavfi", "-i", "color=blue:s=64x40:r=10:d=1",
+               "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0",
+               "-c:v", "libx264", "-g", "40", "-keyint_min", "40", "-sc_threshold", "0",
+               "-pix_fmt", "yuv420p", timed)
+        for position, expected, channel in ((850, 8_000_000, 0), (1050, 10_000_000, 2), (1950, 19_000_000, 2)):
+            still = root / f"frame-{position}.jpg"
+            frame_reply = json.loads(run(suite / "PreviewMedia.exe", "video-frame", timed, still,
+                                         "--ext", "mp4", "--position-ms", str(position)))
+            assert frame_reply["frameTime100ns"] == expected, frame_reply
+            with Image.open(still) as frame_image:
+                pixel = frame_image.convert("RGB").getpixel((32, 20))
+                assert pixel[channel] > 180 and pixel[2 - channel] < 50, pixel
+
         large = root / "large.mp4"
         encode("-f", "lavfi", "-i", "color=c=blue:s=1280x720:r=2", "-t", "1",
                "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", large)
@@ -77,7 +92,7 @@ def main():
             assert (modern["width"], modern["height"]) == (64, 32), modern
         else:
             assert modern["notice"]["code"] == "image-codec-unavailable" and modern["noticeDetail"], modern
-        print("Backend media: five 4K posters, 128 MiB playback, animated originals and AVIF passed."
+        print("Backend media: five 4K posters, timestamped frames, 128 MiB playback, animated originals and AVIF passed."
               + (" Cross-volume playback passed." if cross_requests else ""))
 
 

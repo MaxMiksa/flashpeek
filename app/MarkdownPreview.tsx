@@ -1,9 +1,14 @@
-import { batch, cleanup, List, reduceMotion, Scroll, signal, Text, View } from "nsh";
+import { batch, cleanup, Image, List, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import type { Bounds, ListRef } from "nsh";
 import { Button, Editor, Popover, TextView } from "nsh/base";
-import type { TextViewCustomNode, TextViewStyles, TextViewTable } from "nsh/base";
+import type { TextViewCustomNode, TextViewImage, TextViewStyles, TextViewTable } from "nsh/base";
 import { firstMarkdownFrame, inlineLabel, markdownOptions, plainBlockName, plainBlockText,
   sectionSize, stageMarkdownPreview, tableBlockName, type OutlineEntry, type Section } from "./markdown-preview-plan";
+import { dirname, join } from "path";
+import { pathToFileURL } from "url";
+import { diagramBlock, prepareRichMarkdown, slideSections } from "./markdown-rich";
+import type { OfficeImage, OfficeSheet, OfficeSlide } from "./preview-content";
+import { MermaidPreview } from "./ui/MermaidPreview";
 import { documentExceedsTwoViewports, embeddedGridHeight } from "./preview-layout";
 import { worksheetPreview, type ColumnWindow, type Worksheet } from "./worksheet-preview";
 import { ChromeButton } from "./ui/PreviewChrome";
@@ -17,7 +22,7 @@ const column = { width: "100%" } as const;
 const plainViewport = { ...column, minWidth: 0, height: 200, backgroundColor: palette.codeBlock };
 const officeOptions = { ...markdownOptions, links: false, math: false };
 
-function PlainBlock(props: { readText: () => string; onFailure: () => void }) {
+function PlainBlock(props: { readText: () => string; onFailure: () => void; scale:number }) {
   const text = signal<string | undefined>(undefined);
   let frame: number | undefined;
   cleanup(() => cancelAnimationFrame(frame));
@@ -34,32 +39,50 @@ function PlainBlock(props: { readText: () => string; onFailure: () => void }) {
       });
     });
   }
-  return <View style={plainViewport} onLayout={load}>
+  return <View style={{...plainViewport,height:plainViewport.height * props.scale}} onLayout={load}>
     {() => text() === undefined ? null :
-      <Editor value={text()} style={{ ...viewport, backgroundColor: palette.codeBlock }}
+      <Editor value={text()} fontSize={13 * props.scale} lineHeight={20 * props.scale} style={{ ...viewport, backgroundColor: palette.codeBlock }}
         readOnly highlighting={false} lineNumbers={false} folding={false} indentGuides={false}
         activeLine={false} scrollBeyondLastLine={false}/>}
   </View>;
 }
 
 type PreviewProps = { body: string; styles: TextViewStyles; office?: boolean; workbook?: boolean; zh: boolean;
-  openingSize: Bounds["size"]; onReady: (plain: boolean) => void; onActionFocus: (focused: boolean) => void };
+  openingSize: Bounds["size"]; scale:number; request:string;
+  officeImages?:OfficeImage[]; officeSheets?:OfficeSheet[]; officeSlides?:OfficeSlide[];
+  onReady: (plain: boolean) => void; onActionFocus: (focused: boolean) => void };
 
 export function MarkdownPreview(props: PreviewProps) {
+  if (props.officeSlides?.length) return <SlidesPreview {...props} slides={props.officeSlides}/>;
   if (props.workbook) {
     const sheets = worksheetPreview(props.body);
     if (sheets.length) return <WorkbookPreview sheets={sheets} zh={props.zh} openingSize={props.openingSize}
-      onReady={props.onReady} onActionFocus={props.onActionFocus}/>;
+      scale={props.scale} hints={props.officeSheets} onReady={props.onReady} onActionFocus={props.onActionFocus}/>;
   }
   return <ReadingPreview {...props}/>;
 }
 
 function ReadingPreview(props: PreviewProps) {
   const source = props.body;
-  const options = props.office ? officeOptions : markdownOptions;
-  const first = firstMarkdownFrame(source, props.openingSize.height);
+  const zoom = (size:number) => size * props.scale;
+  const images = props.officeImages?.length ? new Map(props.officeImages.map(image => ["../" + image.asset,image])) : undefined;
+  const resolveImage = (url:string) => {
+    const image = images?.get(url);
+    return image ? {src:pathToFileURL(join(dirname(dirname(props.request)),image.asset)).href,
+      width:image.width,height:image.height} : undefined;
+  };
+  const styles = ():TextViewStyles => readingStyles(props.styles,props.scale);
+  function renderImage(image:TextViewImage) {
+    const width = typeof image.width === "number" ? image.width : 240;
+    const height = typeof image.height === "number" ? image.height : 160;
+    return <Image src={image.src} accessibilityLabel={image.alt === "Embedded image"
+      ? (props.zh ? "文档内嵌图片" : "Embedded image") : image.alt}
+      style={{width:zoom(width),maxWidth:"100%",aspectRatio:width / height,objectFit:"contain"}}/>;
+  }
+  const first = firstMarkdownFrame(source, props.openingSize.height, props.scale);
   const links = props.office ? "report" : "open";
   const mode = signal<"first" | "short" | "source" | "formatted">("first");
+  const shortDocument = signal<ReturnType<typeof TextView.parse> | undefined>(undefined);
   const sections = signal<Section[]>([]);
   const outline = signal<OutlineEntry[]>([]);
   let plainBlocks: Parameters<typeof plainBlockText>[0] = [];
@@ -67,9 +90,14 @@ function ReadingPreview(props: PreviewProps) {
   let list: ListRef | undefined;
   let offset = 0, firstOffset = 0;
   let stages: ReturnType<typeof stageMarkdownPreview> | undefined;
+  function hydrationOptions() {
+    return props.office ? {...officeOptions,images:!!images} : {...markdownOptions,math:source.includes("$")};
+  }
+  const parseRich:typeof TextView.parse = (body, options) =>
+    prepareRichMarkdown(TextView.parse(body, options), !!props.office, resolveImage);
   let reported: boolean | undefined;
   let frame: number | undefined;
-  cleanup(() => cancelAnimationFrame(frame));
+  cleanup(() => { cancelAnimationFrame(frame); stages = undefined; });
   function ready({ bounds }: { bounds: Bounds }) {
     const plain = mode() === "source";
     if (bounds.size.width <= 0 || reported === plain) return;
@@ -84,13 +112,18 @@ function ReadingPreview(props: PreviewProps) {
   }
   function hydrate() {
     frame = undefined;
-    stages ??= stageMarkdownPreview(source, TextView.parse, options, !props.office &&
-      documentExceedsTwoViewports({body:source, markdown:true, lineNumbers:false}, props.openingSize));
+    if (!stages) {
+      const options = hydrationOptions();
+      const rich = !!images || !props.office && (options.math || source.includes("mermaid"));
+      stages = stageMarkdownPreview(source, rich ? parseRich : TextView.parse, options,
+        !props.office && documentExceedsTwoViewports({body:source, markdown:true, lineNumbers:false}, props.openingSize));
+    }
     const deadline = Date.now() + 5;
     const append: Section[] = [];
     for (let i = 0; i < 128; i++) {
       const step = stages.next();
       if (step.done) {
+        stages = undefined;
         if (step.value.kind === "source") {
           mode.set("source");
           return;
@@ -98,9 +131,15 @@ function ReadingPreview(props: PreviewProps) {
         if (step.value.kind === "formatted") {
           publish(append);
           outline.set(step.value.outline);
-        } else if (!first.complete) {
-          firstOffset = offset;
-          mode.set("short");
+        } else {
+          const options = hydrationOptions(); // The "short" plan fits in 4 KiB.
+          const rich = !!images || !props.office && (options.math || source.includes("mermaid"));
+          if (!first.complete || rich) {
+            firstOffset = offset;
+            try {
+              batch(() => { shortDocument.set(rich ? parseRich(source, options) : undefined); mode.set("short"); });
+            } catch { mode.set("source"); }
+          }
         }
         return;
       }
@@ -122,10 +161,15 @@ function ReadingPreview(props: PreviewProps) {
     });
   }
   const renderCustom = (node: TextViewCustomNode) => {
+    if (node.name === diagramBlock && typeof node.data === "string") {
+      const code = node.data;
+      return <MermaidPreview code={code} zh={props.zh} scale={props.scale} fallback={() =>
+        <TextView document={{blocks:[{type:"codeBlock",language:"mermaid",code}]}} style={column} styles={styles()} selectable/>}/>;
+    }
     if (typeof node.data !== "number") return null;
     const id = node.data;
     if (node.name === plainBlockName)
-      return <PlainBlock readText={() => plainBlockText(plainBlocks, id, TextView.plainText)}
+      return <PlainBlock scale={props.scale} readText={() => plainBlockText(plainBlocks, id, TextView.plainText)}
         onFailure={() => { cancelAnimationFrame(frame); mode.set("source"); }}/>;
     const table = node.name === tableBlockName ? tables[id] : undefined;
     if (!table) return null;
@@ -139,30 +183,35 @@ function ReadingPreview(props: PreviewProps) {
       }
       return values;
     }
-    return <PreviewGrid grid={{ headers:columns(table.head), rowCount:rows.length, readRow:(i, window) => columns(rows[i], window) }}
+    return <PreviewGrid scale={props.scale} grid={{ headers:columns(table.head), rowCount:rows.length, readRow:(i, window) => columns(rows[i], window) }}
       label={props.zh ? "表格" : "Table"} height={embeddedGridHeight(rows.length)}
       openingWidth={props.openingSize.width - readingInset * 2} onActionFocus={props.onActionFocus}/>;
   };
   function render(current: ReturnType<typeof mode>) {
     if (current === "source" || (current === "first" && first.plain))
-      return <View style={{ ...viewport, paddingTop: chrome.height + space.xs, paddingHorizontal: space.sm }}>
-        <Editor value={current === "source" ? source : first.text}
+      return <View style={{ ...viewport, paddingTop: chrome.height + zoom(space.xs), paddingHorizontal: zoom(space.sm) }}>
+        <Editor fontSize={zoom(13)} lineHeight={zoom(20)} value={current === "source" ? source : first.text}
           style={{ ...viewport, backgroundColor: palette.canvas }} onLayout={ready}
           readOnly softWrap highlighting={false} activeLine={false} scrollBeyondLastLine={false}/>
       </View>;
-    if (current === "first" || current === "short")
+    if (current === "first" || current === "short") {
+      const document = current === "short" ? shortDocument() : undefined;
+      const body = current === "short" ? source : first.text;
       return <Scroll style={viewport} contentOffset={{y:firstOffset}} onScroll={e => { offset = e.offset.y; }}
-        contentStyle={{ ...verticalInsets, paddingHorizontal: readingInset, alignItems: "center" }}>
-        <TextView markdown={current === "short" ? source : first.text} options={options}
+        contentStyle={{...verticalInsets,paddingTop:chrome.height + zoom(space.sm),paddingBottom:zoom(space.reading),paddingHorizontal:zoom(readingInset),alignItems:"center"}}>
+        <TextView markdown={document ? undefined : body} document={document}
+          options={props.office ? officeOptions : {...markdownOptions,math:false}}
           links={current === "short" || first.complete ? links : "report"} selectable style={column}
-          styles={props.styles} onLayout={ready}/>
+          styles={styles()} renderCustom={document ? renderCustom : undefined}
+          renderImage={images ? renderImage : undefined} onLayout={ready}/>
       </Scroll>;
+    }
     return <View style={viewport} selectable>
-      <List ref={ref => { list = ref; }} each={sections()} estimatedItemSize={sectionSize * 24}
-        contentOffset={{ y:firstOffset }} style={viewport} contentStyle={verticalInsets}>
-        {section => <View style={{ alignItems: "center", paddingHorizontal: readingInset, paddingTop: section().inset }}>
+      <List ref={ref => { list = ref; }} each={sections()} estimatedItemSize={zoom(sectionSize * 24)}
+        contentOffset={{ y:firstOffset }} style={viewport} contentStyle={{...verticalInsets,paddingTop:chrome.height + zoom(space.sm),paddingBottom:zoom(space.reading)}}>
+        {section => <View style={{ alignItems: "center", paddingHorizontal:zoom(readingInset),paddingTop:zoom(section().inset) }}>
           <TextView document={section().document} links={links} selectable style={column}
-            styles={props.styles} renderCustom={renderCustom}/>
+            styles={styles()} renderCustom={renderCustom} renderImage={images ? renderImage : undefined}/>
         </View>}
       </List>
       <If when={outline().length > 0}>
@@ -203,34 +252,80 @@ function MarkdownOutline(props: { entries: OutlineEntry[]; zh: boolean; onJump: 
   </View>;
 }
 
-function WorkbookPreview(props: { sheets: Worksheet[]; zh: boolean; openingSize: Bounds["size"]; onReady: (plain: boolean) => void;
+function WorkbookPreview(props: { sheets: Worksheet[]; zh: boolean; openingSize: Bounds["size"]; scale:number;
+  hints?:OfficeSheet[]; onReady: (plain: boolean) => void;
   onActionFocus: (focused: boolean) => void }) {
-  const index = signal(0);
+  const index = signal(0), n = (size:number) => size * props.scale;
   const current = () => props.sheets[index()];
   let frame: number | undefined;
   cleanup(() => cancelAnimationFrame(frame));
-  return <View style={{...viewport,paddingTop:chrome.height + space.sm,paddingHorizontal:space.md,paddingBottom:space.md,gap:space.sm}}
+  return <View style={{...viewport,paddingTop:chrome.height + space.sm,paddingHorizontal:n(space.md),paddingBottom:n(space.md),gap:n(space.sm)}}
     onLayout={({bounds}) => {
       if (frame === undefined && bounds.size.width > 0) frame = requestAnimationFrame(() => props.onReady(false));
     }}>
     <View style={{flexDirection:"row",alignItems:"center",gap:space.sm}}>
       <View style={{flex:1,minWidth:0,gap:space.xs}}>
-        <Text style={{color:palette.fg,fontSize:type.h3,fontWeight:"600",numberOfLines:1}}>{current().name}</Text>
-        <Text style={{color:palette.fg,fontSize:type.chrome,numberOfLines:2}}>{current().caption}</Text>
+        <Text style={{color:palette.fg,fontSize:n(type.h3),fontWeight:"600",numberOfLines:1}}>{current().name}</Text>
+        <Text style={{color:palette.fg,fontSize:n(type.chrome),numberOfLines:2}}>{current().caption}</Text>
       </View>
       {props.sheets.length > 1 ? <View style={{flexDirection:"row",alignItems:"center",gap:space.xs}}
         onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}>
         <ChromeButton icon="previous" label={props.zh ? "上一张工作表" : "Previous sheet"} disabled={index() === 0}
           onPress={() => index.update(i => Math.max(0, i - 1))}/>
-        <Text style={{color:palette.fg,fontSize:type.chrome}}>{`${index() + 1} / ${props.sheets.length}`}</Text>
+        <Text style={{color:palette.fg,fontSize:n(type.chrome)}}>{`${index() + 1} / ${props.sheets.length}`}</Text>
         <ChromeButton icon="next" label={props.zh ? "下一张工作表" : "Next sheet"} disabled={index() + 1 === props.sheets.length}
           onPress={() => index.update(i => Math.min(props.sheets.length - 1, i + 1))}/>
       </View> : null}
     </View>
     <Each of={[index()]} key={value => value}>
       {sheet => props.sheets[sheet()].grid ? <PreviewGrid grid={props.sheets[sheet()].grid!} label={props.sheets[sheet()].name}
-        worksheet openingWidth={props.openingSize.width - space.md * 2}
+        worksheet scale={props.scale} sheet={props.hints?.[sheet()]} openingWidth={props.openingSize.width - space.md * 2}
         openingHeight={props.openingSize.height - chrome.height - 76} onActionFocus={props.onActionFocus}/> : null}
     </Each>
+  </View>;
+}
+
+function readingStyles(styles:TextViewStyles, scale:number):TextViewStyles {
+  const n = (size:number) => size * scale;
+  return {...styles, root:{...styles.root,fontSize:n(15),lineHeight:n(24)},
+    heading1:{fontSize:n(32),lineHeight:n(40)},heading2:{fontSize:n(24),lineHeight:n(32)},
+    heading3:{fontSize:n(19),lineHeight:n(26)},heading4:{fontSize:n(16),lineHeight:n(24)},
+    heading5:{fontSize:n(15),lineHeight:n(22)},heading6:{fontSize:n(14),lineHeight:n(21)},
+    code:{...styles.code,fontSize:n(13)},
+    codeBlock:{...styles.codeBlock,padding:n(space.sm)},
+    codeBlockCode:{fontSize:n(13),lineHeight:n(20)}};
+}
+
+function SlidesPreview(props:PreviewProps & {slides:OfficeSlide[]}) {
+  const sections = slideSections(props.body), selected = signal(props.slides[0].index);
+  const n = (size:number) => size * props.scale;
+  let ready:number | undefined;
+  cleanup(() => cancelAnimationFrame(ready));
+  return <View style={{...viewport,paddingTop:chrome.height + space.xs,flexDirection:"row"}}
+    onLayout={({bounds}) => {
+      if (ready === undefined && bounds.size.width > 0) ready = requestAnimationFrame(() => props.onReady(false));
+    }}>
+    <List each={props.slides} keyExtractor={slide => String(slide.index)} estimatedItemSize={n(88)}
+      accessibilityLabel={props.zh ? "幻灯片导航" : "Slide navigation"}
+      onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
+      style={{width:n(150),maxWidth:"40%",borderRightWidth:1,borderColor:palette.line,paddingHorizontal:n(space.xs)}}>
+      {slide => <Button accessibilityLabel={`${props.zh ? "幻灯片" : "Slide"} ${slide().index}: ${slide().title}`}
+        selected={selected() === slide().index} onPress={() => selected.set(slide().index)}
+        style={{minHeight:n(86),justifyContent:"center",padding:n(space.sm),gap:n(space.xs),
+          borderBottomWidth:1,borderColor:palette.line,backgroundColor:selected() === slide().index ? palette.selected : palette.canvas}}
+        hoverStyle={{backgroundColor:palette.hover}} focusVisibleStyle={{backgroundColor:palette.hover}}>
+        <Text style={{color:palette.fg,fontSize:n(type.chrome),fontWeight:"600",numberOfLines:2}}>
+          {slide().index} · {slide().title}
+        </Text>
+        {slide().snippet !== slide().title ? <Text style={{color:palette.secondary,fontSize:n(type.small),numberOfLines:2}}>
+          {slide().snippet}</Text> : null}
+      </Button>}
+    </List>
+    <Each of={[selected()]} key={index => index}>{index => <Scroll style={{flex:1,minWidth:0}}
+      contentStyle={{paddingHorizontal:n(space.lg),paddingVertical:n(space.sm)}}>
+      {sections.has(index()) ? <TextView markdown={sections.get(index())!} options={officeOptions}
+        links="report" selectable styles={readingStyles(props.styles,props.scale)}/> :
+        <Text style={{color:palette.fg,fontSize:n(type.body)}}>{props.zh ? "此页超出正文预览范围。" : "This slide is outside the excerpt."}</Text>}
+    </Scroll>}</Each>
   </View>;
 }

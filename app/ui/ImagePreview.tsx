@@ -1,29 +1,39 @@
-import { Clipboard, Image, OffscreenCanvas, Text, View, batch, effect, keymap, signal } from "nsh";
+import { Clipboard, Image, OffscreenCanvas, Text, View, batch, cleanup, effect, keymap, signal } from "nsh";
 import { currentWindow } from "nsh/desktop";
 import { readFile } from "fs/promises";
 import { Buffer } from "buffer";
 import { fileURLToPath } from "url";
 import { ChromeButton, PreviewStatus } from "./PreviewChrome";
 import { palette, space, type } from "./preview-theme";
+import type { FontSpecimen } from "../preview-content";
+import { visualCompensation, type VisualZoom } from "../preview-zoom";
 
 export function ImagePreview(props: {src:string; animated?:string; width:number; height:number;
   pixelWidth?:number; pixelHeight?:number; keyboard:() => boolean; zh:boolean;
+  visualZoom?:VisualZoom; scale?:number; font?:FontSpecimen;
   onReady:() => void; onError:() => void; onActionFocus:(focus:boolean) => void; onFeedback:(label:string) => void;
   onZoomChange:(zoomed:boolean) => void}) {
   const size = signal({width:0,height:0}), zoom = signal(1), quarter = signal(0);
   const pan = signal({x:0,y:0}), actual = signal(false), current = signal(props.animated ?? props.src);
   const broken = signal(false), loaded = signal(false);
+  const controls = signal(false);
+  let controlsFrame: number | undefined;
+  cleanup(() => cancelAnimationFrame(controlsFrame));
   const win = currentWindow(), zh = props.zh;
   let pointer: {x:number;y:number} | undefined, live = true;
   effect(() => () => { live = false; props.onZoomChange(false); });
   effect(() => { props.onZoomChange(actual() || zoom() !== 1); });
   const odd = () => quarter() % 2 === 1;
   const pixelWidth = props.pixelWidth ?? props.width, pixelHeight = props.pixelHeight ?? props.height;
-  const fit = () => Math.max(0.00001, Math.min(size().width / (odd() ? props.height : props.width),
-    size().height / (odd() ? props.width : props.height)));
-  const scale = () => actual() ? pixelWidth / props.width / (win.state()?.scaleFactor ?? 1) : fit() * zoom();
+  const fit = () => {
+    const content = odd() ? {width:props.height,height:props.width} : props;
+    const view = size();
+    return Math.max(0.00001, Math.min(view.width / content.width, view.height / content.height)) *
+      (props.visualZoom ? visualCompensation(view, content, props.visualZoom) : 1);
+  };
+  const scale = () => actual() ? pixelWidth / props.width / (win.state()?.scaleFactor ?? 1) * (props.scale ?? 1) : fit() * zoom();
   const width = () => props.width * scale(), height = () => actual() ?
-    pixelHeight / (win.state()?.scaleFactor ?? 1) : props.height * scale();
+    pixelHeight / (win.state()?.scaleFactor ?? 1) * (props.scale ?? 1) : props.height * scale();
   const overflow = () => ({x:Math.max(0, ((odd() ? height() : width()) - size().width) / 2),
     y:Math.max(0, ((odd() ? width() : height()) - size().height) / 2)});
   const canPan = () => overflow().x > 0.5 || overflow().y > 0.5;
@@ -65,6 +75,7 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
   }
   effect(() => props.keyboard() ? keymap.bind("mod+c", () => void copy(), {when:"always",overFocused:true}) : undefined);
   return <View style={{flex:1,minHeight:0,backgroundColor:palette.imageCanvas,overflow:"hidden"}}>
+    <View style={{flex:1,minHeight:0,overflow:"hidden"}}>
     <View focusable={false} style={{flex:1,minHeight:0,cursor:canPan() ? "grab" : "default"}}
       onLayout={({bounds}) => size.set(bounds.size)}
       onWheel={e => { if (e.delta.y) zoomBy(Math.exp(-Math.sign(e.delta.y) * Math.min(0.45, Math.abs(e.delta.y) *
@@ -87,13 +98,17 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
         <Image src={current()} fadeDuration={0}
           style={{position:"absolute",left:(size().width - width()) / 2 + offset().x,top:(size().height - height()) / 2 + offset().y,
             width:width(),height:height(),objectFit:"contain",rotate:quarter() * 90,pointerEvents:"none"}}
-          onLoad={() => { loaded.set(true); props.onReady(); }}
+          onLoad={() => {
+            loaded.set(true);
+            props.onReady();
+            if (controlsFrame === undefined) controlsFrame = requestAnimationFrame(() => controls.set(true));
+          }}
           onError={() => {
             if (current() !== props.src) current.set(props.src);
             else { broken.set(true); props.onError(); }
           }}/>}
     </View>
-    {!broken() ? <View role="toolbar" onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
+    {controls() && !broken() ? <View role="toolbar" onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
       style={{position:"absolute",bottom:space.sm,left:space.sm,flexDirection:"row",alignItems:"center",gap:space.xs}}>
       <ChromeButton icon="zoomOut" label={zh ? "缩小" : "Zoom out"} scrim disabled={scale() <= fit()} onPress={() => zoomBy(1 / 1.25)}/>
       <ChromeButton icon="zoomIn" label={zh ? "放大" : "Zoom in"} scrim disabled={scale() >= fit() * 8} onPress={() => zoomBy(1.25)}/>
@@ -105,6 +120,16 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
         paddingHorizontal:space.sm,paddingVertical:space.xs,fontSize:type.chrome}}>
         {String(actual() ? 100 : Math.round(scale() * (win.state()?.scaleFactor ?? 1) * props.width / pixelWidth * 100)) + "%"}
       </Text> : null}
+    </View> : null}
+    </View>
+    {props.font ? <View style={{paddingHorizontal:space.md * (props.scale ?? 1),paddingVertical:space.sm * (props.scale ?? 1),
+      borderTopWidth:1,borderColor:palette.line,backgroundColor:palette.canvas}}>
+      <Text style={{color:palette.fg,fontSize:type.body * (props.scale ?? 1),fontWeight:"600"}}>{props.font.name}</Text>
+      <Text style={{color:palette.secondary,fontSize:type.chrome * (props.scale ?? 1)}}>
+        {props.font.family} · {zh ? "字重 " : "Weight "}{props.font.weight} · {zh ?
+          ({normal:"常规",italic:"斜体",oblique:"倾斜"}[props.font.style] ?? props.font.style) : props.font.style}
+        {props.font.hasCjk ? "" : zh ? " · 中文样本使用替代字体" : " · Chinese sample uses a fallback font"}
+      </Text>
     </View> : null}
   </View>;
 }

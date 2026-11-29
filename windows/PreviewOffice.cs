@@ -18,6 +18,12 @@ internal sealed partial class PreviewOffice
     private readonly Stopwatch clock;
     private readonly bool zh;
     private readonly Markdown output = new Markdown();
+    private readonly List<object> slideHints = new List<object>(), sheetHints = new List<object>(), images = new List<object>();
+    private readonly Func<Stream, string, Func<bool>, object> stageImage;
+    private readonly Stopwatch imageClock = Stopwatch.StartNew();
+    private readonly Dictionary<string, string> imageNames = new Dictionary<string, string>(StringComparer.Ordinal);
+    private int imageBudget = 16 * 1024 * 1024, imageAttempts, cellHintBudget = 2800;
+    private bool readingOutline;
     private int remaining = PackageXmlLimit;
 
     private sealed class XmlLimit : IOException { }
@@ -28,7 +34,8 @@ internal sealed partial class PreviewOffice
         return ext == "docx" || ext == "xlsx" || ext == "pptx" || ext == "doc" || ext == "xls" || ext == "ppt";
     }
 
-    internal static string Read(Stream file, string ext, bool zh, Func<bool> current, Dictionary<string, object> data)
+    internal static string Read(Stream file, string ext, bool zh, Func<bool> current, Dictionary<string, object> data,
+        Func<Stream, string, Func<bool>, object> stageImage = null)
     {
         if (ext == "doc" || ext == "xls" || ext == "ppt") return Legacy;
         byte[] magic = new byte[8], compound = { 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1 };
@@ -44,7 +51,7 @@ internal sealed partial class PreviewOffice
         using (var zip = new ZipArchive(file, ZipArchiveMode.Read, true))
         {
             if (zip.Entries.Count != flags.Count) throw new InvalidDataException();
-            var office = new PreviewOffice(zip, checksums, zh, current, clock);
+            var office = new PreviewOffice(zip, checksums, zh, current, clock, stageImage);
             try
             {
                 if (ext == "docx") office.Word();
@@ -61,13 +68,18 @@ internal sealed partial class PreviewOffice
             data["body"] = office.output.ToString();
             data["bodyFormat"] = "office-markdown";
             data["truncated"] = office.output.Truncated;
+            if (ext == "pptx") data["officeSlides"] = office.slideHints;
+            if (ext == "xlsx") data["officeSheets"] = office.sheetHints;
+            if (office.images.Count > 0) data["officeImages"] = office.images;
             return null;
         }
     }
 
-    private PreviewOffice(ZipArchive zip, List<uint> checksums, bool zh, Func<bool> current, Stopwatch clock)
+    private PreviewOffice(ZipArchive zip, List<uint> checksums, bool zh, Func<bool> current, Stopwatch clock,
+        Func<Stream, string, Func<bool>, object> stageImage)
     {
         this.zh = zh; this.current = current; this.clock = clock;
+        this.stageImage = stageImage;
         for (int i = 0; i < zip.Entries.Count; i++)
         {
             VerifyTime();
@@ -97,7 +109,7 @@ internal sealed partial class PreviewOffice
             if (reader.MoveToContent() != XmlNodeType.Element || !Is(reader, local, ns))
                 throw new InvalidDataException("Unexpected Office part root.");
             visit(reader);
-            if (!output.Full)
+            if (!output.Full || readingOutline)
                 while (Next(reader)) { } // validate trailing XML as well
         }
     }
@@ -139,7 +151,7 @@ internal sealed partial class PreviewOffice
     {
         if (reader.IsEmptyElement) return;
         int depth = reader.Depth;
-        while (!output.Full && Next(reader) && reader.Depth > depth)
+        while ((!output.Full || readingOutline) && Next(reader) && reader.Depth > depth)
             if (reader.Depth == depth + 1 && reader.NodeType == XmlNodeType.Element) visit(reader);
     }
 
@@ -285,6 +297,21 @@ internal sealed partial class PreviewOffice
     }
 
     private string Local(string en, string cn) { return zh ? cn : en; }
+
+    private static string PlainHint(string value, int limit)
+    {
+        if (value == null) return "";
+        int n = Math.Min(value.Length, limit);
+        if (n != 0 && n < value.Length && Char.IsHighSurrogate(value[n - 1])) --n;
+        var result = new StringBuilder(n);
+        for (int i = 0; i < n; ++i)
+        {
+            char c = value[i];
+            result.Append(Char.IsWhiteSpace(c) || Char.IsControl(c) ||
+                Char.GetUnicodeCategory(c) == UnicodeCategory.Format ? ' ' : c);
+        }
+        return result.ToString().Trim();
+    }
 
     private sealed class Markdown
     {

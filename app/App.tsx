@@ -1,5 +1,5 @@
-import { Clipboard, View, batch, computed, effect, keymap, mount, signal } from "nsh";
-import type { MouseEvent } from "nsh";
+import { Clipboard, Text, View, batch, computed, effect, keymap, mount, signal } from "nsh";
+import type { MouseEvent, ViewRef } from "nsh";
 import { AlertDialog, Editor, TextView } from "nsh/base";
 import type { EditorRef } from "nsh/base";
 import { Application, currentWindow, displays } from "nsh/desktop";
@@ -9,37 +9,25 @@ import process from "process";
 import { pathToFileURL } from "url";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { ImageBudget, skipHighlighting } from "./load-budget";
-import { isOfficeMarkdown, isOverview, isPlayback, isRaster, isVisualSource, validFolderPages,
-  validOfficeFields, whole, type FolderPages, type Overview, type Playback, type VisualSource } from "./preview-content";
+import { isOfficeMarkdown, parseTextReply, type TextAction } from "./preview-content";
+import { previewPayload, type Item } from "./preview-payload";
 import { minWindow, previewWindowSize } from "./preview-layout";
-import { isNotice, noticeReason, readOnlyFrom, readOnlyLabel, type Notice, type ReadOnlyReason } from "./preview-notice";
-import { boundedJson, optionalStat, requestCancelled, requestOperation, waitForRequest } from "./request-files";
-import { PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
+import { nextZoom, physicalZoomKey, unscaledVisual, zoomBounds } from "./preview-zoom";
+import { noticeReason, readOnlyLabel } from "./preview-notice";
+import { boundedJson, optionalStat, publishReady, requestCancelled, requestOperation, waitForRequest, writePinned } from "./request-files";
+import { ChromeTextButton, PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
 import { MediaPreview } from "./ui/MediaPreview";
 import { OverviewPreview } from "./ui/OverviewPreview";
 import { PdfPreview } from "./ui/PdfPreview";
 import { ImagePreview } from "./ui/ImagePreview";
 import { SearchBar, type SearchNavigation } from "./ui/SearchBar";
 import { PreviewGrid } from "./ui/PreviewGrid";
-import { chrome, motion, palette, shortcuts, space, type } from "./ui/preview-theme";
-import { canReloadDraft, configExtension, hasUnsavedDraft, isNavigable, isNewVersion, launchMonitor,
+import { chrome, markdownStyles, motion, palette, shortcuts, space, type } from "./ui/preview-theme";
+import { canReloadDraft, configExtension, hasUnsavedDraft, isNewVersion, launchMonitor,
   navigationKeys, parseDelimited, replacementReply, type Direction, type Navigable } from "./preview-interaction";
-import { inertSvg } from "./visual-source";
 import { canParseMarkdownForSearch, markdownOptions } from "./markdown-preview-plan";
 import manifest from "./nsh.json";
 
-type Item = {
-  request: string; name: string; size: number; openable: boolean; zh: boolean;
-  image?: string; width?: number; height?: number; body?: string; ext?: string; truncated?: boolean;
-  bodyFormat?: "office-markdown";
-  imageWidth?: number; imageHeight?: number; poster?: boolean; pageCount?: number; page?: number;
-  pdfText?: true; pdfTextPage?: true;
-  overview?: Overview; media?: Playback; folderPages?: FolderPages; archiveEntry?: true; archiveFormat?: string;
-  editable?: boolean; saveMode?: "manual"; notice?: Notice; noticeDetail?: string;
-  readOnlyReason?: ReadOnlyReason; encoding?: string; visualSource?: VisualSource; locatable?: boolean;
-  navigable?: Navigable; reloadable?: true; supersedes?: string;
-  svgPreview?: ReturnType<typeof inertSvg>;
-};
 type DismissAction = "closed" | "open" | "locate";
 type SaveStatus = "editable" | "dirty" | "saving" | "saved" | "conflict" | "limit" | "invalid" | "error";
 type Draft = {
@@ -67,9 +55,10 @@ function requestPath(input: string) {
 function mark(request: string, kind: "presented" | "ready" | "failed" | DismissAction | "recycle" | "blocked",
     pid = "") {
   const dir = dirname(request);
-  if (kind !== "ready" && kind !== "recycle") return writeFile(join(dir, kind), "").catch(() => {});
+  if (kind === "ready") return publishReady(request).catch(() => {});
+  if (kind !== "recycle") return writeFile(join(dir, kind), "").catch(() => {});
   const tmp = join(dir, kind + ".tmp");
-  return writeFile(tmp, kind === "ready" ? "dismiss-v1" : pid)
+  return writeFile(tmp, pid)
     .then(() => rename(tmp, join(dir, kind))).catch(() => {});
 }
 
@@ -110,16 +99,6 @@ function editorHasLineNumbers(ext: string) {
   return Boolean(ext && !["txt", "md", "markdown", "log"].includes(ext));
 }
 
-const markdownStyles = {
-  root:{fontSize:type.body,lineHeight:24,color:palette.fg},
-  heading1:{fontSize:type.h1,lineHeight:40},
-  heading2:{fontSize:type.h2,lineHeight:32},
-  heading3:{fontSize:type.h3,lineHeight:26},
-  link:{color:palette.link},
-  code:{backgroundColor:palette.inlineCode},
-  codeBlock:{backgroundColor:palette.codeBlock,borderColor:palette.line},
-};
-
 async function readAutoHide() {
   if (!topBarPreference) return true;
   try {
@@ -158,7 +137,12 @@ function App() {
   const win = currentWindow();
   const item = signal<Item | null>(null);
   const saveStatus = signal<SaveStatus>("editable");
-  const pinned = signal(true);
+  const pinned = signal(false);
+  const zoom = signal(100), visualZoom = signal(unscaledVisual);
+  const scale = () => zoom() / 100;
+  const scaled = (points:number) => points * scale();
+  const chunk = signal<Item["textPaging"]>(undefined), chunkBusy = signal(false), chunkChanged = signal(false);
+  let chunkRevision = 0;
   const update = signal("");
   const feedback = signal("");
   const viewBody = signal("");
@@ -185,8 +169,13 @@ function App() {
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
   let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
+  let updateTimer: ReturnType<typeof setTimeout> | undefined;
+  let updateCheckedAt = -Infinity;
   let viewportHeight = 0;
+  let rootView:ViewRef | undefined;
+  let needsKeyTarget = false;
   let openingSize = minWindow;
+  let windowBase = minWindow;
   const decoded = new ImageBudget();
   let serial = 0, lastRequest = "", timer: ReturnType<typeof setTimeout>;
   let queued: {request: string; ticket: number} | undefined;
@@ -206,10 +195,66 @@ function App() {
   const editing = () => Boolean(item()?.editable && (sourceMode() || editorFocused()));
   let paintedRequest = "";
   const dismissing = signal(false);
+  let pinWrite = Promise.resolve();
+  function syncPin(request:string, enabled:boolean) {
+    pinWrite = pinWrite.then(async () => writePinned(request, enabled ? await runnerPid : null,
+      () => pinned() && item()?.request === request && paintedRequest === request)).catch(() => {
+      const f = item();
+      if (f?.request === request && pinned() === enabled) showFeedback(f.zh ?
+        "无法同步并排预览状态" : "Couldn’t sync comparison window state");
+    });
+    return pinWrite;
+  }
   function togglePin() {
     const enabled = !pinned();
     win.set({level:enabled ? "floating" : "normal"});
     pinned.set(enabled);
+    const f = item();
+    if (f && (!enabled || paintedRequest === f.request)) void syncPin(f.request, enabled);
+  }
+  function setZoom(direction:-1 | 0 | 1) {
+    if (!item() || dismissing()) return;
+    const percent = nextZoom(zoom(), direction), factor = percent / 100;
+    const state = win.state();
+    const work = state?.display?.visibleBounds;
+    if (percent !== zoom() && state && work) {
+      const frame = zoomBounds(windowBase, state.bounds, work, minWindow, factor);
+      win.set({minSize:{width:Math.min(work.size.width, minWindow.width),height:Math.min(work.size.height,minWindow.height)}});
+      win.setBounds(frame);
+      updateVisualZoom(frame.size,factor);
+    } else if (!work) updateVisualZoom(windowBase,factor);
+    zoom.set(percent);
+    showFeedback(`${percent}%`);
+  }
+  function updateVisualZoom(size:typeof minWindow, factor:number) {
+    visualZoom.set({factor,delta:{width:size.width - windowBase.width,height:size.height - windowBase.height}});
+  }
+  async function changeChunk(action:TextAction) {
+    const f = item(), page = chunk();
+    if (!f || !page || chunkBusy() || chunkChanged() || paintedRequest !== f.request ||
+        action === "next" && !page.hasNext || action === "prev" && !page.hasPrevious) return;
+    chunkBusy.set(true);
+    const revision = ++chunkRevision, current = () => item() === f && !dismissing();
+    const offset = action === "next" ? page.chunkEnd : action === "prev" ? page.chunkStart : undefined;
+    try {
+      const response = await requestOperation(f.request, "text-chunk", {revision,action,offset},
+        value => parseTextReply(value, revision, page.totalBytes, action), current);
+      if (!current()) return;
+      if (response.status === "ok") {
+        batch(() => { viewBody.set(response.body); chunk.set(response.paging); searchCount.set({count:0,current:0}); });
+        requestAnimationFrame(() => {
+          if (item() !== f || chunk() !== response.paging) return;
+          if (action === "tail") sourceEditor?.run("moveDocumentEnd");
+          else sourceEditor?.run("moveDocumentStart");
+        });
+      } else if (response.status === "changed") {
+        chunkChanged.set(true);
+        showFeedback(f.zh ? "文件已变更，请重新打开预览。" : "File changed. Reopen the preview.");
+      } else if (response.status === "end") {
+        showFeedback(f.zh ? "没有更多内容" : "No more content");
+      } else throw Error("Text chunk unavailable");
+    } catch { if (current()) showFeedback(f.zh ? "无法读取此段，可重试。" : "Couldn’t read this section. Try again."); }
+    finally { if (item() === f) chunkBusy.set(false); }
   }
   function showFeedback(label: string) {
     clearTimeout(feedbackTimer);
@@ -298,6 +343,7 @@ function App() {
   async function hide(action: DismissAction = "closed") {
     const closing = ++serial;
     clearTimeout(timer);
+    clearTimeout(updateTimer);
     if (queued) void mark(queued.request, "closed");
     queued = undefined;
     const request = item()?.request;
@@ -314,7 +360,10 @@ function App() {
       sourceEditorMounted.set(false);
       plainMarkdown.set(false);
     });
-    if (request) await mark(request, action);
+    if (request) {
+      await syncPin(request, false);
+      await mark(request, action);
+    }
     if (!recycle && closing === serial) arm(0);
   }
   function setStatus(edit: Draft, status: SaveStatus) {
@@ -423,7 +472,7 @@ function App() {
     const ticket = serial;
     const current = () => ticket === serial && item() === from && !recycle;
     const revision = ++replacementRevision;
-    let result: "unavailable" | "image-budget" | "failed" | undefined;
+    let result: "unavailable" | "failed" | undefined;
     try {
       const reply = await requestOperation(from.request, reload ? "reload" : "navigate",
         reload ? {revision} : {revision, direction:change.direction},
@@ -432,7 +481,7 @@ function App() {
       else if (current()) {
         const request = requestPath(join(dirname(dirname(from.request)), reply.request, "request.previewreq"));
         if (!request || request === from.request) throw Error("Invalid replacement");
-        result = await load(request, ticket, {from, allowed, reload});
+        await load(request, ticket, {from, allowed, reload});
       }
     } catch { result = "failed"; }
     finally { replacing = false; }
@@ -440,7 +489,6 @@ function App() {
     const zh = from.zh;
     showFeedback(!allowed() && !reload ? (zh ? "已保留未保存的修改" : "Unsaved changes kept") :
       reload ? (zh ? "无法重新加载磁盘版本，草稿已保留" : "Couldn’t reload the disk version. Draft kept.") :
-      result === "image-budget" ? (zh ? "图像预览已达上限，请重新打开以继续" : "Image preview limit reached. Reopen Preview to continue.") :
       result === "unavailable" ? (zh ? "该方向没有可预览的文件" : "No file to preview in that direction.") :
       (zh ? "无法切换文件" : "Couldn’t switch files"));
   }
@@ -558,12 +606,26 @@ function App() {
   }
   function painted(f: Item) {
     if (item() !== f || paintedRequest === f.request) return;
-    paintedRequest = f.request;
+    const request = paintedRequest = f.request;
+    clearTimeout(updateTimer);
+    if (Date.now() - updateCheckedAt >= 60_000) {
+      // Not on the first paint or in the Markdown hydration callback.
+      updateTimer = setTimeout(() => {
+        if (item()?.request !== request) return;
+        void pendingUpdate().then(value => {
+          if (!item() || recycle) return;
+          updateCheckedAt = Date.now();
+          update.set(value);
+        });
+      }, 180);
+    }
+    if (win.state()?.focused) confirmKeyTarget();
     // Activate only once rendered; a failed image should not steal focus from its host.
     void mark(f.request, "presented").then(async () => {
       if (item() !== f) return;
       await mark(f.request, "ready");
-      if (f.supersedes) await mark(f.supersedes, "closed");
+      if (item() === f) await syncPin(f.request, pinned());
+      if (f.supersedes) { await syncPin(f.supersedes, false); await mark(f.supersedes, "closed"); }
     });
   }
   function failed(f: Item) {
@@ -581,7 +643,7 @@ function App() {
     });
     win.hide();
     arm();
-    void mark(f.request, "failed");
+    void syncPin(f.request, false).then(() => mark(f.request, "failed"));
   }
   function receive(path: string) {
     const request = requestPath(path);
@@ -609,7 +671,7 @@ function App() {
     }
   }
   async function load(request: string, ticket: number,
-      handoff?: {from:Item; allowed:() => boolean; reload:boolean}): Promise<"image-budget" | undefined> {
+      handoff?: {from:Item; allowed:() => boolean; reload:boolean}): Promise<void> {
     const stale = () => {
       if (ticket === serial && !recycle && (!handoff || item() === handoff.from)) return false;
       if (handoff) void mark(request, "blocked");
@@ -623,53 +685,12 @@ function App() {
       if (stale()) return;
       if (!status) { abandon(); return; }
       if (!status.isFile() || !status.size || status.size > 1024 * 1024) throw Error("Invalid request");
-      const payload = await readFile(request, "utf8");
+      let payload = await readFile(request, "utf8");
       if (stale()) return;
-      const data = JSON.parse(payload);
-      if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid request");
-      const has = (key: string) => data[key] !== undefined;
-      if (typeof data.name !== "string" || data.name.length > 255 ||
-          !validOfficeFields(data) ||
-          !Number.isSafeInteger(data.size) || data.size < 0 ||
-          Number(has("notice")) + Number(has("image")) + Number(has("body")) + Number(has("overview")) + Number(has("media")) !== 1 ||
-          (has("encoding") && (typeof data.encoding !== "string" || !/^[a-z\d-]{1,24}$/i.test(data.encoding))) ||
-          (has("locatable") && typeof data.locatable !== "boolean") ||
-          (has("navigable") && !isNavigable(data.navigable)) ||
-          (has("reloadable") && data.reloadable !== true && data.reloadable !== false) ||
-          (has("noticeDetail") && (typeof data.noticeDetail !== "string" || data.noticeDetail.length > 1000)) ||
-          (has("pageCount") && (!has("image") || data.poster === true || !whole(data.pageCount, 1, 0x7fffffff))) ||
-          (has("page") && (!has("pageCount") || !whole(data.page, 1, data.pageCount))) ||
-          (has("pdfText") && (data.pdfText !== true || !has("page"))) ||
-          (has("pdfTextPage") && (data.pdfTextPage !== true || !has("page"))) ||
-          (has("visualSource") && (!isVisualSource(data.visualSource, has("body"), has("image")) || has("page"))) ||
-          (has("folderPages") && !validFolderPages(data.folderPages, data.overview)) ||
-          (has("archiveEntry") && (data.archiveEntry !== true || !has("overview") || data.overview?.kind === "folder")) ||
-          (has("archiveFormat") && (!has("overview") || !/^(?:zip|rar|7z|tar|gz|tgz|bz2|xz)$/.test(data.archiveFormat))) ||
-          (has("notice") ? !isNotice(data.notice) : has("image") ? !isRaster(data) :
-            has("overview") ? !isOverview(data.overview) : has("media") ? !isPlayback(data.media, data.size) :
-              typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
+      const parsed: unknown = JSON.parse(payload);
+      payload = "";
+      const next = await previewPayload(parsed, request, handoff?.from.request);
       await preferenceReady;
-      const readOnlyReason = data.notice ? undefined : readOnlyFrom({...data, encoding:data.encoding?.toLowerCase()});
-      const canEdit = !isOfficeMarkdown(data) && !readOnlyReason && data.visualSource?.kind !== "svg" &&
-        typeof data.body === "string" && !data.truncated;
-      const manual = canEdit && data.saveMode === "manual";
-      const next: Item = { ...data, request, readOnlyReason, saveMode: manual ? "manual" : undefined,
-        zh:data.zh === true, openable:data.openable === true,
-        reloadable:data.reloadable === true ? true : undefined, supersedes:handoff?.from.request,
-        svgPreview:data.visualSource?.kind === "svg" && !data.truncated ? inertSvg(data.body) : undefined,
-        editable: canEdit && (manual || data.editable === true) };
-      if (next.image) {
-        const info = await lstat(join(dirname(dirname(request)), next.image));
-        if (!info.isFile() || info.size < 1 || info.size > 12 * 1024 * 1024) throw Error("Invalid staged image");
-      }
-      if (next.media) {
-        const info = await lstat(join(dirname(request), next.media.asset));
-        if (!info.isFile() || info.size !== next.size) throw Error("Invalid staged media");
-      }
-      if (next.visualSource && next.visualSource.kind !== "svg") {
-        const info = await optionalStat(join(dirname(request), next.visualSource.asset));
-        if (!info?.isFile() || info.size < 1 || info.size > 32 * 1024 * 1024) next.visualSource = undefined;
-      }
       const [stopped, present] = await Promise.all([requestCancelled(request), optionalStat(request)]);
       if (stopped || !present) { abandon(); return; }
       if (stale()) return;
@@ -682,12 +703,11 @@ function App() {
       const old = item()?.request;
       if (next.image && !decoded.reserve(join(dirname(dirname(request)), next.image),
         next.imageWidth ?? next.width!, next.imageHeight ?? next.height!)) {
-        if (handoff) {
-          void mark(request, "blocked");
-          return "image-budget";
-        }
         recycle = request;
-        await Promise.all([hide(), markRecycle(request)]);
+        // Let the old request's owner transfer the staged candidate before
+        // seeing the close. An unsaved draft has already vetoed this branch.
+        await markRecycle(request);
+        await hide();
         Application.quit();
         return;
       }
@@ -702,7 +722,7 @@ function App() {
       const preferred = firstWindow ? launchMonitor(monitorHint, screens) : undefined;
       const display = preferred?.display ?? state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
       const svg = next.svgPreview;
-      const sep = next.body !== undefined ? delimiter(next) : undefined;
+      const sep = next.body !== undefined && !next.textPaging ? delimiter(next) : undefined;
       const invalidTable = Boolean(sep && !parseDelimited(next.body!, sep));
       const content = next.notice ? {notice:true as const} : next.overview
         ? {panel:{width:630,height:Math.min(520, 160 + next.overview.entries.length * 32)}} : next.media
@@ -714,6 +734,7 @@ function App() {
       const work = preferred?.work ?? display?.visibleBounds;
       const size = previewWindowSize(content, display?.bounds.size, work?.size);
       openingSize = handoff && state ? state.bounds.size : size;
+      if (!handoff) windowBase = size;
       batch(() => {
         resetChrome();
         item.set(next);
@@ -722,26 +743,33 @@ function App() {
         sourceMode.set(invalidTable);
         sourceEditorMounted.set(invalidTable);
         plainMarkdown.set(false);
+        chunk.set(next.textPaging);
+        chunkBusy.set(false);
+        chunkChanged.set(false);
+        chunkRevision = 0;
         viewBody.set(next.body ?? "");
       });
       if (!handoff) {
-        if (old && old !== request) void mark(old, "closed");
-        win.set({ minSize:{width:Math.min(size.width, minWindow.width),height:Math.min(size.height, minWindow.height)} });
+        if (old && old !== request) void syncPin(old, false).then(() => mark(old, "closed"));
         if (work) {
-          win.setBounds({size,origin:{x:Math.round(work.origin.x + (work.size.width - size.width) / 2),
-            y:Math.round(work.origin.y + (work.size.height - size.height) / 2)}});
+          const frame = zoomBounds(size, work, work, minWindow, scale());
+          win.set({minSize:{width:Math.min(frame.size.width,minWindow.width),height:Math.min(frame.size.height,minWindow.height)}});
+          updateVisualZoom(frame.size,scale());
+          win.setBounds(frame);
         } else {
+          updateVisualZoom(size,scale());
+          win.set({minSize:minWindow});
           win.setBounds({size});
           win.center();
         }
         firstWindow = false;
+        needsKeyTarget = true;
         win.show();
       }
       win.set({title: next.name + " — Preview"});
-      void pendingUpdate().then(value => { if (item() === next) update.set(value); });
       requestAnimationFrame(() => {
         if (item() !== next) return;
-        if (!next.image && (!isMarkdown(next) || sep || next.visualSource?.kind === "svg") && !svg) painted(next);
+        if (!next.image && (next.textPaging || !isMarkdown(next) || sep || next.visualSource?.kind === "svg") && !svg) painted(next);
       });
     } catch {
       if (stale()) return;
@@ -763,19 +791,27 @@ function App() {
     const request = requestPath(arg.slice(dismissArg.length));
     if (!request || request !== item()?.request) return;
     if (args[1] === "--space") {
-      if (item()?.media) { mediaSpace?.(); return; }
+      if (mediaSpace) { mediaSpace(); return; }
       if (editing() || searchOpen() || actionFocused()) return;
     } else if (searchOpen()) { closeSearch(); return; }
     void dismiss().catch(() => {});
   });
   Application.on("quit", async () => {
+    clearTimeout(updateTimer);
     const request = item()?.request;
-    if (item()?.media) item.set(null); // Release the native player before the host removes the asset.
-    await Promise.all([preferenceWrite, ...recycleMarks.values(), request ? mark(request, "closed") : undefined]);
+    if (item()) item.set(null); // Release native players before the host removes assets.
+    await Promise.all([preferenceWrite, ...recycleMarks.values(),
+      request ? syncPin(request, false).then(() => mark(request, "closed")) : pinWrite]);
   });
   win.set({ closeOnPress: false, activate: false, minSize:minWindow });
   win.on("closePress", () => { void dismiss().catch(() => {}); });
-  win.on("focusChange", ({focused}) => { if (!focused) clearHover(); });
+  function confirmKeyTarget() {
+    if (needsKeyTarget && rootView && item()?.request === paintedRequest) {
+      needsKeyTarget = false;
+      rootView.focus();
+    }
+  }
+  win.on("focusChange", ({focused}) => { if (focused) confirmKeyTarget(); else clearHover(); });
   effect(() => {
     if (!item() || dismissing()) return;
     return keymap.bind("escape", () => { if (searchOpen()) closeSearch(); else void dismiss().catch(() => {}); },
@@ -784,7 +820,7 @@ function App() {
   effect(() => {
     if (!item() || editing() || dismissing() || actionFocused() || searchOpen()) return;
     return keymap.bind("space", () => {
-      if (item()?.media) mediaSpace?.();
+      if (mediaSpace) mediaSpace();
       else if (item() && !editing() && !actionFocused()) void dismiss().catch(() => {});
     },
       { when: "always", forFocus: true, overFocused: true });
@@ -797,6 +833,10 @@ function App() {
       [shortcuts.file.key]: openFile,
       [shortcuts.autoHide.key]: toggleAutoHide,
       [shortcuts.pin.key]: togglePin,
+      "mod+plus": () => setZoom(1),
+      "mod+shift+plus": () => setZoom(1),
+      "mod+minus": () => setZoom(-1),
+      "mod+0": () => setZoom(0),
     }, { when: "always", overFocused: true });
   });
   effect(() => {
@@ -816,31 +856,33 @@ function App() {
   });
   if (!reading) arm();
 
-  return <View style={{flex:1,overflow:"hidden",backgroundColor:palette.canvas}}
+  return <View ref={ref => { rootView = ref; }} focusable style={{flex:1,overflow:"hidden",backgroundColor:palette.canvas}}
+    onKeyDown={event => {
+      if (event.repeat || event.defaultPrevented || !event.modifiers.control || event.modifiers.alt || event.modifiers.platform) return;
+      const direction = physicalZoomKey(event.code,event.key);
+      if (direction !== undefined) setZoom(direction);
+    }}
     onLayout={({bounds}) => { viewportHeight = bounds.size.height; }}
     onMouseMove={autoHide() ? trackPointer : undefined} onMouseLeave={autoHide() ? leaveTop : undefined}>
     {() => {
       const f = item();
       if (!f) return null;
       const ext = extension(f);
-      const sep = f.body !== undefined ? delimiter(f) : undefined;
+      const sep = f.body !== undefined && !f.textPaging ? delimiter(f) : undefined;
       const svgMode = f.visualSource?.kind === "svg";
-      const markdown = !svgMode && !sep && isMarkdown(f);
+      const markdown = !svgMode && !sep && !f.textPaging && isMarkdown(f);
       const svg = f.svgPreview;
       const grid = computed(() => sep ? parseDelimited(viewBody(), sep) : null);
       const ordinaryEditor = () => !svgMode && !markdown && !grid();
       const textMode = () => ordinaryEditor() || sourceMode();
       const formattedSearch = () => !f.overview && searchOpen() && !textMode() && f.body !== undefined;
-      let plainSearchCache: {source:string; text:string} | undefined;
       function plainSearchText() {
         const body = viewBody();
-        if (plainSearchCache?.source === body) return plainSearchCache.text;
         let text = body;
         try {
           if (markdown && canParseMarkdownForSearch(body)) text = TextView.plainText(TextView.parse(body,
             isOfficeMarkdown(f) ? {...markdownOptions,links:false,math:false} : markdownOptions)) || body;
         } catch { /* Keep the staged source searchable if formatting fails. */ }
-        plainSearchCache = {source:body,text};
         return text;
       }
       let needsPlainSource: boolean | undefined;
@@ -863,7 +905,7 @@ function App() {
           f.poster === true ? (f.zh ? "视频封面" : "Video poster") : null,
           f.pageCount === undefined || paging ? null : f.pageCount === 1 ? "PDF" :
             (f.zh ? `PDF · 第 1/${f.pageCount} 页` : `PDF · Page 1 of ${f.pageCount}`),
-          f.truncated && f.readOnlyReason !== "truncated" ? (f.zh ? (isOfficeMarkdown(f) ? "部分预览" : "仅预览开头") : "Partial preview") : null,
+          f.truncated && !f.textPaging && f.readOnlyReason !== "truncated" ? (f.zh ? (isOfficeMarkdown(f) ? "部分预览" : "仅预览开头") : "Partial preview") : null,
           (textMode() ? plainSource() : plainMarkdown()) ? (f.zh ? "纯文本" : "Plain text") : null,
           sep && !grid() ? (f.zh ? "无法显示表格，已显示源码" : "Table unavailable; showing source") : null,
         ].filter(Boolean).join(" · ");
@@ -872,8 +914,9 @@ function App() {
       function reportSearch({result}: {result: {count:number;current?:number | null}}) {
         if (item() === f && searchOpen()) search.report(result.count, result.current == null ? 0 : result.current + 1);
       }
-      const textEditor = (searchOnly = false) => <View style={{flex:1,minHeight:0,paddingHorizontal:space.sm}}>
+      const textEditor = (searchOnly = false) => <View style={{flex:1,minHeight:0,paddingHorizontal:scaled(space.sm)}}>
         <Editor style={{flex:1,backgroundColor:palette.canvas}}
+          fontSize={scaled(13)} lineHeight={scaled(20)}
           ref={ref => {
             if (item() !== f) return;
             if (!searchOnly) sourceEditor = ref;
@@ -882,7 +925,7 @@ function App() {
           onFocus={() => { if (item() === f) editorFocused.set(true); }}
           onBlur={() => { if (item() === f) editorFocused.set(false); }}
           defaultValue={!searchOnly && f.editable ? draft?.value ?? f.body ?? "" : undefined}
-          value={searchOnly ? plainSearchText() : f.editable ? undefined : f.body ?? ""}
+          value={searchOnly ? plainSearchText() : f.editable ? undefined : viewBody()}
           language={searchOnly || plainSource() ? undefined : ext || f.name}
           onChange={!searchOnly && f.editable ? event => changed(f, event.value) : undefined}
           search={searchOpen() && (searchOnly || textMode()) ? {query:searchQuery()} : null}
@@ -898,6 +941,7 @@ function App() {
           ? pathToFileURL(join(dirname(f.request), f.visualSource.asset)).href : undefined,
       } : svg;
       const imageView = () => <ImagePreview {...visual()!} zh={f.zh} keyboard={() => !searchOpen()}
+        visualZoom={visualZoom()} font={f.font} scale={scale()}
         onReady={() => painted(f)} onError={() => f.image ? failed(f) : painted(f)}
         onFeedback={showFeedback} onActionFocus={actionFocused.set} onZoomChange={imageZoomed.set}/>;
       const switchable = () => svgMode || !!sep && (Boolean(grid()) || Boolean(f.editable)) || markdown && Boolean(f.editable);
@@ -919,24 +963,40 @@ function App() {
             onMove={searchMove} onClose={closeSearch} onInputFocus={searchInputFocused.set}
             onFocusHandle={focus => { searchFocus = focus; }}/>
         </View> : null}
+        <If when={chunk()}>{page => <View role="toolbar" onFocusIn={() => actionFocused.set(true)} onFocusOut={() => actionFocused.set(false)}
+          style={{paddingTop:searchOpen() ? 0 : chrome.height,flexDirection:"row",flexWrap:"wrap",alignItems:"center",
+            paddingHorizontal:space.sm,borderBottomWidth:1,borderColor:palette.line}}>
+          <Text accessibilityLiveRegion="polite" style={{color:palette.fg,fontSize:scaled(type.chrome),flexGrow:1}}>
+            {f.zh ? "字节 " : "Bytes "}{page().chunkStart.toLocaleString()}–{page().chunkEnd.toLocaleString()} / {page().totalBytes.toLocaleString()}
+          </Text>
+          <ChromeTextButton label={f.zh ? "头部" : "Head"} disabled={chunkBusy() || chunkChanged() || page().mode === "head"} onPress={() => void changeChunk("head")}/>
+          <ChromeTextButton label={f.zh ? "上一段" : "Previous"} disabled={chunkBusy() || chunkChanged() || !page().hasPrevious} onPress={() => void changeChunk("prev")}/>
+          <ChromeTextButton label={f.zh ? "下一段" : "Next"} disabled={chunkBusy() || chunkChanged() || !page().hasNext} onPress={() => void changeChunk("next")}/>
+          <ChromeTextButton label={f.zh ? "尾部" : "Tail"} disabled={chunkBusy() || chunkChanged()} onPress={() => void changeChunk("tail")}/>
+        </View>}</If>
         {f.notice ? <PreviewStatus name={f.name} size={sizeLabel(f.size)} reason={noticeReason(f.notice, f.zh)} detail={f.noticeDetail}/> :
           f.overview ? <OverviewPreview overview={f.overview} zh={f.zh} request={f.request} folderPages={f.folderPages}
             archiveEntry={f.archiveEntry} archiveFormat={f.archiveFormat} search={search} searchOpen={searchOpen()}
+            scale={scale()} visualZoom={visualZoom()} openingSize={openingSize}
+            onSpace={toggle => { if (item() === f) mediaSpace = toggle; }}
             onActionFocus={actionFocused.set} onFeedback={showFeedback} onZoomChange={imageZoomed.set}/> :
           f.media ? <MediaPreview media={f.media} name={f.name} size={f.size} zh={f.zh}
+            request={f.request} frameEnabled={f.videoFrame} visualZoom={visualZoom()} scale={scale()}
+            keyboard={() => !searchOpen()} onFeedback={showFeedback}
             src={pathToFileURL(join(dirname(f.request), f.media.asset)).href} onActionFocus={actionFocused.set}
             onSpace={toggle => { if (item() === f) mediaSpace = toggle; }}/> :
           f.page !== undefined ? <PdfPreview request={f.request} count={f.pageCount!}
             textAvailable={!!(f.pdfText || f.pdfTextPage)} textByPage={f.pdfTextPage === true}
             first={{page:f.page!,image:f.image!,width:f.width!,height:f.height!,imageWidth:f.imageWidth,imageHeight:f.imageHeight}}
             zh={f.zh} onReady={() => painted(f)} onError={() => failed(f)} onActionFocus={actionFocused.set}
-            onFeedback={showFeedback}/> :
+            onFeedback={showFeedback} scale={scale()} visualZoom={visualZoom()}/> :
           f.image ? imageView() : <>
           {() => !sourceMode() && markdown ? <View accessibilityElementsHidden={formattedSearch()}
             style={{flex:1,minHeight:0,display:formattedSearch() ? "none" : "flex"}}>
             <MarkdownPreview body={viewBody()} styles={markdownStyles}
               office={isOfficeMarkdown(f)} workbook={isOfficeMarkdown(f) && /\.xlsx$/i.test(f.name)}
               openingSize={openingSize} zh={f.zh} onActionFocus={actionFocused.set}
+              request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides} scale={scale()}
               onReady={plain => { if (item() === f) plainMarkdown.set(plain); painted(f); }}/>
           </View> : null}
           {() => !sourceMode() && !formattedSearch() && svgMode ? svg ? imageView() :
@@ -950,12 +1010,12 @@ function App() {
                 paddingTop:chrome.height + space.xs,paddingHorizontal:space.sm}}>
               <PreviewGrid grid={{headers:data.headers,rowCount:data.rows.length,readRow:i => data.rows[i]}}
                 label={f.zh ? "分隔文本表格" : "Delimited text table"} openingWidth={openingSize.width}
-                openingHeight={openingSize.height - chrome.height} onActionFocus={actionFocused.set}/>
+                openingHeight={openingSize.height - chrome.height} onActionFocus={actionFocused.set} scale={scale()}/>
             </View> : null;
           }}
           {() => (ordinaryEditor() || sourceEditorMounted()) && f.body !== undefined ?
             <View accessibilityElementsHidden={!textMode()}
-              style={{flex:1,minHeight:0,display:textMode() ? "flex" : "none",paddingTop:searchOpen() ? space.xs : chrome.height + space.xs}}>
+              style={{flex:1,minHeight:0,display:textMode() ? "flex" : "none",paddingTop:searchOpen() || f.textPaging ? space.xs : chrome.height + space.xs}}>
             {textEditor()}
           </View> : null}
           {() => formattedSearch() ? textEditor(true) : null}

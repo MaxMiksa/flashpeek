@@ -62,12 +62,12 @@ DWORD WINAPI deadline(void* handle) {
 }
 }
 
-HANDLE openLocalDisk(const wchar_t* path, ULONGLONG& length) {
+HANDLE openLocalDisk(const wchar_t* path, ULONGLONG& length, bool sequential) {
     LocalPath local(path);
     IO_STATUS_BLOCK io{};
     File file(INVALID_HANDLE_VALUE);
     const auto status = NtOpenFile(&file.handle, FILE_GENERIC_READ, &local.attributes, &io, FILE_SHARE_READ,
-        diskOptions | FILE_RANDOM_ACCESS);
+        diskOptions | (sequential ? FILE_SEQUENTIAL_ONLY : FILE_RANDOM_ACCESS));
     if (status < 0) throw HRESULT_FROM_WIN32(RtlNtStatusToDosError(status));
     const auto info = validateDisk(file.handle, path);
     length = (ULONGLONG(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
@@ -85,7 +85,7 @@ void limitMemory(HANDLE job, SIZE_T bytes) {
     checkWin(SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)));
 }
 
-HANDLE startLimits(SIZE_T memory) {
+HANDLE startLimits(SIZE_T memory, DWORD milliseconds) {
     File job(nullptr);
     if (memory) {
         job.handle = CreateJobObjectW(nullptr, nullptr);
@@ -96,7 +96,7 @@ HANDLE startLimits(SIZE_T memory) {
     File timer(CreateWaitableTimerW(nullptr, TRUE, nullptr));
     checkWin(timer.handle != nullptr);
     LARGE_INTEGER relative{};
-    relative.QuadPart = -5LL * 1000 * 10000; // Five seconds in units of 100 ns.
+    relative.QuadPart = -static_cast<LONGLONG>(milliseconds) * 10000;
     checkWin(SetWaitableTimer(timer.handle, &relative, 0, nullptr, nullptr, FALSE));
     File watchdog(CreateThread(nullptr, 0, deadline, timer.handle, 0, nullptr));
     checkWin(watchdog.handle != nullptr);
@@ -106,13 +106,7 @@ HANDLE startLimits(SIZE_T memory) {
     return handle;
 }
 
-void publish(IStream* bytes, const wchar_t* output) {
-    STATSTG stat{};
-    check(bytes->Stat(&stat, STATFLAG_NONAME));
-    auto left = stat.cbSize.QuadPart;
-    require(left != 0);
-    if (left > maxOutputBytes) throw Limit::Bytes;
-    seek(bytes);
+static HANDLE createOutput(const wchar_t* output, ULONG options = 0) {
     // Never overwrite a pre-existing file. Delete-on-close is part of the
     // create itself, so even a killed process can't leave a partial output.
     LocalPath local(output);
@@ -120,9 +114,47 @@ void publish(IStream* bytes, const wchar_t* output) {
     IO_STATUS_BLOCK io{};
     const auto status = NtCreateFile(&file.handle, FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE,
         &local.attributes, &io, nullptr, FILE_ATTRIBUTE_NORMAL, 0, FILE_CREATE,
-        diskOptions | FILE_DELETE_ON_CLOSE, nullptr, 0);
+        diskOptions | FILE_DELETE_ON_CLOSE | options, nullptr, 0);
     if (status < 0) throw HRESULT_FROM_WIN32(RtlNtStatusToDosError(status));
     validateDisk(file.handle, output);
+    const auto handle = file.handle;
+    file.handle = INVALID_HANDLE_VALUE;
+    return handle;
+}
+
+static void commitOutput(HANDLE file) {
+    FILE_DISPOSITION_INFO_EX keep{FILE_DISPOSITION_FLAG_ON_CLOSE | FILE_DISPOSITION_FLAG_DO_NOT_DELETE};
+    checkWin(SetFileInformationByHandle(file, FileDispositionInfoEx, &keep, sizeof(keep)));
+}
+
+void stagePlayback(const wchar_t* source, const wchar_t* output) {
+    ULONGLONG left = 0;
+    const File input(openLocalDisk(source, left, true));
+    if (left > (128ull << 20)) throw Limit::Bytes;
+    const File file(createOutput(output, FILE_SEQUENTIAL_ONLY));
+    // Stream only the default data stream, never copy alternate streams or
+    // source attributes. A timeout/kill closes and deletes incomplete output.
+    BYTE buffer[64 * 1024];
+    while (left) {
+        const auto count = static_cast<DWORD>(std::min<ULONGLONG>(left, sizeof(buffer)));
+        DWORD read = 0, written = 0;
+        checkWin(ReadFile(input.handle, buffer, count, &read, nullptr));
+        require(read == count);
+        checkWin(WriteFile(file.handle, buffer, count, &written, nullptr));
+        require(written == count);
+        left -= count;
+    }
+    commitOutput(file.handle);
+}
+
+void publish(IStream* bytes, const wchar_t* output) {
+    STATSTG stat{};
+    check(bytes->Stat(&stat, STATFLAG_NONAME));
+    auto left = stat.cbSize.QuadPart;
+    require(left != 0);
+    if (left > maxOutputBytes) throw Limit::Bytes;
+    seek(bytes);
+    const File file(createOutput(output));
     BYTE buffer[16384];
     while (left) {
         const auto n = static_cast<DWORD>(std::min<ULONGLONG>(left, sizeof(buffer)));
@@ -132,7 +164,6 @@ void publish(IStream* bytes, const wchar_t* output) {
         require(written == n);
         left -= n;
     }
-    FILE_DISPOSITION_INFO_EX keep{FILE_DISPOSITION_FLAG_ON_CLOSE | FILE_DISPOSITION_FLAG_DO_NOT_DELETE};
-    checkWin(SetFileInformationByHandle(file.handle, FileDispositionInfoEx, &keep, sizeof(keep)));
+    commitOutput(file.handle);
 }
 }

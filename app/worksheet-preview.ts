@@ -1,6 +1,30 @@
+import type { OfficeMerge } from "./preview-content";
+
 export type ColumnWindow = { start: number; end: number };
 export type Grid = { headers: string[]; rowCount: number; readRow: (index: number, columns?: ColumnWindow) => string[] };
 export type Worksheet = { name: string; caption: string; grid?: Grid };
+
+export function worksheetViewport(grid: Grid, merges: OfficeMerge[], rows: ColumnWindow, columns: ColumnWindow) {
+  const cells: (OfficeMerge & {text:string})[] = [];
+  const covered = new Set<number>();
+  for (const span of merges) {
+    const row = span.row - 1, endRow = Math.min(grid.rowCount - 1, span.endRow - 1);
+    const {column} = span, endColumn = Math.min(grid.headers.length - 1, span.endColumn);
+    if (row >= rows.end || endRow < rows.start || column >= columns.end || endColumn < columns.start) continue;
+    // The anchor can be outside the viewport while part of its span is visible.
+    cells.push({row, endRow, column, endColumn, text:grid.readRow(row, {start:column, end:column + 1})[column] ?? ""});
+    for (let r = Math.max(rows.start, row); r <= Math.min(rows.end - 1, endRow); r++)
+      for (let c = Math.max(columns.start, column); c <= Math.min(columns.end - 1, endColumn); c++)
+        covered.add(r * 128 + c);
+  }
+  for (let row = rows.start; row < rows.end; row++) {
+    const values = grid.readRow(row, columns);
+    for (let column = columns.start; column < columns.end; column++)
+      if (!covered.has(row * 128 + column))
+        cells.push({row, endRow:row, column, endColumn:column, text:values[column] ?? ""});
+  }
+  return cells;
+}
 
 function unescapeCell(value: string) {
   return value.replace(/\\([!-~])/g, "$1");

@@ -13,11 +13,23 @@ internal sealed partial class PreviewRequest
     private Stopwatch replacementAge;
     internal bool AwaitingReplacement { get { return replacement != null; } }
 
+    internal PreviewRequest TakeRecyclingReplacement(Func<bool> current)
+    {
+        if (replacement == null || !replacement.Has("recycle") || !current() ||
+            Has("open") || Has("locate") || Has("failed") || Has("cancelled")) return null;
+        var candidate = replacement;
+        replacement = null;
+        return candidate;
+    }
+
     private void AddReplacementCapabilities(Dictionary<string, object> data, Func<bool> current)
     {
         var adjacent = FindAdjacent(current);
         if (adjacent != null)
+        {
             data["navigable"] = new { previous = adjacent.previous != null, next = adjacent.next != null };
+            warmNext = adjacent.next;
+        }
         if (edit != null) data["reloadable"] = true;
     }
 
@@ -56,6 +68,7 @@ internal sealed partial class PreviewRequest
         bool reload = Has("reload.json");
         string operation = reload ? "reload" : "navigate";
         if (!reload && !Has("navigate.json")) return null;
+        CancelAdjacentWarmup();
         try
         {
             long revision;
@@ -103,6 +116,7 @@ internal sealed partial class PreviewRequest
                     catch (UnauthorizedAccessException) { }
                     if (candidate != null && (!reload || candidate.completeText))
                     {
+                        candidate.InheritWindow(this);
                         candidate.Watch(wake);
                         replacementAge = Stopwatch.StartNew();
                         replacement = candidate;

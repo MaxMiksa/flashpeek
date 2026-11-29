@@ -57,7 +57,7 @@ internal sealed partial class PreviewRequest
     }
 
     private string PreparePlayback(FileStream source, string decoderPath, PreviewEdit.Version version, string worker, string ext, string kind,
-        Func<bool> current, Dictionary<string, object> data, WaitHandle[] cancellation)
+        Func<bool> current, Dictionary<string, object> data, WaitHandle[] cancellation, bool forceCopy)
     {
         long length = source.Length;
         if (length > MediaWorker.PlaybackByteLimit) return "too-large";
@@ -66,7 +66,8 @@ internal sealed partial class PreviewRequest
         try
         {
             string status;
-            try { status = MediaWorker.Probe(worker, decoderPath, ext, kind, current, data, cancellation); }
+            int duration;
+            try { status = MediaWorker.Probe(worker, decoderPath, ext, kind, current, data, cancellation, out duration); }
             catch (IOException) { return "media-failed"; }
             catch (System.ComponentModel.Win32Exception) { return "media-failed"; }
             catch (InvalidOperationException) { return "media-failed"; }
@@ -78,34 +79,19 @@ internal sealed partial class PreviewRequest
             bool linked = false;
             try
             {
-                if ((version.Attributes & FileAttributes.ReadOnly) == 0)
+                if (!forceCopy && (version.Attributes & FileAttributes.ReadOnly) == 0)
                     using (PreviewOverview.PinParents(decoderPath))
                     using (PreviewOverview.Pin(directory))
                         linked = CreateHardLink(staged, decoderPath, IntPtr.Zero);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
-            if (!linked)
-            {
-                // Cross-volume or a filesystem without hard links. Don't publish
-                // a preparing request while this bounded, cancellable copy runs.
-                var clock = Stopwatch.StartNew();
-                const int copyMilliseconds = 30000;
-                source.Position = 0;
-                using (var output = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    var buffer = new byte[256 * 1024];
-                    for (long left = length; left > 0;)
-                    {
-                        if (!current()) return "media-failed";
-                        if (clock.ElapsedMilliseconds >= copyMilliseconds) return "timeout";
-                        int count = (int)Math.Min(left, buffer.Length);
-                        if (Read(source, buffer, count) != count) return "media-failed";
-                        output.Write(buffer, 0, count);
-                        left -= count;
-                    }
-                }
-            }
+            // The renderer only accepts a local, non-reparse asset in this
+            // request. Never give it the original path, a junction, or a URL.
+            // Where hard links aren't supported, stream once in a killable
+            // worker. Keep the validated source pinned until it finishes.
+            if (!linked && (status = MediaWorker.StagePlayback(worker, decoderPath, staged, current, cancellation)) != null)
+                return status == "timeout" ? "playback-staging-timeout" : status;
             var input = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
             try
             {
@@ -116,6 +102,11 @@ internal sealed partial class PreviewRequest
                 playbackAsset = staged;
                 playbackLease = input;
                 input = null;
+                if (kind == "video")
+                {
+                    videoFrame = new VideoFrameSession { Worker = worker, Duration = duration };
+                    data["videoFrame"] = true;
+                }
             }
             finally { if (input != null) input.Dispose(); }
             return null;
@@ -296,10 +287,11 @@ internal sealed partial class PreviewRequest
         try
         {
             if (PreviewEdit.IsRedirected(directory)) return null;
-            if ((File.GetAttributes(command) & FileAttributes.ReparsePoint) == 0)
-                using (var input = new FileStream(command, FileMode.Open, FileAccess.Read, FileShare.Read))
+            if ((File.GetAttributes(command) & (FileAttributes.ReparsePoint | Cloud | NonFile)) == 0)
+                using (var input = PreviewLinkedFile.OpenLocal(command, FileAccess.Read, FileShare.Read))
                 {
-                    if (input.Length >= 1 && input.Length <= CommandLimit)
+                    PreviewEdit.Version snapshot;
+                    if (PreviewEdit.IsLocalHandle(input, command, out snapshot) && input.Length >= 1 && input.Length <= CommandLimit)
                     {
                         var bytes = new byte[(int)input.Length];
                         if (Read(input, bytes) == bytes.Length)

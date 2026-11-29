@@ -50,6 +50,8 @@ const reasons = {
   "too-many-pixels": ["This file’s dimensions exceed the preview limit.", "文件的尺寸超出预览限制。"],
   "invalid-text": ["This file isn’t valid UTF-8 text.", "此文件不是有效的 UTF-8 文本。"],
   "invalid-image": ["This image couldn’t be decoded.", "无法解码此图片。"],
+  "raw-preview-unavailable": ["A preview of this RAW image isn’t available.", "无法预览此 RAW 图像。"],
+  "font-preview-disabled": ["Font previews are off by default to keep Preview responsive. To enable them, right-click the Preview tray icon.", "为保持响应速度，字体预览默认关闭。可右键单击 Preview 托盘图标开启。"],
   "image-codec-unavailable": ["Windows lacks a decoder for this image.", "Windows 缺少此图片所需的解码器。"],
   "invalid-pdf": ["The first page of this PDF couldn’t be displayed.", "无法显示此 PDF 的第一页。"],
   "media-failed": ["This media couldn’t be played or previewed.", "无法播放或预览此媒体。"],

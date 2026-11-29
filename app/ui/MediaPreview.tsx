@@ -1,9 +1,14 @@
-import { AudioPlayer, Text, Video, View, effect, signal } from "nsh";
+import { AudioPlayer, Image, Text, Video, View, effect, keymap, signal } from "nsh";
 import type { VideoRef } from "nsh/types";
 import { Slider } from "nsh/base";
-import { control, mediaTime, transport, validPixels, type Playback, type TransportEvent } from "../preview-content";
+import { adjacentFrame, byteLabel, control, mediaTime, parseVideoFrame, transport, validPixels,
+  type Playback, type TransportEvent, type VideoFrame } from "../preview-content";
+import { lstat } from "fs/promises";
+import { dirname, join } from "path";
+import { pathToFileURL } from "url";
+import { requestOperation } from "../request-files";
+import { visualCompensation, type VisualZoom } from "../preview-zoom";
 import { noticeReason } from "../preview-notice";
-import { byteLabel } from "./OverviewPreview";
 import { ChromeButton, Icon, PreviewStatus } from "./PreviewChrome";
 import { chrome, palette, radius, space, type } from "./preview-theme";
 
@@ -19,13 +24,18 @@ function PlayerSlider(props: {label: string; value: number; max: number; step: n
 }
 
 export function MediaPreview(props: {media: Playback; src: string; name: string; size: number; zh: boolean;
+  request:string; frameEnabled?:true; visualZoom:VisualZoom; scale:number; keyboard:() => boolean; onFeedback:(label:string) => void;
   onActionFocus: (focused: boolean) => void; onSpace: (toggle: (() => void) | undefined) => void}) {
   const initial = transport(props.media.durationMs / 1000), state = signal(initial);
   const ready = signal(false), failed = signal(false);
+  const frame = signal<VideoFrame | undefined>(undefined), busy = signal(false);
+  const viewport = signal({width:0,height:0});
+  const zoomedFit = () => visualCompensation(viewport(),props.media,props.visualZoom);
+  let revision = 0, playIntent = 0;
   const zh = props.zh, isVideo = props.media.kind === "video";
   let audio: AudioPlayer | undefined, video: VideoRef | undefined, live = true;
   let unsub: (() => void)[] = [];
-  const timer = setTimeout(fail, 4500);
+  const timer = setTimeout(fail, 1800);
 
   function dispatch(event: TransportEvent) {
     const next = control(state(), event);
@@ -45,6 +55,7 @@ export function MediaPreview(props: {media: Playback; src: string; name: string;
     clearTimeout(timer);
     disposeAudio();
     failed.set(true); // Unmounts the native video view and shuts its engine down.
+    playIntent++;
     props.onActionFocus(false);
   }
   function loaded(duration: number) {
@@ -59,8 +70,10 @@ export function MediaPreview(props: {media: Playback; src: string; name: string;
     dispatch({type:"progress",value:currentTime});
   }
   function ended() { if (live && !failed()) dispatch({type:"ended"}); }
-  function seek(seconds: number) {
+  function seek(seconds: number, stepped?:VideoFrame) {
     if (!live || !ready() || !Number.isFinite(seconds)) return;
+    playIntent++;
+    frame.set(stepped);
     const next = dispatch({type:"seek",value:seconds});
     try { isVideo ? video?.seek(next.time) : audio?.seek(next.time); }
     catch { fail(); }
@@ -69,12 +82,66 @@ export function MediaPreview(props: {media: Playback; src: string; name: string;
     if (!live || !ready() || failed()) return;
     const replay = state().ended;
     if (replay) seek(0);
+    playIntent++;
+    frame.set(undefined);
     const next = dispatch({type:"toggle"});
     try {
       if (next.playing) void audio?.play().catch(() => { if (live && state().playing) fail(); });
       else audio?.pause();
     } catch { fail(); }
   }
+
+  const frameEnabled = isVideo && props.frameEnabled === true;
+  const canStep = () => frameEnabled && ready() && !failed() && !state().playing && !busy() && state().scrubbing === null;
+  const durationMs = props.media.durationMs;
+  const currentMs = () => Math.max(0, Math.min(durationMs, Math.floor(state().time * 1000)));
+  const stepTarget = (direction:-1 | 1) => adjacentFrame(currentMs(),durationMs,direction,frame());
+
+  async function videoFrame(direction:-1 | 0 | 1) {
+    if (!canStep()) return;
+    const copying = direction === 0, intent = playIntent;
+    const current = () => live && !failed() && playIntent === intent && !state().playing;
+    const position = currentMs();
+    busy.set(true);
+    async function fetchFrame(positionMs:number, clipboard = false) {
+      const next = ++revision;
+      const reply = await requestOperation(props.request,"video-frame",
+        clipboard ? {revision:next,positionMs,copyToClipboard:true} : {revision:next,positionMs},
+        value => parseVideoFrame(value,next,positionMs,durationMs,clipboard), current);
+      if (reply === "failed" || !current()) throw Error("Video frame unavailable");
+      const info = await lstat(join(dirname(props.request),reply.asset));
+      if (!info.isFile() || !info.size || info.size > 12 * 1024 * 1024 || !current()) throw Error("Invalid video frame");
+      return reply;
+    }
+    try {
+      if (copying) {
+        const reply = await fetchFrame(frame()?.positionMs ?? position, true);
+        // Keep the raster mounted (and its lease fresh) even when only copying.
+        if (frame()) frame.set(reply);
+        props.onFeedback(reply.clipboardStatus === "ok" ? (zh ? "已复制当前帧" : "Frame copied") :
+          reply.clipboardStatus === "busy" ? (zh ? "剪贴板正忙，请重试。" : "Clipboard busy. Try again.") :
+          (zh ? "无法复制当前帧" : "Couldn’t copy frame"));
+      } else {
+        const reference = frame() ?? await fetchFrame(position);
+        const target = adjacentFrame(position,durationMs,direction,reference);
+        if (target === null) {
+          props.onFeedback(direction === -1 ? (zh ? "已是第一帧" : "First frame") : (zh ? "已是最后一帧" : "Last frame"));
+          return;
+        }
+        const reply = await fetchFrame(target);
+        if (current()) seek(reply.frameTime100ns / 10_000_000, reply);
+      }
+    } catch {
+      if (current()) props.onFeedback(copying ? (zh ? "无法复制当前帧" : "Couldn’t copy frame") :
+        (zh ? "无法显示相邻帧" : "Couldn’t display adjacent frame"));
+    } finally { if (live) busy.set(false); }
+  }
+
+  effect(() => {
+    if (!canStep() || !props.keyboard()) return;
+    return keymap.bind({",":() => void videoFrame(-1), ".":() => void videoFrame(1), "mod+c":() => void videoFrame(0)},
+      {when:"always",overFocused:true});
+  });
   function setLevel(event: TransportEvent) {
     if (!live || failed()) return;
     const next = dispatch(event);
@@ -104,26 +171,39 @@ export function MediaPreview(props: {media: Playback; src: string; name: string;
   return <If when={!failed()} else={<PreviewStatus name={props.name} size={byteLabel(props.size)}
     reason={noticeReason({kind:"failed",code:"media-failed"},zh)}/> }>
     <View style={{flex:1,minHeight:0,paddingTop:isVideo ? 0 : chrome.height,backgroundColor:palette.imageCanvas}}>
-      <View style={{flex:1,minHeight:0,alignItems:"center",justifyContent:"center"}}>
+      <View style={{flex:1,minHeight:0,alignItems:"center",justifyContent:"center",overflow:"hidden"}}
+        onLayout={({bounds}) => viewport.set(bounds.size)}>
         {isVideo ? <Video src={props.src} paused={!state().playing} controls={false} volume={state().volume} muted={state().muted}
-          style={{width:"100%",height:"100%",objectFit:"contain"}} ref={value => { video = value; }}
+          style={{width:"100%",height:"100%",objectFit:"contain",scale:zoomedFit()}} ref={value => { video = value; }}
           onLoad={event => {
             if (event.size && !validPixels(event.size.width,event.size.height,true)) { fail(); return; }
             loaded(event.duration);
           }} onProgress={event => progress(event.currentTime,event.duration)}
-          onEnd={ended} onError={fail}/> : <View style={{opacity:0.85}}><Icon name="audio" size={60}/></View>}
+          onEnd={ended} onError={fail}/> : <View style={{opacity:0.85}}><Icon name="audio" size={60 * props.scale}/></View>}
+        <If when={frame()}>{sample => <Image src={pathToFileURL(join(dirname(props.request),sample().asset)).href}
+          accessibilityLabel={zh ? "暂停的视频帧" : "Paused video frame"} fadeDuration={0}
+          style={{position:"absolute",top:0,left:0,width:"100%",height:"100%",backgroundColor:palette.imageCanvas,
+            objectFit:"contain",scale:zoomedFit(),pointerEvents:"none"}}/>}</If>
       </View>
       <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
         style={{paddingHorizontal:space.md,paddingBottom:space.sm,paddingTop:space.xs,
           backgroundColor:palette.canvas,borderTopWidth:1,borderColor:palette.line}}>
         <PlayerSlider label={zh ? "播放进度" : "Playback position"} value={position()} max={state().duration}
           step={0} disabled={!ready()} onChange={value => dispatch({type:"scrub",value})} onEnd={seek}/>
-        <View style={{flexDirection:"row",alignItems:"center",gap:space.sm}}>
+        <View style={{flexDirection:"row",alignItems:"center",gap:space.xs,flexWrap:"wrap"}}>
           <ChromeButton label={state().playing ? (zh ? "暂停" : "Pause") : (zh ? "播放" : "Play")}
             icon={state().playing ? "pause" : "play"} primary disabled={!ready()} onPress={togglePlay}/>
-          <Text style={{flex:1,minWidth:0,fontSize:type.chrome,numberOfLines:1,fontVariant:["tabular-nums"],color:palette.fg}}>
-            {ready() ? `${mediaTime(position())} / ${mediaTime(state().duration)}` : zh ? "正在加载…" : "Loading…"}
+          <Text style={{flexGrow:1,fontSize:type.chrome * props.scale,numberOfLines:1,fontVariant:["tabular-nums"],color:palette.fg}}>
+            {ready() ? `${mediaTime(position())}${frame() ? "." + String(Math.floor(frame()!.frameTime100ns / 10_000) % 1000).padStart(3,"0") : ""} / ${mediaTime(state().duration)}` : zh ? "正在加载…" : "Loading…"}
           </Text>
+          {frameEnabled ? <>
+            <ChromeButton label={zh ? "上一帧" : "Previous frame"} shortcut="," icon="previous"
+              disabled={!canStep() || stepTarget(-1) === null} onPress={() => void videoFrame(-1)}/>
+            <ChromeButton label={zh ? "下一帧" : "Next frame"} shortcut="." icon="next"
+              disabled={!canStep() || stepTarget(1) === null} onPress={() => void videoFrame(1)}/>
+            <ChromeButton label={zh ? "复制当前帧" : "Copy frame"} shortcut="Ctrl+C" icon="copy"
+              disabled={!canStep()} onPress={() => void videoFrame(0)}/>
+          </> : null}
           <ChromeButton label={state().muted ? (zh ? "取消静音" : "Unmute") : (zh ? "静音" : "Mute")}
             icon={state().muted || state().volume === 0 ? "mute" : "volume"} disabled={!ready()}
             onPress={() => setLevel({type:"mute"})}/>

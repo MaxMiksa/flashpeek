@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -18,10 +19,14 @@ internal unsafe sealed class PreviewRequestHost
     private readonly PreviewImages images = new PreviewImages();
     private readonly Shared* shared;
     private PreviewRequest pending, active;
+    private readonly List<PreviewRequest> comparisons = new List<PreviewRequest>();
     private string activeSelection;
+    private IntPtr activeView;
     private Input pendingInput;
+    private int pendingGeneration;
+    private IntPtr pendingView;
     private long started;
-    private bool pendingLaunched, pendingRetried;
+    private bool pendingLaunched, pendingRetried, pendingComparison;
     private RecycleWait recycling;
     private bool scheduledCleanup;
     private readonly Stopwatch clock = Stopwatch.StartNew();
@@ -165,7 +170,7 @@ internal unsafe sealed class PreviewRequestHost
                     if (!Expected(error)) throw;
                     if (pending != null) DropPending();
                 }
-                if (active == null && pending == null && recycling == null && deferred == null)
+                if (active == null && pending == null && recycling == null && deferred == null && comparisons.Count == 0)
                 {
                     // The native listener handles a gesture racing this exit.
                     if (!wake.WaitOne(0)) return;
@@ -176,7 +181,8 @@ internal unsafe sealed class PreviewRequestHost
                 long time = clock.ElapsedMilliseconds;
                 int wait = recycling != null ? recycling.Remaining(time) :
                     pending != null ? (int)Math.Max(0, started + 10000 - time) :
-                    active != null && active.AwaitingReplacement ? 1000 : Timeout.Infinite;
+                    comparisons.Count != 0 || active != null && (active.AwaitingReplacement || active.IsolatedPid() != 0) ?
+                    1000 : Timeout.Infinite;
                 if (deferred != null)
                 {
                     int untilDeferred = (int)Math.Max(0, deferredDue - time);
@@ -190,6 +196,7 @@ internal unsafe sealed class PreviewRequestHost
             DismissView = IntPtr.Zero;
             if (pending != null) DropPending();
             if (active != null) active.Dispose();
+            foreach (var comparison in comparisons) comparison.Dispose();
             if (recycling != null) recycling.Dispose();
             images.Dispose();
             selection.Dispose();
@@ -214,6 +221,7 @@ internal unsafe sealed class PreviewRequestHost
         PreviewRequest request = null;
         try
         {
+            if (active != null) active.CancelAdjacentWarmup();
             if (!Current(input) || !view.StillFocused()) return;
             string selected = selection.Read(view);
             if (!Current(input) || !view.StillFocused()) return;
@@ -284,42 +292,39 @@ internal unsafe sealed class PreviewRequestHost
         }
         pending = request;
         pendingInput = input;
+        pendingGeneration = input.Generation;
+        pendingView = input.View.View;
         pendingLaunched = launched;
         pendingRetried = false;
+        pendingComparison = false;
         started = clock.ElapsedMilliseconds;
     }
 
     private void CheckReplies()
     {
-        if (active != null)
+        for (int i = comparisons.Count - 1; i >= 0; --i)
         {
-            int generation = Volatile.Read(ref shared->Sequence);
-            var next = active.CheckReplacement(mediaWorker, Wake,
-                () => !stop.WaitOne(0) && pending == null && generation == Volatile.Read(ref shared->Sequence),
-                images, signals);
-            if (next != null)
+            var comparison = comparisons[i];
+            try
             {
-                active.Dispose();
-                active = next;
-                Wake();
+                if (QueueRecyclingReplacement(ref comparison, true)) comparisons.RemoveAt(i);
+                else if (Serve(ref comparison)) comparisons[i] = comparison;
+                else comparisons.RemoveAt(i);
+            }
+            catch (Exception error)
+            {
+                if (!Expected(error)) throw;
+                if (comparison == null) comparisons.RemoveAt(i);
+                else comparisons[i] = comparison;
             }
         }
-        if (active != null && (active.Has("open") || active.Has("locate") || active.Has("closed") || active.Has("failed")))
+        if (active != null && (QueueRecyclingReplacement(ref active, false) || !Serve(ref active)))
         {
-            var done = active;
-            active = null;
             activeSelection = null;
+            activeView = IntPtr.Zero;
             DismissView = IntPtr.Zero;
-            using (done)
-                if (done.Has("open") || done.Has("locate")) done.HandleFileAction();
         }
-        if (active != null)
-        {
-            active.CheckSave();
-            int sequence = Volatile.Read(ref shared->Sequence);
-            if (active.HasPdf) active.CheckPdfPage(() => sequence == Volatile.Read(ref shared->Sequence), pageSignals);
-            active.CheckArchiveEntry(() => sequence == Volatile.Read(ref shared->Sequence));
-        }
+        else if (active != null) DismissView = active.CanDismiss() ? activeView : IntPtr.Zero;
         long now = clock.ElapsedMilliseconds;
         if (recycling != null)
         {
@@ -330,16 +335,21 @@ internal unsafe sealed class PreviewRequestHost
                 recycling = null;
                 // If a PID was supplied, do not send a request to a runner that
                 // still owns the single-instance slot at the handoff deadline.
-                if (!exited && pending != null && !pendingLaunched) DropPending();
+                if (pending != null && !pendingLaunched)
+                {
+                    if (!exited) DropPending();
+                    else pending.ResetRecycleLaunch();
+                }
             }
         }
         if (pending == null) return;
         if (!pendingLaunched)
         {
-            if (!Focused(pendingInput)) DropPending();
+            if (pendingGeneration != Volatile.Read(ref shared->Sequence) ||
+                pendingInput != null && !Focused(pendingInput)) DropPending();
             else if (recycling == null)
             {
-                if (!Authorized(pendingInput, pending.Original)) DropPending();
+                if (pendingInput != null && !Authorized(pendingInput, pending.Original)) DropPending();
                 else
                 {
                     pending.Launch(viewer);
@@ -351,11 +361,26 @@ internal unsafe sealed class PreviewRequestHost
         }
         if (pending.Has("ready"))
         {
-            if (active != null) active.Dispose();
+            if (pendingComparison)
+            {
+                comparisons.Add(pending);
+                pending.WarmAdjacent();
+                pending = null;
+                pendingComparison = false;
+                Wake();
+                return;
+            }
+            if (active != null)
+            {
+                if (pending.IsolatedPid() != 0) comparisons.Add(active);
+                else active.Dispose();
+            }
             active = pending;
+            active.WarmAdjacent();
             activeSelection = active.Original;
             pending = null;
-            DismissView = active.CanDismiss() ? pendingInput.View.View : IntPtr.Zero;
+            activeView = pendingView;
+            DismissView = active.CanDismiss() ? activeView : IntPtr.Zero;
             pendingInput = null;
             Wake(); // Commands can arrive between the ready marker and promotion.
             if (!scheduledCleanup)
@@ -364,7 +389,7 @@ internal unsafe sealed class PreviewRequestHost
                 PreviewRequest.SchedulePrune();
             }
         }
-        else if (pending.Has("failed") && pending.HasImage)
+        else if (pending.Has("failed") && pending.HasImage && pendingInput != null)
         {
             var input = pendingInput;
             var original = pending.Original;
@@ -383,10 +408,63 @@ internal unsafe sealed class PreviewRequestHost
         }
         else if (!pendingRetried && pending.Has("recycle"))
         {
-            recycling = new RecycleWait(pending.RecyclePid(), clock.ElapsedMilliseconds);
+            uint isolated = pending.IsolatedPid();
+            recycling = new RecycleWait(isolated == 0 ? pending.RecyclePid() : isolated, clock.ElapsedMilliseconds);
             pendingRetried = true;
             pendingLaunched = false;
         }
+    }
+
+    private bool QueueRecyclingReplacement(ref PreviewRequest request, bool comparison)
+    {
+        if (pending != null || recycling != null) return false;
+        int generation = Volatile.Read(ref shared->Acknowledged);
+        var next = request.TakeRecyclingReplacement(() => !stop.WaitOne(0) &&
+            generation == Volatile.Read(ref shared->Sequence));
+        if (next == null) return false;
+        uint isolated = next.IsolatedPid();
+        recycling = new RecycleWait(isolated == 0 ? next.RecyclePid() : isolated, clock.ElapsedMilliseconds);
+        pending = next; // Its watcher was installed when the reply was published.
+        pendingInput = null;
+        pendingGeneration = generation;
+        pendingView = activeView;
+        pendingLaunched = false;
+        pendingRetried = true;
+        pendingComparison = comparison;
+        var retired = request;
+        request = null;
+        retired.Dispose();
+        return true;
+    }
+
+    private bool Serve(ref PreviewRequest request)
+    {
+        int generation = Volatile.Read(ref shared->Sequence);
+        Func<bool> current = () => !stop.WaitOne(0) && generation == Volatile.Read(ref shared->Sequence);
+        var next = request.CheckReplacement(mediaWorker, Wake, () => current() && pending == null, images, signals);
+        if (next != null)
+        {
+            request.Dispose();
+            request = next;
+            request.WarmAdjacent();
+            Wake();
+        }
+        bool fileAction = request.Has("open") || request.Has("locate");
+        uint pid = request.IsolatedPid();
+        bool exited = false;
+        if (pid != 0)
+            using (var runner = PreviewRequest.OpenRunner(Path.Combine(Path.GetDirectoryName(viewer), "Preview.Runner.exe"), pid))
+                exited = runner == null;
+        if (fileAction || exited || request.Has("closed") || request.Has("failed") || request.Has("cancelled"))
+        {
+            var ended = request;
+            request = null;
+            using (ended) if (fileAction) ended.HandleFileAction();
+            return false;
+        }
+        request.CheckSave();
+        request.CheckContentActions(current, pageSignals);
+        return true;
     }
 
     private void DropPending()

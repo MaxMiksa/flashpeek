@@ -4,7 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
-using System.Web.Script.Serialization;
+using System.Threading;
 
 internal sealed partial class PreviewRequest
 {
@@ -13,6 +13,7 @@ internal sealed partial class PreviewRequest
     private const string ArchiveAssetPrefix = "archive-item-";
     private static readonly string[] ArchiveMarkers = { ArchiveCommand, "archive-entry.tmp", ArchiveReply, "archive-entry-result.tmp" };
     private ArchiveSession archiveSession;
+    private Action sessionWake;
 
     private sealed class ArchiveSession
     {
@@ -21,6 +22,7 @@ internal sealed partial class PreviewRequest
         internal long Revision;
         internal PreviewEdit.Version Version;
         internal List<PreviewOverview.Row> Rows;
+        internal PreviewRequest Preview;
     }
 
     internal static bool SafeEntryName(string name)
@@ -90,20 +92,25 @@ internal sealed partial class PreviewRequest
             header[0] == 0xfd && header[1] == '7' && header[2] == 'z' && header[3] == 'X' && header[4] == 'Z' && header[5] == 0);
     }
 
-    internal void CheckArchiveEntry(Func<bool> keepWorking)
+    internal void CheckArchiveEntry(Func<bool> keepWorking, WaitHandle[] cancellation = null)
     {
         var session = archiveSession;
         if (session == null || !LiveSession()) return;
+        if (session.Preview != null)
+            session.Preview.CheckContentActions(() => LiveSession() && keepWorking() && !Has(ArchiveCommand), cancellation);
         string command = Path.Combine(directory, ArchiveCommand);
         if (!File.Exists(command)) return;
         long revision;
-        var payload = TakeCommand(command, out revision);
+        Dictionary<string, object> payload;
+        using (PreviewOverview.PinParents(directory))
+        using (PreviewOverview.Pin(directory)) payload = TakeCommand(command, out revision);
         if (payload == null || revision <= session.Revision) return;
         session.Revision = revision;
         object entry;
         int index = payload.Count == 2 && payload.TryGetValue("index", out entry) && entry is int ? (int)entry : -1;
         var reply = new Dictionary<string, object> { { "revision", revision }, { "status", "invalid" } };
         string staged = null, pending = null;
+        PreviewRequest preview = null;
         bool pendingCreated = false;
         Func<bool> current = () => LiveSession() && keepWorking();
         try
@@ -140,6 +147,17 @@ internal sealed partial class PreviewRequest
                             }
                             if (ok && current())
                             {
+                                string ext = suffix.TrimStart('.');
+                                if (ext == "pdf" || ext == "docx" || ext == "xlsx" || ext == "pptx" ||
+                                    MediaWorker.PlaybackKind(ext) != null)
+                                {
+                                    preview = Stage(pending, Path.GetDirectoryName(directory), session.Worker,
+                                        current: current, readOnly: true, language: (bool)metadata["zh"] ? "zh" : "en",
+                                        cancellationSignals: cancellation, archiveName: leaf);
+                                    if (preview == null) return;
+                                    if (sessionWake != null) preview.Watch(sessionWake);
+                                    reply["previewRequest"] = Path.GetFileName(Path.GetDirectoryName(preview.RequestPath));
+                                }
                                 reply["asset"] = asset;
                                 reply["name"] = leaf;
                                 reply["size"] = size;
@@ -168,19 +186,20 @@ internal sealed partial class PreviewRequest
                     reply = new Dictionary<string, object> { { "revision", revision }, { "status", "busy" } };
                 }
             }
-            string result = Path.Combine(directory, ArchiveReply), temp = Path.Combine(directory, "archive-entry-result.tmp");
-            File.Delete(temp);
-            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (PreviewOverview.PinParents(directory))
+            using (PreviewOverview.Pin(directory)) PublishOperation("archive-entry", reply);
+            if (staged != null)
             {
-                var bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(reply));
-                output.Write(bytes, 0, bytes.Length);
+                if (session.Preview != null) session.Preview.Dispose();
+                session.Preview = preview;
+                preview = null;
+                session.Asset = staged;
+                pending = null;
             }
-            if (File.Exists(result)) File.Replace(temp, result, null);
-            else File.Move(temp, result);
-            if (staged != null) { session.Asset = staged; pending = null; }
         }
         finally
         {
+            if (preview != null) preview.Dispose();
             if (pendingCreated && pending != null && !PreviewEdit.IsRedirected(directory)) File.Delete(pending);
         }
     }

@@ -1,26 +1,28 @@
 import { List, Text, View, cleanup, computed, effect, signal } from "nsh";
-import type { ListRef } from "nsh/types";
-import { Button, Editor } from "nsh/base";
+import type { Bounds, ListRef } from "nsh/types";
+import { Button, Editor, TextView } from "nsh/base";
 import type { EditorRef } from "nsh/base";
 import { lstat, readFile } from "fs/promises";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
-import { parseArchiveReply, parseFolderPage, type FolderPages, type Overview, type OverviewRow } from "../preview-content";
+import { byteLabel, isOfficeMarkdown, parseArchiveReply, parseFolderPage, type FolderPages, type Overview, type OverviewRow } from "../preview-content";
 import { catalogMatches, cycleMatch } from "../preview-interaction";
-import { boundedJson, requestOperation } from "../request-files";
+import { boundedJson, publishReady, requestCancelled, requestOperation } from "../request-files";
 import { entryImageSize, entryText } from "../staged-entry";
+import { previewPayload, type Item } from "../preview-payload";
 import { inertSvg } from "../visual-source";
 import { ChromeTextButton, Icon, PreviewNotice, PreviewStatus } from "./PreviewChrome";
 import { ImagePreview } from "./ImagePreview";
+import { MediaPreview } from "./MediaPreview";
+import { PdfPreview } from "./PdfPreview";
+import { MarkdownPreview } from "../MarkdownPreview";
+import { canParseMarkdownForSearch, markdownOptions } from "../markdown-preview-plan";
+import { markdownStyles } from "./preview-theme";
+import { noticeReason } from "../preview-notice";
+import type { VisualZoom } from "../preview-zoom";
 import type { SearchNavigation } from "./SearchBar";
 import { chrome, palette, space, type } from "./preview-theme";
 
-export function byteLabel(bytes: number) {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
-  let i = 0;
-  while (bytes >= 1024 && i < units.length - 1) { bytes /= 1024; i++; }
-  return `${i === 0 ? bytes : bytes.toFixed(1)} ${units[i]}`;
-}
 
 function modified(ms: number) {
   const d = new Date(ms), n = (v: number) => v.toString().padStart(2, "0");
@@ -35,40 +37,42 @@ const sizeStyle = {width:68,textAlign:"right",fontSize:type.chrome,color:palette
 const rightStyle = (zip: boolean) => ({...sizeStyle,width:zip ? 76 : 117});
 
 function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boolean;
-  active:boolean; onOpen?:() => void; busy:boolean}) {
+  active:boolean; scale:number; onOpen?:() => void; busy:boolean}) {
   const folder = props.kind === "folder";
+  const rowMetrics = () => ({...rowStyle,minHeight:32 * props.scale,paddingHorizontal:space.lg * props.scale,gap:space.sm * props.scale});
   const labels = () => [
     props.row().cloud ? (props.zh ? "云端" : "Cloud") : "",
     props.row().link ? (props.zh ? "链接" : "Link") : "",
     props.row().partial ? (props.zh ? "部分" : "Partial") : "",
   ].filter(Boolean).join(" · ");
   const cells = () => <>
-    <Icon name={props.row().directory ? "folder" : "file"}/>
-    <Text style={nameStyle}>{props.row().name}</Text>
-    {labels() ? <Text style={{fontSize:type.chrome,color:palette.secondary,numberOfLines:1}}>{labels()}</Text> : null}
-    {props.row().encrypted ? <Icon name="lock" size={14}/> : null}
-    <Text style={sizeStyle}>{!folder && props.row().directory || props.row().sizeKnown === false ? "—" :
+    <Icon name={props.row().directory ? "folder" : "file"} size={16 * props.scale}/>
+    <Text style={{...nameStyle,fontSize:type.chrome * props.scale}}>{props.row().name}</Text>
+    {labels() ? <Text style={{fontSize:type.chrome * props.scale,color:palette.secondary,numberOfLines:1}}>{labels()}</Text> : null}
+    {props.row().encrypted ? <Icon name="lock" size={14 * props.scale}/> : null}
+    <Text style={{...sizeStyle,width:68 * props.scale,fontSize:type.chrome * props.scale}}>{!folder && props.row().directory || props.row().sizeKnown === false ? "—" :
       byteLabel(props.row().size)}</Text>
-    {props.kind === "7z" ? null : <Text style={rightStyle(!folder)}>{folder ? modified(props.row().modified) :
+    {props.kind === "7z" ? null : <Text style={{...rightStyle(!folder),width:(folder ? 117 : 76) * props.scale,fontSize:type.chrome * props.scale}}>{folder ? modified(props.row().modified) :
       props.row().directory ? "—" : byteLabel(props.row().packed)}</Text>}
   </>;
   return props.onOpen ?
     <Button accessibilityLabel={(props.zh ? "预览 " : "Preview ") + props.row().name} onPress={props.onOpen}
       disabled={props.busy}
-      style={{...rowStyle,backgroundColor:props.active ? palette.highlight : palette.transparent}}
+      style={{...rowMetrics(),backgroundColor:props.active ? palette.highlight : palette.transparent}}
       hoverStyle={{backgroundColor:palette.hover}} activeStyle={{backgroundColor:palette.pressed}}
       focusVisibleStyle={{backgroundColor:palette.hover}}>{cells()}</Button> :
-    <View style={{...rowStyle,backgroundColor:props.active ? palette.highlight : palette.transparent}} role="row"
+    <View style={{...rowMetrics(),backgroundColor:props.active ? palette.highlight : palette.transparent}} role="row"
       accessibilityLabel={props.row().encrypted ? (props.zh ? "已加密：" : "Encrypted: ") + props.row().name : undefined}>
       {cells()}
     </View>;
 }
 
 type Sort = "name" | "size" | "modified";
-type EntryView = {name:string; size:number; ext:string; body?:string; truncated?:boolean; image?:{src:string;width:number;height:number}};
+type EntryView = {name:string; size:number; ext:string; nested?:Item; body?:string; truncated?:boolean; image?:{src:string;width:number;height:number}};
 
 export function OverviewPreview(props: {overview: Overview; zh: boolean; request:string; folderPages?:FolderPages;
   archiveEntry?:true; archiveFormat?:string; search:SearchNavigation; searchOpen:boolean;
+  scale:number; visualZoom:VisualZoom; openingSize:Bounds["size"]; onSpace:(toggle:(() => void) | undefined) => void;
   onActionFocus:(focus:boolean) => void; onFeedback:(label:string) => void; onZoomChange:(zoomed:boolean) => void}) {
   const data = props.overview, zh = props.zh, folder = data.kind === "folder";
   const rows = signal(data.entries.map((row, index) => ({row,index})));
@@ -151,6 +155,16 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
         value => parseArchiveReply(value, revision), () => live);
       if (reply === "failed") throw Error();
       if (!live) return;
+      if ("previewRequest" in reply && reply.previewRequest !== undefined) {
+        const sibling = join(dirname(dir), reply.previewRequest), request = join(sibling,"request.previewreq");
+        if (sibling === dir || !(await lstat(sibling)).isDirectory()) throw Error("Invalid nested request directory");
+        const nested = await previewPayload(await boundedJson(request, 1024 * 1024), request, undefined, true);
+        if (nested.name !== reply.name || nested.size !== reply.size) throw Error("Mismatched nested entry");
+        if (!live || await requestCancelled(request) || !live) return;
+        await publishReady(request);
+        if (live) entry.set({name:reply.name,size:reply.size,ext:"",nested});
+        return;
+      }
       const path = join(dir, reply.asset);
       const info = await lstat(path);
       if (!info.isFile() || info.size !== reply.size) throw Error();
@@ -172,6 +186,7 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
     } catch { if (live) props.onFeedback(zh ? "无法预览此归档条目" : "Couldn’t preview this archive entry"); }
     finally { if (live) archiveBusy.set(false); }
   }
+  const sp = (points:number) => points * props.scale;
   const nameLabel = zh ? "名称" : "Name", sizeLabel = zh ? "大小" : "Size", timeLabel = zh ? "修改时间" : "Modified";
   const sortName = (label:string, key:Sort) => label + (sort()?.key === key ? sort()?.asc ? " ↑" : " ↓" : "");
   const packed = data.kind === "zip" || data.kind === "rar";
@@ -192,15 +207,19 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
       return <View style={{flex:1,minHeight:0}}>
         <View style={{flexDirection:"row",gap:space.xs,alignItems:"center",paddingHorizontal:space.sm,
           borderBottomWidth:1,borderColor:palette.line}}>
-          <ChromeTextButton label={zh ? "返回压缩包目录" : "Back to archive"}
+          <ChromeTextButton scale={props.scale} label={zh ? "返回压缩包目录" : "Back to archive"}
             onPress={() => { entryEditor = undefined; entry.set(undefined); }}/>
-          <Text style={nameStyle}>{item.name}</Text>
+          <Text style={{...nameStyle,fontSize:sp(type.chrome)}}>{item.name}</Text>
         </View>
-        {item.image ? <ImagePreview {...item.image} zh={zh} keyboard={() => !props.searchOpen}
+        {item.nested ? <NestedPreview file={item.nested} scale={props.scale} visualZoom={props.visualZoom}
+          openingSize={props.openingSize} keyboard={() => !props.searchOpen} onActionFocus={props.onActionFocus}
+          onFeedback={props.onFeedback} onSpace={props.onSpace} search={props.search} searchOpen={props.searchOpen}
+          onSearchEditor={editor => { entryEditor = editor; }}/> :
+          item.image ? <ImagePreview visualZoom={props.visualZoom} scale={props.scale} {...item.image} zh={zh} keyboard={() => !props.searchOpen}
           onReady={() => {}} onError={() => entry.set({...item,image:undefined})} onFeedback={props.onFeedback}
           onActionFocus={props.onActionFocus} onZoomChange={props.onZoomChange}/> :
           item.body !== undefined ? <View style={{flex:1,minHeight:0,padding:space.sm}}>
-            <Editor readOnly softWrap activeLine={false} scrollBeyondLastLine={false}
+            <Editor readOnly softWrap fontSize={sp(13)} lineHeight={sp(20)} activeLine={false} scrollBeyondLastLine={false}
               ref={ref => { entryEditor = ref; }}
               search={props.searchOpen ? {query:props.search.query()} : null}
               onSearchChange={({result}) => { if (props.searchOpen) props.search.report(result.count,
@@ -212,43 +231,93 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
       </View>;
     }}
     <View accessibilityElementsHidden={!!entry()} style={{flex:1,minHeight:0,display:entry() ? "none" : "flex"}}>
-    <View style={{minHeight:64,justifyContent:"center",gap:space.xs,paddingHorizontal:space.lg,paddingVertical:space.sm}}>
-      <Text style={{color:palette.fg,fontSize:type.body,fontWeight:"600"}}>
+    <View style={{minHeight:sp(64),justifyContent:"center",gap:space.xs,paddingHorizontal:sp(space.lg),paddingVertical:sp(space.sm)}}>
+      <Text style={{color:palette.fg,fontSize:sp(type.body),fontWeight:"600"}}>
         {folder ? stats : (props.archiveFormat ?? data.kind).toUpperCase() + " · " + stats}
       </Text>
-      <Text style={{color:palette.fg,fontSize:type.chrome}}>{rate ? `${sizes}  ·  ${rate}` : sizes}</Text>
+      <Text style={{color:palette.fg,fontSize:sp(type.chrome)}}>{rate ? `${sizes}  ·  ${rate}` : sizes}</Text>
     </View>
-    <View style={{...rowStyle,backgroundColor:palette.notice,borderTopWidth:1}}>
+    <View style={{...rowStyle,minHeight:sp(32),gap:sp(space.sm),paddingHorizontal:sp(space.lg),backgroundColor:palette.notice,borderTopWidth:1}}>
       {folder ? <>
-        <View style={{flex:1,alignItems:"flex-start"}}><ChromeTextButton label={sortName(nameLabel,"name")} onPress={() => orderBy("name")}/></View>
-        <View style={{width:68,alignItems:"flex-end"}}><ChromeTextButton label={sortName(sizeLabel,"size")} onPress={() => orderBy("size")}/></View>
-        <View style={{width:117,alignItems:"flex-end"}}><ChromeTextButton label={sortName(timeLabel,"modified")} onPress={() => orderBy("modified")}/></View>
+        <View style={{flex:1,alignItems:"flex-start"}}><ChromeTextButton scale={props.scale} label={sortName(nameLabel,"name")} onPress={() => orderBy("name")}/></View>
+        <View style={{width:sp(68),alignItems:"flex-end"}}><ChromeTextButton scale={props.scale} label={sortName(sizeLabel,"size")} onPress={() => orderBy("size")}/></View>
+        <View style={{width:sp(117),alignItems:"flex-end"}}><ChromeTextButton scale={props.scale} label={sortName(timeLabel,"modified")} onPress={() => orderBy("modified")}/></View>
       </> : <>
-        <Text style={nameStyle}>{zh ? "路径" : "Path"}</Text>
-        <Text style={sizeStyle}>{zh ? "原始大小" : "Original"}</Text>
-        {data.kind === "7z" ? null : <Text style={rightStyle(true)}>{zh ? "压缩后" : "Packed"}</Text>}
+        <Text style={{...nameStyle,fontSize:sp(type.chrome)}}>{zh ? "路径" : "Path"}</Text>
+        <Text style={{...sizeStyle,width:sp(68),fontSize:sp(type.chrome)}}>{zh ? "原始大小" : "Original"}</Text>
+        {data.kind === "7z" ? null : <Text style={{...rightStyle(true),width:sp(76),fontSize:sp(type.chrome)}}>{zh ? "压缩后" : "Packed"}</Text>}
       </>}
     </View>
     <List each={ordered()} keyExtractor={value => String(value.index)} ref={ref => { list = ref; }}
-      estimatedItemSize={32} role="table" accessibilityLabel={zh ? "条目" : "Entries"} focusable smoothWheel
+      estimatedItemSize={sp(32)} role="table" accessibilityLabel={zh ? "条目" : "Entries"} focusable smoothWheel
       style={{flex:1,minHeight:0}}
-      empty={() => <Text style={{padding:space.lg,fontSize:type.body,color:palette.fg}}>
+      empty={() => <Text style={{padding:space.lg,fontSize:sp(type.body),color:palette.fg}}>
         {zh ? "没有可显示的条目" : "No entries to show"}
       </Text>}>
       {(value, index) => <Entry row={() => value().row} kind={data.kind} zh={zh}
-        active={active() === index()} busy={archiveBusy()}
+        active={active() === index()} busy={archiveBusy()} scale={props.scale}
         onOpen={props.archiveEntry && value().row.extractable ? () => void openEntry(value().index) : undefined}/>}
     </List>
-    {footnote ? <Text style={{paddingHorizontal:space.lg,paddingVertical:space.sm,borderTopWidth:1,borderColor:palette.line,
-      fontSize:type.chrome,color:palette.fg}}>{footnote}</Text> : null}
+    {footnote ? <Text style={{paddingHorizontal:sp(space.lg),paddingVertical:sp(space.sm),borderTopWidth:1,borderColor:palette.line,
+      fontSize:sp(type.chrome),color:palette.fg}}>{footnote}</Text> : null}
     {paging ? <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",
-      paddingHorizontal:space.lg,borderTopWidth:1,borderColor:palette.line}}>
-      <Text style={{color:palette.secondary,fontSize:type.chrome}}>
+      paddingHorizontal:sp(space.lg),borderTopWidth:1,borderColor:palette.line}}>
+      <Text style={{color:palette.secondary,fontSize:sp(type.chrome)}}>
         {page() < paging.count && (sort() || props.searchOpen) ? (zh ? "已加载条目 · " : "Loaded entries · ") : ""}{rows().length} / {paging.total}
       </Text>
-      {page() < paging.count ? <ChromeTextButton label={loading() ? (zh ? "正在加载…" : "Loading…") : (zh ? "加载更多" : "Load more")}
+      {page() < paging.count ? <ChromeTextButton scale={props.scale} label={loading() ? (zh ? "正在加载…" : "Loading…") : (zh ? "加载更多" : "Load more")}
         disabled={loading()} onPress={() => void more()}/> : null}
     </View> : null}
     </View>
+  </View>;
+}
+
+function NestedPreview(props:{file:Item; scale:number; visualZoom:VisualZoom; openingSize:Bounds["size"]; keyboard:() => boolean;
+  search:SearchNavigation; searchOpen:boolean; onSearchEditor:(editor:EditorRef | undefined) => void;
+  onActionFocus:(focused:boolean) => void; onFeedback:(label:string) => void; onSpace:(toggle:(() => void) | undefined) => void}) {
+  const f = props.file;
+  const failed = signal(false);
+  if (f.notice) return <PreviewStatus name={f.name} size={byteLabel(f.size)} reason={noticeReason(f.notice,f.zh)} detail={f.noticeDetail}/>;
+  if (f.media) return <MediaPreview media={f.media} name={f.name} size={f.size} zh={f.zh}
+    src={pathToFileURL(join(dirname(f.request),f.media.asset)).href} request={f.request} frameEnabled={f.videoFrame}
+    visualZoom={props.visualZoom} scale={props.scale} keyboard={props.keyboard} onActionFocus={props.onActionFocus}
+    onSpace={props.onSpace} onFeedback={props.onFeedback}/>;
+  if (f.page !== undefined) return <If when={!failed()} else={<PreviewStatus name={f.name} size={byteLabel(f.size)}
+    reason={noticeReason({kind:"failed",code:"invalid-pdf"},f.zh)}/>}>
+    <PdfPreview request={f.request} count={f.pageCount!}
+      textAvailable={!!(f.pdfText || f.pdfTextPage)} textByPage={f.pdfTextPage === true}
+      first={{page:f.page,image:f.image!,width:f.width!,height:f.height!,imageWidth:f.imageWidth,imageHeight:f.imageHeight}}
+      zh={f.zh} onReady={() => {}} onError={() => failed.set(true)} onActionFocus={props.onActionFocus}
+      scale={props.scale} visualZoom={props.visualZoom} onFeedback={props.onFeedback}/>
+  </If>;
+  if (f.image) return <ImagePreview src={pathToFileURL(join(dirname(dirname(f.request)),f.image)).href}
+    width={f.width!} height={f.height!} pixelWidth={f.imageWidth} pixelHeight={f.imageHeight}
+    zh={f.zh} keyboard={props.keyboard} visualZoom={props.visualZoom} scale={props.scale}
+    onFeedback={props.onFeedback} onActionFocus={props.onActionFocus} onZoomChange={() => {}}
+    onReady={() => {}} onError={() => props.onFeedback(f.zh ? "无法显示图像" : "Couldn’t display the image")}/>;
+  let searchText:string | undefined;
+  function searchable() {
+    if (searchText === undefined) {
+      searchText = f.body ?? "";
+      try {
+        if (isOfficeMarkdown(f) && canParseMarkdownForSearch(searchText))
+          searchText = TextView.plainText(TextView.parse(searchText,{...markdownOptions,links:false,math:false})) || searchText;
+      } catch { /* The staged body is still searchable. */ }
+    }
+    return searchText;
+  }
+  cleanup(() => props.onSearchEditor(undefined));
+  return <View style={{flex:1,minHeight:0}}>
+    <View accessibilityElementsHidden={props.searchOpen} style={{flex:1,minHeight:0,display:props.searchOpen ? "none" : "flex"}}>
+      <MarkdownPreview body={f.body!} styles={markdownStyles} office workbook={/\.xlsx$/i.test(f.name)}
+        zh={f.zh} request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides}
+        scale={props.scale} openingSize={props.openingSize} onReady={() => {}} onActionFocus={props.onActionFocus}/>
+    </View>
+    <If when={props.searchOpen}>
+      <Editor readOnly softWrap activeLine={false} scrollBeyondLastLine={false} value={searchable()}
+        fontSize={13 * props.scale} lineHeight={20 * props.scale} style={{flex:1,backgroundColor:palette.canvas}}
+        ref={props.onSearchEditor} search={{query:props.search.query()}}
+        onSearchChange={({result}) => { if (props.searchOpen) props.search.report(result.count,result.current == null ? 0 : result.current + 1); }}/>
+    </If>
   </View>;
 }

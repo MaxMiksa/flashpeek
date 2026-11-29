@@ -5,6 +5,8 @@
 #include <shellapi.h>
 #include <cwchar>
 #include <string>
+#include "Preferences.h"
+#include "TrayMenu.h"
 #include "UpdateState.h"
 
 namespace {
@@ -19,7 +21,7 @@ constexpr wchar_t trayClass[] = L"Preview.Hotkey.Tray";
 #endif
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runName[] = L"PreviewHotkey";
-constexpr UINT trayCallback = WM_APP + 1, duplicateNotice = WM_APP + 2;
+constexpr UINT trayCallback = WM_APP + 1, duplicateNotice = WM_APP + 2, iconDpiChanged = WM_APP + 3;
 
 struct Handle {
     HANDLE value{};
@@ -125,6 +127,10 @@ LRESULT CALLBACK keyboard(int code, WPARAM kind, LPARAM data) {
 }
 
 std::wstring modulePath() {
+    wchar_t shortPath[MAX_PATH];
+    const DWORD count = GetModuleFileNameW(nullptr, shortPath, ARRAYSIZE(shortPath));
+    if (!count) return {};
+    if (count < ARRAYSIZE(shortPath)) return std::wstring(shortPath, count);
     std::wstring path(32768, L'\0');
     DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
     if (!length || length >= path.size()) return {};
@@ -157,17 +163,19 @@ bool autostart(const std::wstring& exe) {
 
 struct Tray {
     enum class Action { None, Background, Check, Update };
-    enum : UINT { ToggleStartup = 1, CheckUpdate, Exit, UpdateTimer, IconRetry };
+    enum : UINT { ToggleStartup = 1, ToggleFont, CheckUpdate, Exit, UpdateTimer, IconRetry };
     const std::wstring& exe;
     const std::wstring& folder;
     const HANDLE stop;
     const bool chinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
     const std::wstring updater = folder + L"PreviewUpdater.exe";
-    std::wstring statePath, pending, lastShown;
+    std::wstring statePath, preferencesPath, pending, lastShown;
     HWND window{};
     HICON icon{};
-    UINT taskbarCreated{};
-    bool added{}, version4{}, installed{};
+    UINT taskbarCreated{}, iconDpi{};
+    DWORD rightButtonTime{};
+    bool added{}, version4{}, installed{}, sawRightButton{};
+    tray_menu::Popup* activeMenu{};
     Action action = Action::None;
     Handle child;
 
@@ -175,6 +183,7 @@ struct Tray {
     ~Tray() {
         if (added) { auto info = iconData(); Shell_NotifyIconW(NIM_DELETE, &info); }
         if (window) DestroyWindow(window);
+        if (icon) DestroyIcon(icon);
     }
 
     const wchar_t* label(const wchar_t* zh, const wchar_t* en) const { return chinese ? zh : en; }
@@ -194,7 +203,42 @@ struct Tray {
         return label(L"Preview · 空格预览正在监听", L"Preview · Space preview is active");
     }
 
+    bool iconRect(RECT& rect) const {
+        NOTIFYICONIDENTIFIER id{sizeof(id), window, 1, {}};
+        return added && SUCCEEDED(Shell_NotifyIconGetRect(&id, &rect));
+    }
+
+    void syncIconDpi() {
+        RECT bounds{};
+        const auto monitor = iconRect(bounds) ? MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST) :
+            MonitorFromWindow(FindWindowW(L"Shell_TrayWnd", nullptr), MONITOR_DEFAULTTOPRIMARY);
+        if (monitor != MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)) {
+            MONITORINFO info{sizeof(info)};
+            if (GetMonitorInfoW(monitor, &info)) SetWindowPos(window, nullptr, info.rcMonitor.left, info.rcMonitor.top,
+                0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        const UINT dpi = tray_menu::windowDpi(window);
+        if (icon && dpi == iconDpi) return;
+        static const auto metrics = tray_menu::entryPoint<decltype(&GetSystemMetricsForDpi)>(
+            GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi");
+        const int width = metrics ? metrics(SM_CXSMICON, dpi) : GetSystemMetrics(SM_CXSMICON);
+        const int height = metrics ? metrics(SM_CYSMICON, dpi) : GetSystemMetrics(SM_CYSMICON);
+        auto next = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(102), IMAGE_ICON, width, height, 0));
+        if (!next) next = CopyIcon(LoadIcon(nullptr, IDI_APPLICATION));
+        if (!next) return;
+        if (added) {
+            auto info = iconData();
+            info.uFlags = NIF_ICON;
+            info.hIcon = next;
+            if (!Shell_NotifyIconW(NIM_MODIFY, &info)) { DestroyIcon(next); return; }
+        }
+        if (icon) DestroyIcon(icon);
+        icon = next;
+        iconDpi = dpi;
+    }
+
     void addIcon() {
+        syncIconDpi();
         auto info = iconData();
         info.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP;
         info.hIcon = icon;
@@ -205,6 +249,7 @@ struct Tray {
             info.uVersion = NOTIFYICON_VERSION_4;
             version4 = !!Shell_NotifyIconW(NIM_SETVERSION, &info);
             KillTimer(window, IconRetry);
+            syncIconDpi();
         } else SetTimer(window, IconRetry, 5000, nullptr);
     }
 
@@ -285,27 +330,37 @@ struct Tray {
         }
     }
 
-    void menu(POINT point) {
+    void menu(POINT point, bool keyboard) {
+        if (activeMenu || WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return;
         refresh();
-        const auto menu = CreatePopupMenu();
-        if (!menu) return;
         const bool on = autostart(exe);
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, label(L"空格预览正在监听", L"Space preview is active"));
-        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING | (on ? MF_CHECKED : 0), ToggleStartup, label(L"开机自启动", L"Start at sign-in"));
         const auto updateLabel = child.value && action != Action::Background ? tip() : pending.empty() ?
             label(L"检查更新", L"Check for updates") : label(L"有新版本可更新", L"Update available");
-        AppendMenuW(menu, MF_STRING | (installed && !child.value ? 0 : MF_GRAYED), CheckUpdate, updateLabel);
-        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, Exit, label(L"退出监听", L"Exit listener"));
-        SetForegroundWindow(window);
-        const auto selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-            point.x, point.y, 0, window, nullptr);
+        const tray_menu::Rows rows{{
+            {0, label(L"空格预览正在监听", L"Space preview is active")},
+            {},
+            {ToggleStartup, label(L"开机自启动", L"Start at sign-in"), true, on},
+            {ToggleFont, label(L"字体文件预览（默认关闭）", L"Font preview (off by default)"), true, preferences::fontEnabled(preferencesPath)},
+            {CheckUpdate, updateLabel, installed && !child.value},
+            {},
+            {Exit, label(L"退出监听", L"Exit listener"), true},
+        }};
+        UINT selected;
+        bool restoreFocus;
+        {
+            tray_menu::Popup popup(rows, chinese);
+            activeMenu = &popup;
+            selected = popup.show(window, point, keyboard, stop);
+            restoreFocus = popup.cancelledWithEscape();
+        }
+        activeMenu = nullptr;
         PostMessageW(window, WM_NULL, 0, 0);
-        DestroyMenu(menu);
-        if (added && !selected) { auto info = iconData(); Shell_NotifyIconW(NIM_SETFOCUS, &info); }
+        if (WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return;
+        if (added && restoreFocus) { auto info = iconData(); Shell_NotifyIconW(NIM_SETFOCUS, &info); }
         if (selected == ToggleStartup && setAutostart(exe, !on) != ERROR_SUCCESS)
             balloon(label(L"无法更改开机自启动。", L"Could not change the sign-in setting."));
+        if (selected == ToggleFont && !preferences::toggleFont(preferencesPath))
+            balloon(label(L"无法保存字体预览设置。", L"Could not save the font preview setting."));
         if (selected == CheckUpdate) { refresh(); start(pending.empty() ? Action::Check : Action::Update); }
         if (selected == Exit) SetEvent(stop);
     }
@@ -318,6 +373,7 @@ struct Tray {
         auto self = reinterpret_cast<Tray*>(GetWindowLongPtrW(window, GWLP_USERDATA));
         if (!self) return DefWindowProcW(window, message, wParam, lParam);
         if (message == self->taskbarCreated && self->taskbarCreated) {
+            self->added = self->version4 = self->sawRightButton = false;
             self->addIcon(); self->refresh(); self->announce();
         } else if (message == WM_TIMER && wParam == UpdateTimer) {
             self->refresh(); self->announce(); self->start(Action::Background);
@@ -327,14 +383,36 @@ struct Tray {
             if (!self->added) self->addIcon();
             self->balloon(self->label(L"Preview 空格预览已在后台运行", L"Preview’s Space shortcut is already running."));
         } else if (message == trayCallback) {
-            if (self->version4 && LOWORD(lParam) == WM_CONTEXTMENU) {
+            const UINT event = self->version4 ? LOWORD(lParam) : static_cast<UINT>(lParam);
+            if (event == WM_RBUTTONDOWN || event == WM_RBUTTONUP) {
+                if (self->version4) {
+                    self->rightButtonTime = static_cast<DWORD>(GetMessageTime());
+                    self->sawRightButton = !self->activeMenu;
+                } else if (event == WM_RBUTTONUP) {
+                    POINT point{};
+                    if (GetCursorPos(&point)) self->menu(point, false);
+                }
+            } else if (self->version4 && event == WM_CONTEXTMENU) {
                 POINT point{GET_X_LPARAM(wParam), GET_Y_LPARAM(wParam)};
-                if (point.x == -1 && point.y == -1) GetCursorPos(&point);
-                self->menu(point);
-            } else if (!self->version4 && lParam == WM_RBUTTONUP) {
-                POINT point{};
-                if (GetCursorPos(&point)) self->menu(point);
+                const bool mouse = self->sawRightButton && static_cast<DWORD>(GetMessageTime()) - self->rightButtonTime <= 250;
+                self->sawRightButton = false;
+                const bool missing = (point.x == -1 && point.y == -1) || (point.x == 0 && point.y == 0);
+                POINT cursor{};
+                if ((mouse || missing) && GetCursorPos(&cursor)) point = cursor;
+                else if (missing) {
+                    RECT rect{};
+                    if (!self->iconRect(rect)) return 0;
+                    point = {rect.left + (rect.right - rect.left) / 2, rect.top + (rect.bottom - rect.top) / 2};
+                }
+                self->menu(point, !mouse && !missing);
+            } else if (event == NIN_POPUPOPEN) {
+                self->syncIconDpi();
             }
+        } else if (message == WM_CANCELMODE && self->activeMenu) self->activeMenu->cancel();
+        else if (message == WM_DPICHANGED || message == WM_DISPLAYCHANGE || message == WM_SETTINGCHANGE) {
+            PostMessageW(window, iconDpiChanged, 0, 0);
+        } else if (message == iconDpiChanged) {
+            self->syncIconDpi();
         } else if (message == WM_CLOSE) SetEvent(self->stop);
         else return DefWindowProcW(window, message, wParam, lParam);
         return 0;
@@ -343,7 +421,11 @@ struct Tray {
     void initialize() {
         wchar_t local[MAX_PATH];
         const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, ARRAYSIZE(local));
-        if (length && length < ARRAYSIZE(local)) statePath = std::wstring(local, length) + L"\\Preview\\update-state.json";
+        if (length && length < ARRAYSIZE(local)) {
+            const auto data = std::wstring(local, length) + L"\\Preview\\";
+            statePath = data + L"update-state.json";
+            preferencesPath = data + L"preferences.json";
+        }
         refresh();
         const auto module = GetModuleHandleW(nullptr);
         WNDCLASSW wc{};
@@ -351,11 +433,8 @@ struct Tray {
         wc.hInstance = module;
         wc.lpszClassName = trayClass;
         taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
-        icon = static_cast<HICON>(LoadImageW(module, MAKEINTRESOURCEW(102), IMAGE_ICON,
-            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
-        if (!icon) icon = LoadIcon(nullptr, IDI_APPLICATION);
         if (RegisterClassW(&wc)) window = CreateWindowExW(WS_EX_TOOLWINDOW, trayClass, L"Preview", WS_POPUP,
-            0, 0, 0, 0, nullptr, nullptr, module, this);
+            0, 0, 1, 1, nullptr, nullptr, module, this);
         if (window) {
             addIcon();
             if (installed) SetTimer(window, UpdateTimer, 60 * 60 * 1000, nullptr);
@@ -462,6 +541,11 @@ int listen(const std::wstring& executable) {
         }
         return 0;
     }
+    // Leave room below the tray's 10 MB working-set budget for shell activity.
+    // This is a real OS cap, not periodic trimming. Don't apply it to the
+    // disposable selection host or renderer, and remain usable if denied.
+    SetProcessWorkingSetSizeEx(GetCurrentProcess(), 256 * 1024, 9500000,
+        QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE);
     SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
     Handle mapping(CreateFileMappingW(INVALID_HANDLE_VALUE, &inherit, PAGE_READWRITE, 0, sizeof(Shared), nullptr));
     Handle wake(CreateEventW(&inherit, FALSE, FALSE, nullptr));
@@ -525,6 +609,9 @@ int stopListener() {
 }
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) try {
+    if (const auto setDpi = tray_menu::entryPoint<decltype(&SetProcessDpiAwarenessContext)>(
+        GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"))
+        setDpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto exe = modulePath();
     if (exe.empty()) return 1;
     if (!*args) return listen(exe);

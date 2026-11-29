@@ -18,7 +18,7 @@
     "minimizable": false,
     "maximizable": false,
     "taskbar": false,
-    "level": "floating"
+    "level": "normal"
   },
   "capabilities": {
     "application": true,

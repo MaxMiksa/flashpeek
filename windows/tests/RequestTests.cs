@@ -42,6 +42,7 @@ internal static partial class RequestTests
             return;
         }
         if (args.Length == 3 && args[0] == "--product-regressions") { CheckProductRegressions(args[1], args[2]); return; }
+        if (args.Length == 3 && args[0] == "--media-pipes") { CheckDetachedMediaPipes(args[1], args[2]); return; }
         if (args.Length == 1 && args[0] == "--wait") { Console.ReadLine(); return; }
         if (args.Length == 2 && args[0] == "--prune-cli") { PreviewRequest.Prune(cli: true, roaming: args[1]); return; }
         if (args.Length == 4 && args[0] == "--hold-pdf") { HoldPdf(args[1], args[2], args[3]); return; }
@@ -139,6 +140,7 @@ internal static partial class RequestTests
                 bitmap.Save(jpg, ImageFormat.Jpeg);
             }
             CheckWorkerContract(fixtures, png);
+            CheckMediaSubsystem(worker, png);
             foreach (string file in new[] { png, jpg })
                 using (PreviewRequest.Stage(file, root))
                 {
@@ -485,14 +487,47 @@ internal static partial class RequestTests
                         "playback request exposes only a bounded read-only staging asset and metadata");
                     Reject(() => { using (File.OpenWrite(source)) { } }, "same-volume zero-copy playback pins the original stream");
                     Reject(() => { using (File.OpenWrite(asset)) { } }, "hold the staged file read-only for playback");
+                    if (isVideo)
+                    {
+                        Require((bool)data["videoFrame"], "playable video advertises frame operations");
+                        WriteSessionFile(request, "ready", "");
+                        WriteSessionFile(request, "video-frame.json", "{\"revision\":1,\"positionMs\":550}");
+                        request.CheckVideoFrame(() => true);
+                        var frame = ReadSessionFile(request, "video-frame-result.json");
+                        Require((string)frame["status"] == "ok" && (int)frame["positionMs"] == 550 &&
+                            Convert.ToInt64(frame["frameTime100ns"]) == 5000000L && (int)frame["nextPositionMs"] == 584 &&
+                            !frame.ContainsKey("clipboardStatus"), "extract the current decoded frame rather than the poster: " +
+                            new JavaScriptSerializer().Serialize(frame));
+                        using (var decoded = new Bitmap(Path.Combine(Path.GetDirectoryName(request.RequestPath), (string)frame["asset"])))
+                            Require(decoded.Width == 64 && decoded.GetPixel(16, 16).B > 180, "frame is a valid JPEG raster");
+                        WriteSessionFile(request, "video-frame.json", "{\"revision\":2,\"positionMs\":1001,\"copyToClipboard\":true}");
+                        request.CheckVideoFrame(() => true);
+                        Require((string)ReadSessionFile(request, "video-frame-result.json")["status"] == "invalid",
+                            "out-of-range position is rejected before invoking a clipboard worker");
+                    }
                 }
                 Require(!File.Exists(asset), "closed playback releases and removes the staging file");
                 using (File.Open(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
             }
+            File.SetAttributes(wave, FileAttributes.ReadOnly); // Forces the same fallback as a cross-volume target.
+            try
+            {
+                using (var request = PreviewRequest.Stage(wave, root, worker))
+                {
+                    var media = (Dictionary<string, object>)ReadRequest(root)["media"];
+                    string asset = Path.Combine(Path.GetDirectoryName(request.RequestPath), (string)media["asset"]);
+                    Require(File.ReadAllBytes(asset).SequenceEqual(File.ReadAllBytes(wave)) &&
+                        (File.GetAttributes(asset) & FileAttributes.ReadOnly) == 0,
+                        "bounded staging copies only the payload and leaves source attributes unchanged");
+                    Require((File.GetAttributes(wave) & FileAttributes.ReadOnly) != 0, "source stays read-only");
+                }
+            }
+            finally { File.SetAttributes(wave, FileAttributes.Normal); }
             string kind;
             var metadata = new Dictionary<string, object>();
             Require(MediaWorker.Prepare(worker, "poster", video, poster, () => true, metadata, out kind) == null &&
                 kind == "jpg" && (int)metadata["width"] == 64 && File.Exists(poster), "native MP4 poster extraction");
+            CheckNestedArchive(fixtures, root, worker, new[] { wave, video }, new[] { "media", "videoFrame" });
             File.WriteAllText(disguised, "#EXTM3U\nhttps://example.invalid/remote.mp4");
             using (PreviewRequest.Stage(disguised, root, worker))
                 RequireNotice(ReadRequest(root), "failed", "media-failed");
@@ -689,7 +724,7 @@ internal static partial class RequestTests
 
     private static void RunWorkerFixture(string[] args)
     {
-        if (args[0] == "webp") { Thread.Sleep(5000); return; }
+        if (args[0] == "webp" || args[0] == "probe") { Thread.Sleep(5000); return; }
         if (args[0] == "pdf-text")
         {
             using (File.Create(args[2])) Thread.Sleep(5000);
@@ -709,6 +744,10 @@ internal static partial class RequestTests
             Require(MediaWorker.Prepare(exe, "png", png, output, () => true, data, out kind) == null &&
                 kind == "png", "older worker JSON without format uses its original raster type");
             File.Delete(output);
+            var deadline = Stopwatch.StartNew();
+            int duration;
+            Require(MediaWorker.Probe(exe, png, "mp4", "video", () => true, data, null, out duration) == "timeout" &&
+                deadline.ElapsedMilliseconds < 2300 && !data.ContainsKey("media"), "wedged playback probe is killed without publishing media");
             Require(MediaWorker.Prepare(exe, "bmp", png, output, () => true, data, out kind) == "invalid-image",
                 "format claims must match the actual raster");
             File.Delete(output);
@@ -726,6 +765,95 @@ internal static partial class RequestTests
         }
         finally { File.Delete(output); }
     }
+
+    private static void CheckMediaSubsystem(string worker, string png)
+    {
+        using (var pe = new BinaryReader(File.OpenRead(worker)))
+        {
+            pe.BaseStream.Position = 0x3c;
+            pe.BaseStream.Position = pe.ReadInt32();
+            Require(pe.ReadUInt32() == 0x4550, "valid media PE signature");
+            pe.BaseStream.Position += 20 + 68;
+            Require(pe.ReadUInt16() == 2, "PreviewMedia uses IMAGE_SUBSYSTEM_WINDOWS_GUI");
+        }
+        using (var process = Process.Start(new ProcessStartInfo(typeof(RequestTests).Assembly.Location,
+            "--media-pipes \"" + worker + "\" \"" + png + "\"")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        }))
+        {
+            try
+            {
+                Require(process.WaitForExit(10000), "detached media parent exits");
+                Require(process.ExitCode == 0, "detached media parent: " + process.StandardError.ReadToEnd());
+                Console.Write(process.StandardOutput.ReadToEnd());
+            }
+            finally { if (!process.HasExited) process.Kill(); }
+        }
+    }
+
+    private static Process StartMediaWithPipes(string worker, string args)
+    {
+        // Intentionally omit CreateNoWindow. The executable's own subsystem,
+        // not a special flag in the product parent, must prevent a console.
+        return Process.Start(new ProcessStartInfo(worker, args) {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
+        });
+    }
+
+    private static void CheckDetachedMediaPipes(string worker, string png)
+    {
+        FreeConsole(); // Also works when an enclosing test terminal forces a pseudoconsole.
+        Require(GetConsoleCP() == 0, "test parent has no console to inherit");
+        string output = png + ".rendered", gzip = png + ".gz";
+        try
+        {
+            using (var process = StartMediaWithPipes(worker, "png \"" + png + "\" \"" + output + "\""))
+            {
+                var result = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(process.StandardOutput.ReadToEnd());
+                Require(process.WaitForExit(3000) && process.ExitCode == 0 && (int)result["width"] == 3 &&
+                    process.StandardError.ReadToEnd() == "", "redirected JSON stdout");
+            }
+            using (var process = StartMediaWithPipes(worker, "png \"" + png + ".missing\" \"" + output + "\""))
+            {
+                string error = process.StandardError.ReadToEnd();
+                Require(process.WaitForExit(3000) && process.ExitCode == 1 && error.StartsWith("Preview media error ") &&
+                    process.StandardOutput.ReadToEnd() == "", "redirected diagnostic stderr");
+            }
+            if (File.Exists(Path.Combine(Environment.SystemDirectory, "archiveint.dll")))
+            {
+                var expected = new byte[128 * 1024];
+                for (int i = 0; i < expected.Length; ++i) expected[i] = (byte)i;
+                using (var zipped = new GZipStream(File.Create(gzip), CompressionMode.Compress))
+                    zipped.Write(expected, 0, expected.Length);
+                using (var process = StartMediaWithPipes(worker, "archive-raw \"" + gzip + "\" gz"))
+                using (var stdout = new MemoryStream())
+                {
+                    // Stdout backpressure keeps the helper alive without
+                    // adding a special sleep or test mode to the product.
+                    Thread.Sleep(80);
+                    Require(!process.HasExited, "binary-pipe helper remains alive for the console probe");
+                    bool attached = AttachConsole((uint)process.Id);
+                    int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                    if (attached) FreeConsole();
+                    Require(!attached && error == 6, "the live worker has no console (ERROR_INVALID_HANDLE)");
+                    process.StandardOutput.BaseStream.CopyTo(stdout);
+                    Require(process.WaitForExit(3000) && process.ExitCode == 0 && expected.SequenceEqual(stdout.ToArray()) &&
+                        process.StandardError.ReadToEnd() == "", "redirected binary stdout is byte-exact");
+                }
+                Console.WriteLine("PreviewMedia: Windows GUI; no console/conhost; JSON and binary stdout, stderr verified.");
+            }
+            else Console.WriteLine("PreviewMedia: Windows GUI; redirected JSON stdout and stderr verified (archive API unavailable).");
+        }
+        finally { File.Delete(output); File.Delete(gzip); }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AttachConsole(uint processId);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool FreeConsole();
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern uint GetConsoleCP();
 
     private static void CheckExtendedMedia(string fixtures, string root, string worker, string png, string jpg)
     {

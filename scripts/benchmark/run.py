@@ -1,6 +1,7 @@
-"""Repeatable Windows process/dispatch benchmark; no synthetic keyboard or pixel reads."""
+"""Preview Windows production-package performance benchmark."""
 import argparse
 from collections import Counter, defaultdict
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -11,605 +12,668 @@ import statistics
 import subprocess
 import threading
 import time
+import winreg
 
+import PIL
 import psutil
+from observe_windows import AudioPeak, processes, session, set_dpi, video_color, viewer_window
 
 
 HERE = Path(__file__).resolve().parent
-TEST_ID = "dev.preview.benchmark"
-APPS = ("Preview", "QuickLook", "Peek")
-CORE = ("small.txt", "code.ts", "reading.md", "table.md", "small.png", "large.jpg", "large.png")
-EDGE = ("log-8m.log", "log-32m.log", "oversize.jpg", "orientation.jpg", "video-4k.mp4", "document.pdf",
-        "broken.png", "unsupported.bin")
+CORE = ("small.txt", "code.ts", "reading.md", "table.md", "small.png", "large.jpg", "large.png",
+        "log-8m.log", "log-32m.log", "oversize.jpg", "orientation.jpg", "video-4k.mp4",
+        "document.pdf", "broken.png", "unsupported.bin")
+NEW = ("document.docx", "workbook.xlsx", "slides.pptx", "archive.zip", "folder-overview")
+PLAYBACK = ("audio.wav", "video-playback.mp4")
+COLD = ("small.txt", "large.png")
+NAMES = {"preview.exe", "preview.runner.exe", "previewmedia.exe", "previewrequesthost.exe",
+         "previewhotkey.exe", "previewupdater.exe", "previewbenchmark.exe"}
+CONSOLES = {"conhost.exe", "openconsole.exe"}
+TRAY = "previewhotkey.exe"
 POLL = 0.025
 
 
-def command(program, args, cwd=None, lines=False):
-    return subprocess.Popen([str(program), *map(str, args)], cwd=cwd,
+def command(program, args=(), lines=False):
+    return subprocess.Popen([str(program), *map(str, args)], cwd=Path(program).parent if Path(program).is_absolute() else None,
                             stdin=subprocess.PIPE if lines else subprocess.DEVNULL,
                             stdout=subprocess.PIPE if lines else subprocess.DEVNULL,
-                            stderr=None if lines else subprocess.DEVNULL,
                             text=lines, encoding="utf-8" if lines else None,
                             creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-def line(proc, text):
-    proc.stdin.write(text + "\n")
+def send(proc, value):
+    proc.stdin.write(value + "\n")
     proc.stdin.flush()
 
 
+@contextmanager
+def pipe(program, args):
+    proc = command(program, args, lines=True)
+    try:
+        yield proc
+    finally:
+        proc.stdin.close()
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(3)
+
+
 class Metadata:
-    def __init__(self, powershell):
-        self.proc = command(powershell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                                        HERE / "Observe-ProcessTitle.ps1"], lines=True)
-        if self.proc.stdout.readline().strip() != "ready":
+    def __init__(self, proc):
+        self.proc = proc
+        if proc.stdout.readline().strip() != "ready":
             raise RuntimeError("Process metadata observer did not start")
 
-    def titles(self, processes):
-        if not processes:
-            return {}
-        line(self.proc, ",".join(map(str, processes)))
-        value = json.loads(self.proc.stdout.readline())
-        return {item["id"]: item["title"] for item in value}
-
-    def close(self):
-        self.proc.stdin.close()
-        self.proc.wait(4)
+    def titles(self, pids):
+        if pids:
+            send(self.proc, ",".join(map(str, pids)))
+            return [row["title"] for row in json.loads(self.proc.stdout.readline())]
+        return []
 
 
-class App:
-    def __init__(self, name, exe, args):
-        self.name, self.exe, self.args = name, exe, args
-        self.started = []
-        self.owned = {}
-        self.driver = None
-        self.messages = queue.Queue()
-        self.replies = {}
+class Preview:
+    def __init__(self, exe, driver, initial, observer_pid):
+        self.exe = exe
+        self.hotkey = exe.with_name("PreviewHotkey.exe")
+        self.driver = driver
+        # Windows may keep an exited parent's PID in live process metadata, and
+        # may then reuse that PID. Never walk from a stale PID into old processes.
+        self.preexisting = {pid for pid, _, _ in initial}
+        self.console_base = {pid for pid, _, name in initial if name in CONSOLES}
+        self.started_at = psutil.Process(driver.pid).create_time()
+        self.console_seen = set()
+        self.console_parents = {}
+        self.harness_pids = {driver.pid: "previewbenchmark.exe", observer_pid: "title-observer"}
+        self.harness_consoles = {}
+        self.session = session(os.getpid())
         self.serial = 0
-        if name == "Preview":
-            self.driver = command(args.workspace / "PreviewBenchmark.exe", [exe, args.fixtures], lines=True)
-            threading.Thread(target=self._messages, daemon=True).start()
-            event = self.messages.get(timeout=8)
-            if event.get("type") != "driver":
-                raise RuntimeError("Isolated Preview benchmark host did not start")
-        self.launcher_names = {
-            "Preview": ("preview.exe", "preview.runner.exe", "previewmedia.exe"),
-            "QuickLook": ("quicklook.exe",),
-            "Peek": ("powertoys.peek.ui.exe",),
-        }[name]
+        self.queue = queue.Queue()
+        self.replies = {}
+        self.owned = {}
+        self.tray = None
+        self.forced = 0
+        threading.Thread(target=self.read, daemon=True).start()
+        if self.queue.get(timeout=8).get("type") != "driver":
+            raise RuntimeError("Preview benchmark host did not start")
 
-    def _messages(self):
-        for value in self.driver.stdout:
-            self.messages.put(json.loads(value))
+    def read(self):
+        for line in self.driver.stdout:
+            self.queue.put(json.loads(line))
 
     def drain(self):
-        while not self.messages.empty():
-            value = self.messages.get_nowait()
-            if value.get("id", 0) > 0:
-                self.replies[value["id"]] = value
+        while not self.queue.empty():
+            value = self.queue.get_nowait()
+            self.replies[value["id"]] = value
 
-    def track(self, p):
-        try:
-            self.owned.setdefault(p.pid, (p, p.create_time()))
-        except psutil.Error:
-            pass
+    def issue(self, **fields):
+        self.serial += 1
+        send(self.driver, json.dumps(dict(id=self.serial, **fields)))
+        return self.serial
 
-    def launch(self, args):
-        p = command(self.exe, args, self.exe.parent)
-        self.started.append(p)
-        try:
-            self.track(psutil.Process(p.pid))
-        except psutil.NoSuchProcess:
-            pass
+    def reply(self, request, timeout=5):
+        self.drain()
+        deadline = time.perf_counter() + timeout
+        while request not in self.replies:
+            value = self.queue.get(timeout=max(0, deadline - time.perf_counter()))
+            self.replies[value["id"]] = value
+        return self.replies.pop(request)
 
     def discover(self):
         self.drain()
-        if self.name == "Preview":
-            # Track the already-running host's child tree, not the host baseline.
+        snapshot = list(processes())
+        alive = {pid: (parent, name) for pid, parent, name in snapshot}
+        # Standard package uses its real singleton. Preflight excludes other Preview
+        # viewers, and path verification keeps unrelated processes out of cleanup.
+        existing = {pid: (p, name) for pid, (p, name) in self.owned.items()
+                    if p.is_running() and alive.get(pid, (None, None))[1] == name}
+        for pid, _, name in snapshot:
+            if name not in NAMES or name == "previewbenchmark.exe" or pid in existing:
+                continue
             try:
-                for p in psutil.Process(self.driver.pid).children(recursive=True):
-                    self.track(p)
+                p = psutil.Process(pid)
+                if p.create_time() >= self.started_at and Path(p.exe()).parent == self.exe.parent:
+                    existing[pid] = (p, name)
             except psutil.Error:
                 pass
-            # A launcher can have exited before a sample. Only rediscover this isolated folder.
-            for p in psutil.process_iter(["name"]):
-                try:
-                    if p.info["name"] and p.info["name"].lower() in self.launcher_names and (
-                            Path(p.exe()).parent == self.exe.parent):
-                        self.track(p)
-                except psutil.Error:
-                    pass
-        else:
-            for p, stamp in list(self.owned.values()):
-                try:
-                    if p.is_running() and p.create_time() == stamp:
-                        for child in p.children(recursive=True):
-                            self.track(child)
-                except psutil.Error:
-                    pass
+        for pid, parent, name in snapshot:
+            if name not in CONSOLES or pid in self.preexisting or pid in existing:
+                continue
+            if parent in self.harness_pids:
+                self.harness_consoles.setdefault(pid, (name, self.harness_pids[parent]))
+                continue
+            parent_proc = (existing.get(parent) or self.owned.get(parent) or (None,))[0]
+            if parent_proc is None:
+                continue
+            try:
+                p = psutil.Process(pid)
+                if p.create_time() >= parent_proc.create_time():
+                    existing[pid] = (p, name)
+                    owner = (existing.get(parent) or self.owned[parent])[1]
+                    self.console_parents.setdefault((pid, p.create_time()), (name, owner))
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        self.owned = existing
+        new_console = Counter(name for pid, _, name in snapshot
+                              if name in CONSOLES and pid not in self.console_base and pid not in self.harness_consoles
+                              and session(pid) == self.session)
+        self.console_seen.update(pid for pid, _, name in snapshot
+                                 if name in CONSOLES and pid not in self.console_base and pid not in self.harness_consoles
+                                 and session(pid) == self.session)
+        return [(p, name) for p, name in existing.values() if p.is_running()], new_console
 
-    def live(self):
-        self.discover()
-        return [p for p, stamp in self.owned.values() if p.is_running() and p.create_time() == stamp]
+    def start_tray(self):
+        self.tray = command(self.hotkey)
 
-    def open(self, file):
-        self.serial += 1
-        if self.driver:
-            line(self.driver, json.dumps({"id": self.serial, "file": str(file)}))
-        else:
-            self.launch([file])
-        return self.serial
-
-    def ready_idle(self):
-        if self.name == "QuickLook":
-            self.launch(["/autorun"])
-            time.sleep(2.5)
-
-    def close_naturally(self, file):
-        if self.name == "QuickLook":
-            self.launch([file])  # Official CLI toggles the current file.
-        elif self.driver:
-            line(self.driver, json.dumps({"id": -1, "action": "close"}))
-        else:
-            return False  # No documented CLI dismiss on this Peek build.
-        return True
+    def stop_tray(self):
+        if self.tray is not None:
+            try:
+                if self.tray.poll() is None:
+                    stop = command(self.hotkey, ["--stop"])
+                    if stop.wait(6) != 0:
+                        raise RuntimeError("Test tray did not respond to --stop")
+                    self.tray.wait(3)
+            finally:
+                if self.tray.poll() is None:
+                    self.tray.kill()
+                    self.tray.wait(3)
+                    self.forced += 1
+                self.tray = None
 
     def reset(self):
         try:
-            if self.driver:
-                line(self.driver, json.dumps({"id": -2, "action": "reset"}))
-                deadline = time.perf_counter() + 5
-                while True:
-                    message = self.messages.get(timeout=max(0, deadline - time.perf_counter()))
-                    if message.get("id") == -2:
-                        if message.get("result") is not True:
-                            raise RuntimeError("Isolated Preview benchmark host could not reset")
-                        break
-                self.replies.clear()
+            if self.reply(self.issue(action="reset")).get("result") is not True:
+                raise RuntimeError("Benchmark host could not reset")
         finally:
-            # Only stop processes spawned by this run, or under the isolated Preview package.
-            for p in reversed(self.live()):
+            limit = time.perf_counter() + .45
+            while True:
+                live, _ = self.discover()
+                remains = [(p, name) for p, name in live if name != TRAY]
+                if not remains or time.perf_counter() >= limit:
+                    break
+                time.sleep(POLL)
+            for p, name in remains:
+                if name in CONSOLES:
+                    continue  # The OS owns console hosts; only stop the test program.
                 try:
                     p.terminate()
-                except psutil.Error:
+                    self.forced += 1
+                except psutil.NoSuchProcess:
                     pass
-            psutil.wait_procs([p for p, _ in self.owned.values()], timeout=3)
-            for proc in self.started:
-                proc.poll()
-            self.started.clear()
-            self.owned.clear()
+            limit = time.perf_counter() + 3
+            while any(p.is_running() for p, _ in remains) and time.perf_counter() < limit:
+                time.sleep(POLL)
+            remains = [p for p, name in remains if p.is_running() and name not in CONSOLES]
+            if remains:
+                raise RuntimeError(f"Benchmark processes still alive: {[p.pid for p in remains]}")
+            self.replies.clear()
+            self.owned = {pid: item for pid, item in self.owned.items() if item[0].is_running()}
 
-    def shutdown(self):
-        try:
-            self.reset()
-        finally:
-            if self.driver:
-                self.driver.stdin.close()
-                self.driver.wait(5)
+
+@contextmanager
+def original_tray():
+    busy = []
+    resident = []
+    for pid, _, name in processes():
+        if name in NAMES:
+            if name != TRAY:
+                busy.append((pid, name))
+            else:
+                resident.append(psutil.Process(pid))
+    if busy or len(resident) > 1:
+        raise RuntimeError(f"Close existing Preview windows before benchmarking: {busy}")
+    original = Path(resident[0].exe()) if resident else None
+    if original and session(resident[0].pid) != session(os.getpid()):
+        raise RuntimeError("Existing tray is not in the benchmark desktop session")
+    stopped = False
+    try:
+        if original:
+            stop = command(original, ["--stop"])
+            if stop.wait(6) != 0:
+                raise RuntimeError("Could not safely stop the existing Preview tray")
+            resident[0].wait(3)
+            stopped = True
+        yield
+    finally:
+        if stopped:
+            restored = command(original)
+            time.sleep(.30)
+            if restored.poll() is not None or command(original, ["--status"]).wait(3) != 0:
+                raise RuntimeError("Could not restore the original Preview tray")
 
 
 class Meter:
-    def __init__(self, app):
-        self.app = app
+    def __init__(self, app, tray=False):
+        self.app, self.tray = app, tray
         self.last = {}
-        self.base = {}
-        self.peak_private = 0
-        self.peak_ws = 0
-        self.samples = 0
-        self.component_peaks = {}
+        self.peak_private = self.peak_ws = self.samples = 0
+        self.components = {}
+        self.counts = Counter()
+        self.console = Counter()
+        self.console_pids = set(app.console_seen)
         self.host_base = None
         self.host_peak = 0
+        self.sample_times = []
         self.initial = self.sample()
         self.base = self.last.copy()
 
     def sample(self):
-        app_pids, private, ws = [], 0, 0
+        self.sample_times.append(time.perf_counter())
+        pids, private, ws = [], 0, 0
         components = defaultdict(lambda: [0, 0])
-        for p in self.app.live():
+        counts = Counter()
+        live, new_console = self.app.discover()
+        for name in CONSOLES:
+            self.console[name] = max(self.console[name], new_console[name])
+        for p, name in live:
+            if name == TRAY and not self.tray:
+                continue
+            counts[name] += 1
+            if name == "preview.runner.exe":
+                pids.append(p.pid)
             try:
                 with p.oneshot():
                     m, cpu, io = p.memory_info(), p.cpu_times(), p.io_counters()
-                    name = p.name().lower()
-                    if name in self.app.launcher_names:
-                        app_pids.append(p.pid)
                 private += m.private
                 ws += m.wset
                 components[name][0] += m.private
                 components[name][1] += m.wset
-                self.last[(p.pid, p.create_time())] = (cpu.user + cpu.system, io.read_bytes, io.write_bytes)
+                self.last[p.pid] = (cpu.user + cpu.system, io.read_bytes, io.write_bytes)
             except psutil.Error:
                 pass
         self.peak_private = max(self.peak_private, private)
         self.peak_ws = max(self.peak_ws, ws)
         for name, values in components.items():
-            previous = self.component_peaks.setdefault(name, [0, 0])
-            self.component_peaks[name] = [max(a, b) for a, b in zip(previous, values)]
-        if self.app.driver:
-            try:
-                host_private = psutil.Process(self.app.driver.pid).memory_info().private
-                if self.host_base is None:
-                    self.host_base = host_private
-                self.host_peak = max(self.host_peak, host_private)
-            except psutil.Error:
-                pass
+            previous = self.components.setdefault(name, [0, 0])
+            self.components[name] = [max(a, b) for a, b in zip(previous, values)]
+        for name in counts.keys() | CONSOLES:
+            self.counts[name] = max(self.counts[name], counts[name])
+        host = psutil.Process(self.app.driver.pid).memory_info().private
+        if self.host_base is None:
+            self.host_base = host
+        self.host_peak = max(self.host_peak, host)
         self.samples += 1
-        return app_pids, private, ws
+        return pids, private, ws
 
     def result(self):
         delta = [0, 0, 0]
         for key, end in self.last.items():
             for i, start in enumerate(self.base.get(key, (0, 0, 0))):
                 delta[i] += max(0, end[i] - start)
+        intervals = [round((b - a) * 1000, 1) for a, b in zip(self.sample_times, self.sample_times[1:])]
         return dict(peak_private_bytes=self.peak_private, peak_working_set_bytes=self.peak_ws,
                     sampled_cpu_ms=round(1000 * delta[0], 1), sampled_read_bytes=delta[1],
-                    sampled_write_bytes=delta[2], samples=self.samples, idle_before_private_bytes=self.initial[1],
-                    idle_before_working_set_bytes=self.initial[2],
-                    component_peaks_bytes=self.component_peaks,
-                    host_private_growth_bytes=(self.host_peak - self.host_base) if self.host_base is not None else None)
+                    sampled_write_bytes=delta[2], samples=self.samples,
+                    poll_actual_median_ms=statistics.median(intervals) if intervals else None,
+                    poll_actual_max_ms=max(intervals, default=None),
+                    idle_before_private_bytes=self.initial[1], idle_before_working_set_bytes=self.initial[2],
+                    component_peaks_bytes=self.components, component_peak_processes=dict(self.counts),
+                    new_same_session_console_peak=dict(self.console),
+                    new_same_session_console_pids=sorted(self.app.console_seen - self.console_pids),
+                    host_private_growth_bytes=self.host_peak - self.host_base)
 
 
-def observe(app, meter, metadata, file, t0, deadline, serial, hold):
-    shown, status, stable, internal = None, "no-matching-title", None, None
-    outcome, stage, reason, notice, recycled = None, None, None, None, None
-    event = None
-    finish = deadline_at = t0 + deadline
-    while time.perf_counter() < finish:
-        t1 = time.perf_counter()
-        pids, private, ws = meter.sample()
-        if not shown:
-            # All three programs name their top-level window after the file.
-            for title in metadata.titles(pids).values():
-                if file.name.casefold() in title.casefold():
-                    shown = time.perf_counter()
-                    finish = max(shown + hold, deadline_at) if app.driver and not event else shown + hold
-                    if not app.driver:
-                        status = "title"
-                    break
-        app.drain()
-        stable = (private, ws)
-        reply = app.replies.pop(serial, None)
-        if reply is not None:
-            event = reply
-            diagnostic = event.get("diagnostic") or {}
-            outcome, stage, reason = (diagnostic.get(key) for key in ("outcome", "stage", "reason"))
-            recycled = diagnostic.get("recycled")
-            notice = event.get("notice")
-            if event.get("result") == "dismissible" or outcome in ("ready", "degraded"):
-                internal = event.get("elapsedMs")
-            if notice or outcome in ("unsupported", "limit") or (
-                    event.get("result") == "dismissible" and outcome in ("failed", "timeout")):
-                status = "notice"
-                notice = notice or dict(kind=outcome if outcome in ("unsupported", "limit") else "failed", code=reason)
-                internal = event.get("elapsedMs")
-            elif outcome:
-                status = outcome
-            elif event.get("result") == "dismissible":
-                status = "ready"
-            elif event.get("result") is True:
-                status = "unconfirmed"
+def pause(tick):
+    time.sleep(max(0, POLL - (time.perf_counter() - tick)))
+
+
+def has_title(meta, pids, file):
+    return any(file.name.casefold() in title.casefold() for title in meta.titles(pids))
+
+
+def outcome(reply):
+    diagnostic = (reply or {}).get("diagnostic", {})
+    status = diagnostic.get("outcome", "timeout")
+    notice = (reply or {}).get("notice")
+    content = (reply or {}).get("content")
+    why = diagnostic.get("reason") if reply else "no-driver-reply"
+    degradation = None
+    if notice:
+        status = "notice"
+    elif status == "ready" and content:
+        if content.get("poster"):
+            degradation = "video-poster"
+        elif content.get("truncated"):
+            degradation = "paged-head" if content.get("textPaging") else "truncated"
+        elif (content.get("imageWidth", 0) < content.get("width", 0) and
+              content.get("imageWidth", 0) > 0):
+            degradation = "downscaled"
+        if degradation:
+            status = "degraded"
+    return dict(status=status, preview_outcome=diagnostic.get("outcome"), content=content,
+                preview_internal_ready_ms=round(reply["elapsedMs"], 3) if reply and reply.get("elapsedMs") is not None
+                and status in ("ready", "degraded", "notice") else None,
+                preview_recycled=diagnostic.get("recycled"), notice=notice,
+                failure_stage=(diagnostic.get("stage") if reply else "observe") if why else None,
+                failure_reason=why, degradation=degradation)
+
+
+def observe(app, meter, meta, file, start, args, request):
+    shown, reply = None, None
+    finish = start + args.timeout
+    stable = (None, None)
+    while (tick := time.perf_counter()) < finish:
+        pids, *stable = meter.sample()
+        if shown is None and has_title(meta, pids, file):
+            shown = time.perf_counter()
+        if reply is None:
+            reply = app.replies.pop(request, None)
+        if reply is not None and shown is not None:
+            finish = max(shown + args.hold, tick)
+        elif reply is not None and (reply.get("error") or (reply.get("diagnostic") or {}).get("outcome") in
+                                     ("cancelled", "blocked", "rejected", "timeout")):
+            break
+        pause(tick)
+    return dict(title_ms=round((shown - start) * 1000, 1) if shown else None,
+                end_private_bytes=stable[0], end_working_set_bytes=stable[1], **outcome(reply))
+
+
+def playback(app, meter, file, content, audio):
+    is_audio = file.name == "audio.wav"
+    kind = "audio" if is_audio else "video"
+    if (content or {}).get("media", {}).get("kind") != kind:
+        return dict(playback_status="player-not-staged", playback_ms=None)
+    pids, _, _ = meter.sample()
+    window = viewer_window(pids, file.name) if not is_audio else None
+    rgb_before, pixel_error = video_color(window, pids) if not is_audio else (None, None)
+    peak_before = None
+    evidence = []
+    pixel_errors = Counter([pixel_error] if pixel_error else [])
+    red_seen = bool(rgb_before and rgb_before[0] > 180 and rgb_before[2] < 70)
+    try:
+        if is_audio and audio is not None:
+            peak_before = audio.peak(set(pids))
+    except OSError as e:
+        return dict(playback_status="observer-error", playback_error=str(e), playback_ms=None)
+    start = time.perf_counter()
+    request = app.issue(action="play")
+    detected = None
+    peak = 0.0
+    finish = start + 2.5
+    try:
+        while (tick := time.perf_counter()) < finish:
+            pids, _, _ = meter.sample()
+            if is_audio and audio is not None:
+                value = audio.peak(set(pids))
+                peak = max(peak, value)
+                positive = peak_before < .001 and value > .002
+            elif not is_audio:
+                rgb, error = video_color(window, pids)
+                if error:
+                    pixel_errors[error] += 1
+                if rgb and (not evidence or rgb != evidence[-1]["rgb"]):
+                    evidence.append(dict(ms=round((time.perf_counter() - start) * 1000, 1), rgb=rgb))
+                red_seen |= bool(rgb and rgb[0] > 180 and rgb[2] < 70)
+                positive = bool(red_seen and rgb and rgb[2] > 180 and rgb[0] < 70)
             else:
-                status = "rejected"
-                reason = "request-rejected" if not event.get("error") else "driver-error"
-            if shown:
-                finish = shown + hold
-            elif event.get("result") is False or event.get("error") or status in ("cancelled", "blocked"):
-                break
-        time.sleep(max(0, POLL - (time.perf_counter() - t1)))
-    if app.driver and event is None:
-        status, stage, reason = "timeout", "observe", "no-driver-reply"
-    result = meter.result()
-    result.update(status=status, title_ms=round((shown - t0) * 1000, 1) if shown else None,
-                  preview_internal_ready_ms=internal,
-                  preview_outcome=outcome, preview_recycled=recycled, notice=notice,
-                  failure_stage=stage if reason and status != "degraded" else None,
-                  failure_reason=reason if status != "degraded" else None, degradation=reason if status == "degraded" else None,
-                  end_private_bytes=stable[0] if stable else None,
-                  end_working_set_bytes=stable[1] if stable else None)
-    return result
+                positive = False
+            if detected is None and positive:
+                detected = time.perf_counter()
+                finish = detected + .85
+            pause(tick)
+    except OSError as e:
+        return dict(playback_status="observer-error", playback_error=str(e), playback_ms=None)
+    accepted = app.reply(request).get("result") is True
+    return dict(playback_status="verified" if detected and accepted else "unverified",
+                playback_ms=round((detected - start) * 1000, 1) if detected and accepted else None,
+                playback_command_accepted=accepted, pixel_before_rgb=rgb_before, pixel_changes=evidence,
+                pixel_errors=dict(pixel_errors),
+                audio_peak_before=peak_before, audio_peak_after=round(peak, 6) if is_audio else None)
 
 
-def one(app, meta, file, args, lane, trial):
+def dismiss(app, meta, file, observed):
+    start = time.perf_counter()
+    request = app.issue(action="close")
     meter = Meter(app)
-    t0 = time.perf_counter()
-    serial = app.open(file)
-    result = observe(app, meter, meta, file, t0, args.timeout, serial, args.hold)
-    if result["title_ms"] is not None and result["status"] in ("title", "ready", "degraded", "notice") and (
-            lane != "cold" and app.close_naturally(file)):
-        closed = time.perf_counter()
-        deadline = closed + 2
-        while time.perf_counter() < deadline:
-            pids, private, ws = meter.sample()
-            if not metadata_has(meta, pids, file):
-                result["dismiss_title_ms"] = round((time.perf_counter() - closed) * 1000, 1)
-                time.sleep(0.30)
-                _, private, ws = meter.sample()
-                result.update(after_dismiss_private_bytes=private, after_dismiss_working_set_bytes=ws)
+    hidden = None
+    recovered = None
+    checkpoints = {}
+    while (tick := time.perf_counter()) < start + 3:
+        pids, private, ws = meter.sample()
+        if hidden is None and not has_title(meta, pids, file):
+            hidden = time.perf_counter()
+        if hidden is not None:
+            if private == ws == 0 and recovered is None:
+                recovered = time.perf_counter()
+            for after in (.30, 2.0):
+                if tick >= hidden + after and after not in checkpoints:
+                    checkpoints[after] = dict(private_bytes=private, working_set_bytes=ws)
+            if 2.0 in checkpoints or (.30 in checkpoints and private == ws == 0):
                 break
-            time.sleep(POLL)
-    return dict(app=app.name, lane=lane, fixture=file.name, trial=trial, **result)
+        pause(tick)
+    result = app.reply(request).get("result") is True
+    after = checkpoints.get(.30, {})
+    return dict(dismiss_accepted=result,
+                dismiss_title_ms=round((hidden - start) * 1000, 1) if observed and hidden and result else None,
+                dismiss_resources_ms=round((recovered - start) * 1000, 1) if recovered and result else None,
+                after_dismiss_private_bytes=after.get("private_bytes") if result else None,
+                after_dismiss_working_set_bytes=after.get("working_set_bytes") if result else None,
+                after_dismiss_2s=checkpoints.get(2.0) if result else None,
+                dismiss_component_peak_processes=dict(meter.counts),
+                dismiss_new_same_session_console_peak=dict(meter.console))
 
 
-def metadata_has(meta, pids, file):
-    return any(file.name.casefold() in title.casefold() for title in meta.titles(pids).values())
+def measure(app, meta, file, args, lane, trial, audio):
+    meter = Meter(app)
+    start = time.perf_counter()
+    request = app.issue(file=str(file))
+    row = observe(app, meter, meta, file, start, args, request)
+    if lane == "playback":
+        row.update(playback(app, meter, file, row["content"], audio))
+    row.update(meter.result())
+    if row["status"] in ("ready", "degraded", "notice"):
+        row.update(dismiss(app, meta, file, row["title_ms"] is not None))
+    return dict(app="Preview", lane=lane, fixture=file.name, trial=trial, **row)
 
 
 def burst(app, meta, files, args, trial):
     meter = Meter(app)
-    t_start = time.perf_counter()
+    first = time.perf_counter()
+    requests = []
     intermediate = set()
     for i, file in enumerate(files):
-        sent = time.perf_counter()
-        serial = app.open(file)
+        start = time.perf_counter()
+        request = app.issue(file=str(file))
+        requests.append((request, round((start - first) * 1000, 1)))
         if i == len(files) - 1:
             break
-        while time.perf_counter() - sent < args.gap:
+        stop = start + args.gap
+        while (tick := time.perf_counter()) < stop:
             pids, _, _ = meter.sample()
-            if i not in intermediate and metadata_has(meta, pids, file):
+            if i not in intermediate and has_title(meta, pids, file):
                 intermediate.add(i)
-            time.sleep(POLL)
-    result = observe(app, meter, meta, files[-1], sent, args.timeout, serial, args.hold)
-    return dict(app=app.name, lane="burst", fixture=files[-1].name, trial=trial,
+            time.sleep(min(max(0, stop - time.perf_counter()), max(0, POLL - (time.perf_counter() - tick))))
+    row = observe(app, meter, meta, files[-1], start, args, request)
+    app.drain()
+    steps = [dict(fixture=file.name, sent_ms=sent, title_before_next=i in intermediate if i < len(files)-1
+                  else row["title_ms"] is not None,
+                  **(outcome(app.replies.pop(key, None)) if i < len(files)-1 else
+                     {k: row[k] for k in ("status", "preview_outcome", "preview_internal_ready_ms", "preview_recycled")}))
+             for i, (file, (key, sent)) in enumerate(zip(files, requests))]
+    row.update(meter.result())
+    if row["status"] in ("ready", "degraded", "notice"):
+        row.update(dismiss(app, meta, files[-1], row["title_ms"] is not None))
+    return dict(app="Preview", lane="burst", fixture=files[-1].name, trial=trial,
                 request_count=len(files), intermediate_titles_before_next=len(intermediate),
-                dispatch_span_ms=round((sent - t_start) * 1000, 1), **result)
+                steps=steps, dispatch_span_ms=requests[-1][1], **row)
 
 
-def assert_empty(names):
-    busy = [p.info["name"] for p in psutil.process_iter(["name"])
-            if p.info["name"] and p.info["name"].lower() in names]
-    if busy:
-        raise RuntimeError(f"Close existing preview windows before running: {busy}")
+def idle(app, args, trial):
+    meter = Meter(app, tray=True)
+    app.start_tray()
+    start = time.perf_counter()
+    while (tick := time.perf_counter()) < start + 2.5:
+        meter.sample()
+        pause(tick)
+    samples = [meter.sample()[1:]]
+    for _ in range(4):
+        time.sleep(.30)
+        samples.append(meter.sample()[1:])
+    if app.tray.poll() is not None or not all(a and b for a, b in samples):
+        raise RuntimeError("PreviewHotkey.exe did not stay resident")
+    if command(app.hotkey, ["--status"]).wait(3) != 0:
+        raise RuntimeError("PreviewHotkey.exe did not report ready")
+    return dict(app="Preview", lane="idle", trial=trial, idle_samples_bytes=samples,
+                idle_private_bytes=int(statistics.median(a for a, _ in samples)),
+                idle_working_set_bytes=int(statistics.median(b for _, b in samples)), **meter.result())
 
 
-def resident_snapshot(path):
-    path = Path(path).resolve() if path else None
-    if not path:
-        return None
-    rows = []
-    for p in psutil.process_iter(["exe", "name"]):
-        try:
-            if p.info["name"].lower() == path.name.lower() and p.info["exe"] and Path(p.info["exe"]) == path:
-                m = p.memory_info()
-                rows.append(dict(private_bytes=m.private, working_set_bytes=m.wset))
-        except (psutil.Error, AttributeError):
-            pass
-    return rows or None
-
-
-def peek_idle(app, runner_id, trial):
-    runner = psutil.Process(runner_id)
-    expected = app.exe.parent.parent / "PowerToys.exe"
-    if Path(runner.exe()) != expected:
-        raise ValueError("The runner PID is not from the same installed PowerToys.")
-    try:
-        app.launch([runner_id])
-        time.sleep(3)
-        meter = Meter(app)
-        samples = [meter.sample()[1:]]
-        for _ in range(4):
-            time.sleep(.30)
-            samples.append(meter.sample()[1:])
-        if not all(a and b for a, b in samples):
-            raise RuntimeError("Peek's standby process did not remain running.")
-        return dict(app=app.name, lane="runner-standby", trial=trial,
-                    idle_private_bytes=int(statistics.median(a for a, _ in samples)),
-                    idle_working_set_bytes=int(statistics.median(b for _, b in samples)),
-                    **meter.result())
-    finally:
-        app.reset()
+def windows_info():
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
+        return {name: winreg.QueryValueEx(key, name)[0] for name in ("DisplayVersion", "CurrentBuild", "UBR")}
 
 
 def printable(row):
-    return {k: row[k] for k in ("app", "lane", "fixture", "trial", "status", "title_ms",
-                                "notice", "failure_stage", "failure_reason") if row.get(k) is not None}
-
-
-def inspect(app, meta, args, emit):
-    files = [args.fixtures / name for name in args.inspect]
-    if any(not file.is_file() for file in files):
-        raise ValueError("All inspected fixtures must exist.")
-    if len(files) > 1 and app.name != "Peek":
-        raise ValueError("Only Peek's documented CLI takes multiple paths.")
-    app.ready_idle()
-    meter = Meter(app)
-    started = time.perf_counter()
-    if len(files) > 1:
-        app.launch(files)
-    else:
-        app.open(files[0])
-    previous, hidden_at, seen = None, None, []
-    while time.perf_counter() - started < args.watch_seconds:
-        pids, private, ws = meter.sample()
-        titles = meta.titles(pids).values()
-        names = [file.name for file in files if any(file.name.casefold() in t.casefold() for t in titles)]
-        if names != previous:
-            if names:
-                seen.extend(names)
-                hidden_at = None
-            elif seen:
-                hidden_at = time.perf_counter()
-            emit(dict(type="observe", app=app.name, epoch_ms=round(time.time_ns()/1e6, 1),
-                      elapsed_ms=round((time.perf_counter()-started)*1000, 1), matching_titles=names,
-                      private_bytes=private, working_set_bytes=ws))
-            previous = names
-        if hidden_at and time.perf_counter() - hidden_at > 2:
-            break
-        time.sleep(POLL)
-    _, private, ws = meter.sample()
-    emit(dict(type="inspect-final", app=app.name, seen=seen, dismissed=bool(hidden_at),
-              remaining_private_bytes=private, remaining_working_set_bytes=ws, **meter.result()))
+    return {key: row[key] for key in ("app", "lane", "fixture", "trial", "status", "title_ms",
+            "preview_internal_ready_ms", "playback_status", "playback_ms", "failure_reason", "notice")
+            if row.get(key) is not None} or row
 
 
 def run(args):
-    all_exes = {name: getattr(args, name.lower()) for name in APPS}
-    actual = {name: all_exes[name] for name in args.apps}
-    for name in ("Preview", "QuickLook"):
-        if name in actual and args.workspace not in actual[name].parents:
-            raise ValueError(f"{name} must be staged in the isolated benchmark workspace.")
-    if "Preview" in actual:
-        manifest = actual["Preview"].parent / "nsh" / "app.json"
-        if json.loads(manifest.read_text(encoding="utf-8-sig"))["id"] != TEST_ID:
-            raise ValueError("Use Prepare.ps1 to build the isolated Preview, not the installed copy.")
-        if actual["Preview"].name.lower() != "preview.exe" or not (args.workspace / "PreviewBenchmark.exe").is_file():
-            raise ValueError("Use the Preview launcher and benchmark host built by Prepare.ps1.")
-    if "QuickLook" in actual and not (actual["QuickLook"].parent / "portable.lock").is_file():
-        raise ValueError("Use the isolated portable QuickLook distribution.")
-    if args.workspace not in args.fixtures.parents:
-        raise ValueError("The fixture directory must be inside the benchmark workspace.")
-    guarded = {p.name.lower() for name, p in actual.items() if name != "Preview"}
-    if "Preview" in actual:
-        guarded.update(("preview.runner.exe", "previewrequesthost.exe", "previewmedia.exe", "previewbenchmark.exe"))
-    assert_empty(guarded)
+    if args.preview.name != "Preview.exe" or not args.preview.is_file():
+        raise ValueError("Use Preview.exe from the latest unmodified portable package")
+    manifest = json.loads(args.preview.with_name("nsh").joinpath("app.json").read_text(encoding="utf-8-sig"))
+    if not manifest["id"].startswith("dev.preview.windows") or not args.preview.with_name("PreviewHotkey.exe").is_file():
+        raise ValueError("The benchmark requires the normal Preview release and its tray executable")
+    driver = args.workspace / "PreviewBenchmark.exe"
+    root = args.workspace / "fixtures"
+    files = [root / name for name in args.files]
+    cold = [root / name for name in args.cold]
+    play = [root / name for name in args.playback]
+    burst_files = [root / f"switch-{i}.jpg" for i in range(6)] if args.burst else []
+    for file in {*files, *cold, *play, *burst_files}:
+        if file.is_dir():
+            for child in file.rglob("*"):
+                if child.is_file():
+                    child.read_bytes()
+        else:
+            file.read_bytes()  # Warm file cache, not the viewer.
     rng = random.Random(60317)
-    fixtures = [args.fixtures / name for name in (args.inspect or args.files)]
-    if args.inspect and len(actual) != 1:
-        raise ValueError("Inspection requires exactly one app.")
-    if args.peek_resident_runner and (set(actual) != {"Peek"} or args.inspect):
-        raise ValueError("Standby sampling is a separate run: use --apps Peek only.")
-    # Warm file cache, not the viewer. No OS cache flush or desktop reboot.
-    for file in fixtures:
-        file.read_bytes()
-    headers = dict(type="inspect" if args.inspect else "run", benchmark="2.0",
-                   time=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                   os=platform.version(), cpu=os.environ.get("PROCESSOR_IDENTIFIER"), memory=psutil.virtual_memory().total,
-                   preview_commit=args.preview_commit,
-                   quicklook_version=args.quicklook_version, peek_version=args.peek_version,
-                   poll_ms=1000 * POLL, timeout_s=args.timeout, hold_s=args.hold, gap_s=args.gap,
-                   trials=args.trials, preview_listener=resident_snapshot(args.preview_listener),
-                   file_bytes={file.name: file.stat().st_size for file in fixtures})
-    with args.output.open("x", encoding="utf-8") as output:
+    set_dpi(-4)
+    with args.output.open("x", encoding="utf-8") as output, original_tray(), ExitStack() as stack:
         def emit(row):
             output.write(json.dumps(row, ensure_ascii=True) + "\n")
             output.flush()
-            print(json.dumps(printable(row) or row, ensure_ascii=True), flush=True)
+            print(json.dumps(printable(row), ensure_ascii=True), flush=True)
 
-        emit(headers)
-        meta = Metadata(args.powershell)
-        apps = {}
+        initial = list(processes())
+        meta = Metadata(stack.enter_context(pipe(args.powershell, ["-NoProfile", "-File", HERE / "Observe-ProcessTitle.ps1"])))
+        audio = None
+        audio_error = None
+        if any(f.name == "audio.wav" for f in play):
+            try:
+                audio = stack.enter_context(AudioPeak())
+            except OSError as e:
+                audio_error = str(e)
+        app = Preview(args.preview, stack.enter_context(pipe(driver, [args.preview, root])), initial, meta.proc.pid)
+        emit(dict(type="run", benchmark="3.0", time=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                  os=platform.version(), windows=windows_info(), cpu=os.environ.get("PROCESSOR_IDENTIFIER"),
+                  memory=psutil.virtual_memory().total, preview_commit=args.preview_commit,
+                  preview_version=manifest["version"], app_id=manifest["id"],
+                  working_tree_build=args.working_tree_build, listener_binary=app.hotkey.name,
+                  launcher_built_at=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(args.preview.stat().st_mtime)),
+                  python=platform.python_version(), pillow=PIL.__version__, psutil=psutil.__version__,
+                  poll_ms=POLL * 1000, timeout_s=args.timeout, hold_s=args.hold, gap_s=args.gap, trials=args.trials,
+                  audio_observer_error=audio_error, file_bytes={f.name: f.stat().st_size for f in
+                  sorted(set(files + cold + play + burst_files)) if f.is_file()}))
         try:
-            for name, exe in actual.items():
-                apps[name] = App(name, exe, args)
-            if args.inspect:
-                inspect(next(iter(apps.values())), meta, args, emit)
-                return
-            if args.peek_resident_runner:
-                for n in range(1, args.trials + 1):
-                    emit(peek_idle(apps["Peek"], args.peek_resident_runner, n))
-                return
-            for n in range(1, args.trials + 1):
-                order = list(apps.values())
-                rng.shuffle(order)
-                if args.cold:
-                    for app in order:
-                        try:
-                            for name in args.cold:
-                                emit(one(app, meta, args.fixtures / name, args, "cold", n))
-                                app.reset()
-                        finally:
-                            app.reset()
-                shuffled = fixtures.copy()
-                rng.shuffle(shuffled)
-                for app in order:
-                    try:
-                        app.ready_idle()
-                        initial = Meter(app).initial
-                        emit(dict(app=app.name, lane="idle", trial=n, idle_private_bytes=initial[1],
-                                  idle_working_set_bytes=initial[2]))
-                        for file in shuffled:
-                            emit(one(app, meta, file, args, "idle-open", n))
-                            if app.name == "Peek":
-                                app.reset()
-                            # Don't silently reuse an unclosed viewer on the next trial.
-                            elif app.name == "Preview" and app.live():
-                                time.sleep(.18)
-                                if app.live():
-                                    app.reset()
-                        if args.repeat and app.name != "Peek":
-                            file = args.fixtures / "small.txt"
-                            # Cycle 1 primes a repeat; cycles 2 and 3 have an
-                            # identical file and a measured preceding dismissal.
-                            for cycle in range(1, 4):
-                                row = one(app, meta, file, args, "reopen", n)
-                                if cycle > 1:
-                                    emit(dict(row, cycle=cycle))
-                                if "dismiss_title_ms" not in row:
-                                    break
-                        if args.burst and app.name != "Peek":
-                            files = [args.fixtures / f"switch-{i}.jpg" for i in range(6)]
-                            emit(burst(app, meta, files, args, n))
-                    finally:
+            for trial in range(1, args.trials + 1):
+                for file in cold:
+                    emit(measure(app, meta, file, args, "cold", trial, audio))
+                    app.reset()
+                try:
+                    emit(idle(app, args, trial))
+                    order = files.copy()
+                    rng.shuffle(order)
+                    for file in order:
+                        emit(measure(app, meta, file, args, "idle-open", trial, audio))
                         app.reset()
+                    for file in play:
+                        emit(measure(app, meta, file, args, "playback", trial, audio))
+                        app.reset()
+                    if args.repeat:
+                        for cycle in range(1, 4):
+                            row = measure(app, meta, root / "small.txt", args, "reopen", trial, audio)
+                            if cycle > 1:
+                                emit(dict(row, cycle=cycle))
+                            if row.get("dismiss_title_ms") is None or row.get("after_dismiss_working_set_bytes") != 0:
+                                app.reset()
+                    if args.burst:
+                        emit(burst(app, meta, burst_files, args, trial))
+                        app.reset()
+                finally:
+                    app.stop_tray()
         finally:
-            for app in apps.values():
-                app.shutdown()
-            meta.close()
+            app.reset()
+            live, consoles = app.discover()
+            parent_counts = Counter(f"{name} <- {parent}" for name, parent in app.console_parents.values())
+            emit(dict(type="cleanup", forced_terminations=app.forced, preview_processes_left=[p.pid for p, _ in live],
+                      attributed_console_parent_counts=dict(parent_counts),
+                      excluded_harness_console_counts=dict(Counter(f"{name} <- {parent}"
+                          for name, parent in app.harness_consoles.values())),
+                      last_new_same_session_console_counts=dict(consoles),
+                      sampled_new_same_session_console_pids=sorted(app.console_seen)))
+            if live:
+                raise RuntimeError("Test Preview processes remain")
+
+
+def median(rows, key, divisor=1):
+    nums = [r[key] for r in rows if r.get(key) is not None]
+    return round(statistics.median(nums) / divisor, 1) if nums else None
+
+
+def summarize(rows):
+    return dict(n=len(rows), title_n=sum(r.get("title_ms") is not None for r in rows),
+                statuses=dict(Counter(r["status"] for r in rows if r.get("status"))),
+                play_verified=sum(r.get("playback_status") == "verified" for r in rows),
+                recovered_n=sum(r.get("after_dismiss_private_bytes") == r.get("after_dismiss_working_set_bytes") == 0 for r in rows),
+                title_max_ms=max((r["title_ms"] for r in rows if r.get("title_ms") is not None), default=None),
+                **{key.replace("_bytes", "_mb"): median(rows, key, 1e6 if key.endswith("_bytes") else 1)
+                   for key in ("title_ms", "preview_internal_ready_ms", "playback_ms", "dismiss_title_ms",
+                               "dismiss_resources_ms", "peak_private_bytes", "peak_working_set_bytes",
+                               "idle_private_bytes", "idle_working_set_bytes", "after_dismiss_private_bytes",
+                               "after_dismiss_working_set_bytes", "sampled_cpu_ms", "intermediate_titles_before_next")})
 
 
 def summary(path):
     groups = defaultdict(list)
     with path.open(encoding="utf-8") as stream:
-        header = json.loads(next(stream))
-        if header["type"] != "run":
-            raise ValueError("Use the directly recorded inspect timeline for an interactive run.")
-        for line_text in stream:
-            row = json.loads(line_text)
-            groups[row["lane"], row.get("fixture"), row["app"]].append(row)
-    def median(rows, key):
-        nums = [r[key] for r in rows if r.get(key) is not None]
-        return round(statistics.median(nums), 1) if nums else None
-    print(json.dumps(header, ensure_ascii=True))
+        print(next(stream).strip())
+        for line in stream:
+            row = json.loads(line)
+            if row.get("lane"):
+                groups[row["lane"], row.get("fixture"), row["app"]].append(row)
+            else:
+                print(json.dumps(row))
     for (lane, fixture, app), rows in sorted(groups.items()):
-        m = {"lane": lane, "fixture": fixture, "app": app, "n": len(rows)}
-        m["title_n"] = sum(r.get("title_ms") is not None for r in rows)
-        m["rejected_n"] = sum(r.get("status") == "rejected" for r in rows)
-        m["recycle_n"] = sum(r.get("preview_recycled") is True for r in rows)
-        m["outcomes"] = dict(Counter(r["status"] for r in rows if r.get("status") is not None))
-        m["notices"] = dict(Counter(r["notice"]["kind"] for r in rows if r.get("notice")))
-        m["failures"] = dict(Counter(f"{r.get('failure_stage') or 'unknown'}:{r['failure_reason']}"
-                                     for r in rows if r.get("failure_reason")))
-        m["title_median_ms"] = median(rows, "title_ms")
-        titles = sorted(r["title_ms"] for r in rows if r.get("title_ms") is not None)
-        m["title_max_ms"] = titles[-1] if titles else None
-        if len(titles) >= 20:
-            m["title_p95_ms"] = titles[(19 * len(titles) + 19) // 20 - 1]
-        for key in ("idle_private_bytes", "idle_working_set_bytes", "peak_private_bytes", "peak_working_set_bytes",
-                    "end_private_bytes", "end_working_set_bytes", "after_dismiss_working_set_bytes"):
-            value = median(rows, key)
-            if value is not None:
-                m[key.replace("_bytes", "_mb")] = round(value / 1e6, 1)
-        for key in ("dismiss_title_ms", "preview_internal_ready_ms", "sampled_cpu_ms", "sampled_read_bytes",
-                    "sampled_write_bytes", "intermediate_titles_before_next"):
-            value = median(rows, key)
-            if value is not None:
-                m[key] = value
-        print(json.dumps(m, ensure_ascii=True))
+        print(json.dumps(dict(lane=lane, fixture=fixture, app=app, **summarize(rows))))
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     modes = cli.add_subparsers(dest="mode", required=True)
-    measure = modes.add_parser("run")
-    for flag in ("workspace", "fixtures", "preview", "quicklook", "peek", "output"):
-        measure.add_argument("--" + flag, type=lambda s: Path(s).resolve(), required=True)
-    for flag in ("preview-commit", "quicklook-version", "peek-version", "preview-listener"):
-        measure.add_argument("--" + flag)
-    measure.add_argument("--powershell", default="pwsh")
-    measure.add_argument("--apps", nargs="+", choices=APPS, default=APPS)
-    measure.add_argument("--files", nargs="+", choices=CORE + EDGE, default=CORE + EDGE)
-    measure.add_argument("--cold", nargs="*", choices=CORE + EDGE, default=("small.txt", "large.png"))
-    measure.add_argument("--trials", type=int, default=7)
-    measure.add_argument("--timeout", type=float, default=4.5)
-    measure.add_argument("--hold", type=float, default=.85)
-    measure.add_argument("--gap", type=float, default=.30)
-    measure.add_argument("--burst", action=argparse.BooleanOptionalAction, default=True)
-    measure.add_argument("--repeat", action=argparse.BooleanOptionalAction, default=True)
-    measure.add_argument("--inspect", nargs="+", help="Leave one app open for visual verification and record its title timeline.")
-    measure.add_argument("--watch-seconds", type=float, default=60)
-    measure.add_argument("--peek-resident-runner", type=int,
-                         help="For Peek 0.97.2, launch only its standby UI with a verified PowerToys runner PID.")
+    measure_cli = modes.add_parser("run")
+    for flag in ("workspace", "preview", "output"):
+        measure_cli.add_argument("--" + flag, type=lambda s: Path(s).resolve(), required=True)
+    measure_cli.add_argument("--preview-commit")
+    measure_cli.add_argument("--working-tree-build", action="store_true")
+    measure_cli.add_argument("--powershell", default="pwsh")
+    measure_cli.add_argument("--files", nargs="*", choices=CORE + NEW, default=CORE + NEW)
+    measure_cli.add_argument("--cold", nargs="*", choices=CORE, default=COLD)
+    measure_cli.add_argument("--playback", nargs="*", choices=PLAYBACK, default=PLAYBACK)
+    measure_cli.add_argument("--trials", type=int, default=5)
+    measure_cli.add_argument("--timeout", type=float, default=4.5)
+    measure_cli.add_argument("--hold", type=float, default=.85)
+    measure_cli.add_argument("--gap", type=float, default=.30)
+    measure_cli.add_argument("--burst", action=argparse.BooleanOptionalAction, default=True)
+    measure_cli.add_argument("--repeat", action=argparse.BooleanOptionalAction, default=True)
     report = modes.add_parser("summary")
     report.add_argument("input", type=Path)
     config = cli.parse_args()
     if config.mode == "summary":
         summary(config.input)
     else:
+        if config.trials < 1 or min(config.timeout, config.hold, config.gap) <= 0:
+            cli.error("Use positive trials, timeout, hold and gap.")
         run(config)

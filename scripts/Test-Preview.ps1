@@ -2,6 +2,9 @@
 param(
     [Parameter(Mandatory, ParameterSetName = 'NSH')][string]$NshExe,
     [Parameter(Mandatory, ParameterSetName = 'Package')][string]$PackageDir,
+    [Parameter(Mandatory, ParameterSetName = 'Native')][switch]$NativeOnly,
+    [Parameter(ParameterSetName = 'NSH')]
+    [Parameter(ParameterSetName = 'Package')]
     [switch]$ProductRegressionsOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -9,6 +12,31 @@ $previewCompiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\c
 $windows = Join-Path $PSScriptRoot '..\windows'
 $updater = Join-Path $PSScriptRoot '..\updater'
 $testRoot = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('preview-tests-' + [guid]::NewGuid().ToString('N')))).FullName
+function Invoke-PreviewNativeTests {
+    param([switch]$BuildExecutables)
+    . (Join-Path $PSScriptRoot 'PreviewNativeBuild.ps1')
+    $trayMenu = Join-Path $testRoot 'TrayMenuTests.exe'
+    Build-PreviewNative -OutputFile $trayMenu -Sources 'hotkey\TrayMenuTests.cpp' -Subsystem CONSOLE -Libraries @('kernel32.lib')
+    & $trayMenu
+    if ($LASTEXITCODE -ne 0) { throw 'TrayMenuTests failed.' }
+    $launcher = Join-Path $testRoot 'LauncherTests.exe'
+    Build-PreviewNative -OutputFile $launcher -Sources 'tests\LauncherTests.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib')
+    & $launcher
+    if ($LASTEXITCODE -ne 0) { throw 'LauncherTests failed.' }
+    $nativeOptions = Join-Path $testRoot 'NativeOptionsTests.exe'
+    Build-PreviewNative -OutputFile $nativeOptions -Sources 'launch\NativeOptionsTests.cpp' -Subsystem CONSOLE -Libraries @('shell32.lib')
+    & $nativeOptions
+    if ($LASTEXITCODE -ne 0) { throw 'NativeOptionsTests failed.' }
+    if ($BuildExecutables) {
+        Build-PreviewNative -OutputFile (Join-Path $testRoot 'Preview.exe') -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
+        Build-PreviewNative -OutputFile (Join-Path $testRoot 'PreviewHotkey.exe') -AppIcon -IconResource 'hotkey\PreviewTray.rc' -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey\PreviewHotkey.manifest'
+    }
+}
+if ($PSCmdlet.ParameterSetName -eq 'Native') {
+    Invoke-PreviewNativeTests -BuildExecutables
+    Write-Host "Offline native test workspace: $testRoot"
+    return
+}
 if ($PSCmdlet.ParameterSetName -eq 'NSH') {
     if (!$ProductRegressionsOnly) {
         $nsh = (Get-Item -LiteralPath $NshExe).FullName
@@ -30,14 +58,8 @@ if ($version -cnotmatch '^[0-9A-Za-z.+-]+$') { throw 'Invalid Preview version.' 
 "internal static class PreviewBuild { internal const string Version = `"$version`"; }" |
     Set-Content -LiteralPath $versionSource -Encoding Ascii
 if (!$ProductRegressionsOnly) {
-    . (Join-Path $PSScriptRoot 'PreviewNativeBuild.ps1')
-    $launcher = Join-Path $testRoot 'LauncherTests.exe'
-    Build-PreviewNative -OutputFile $launcher -Sources 'tests\LauncherTests.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib')
-    & $launcher
-    if ($LASTEXITCODE -ne 0) { throw 'LauncherTests failed.' }
+    Invoke-PreviewNativeTests -BuildExecutables:($PSCmdlet.ParameterSetName -eq 'NSH')
     if ($PSCmdlet.ParameterSetName -eq 'NSH') {
-        Build-PreviewNative -OutputFile (Join-Path $testRoot 'Preview.exe') -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
-        Build-PreviewNative -OutputFile (Join-Path $testRoot 'PreviewHotkey.exe') -AppIcon -IconResource 'hotkey\PreviewTray.rc' -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib')
         $hostSources = @(Get-ChildItem -LiteralPath $windows -Filter '*.cs' -File | ForEach-Object FullName)
         $hostOutput = Join-Path $testRoot 'PreviewRequestHost.exe'
         & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll "/out:$hostOutput" $hostSources $versionSource
@@ -45,7 +67,7 @@ if (!$ProductRegressionsOnly) {
     }
 }
 foreach ($suite in @(
-    @{ Main = 'RequestTests'; Directory = $windows; Source = 'tests\RequestTests.cs'; Extra = @($versionSource, (Join-Path $windows 'tests\CatalogTests.cs'), (Join-Path $windows 'tests\ProductRegressions.cs')); Args = @($testRoot, $media) }
+    @{ Main = 'RequestTests'; Directory = $windows; Source = 'tests\RequestTests.cs'; Extra = @($versionSource, (Join-Path $windows 'tests\CatalogTests.cs'), (Join-Path $windows 'tests\ProductRegressions.cs'), (Join-Path $windows 'tests\BackendFeatureTests.cs')); Args = @($testRoot, $media) }
     @{ Main = 'UpdaterTests'; Directory = $updater; Source = 'tests\UpdaterTests.cs'; Extra = @(); Args = @($testRoot) }
 )) {
     if ($ProductRegressionsOnly -and $suite.Main -ne 'RequestTests') { continue }

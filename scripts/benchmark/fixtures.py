@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 import random
 import subprocess
+from zipfile import ZipFile, ZIP_DEFLATED
 
 from PIL import Image, ImageChops, ImageDraw
 
@@ -75,6 +76,87 @@ def generate(root, ffmpeg):
     poster.convert("RGB").save(root / "document.pdf", resolution=120)
     (root / "broken.png").write_bytes(b"\x89PNG\r\n\x1a\ninvalid benchmark fixture")
     (root / "unsupported.bin").write_bytes(bytes(range(256)) * 32)
+    office(root)
+    folder = root / "folder-overview"
+    folder.mkdir()
+    with ZipFile(root / "archive.zip", "w", ZIP_DEFLATED) as archive:
+        for i in range(12):
+            name = f"section-{i:02}"
+            sub = folder / name
+            sub.mkdir()
+            archive.writestr(name + "/", "")
+            for j in range(25):
+                filename = f"entry-{j:02}.txt"
+                body = f"PREVIEW BENCHMARK CONTENT {i}/{j}\n" * 16
+                (sub / filename).write_text(body, encoding="utf-8", newline="\n")
+                archive.writestr(f"{name}/{filename}", body)
+    subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "sine=frequency=440:sample_rate=48000:duration=6", "-af", "volume=0.5",
+                    "-c:a", "pcm_s16le", str(root / "audio.wav")], check=True)
+    subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "color=c=red:s=1920x1080:r=24:d=0.75", "-f", "lavfi", "-i",
+                    "color=c=blue:s=1920x1080:r=24:d=0.75",
+                    "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0", "-an", "-c:v", "libx264",
+                    "-threads", "4", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                    "-movflags", "+faststart", str(root / "video-playback.mp4")], check=True)
+
+
+def office(root):
+    schema = "http://schemas.openxmlformats.org/"
+    w = schema + "wordprocessingml/2006/main"
+    s = schema + "spreadsheetml/2006/main"
+    p = schema + "presentationml/2006/main"
+    a = schema + "drawingml/2006/main"
+    r = schema + "officeDocument/2006/relationships"
+
+    def rels(links):
+        return f'<Relationships xmlns="{schema}package/2006/relationships">' + "".join(
+            f'<Relationship Id="r{i}" Type="{r}/{kind}" Target="{target}"/>'
+            for i, (kind, target) in enumerate(links, 1)) + "</Relationships>"
+
+    def package(name, main, family, parts, extra=()):
+        content = "application/vnd.openxmlformats-officedocument."
+        overrides = [(main, content + family + ".main+xml"), *extra]
+        types = f'<Types xmlns="{schema}package/2006/content-types">' + (
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>') + "".join(
+                f'<Override PartName="/{path}" ContentType="{kind}"/>' for path, kind in overrides) + "</Types>"
+        with ZipFile(root / name, "w", ZIP_DEFLATED) as archive:
+            archive.writestr("[Content_Types].xml", types)
+            archive.writestr("_rels/.rels", rels([("officeDocument", main)]))
+            for path, body in parts.items():
+                archive.writestr(path, body)
+
+    paras = "".join(
+        f'<w:p><w:r><w:t>PREVIEW BENCHMARK CONTENT · Section {i} · 中文示例</w:t></w:r></w:p>'
+        for i in range(180))
+    package("document.docx", "word/document.xml", "wordprocessingml.document", {
+        "word/document.xml": f'<w:document xmlns:w="{w}"><w:body>{paras}</w:body></w:document>'})
+    sheets = [(f"Sheet {i}", f"worksheets/sheet{i}.xml") for i in range(1, 4)]
+    entries = "".join(f'<sheet name="{name}" sheetId="{i}" r:id="r{i}"/>'
+                      for i, (name, _) in enumerate(sheets, 1))
+    workbook = {"xl/workbook.xml": f'<workbook xmlns="{s}" xmlns:r="{r}"><sheets>{entries}</sheets></workbook>',
+                "xl/_rels/workbook.xml.rels": rels([("worksheet", path) for _, path in sheets])}
+    rows = "".join(f'<row r="{i}">' + "".join(
+        f'<c r="{chr(65 + j)}{i}"><v>{i * (j + 1)}</v></c>' for j in range(8)) + "</row>"
+        for i in range(1, 61))
+    for _, path in sheets:
+        workbook["xl/" + path] = f'<worksheet xmlns="{s}"><dimension ref="A1:H60"/><sheetData>{rows}</sheetData></worksheet>'
+    package("workbook.xlsx", "xl/workbook.xml", "spreadsheetml.sheet", workbook,
+            [("xl/" + path, "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml") for _, path in sheets])
+    slides = [f"slides/slide{i}.xml" for i in range(1, 13)]
+    ids = "".join(f'<p:sldId id="{255+i}" r:id="r{i}"/>' for i in range(1, 13))
+    deck = {"ppt/presentation.xml": f'<p:presentation xmlns:p="{p}" xmlns:r="{r}"><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>',
+            "ppt/_rels/presentation.xml.rels": rels([("slide", path) for path in slides])}
+    for i, path in enumerate(slides, 1):
+        points = "".join(f'<a:p><a:r><a:t>Benchmark point {j}</a:t></a:r></a:p>' for j in range(1, 7))
+        deck["ppt/" + path] = (
+            f'<p:sld xmlns:p="{p}" xmlns:a="{a}"><p:cSld><p:spTree><p:sp>'
+            f'<p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody>'
+            f'<a:p><a:r><a:t>Benchmark slide {i}</a:t></a:r></a:p>{points}</p:txBody></p:sp>'
+            f'</p:spTree></p:cSld></p:sld>')
+    package("slides.pptx", "ppt/presentation.xml", "presentationml.presentation", deck,
+            [("ppt/" + path, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml") for path in slides])
 
 
 if __name__ == "__main__":

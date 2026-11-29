@@ -14,8 +14,16 @@ internal sealed partial class PreviewOffice
 
     private void Word()
     {
+        const string document = "word/document.xml";
+        Dictionary<string, Relationship> relationships = null;
+        if (stageImage != null && parts.ContainsKey("word/_rels/document.xml.rels"))
+        {
+            try { relationships = Relationships(document); }
+            catch (InvalidDataException) { }
+            catch (System.Xml.XmlException) { }
+        }
         bool body = false, list = false;
-        Xml("word/document.xml", "document", W, xml => Children(xml, part => {
+        Xml(document, "document", W, xml => Children(xml, part => {
             if (!Is(part, "body", W)) return;
             if (body) throw new InvalidDataException("Multiple Word bodies.");
             body = true;
@@ -24,7 +32,11 @@ internal sealed partial class PreviewOffice
                 {
                     XElement para = Element(block), properties = para.Element(W + "pPr");
                     string text = output.Text(WordText(para));
-                    if (text.Length == 0) return;
+                    if (text.Length == 0)
+                    {
+                        WordImages(para, relationships);
+                        return;
+                    }
                     XElement num = properties == null ? null : properties.Element(W + "numPr");
                     bool item = num != null && Val(num, "numId") != "0";
                     if (item)
@@ -40,19 +52,20 @@ internal sealed partial class PreviewOffice
                         output.Add((heading == 0 ? "" : new string('#', heading) + " ") + text + "\n\n");
                     }
                     list = item;
+                    WordImages(para, relationships);
                 }
                 else if (Is(block, "tbl", W))
                 {
                     if (list) output.Add("\n");
                     list = false;
-                    WordTable(block);
+                    WordTable(block, relationships);
                 }
             });
         }));
         if (!body) throw new InvalidDataException("Missing Word body.");
     }
 
-    private void WordTable(XmlReader table)
+    private void WordTable(XmlReader table, Dictionary<string, Relationship> relationships)
     {
         var rows = new List<string[]>();
         int width = 0;
@@ -63,7 +76,9 @@ internal sealed partial class PreviewOffice
             Children(row, cell => {
                 if (!Is(cell, "tc", W)) return;
                 if (values.Count >= ColumnLimit) { output.Truncated = true; return; }
-                values.Add(output.Text(String.Join(" ", Element(cell).Descendants(W + "p").Select(WordText)), 120));
+                var cellBody = Element(cell);
+                values.Add(output.Text(String.Join(" ", cellBody.Descendants(W + "p").Select(WordText)), 120));
+                WordImages(cellBody, relationships);
             });
             if (values.Count == 0) return;
             width = Math.Max(width, values.Count);
@@ -113,11 +128,14 @@ internal sealed partial class PreviewOffice
     {
         internal string Name, Id;
         internal int Rows, Columns;
+        internal readonly double[] Widths = new double[ExcelColumns];
+        internal readonly List<CellHint> Hints = new List<CellHint>();
         internal bool Limited;
         internal readonly SortedDictionary<int, string[]> Cells = new SortedDictionary<int, string[]>();
-        private readonly int[,] merges = new int[RowLimit + 2, ExcelColumns + 2];
+        private int[,] merges;
+        internal List<MergeHint> MergeHints;
 
-        internal void Merge(string reference)
+        internal void Merge(string reference, ref int budget)
         {
             int left, top, right, bottom;
             int split = reference.IndexOf(':');
@@ -130,6 +148,20 @@ internal sealed partial class PreviewOffice
             // expanding giant merged ranges or walking each cell per XML node.
             Cover(top, left + 1, top, right);
             Cover(top + 1, left, bottom, right);
+            bottom = Math.Min(bottom, RowLimit);
+            right = Math.Min(right, ExcelColumns);
+            if (top > bottom || left > right || top == bottom && left == right) return;
+            if (budget <= 0 || MergeHints != null && MergeHints.Count >= 256)
+            {
+                Limited = true;
+                return;
+            }
+            if (MergeHints == null) MergeHints = new List<MergeHint>();
+            foreach (var span in MergeHints)
+                if (span.row <= bottom && span.endRow >= top && span.column <= right && span.endColumn >= left)
+                    return; // Overlapping ranges cannot both be drawn.
+            --budget;
+            MergeHints.Add(new MergeHint { row = top, column = left, endRow = bottom, endColumn = right });
         }
 
         private void Cover(int top, int left, int bottom, int right)
@@ -137,6 +169,7 @@ internal sealed partial class PreviewOffice
             bottom = Math.Min(bottom, RowLimit);
             right = Math.Min(right, ExcelColumns);
             if (top > bottom || left > right) return;
+            if (merges == null) merges = new int[RowLimit + 2, ExcelColumns + 2];
             ++merges[top, left];
             --merges[top, right + 1];
             --merges[bottom + 1, left];
@@ -145,6 +178,7 @@ internal sealed partial class PreviewOffice
 
         internal void ClearMergedCells()
         {
+            if (merges == null) return;
             for (int row = 1; row <= Math.Min(Rows, RowLimit); row++)
             {
                 string[] values;
@@ -155,13 +189,80 @@ internal sealed partial class PreviewOffice
                     if (values != null && merges[row, col] > 0) values[col - 1] = null;
                 }
             }
+            merges = null;
         }
+    }
+
+    private sealed class MergeHint
+    {
+        public int row, column, endRow, endColumn;
+    }
+
+    private sealed class CellHint
+    {
+        public int row, column;
+        public string type, align;
+        public bool header, bold;
+    }
+
+    private sealed class CellStyle
+    {
+        internal int Font, Format;
+        internal string Align;
+    }
+
+    private void ExcelStyles(string path, List<bool> fonts, List<CellStyle> styles)
+    {
+        if (path == null || !path.StartsWith("xl/", StringComparison.Ordinal) ||
+            !path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) || !parts.ContainsKey(path)) return;
+        Xml(path, "styleSheet", S, xml => Children(xml, block => {
+            if (Is(block, "fonts", S))
+                Children(block, font => {
+                    if (!Is(font, "font", S) || fonts.Count >= 4096) return;
+                    bool bold = false;
+                    Children(font, flag => {
+                        if (Is(flag, "b", S)) bold = flag.GetAttribute("val") != "0" && flag.GetAttribute("val") != "false";
+                    });
+                    fonts.Add(bold);
+                });
+            if (Is(block, "cellXfs", S))
+                Children(block, style => {
+                    if (!Is(style, "xf", S) || styles.Count >= 4096) return;
+                    var item = new CellStyle();
+                    Int32.TryParse(style.GetAttribute("fontId"), NumberStyles.None, CultureInfo.InvariantCulture, out item.Font);
+                    Int32.TryParse(style.GetAttribute("numFmtId"), NumberStyles.None, CultureInfo.InvariantCulture, out item.Format);
+                    bool apply = style.GetAttribute("applyAlignment") != "0" && style.GetAttribute("applyAlignment") != "false";
+                    Children(style, alignment => {
+                        if (!apply || !Is(alignment, "alignment", S)) return;
+                        string value = alignment.GetAttribute("horizontal");
+                        if (value == "left" || value == "center" || value == "right") item.Align = value;
+                        else if (value == "centerContinuous") item.Align = "center";
+                    });
+                    styles.Add(item);
+                });
+        }));
+    }
+
+    private static CellHint ExcelHint(int row, int col, XElement cell, string type, List<bool> fonts, List<CellStyle> styles)
+    {
+        int index;
+        Int32.TryParse((string)cell.Attribute("s"), NumberStyles.None, CultureInfo.InvariantCulture, out index);
+        var style = index < styles.Count ? styles[index] : null;
+        int format = style == null ? 0 : style.Format;
+        string kind = type == "b" ? "boolean" : type == "e" ? "error" : type == "d" ? "date" :
+            type == "s" || type == "str" || type == "inlineStr" ? "text" :
+            format >= 14 && format <= 22 || format >= 45 && format <= 47 ? "date" : "number";
+        bool bold = style != null && style.Font < fonts.Count && fonts[style.Font];
+        string align = style != null && style.Align != null ? style.Align : kind == "number" || kind == "date" ? "right" :
+            kind == "boolean" || kind == "error" ? "center" : "left";
+        return new CellHint { row = row, column = col, type = kind, align = align,
+            bold = bold, header = row == 1 && (kind == "text" || bold) };
     }
 
     private void Excel()
     {
         const string part = "xl/workbook.xml";
-        var sheets = new List<Sheet>();
+        var sheets = new List<KeyValuePair<string, string>>();
         int count = 0;
         bool found = false;
         Xml(part, "workbook", S, xml => Children(xml, list => {
@@ -173,12 +274,19 @@ internal sealed partial class PreviewOffice
                 if (++count > SheetLimit) { output.Truncated = true; return; }
                 string name = sheet.GetAttribute("name");
                 if (String.IsNullOrWhiteSpace(name)) throw new InvalidDataException();
-                sheets.Add(new Sheet { Name = name, Id = Id(sheet) });
+                sheets.Add(new KeyValuePair<string, string>(name, Id(sheet)));
             });
         }));
         if (!found) throw new InvalidDataException("Missing sheet list.");
         if (count == 0) { output.Add(Local("No worksheets.", "没有工作表。")); return; }
         var relationships = Relationships(part);
+        string stylePart = relationships.Values.Where(r => r.Type == "styles").Select(r => r.Target).FirstOrDefault() ?? "xl/styles.xml";
+        var fonts = new List<bool>();
+        var styles = new List<CellStyle>();
+        try { ExcelStyles(stylePart, fonts, styles); }
+        catch (XmlLimit) { output.Truncated = true; }
+        catch (InvalidDataException) { fonts.Clear(); styles.Clear(); }
+        catch (System.Xml.XmlException) { fonts.Clear(); styles.Clear(); }
         string sharedPart = relationships.Values.Where(r => r.Type == "sharedStrings").Select(r => r.Target).FirstOrDefault();
         if (sharedPart == null && parts.ContainsKey("xl/sharedStrings.xml")) sharedPart = "xl/sharedStrings.xml";
         if (sharedPart != null && (!sharedPart.StartsWith("xl/", StringComparison.Ordinal) ||
@@ -186,15 +294,18 @@ internal sealed partial class PreviewOffice
         var shared = new List<string>();
         bool sharedLimited = false, loadedShared = false;
         output.Add(Local(count + " sheets", count + " 张工作表") + "\n\n");
-        foreach (var sheet in sheets)
+        int mergeBudget = 512;
+        foreach (var entry in sheets)
         {
             if (output.Full) break;
+            var sheet = new Sheet { Name = entry.Key, Id = entry.Value };
             var target = Target(relationships, sheet.Id, "xl/");
             if (target.Type != "worksheet")
             {
                 output.Truncated = true;
                 output.Add("## " + output.Text(sheet.Name, 120) + "\n\n" +
                     Local("This sheet does not contain a cell grid.", "此工作表没有可预览的单元格网格。") + "\n\n");
+                sheetHints.Add(new { name = PlainHint(sheet.Name, 120), columns = new object[0], cells = new object[0] });
                 continue;
             }
             try
@@ -211,6 +322,16 @@ internal sealed partial class PreviewOffice
                             if (x != 1 || y != 1) { sheet.Rows = Math.Max(sheet.Rows, y); sheet.Columns = Math.Max(sheet.Columns, x); }
                         }
                     }
+                    else if (Is(item, "cols", S)) Children(item, col => {
+                        if (!Is(col, "col", S)) return;
+                        int from, to;
+                        double width;
+                        if (Int32.TryParse(col.GetAttribute("min"), out from) && Int32.TryParse(col.GetAttribute("max"), out to) &&
+                            Double.TryParse(col.GetAttribute("width"), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out width) &&
+                            from > 0 && to >= from && width > 0 && !Double.IsInfinity(width))
+                            for (int i = from; i <= Math.Min(to, ExcelColumns); ++i)
+                                sheet.Widths[i - 1] = Math.Max(6, Math.Min(48, width));
+                    });
                     else if (Is(item, "sheetData", S))
                     {
                         int row = 0;
@@ -270,13 +391,18 @@ internal sealed partial class PreviewOffice
                                 string[] rowCells;
                                 if (!sheet.Cells.TryGetValue(row, out rowCells)) sheet.Cells.Add(row, rowCells = new string[ExcelColumns]);
                                 rowCells[col - 1] = value;
+                                if (cellHintBudget > 0)
+                                {
+                                    --cellHintBudget;
+                                    sheet.Hints.Add(ExcelHint(row, col, cell, t, fonts, styles));
+                                }
                             });
                             sheet.Rows = Math.Max(sheet.Rows, row);
                         });
                     }
                     else if (Is(item, "mergeCells", S))
                         Children(item, merge => {
-                            if (Is(merge, "mergeCell", S)) sheet.Merge(merge.GetAttribute("ref") ?? "");
+                            if (Is(merge, "mergeCell", S)) sheet.Merge(merge.GetAttribute("ref") ?? "", ref mergeBudget);
                         });
                 }));
             }
@@ -300,7 +426,30 @@ internal sealed partial class PreviewOffice
         string name = output.Text(sheet.Name, 120);
         int width = Math.Min(ExcelColumns, sheet.Columns);
         sheet.ClearMergedCells();
-        for (int index = 1; sheet.Cells.Count != 0 && index <= Math.Min(RowLimit, sheet.Rows); index++)
+        var columns = new List<object>();
+        for (int col = 0; col < width; ++col)
+        {
+            int max = 6;
+            if (sheet.Widths[col] == 0)
+                foreach (var values in sheet.Cells.Values)
+                {
+                    var cell = values[col];
+                    if (cell == null) continue;
+                    int count = 2;
+                    foreach (char c in cell)
+                    {
+                        if (c == '\n' || c == '\r' || count >= 48) break;
+                        count += c >= '\u2e80' && !Char.IsLowSurrogate(c) ? 2 : Char.IsLowSurrogate(c) ? 0 : 1;
+                    }
+                    max = Math.Max(max, Math.Min(48, count));
+                }
+            columns.Add(new { index = col + 1, label = ColumnLabel(col + 1),
+                widthChars = sheet.Widths[col] == 0 ? max : sheet.Widths[col] });
+        }
+        sheetHints.Add(new { name = PlainHint(sheet.Name, 120), columns,
+            cells = sheet.Hints.Where(h => sheet.Cells[h.row][h.column - 1] != null).ToArray(),
+            merges = sheet.MergeHints == null ? new MergeHint[0] : sheet.MergeHints.ToArray() });
+        for (int index = 1; (sheet.Cells.Count != 0 || sheet.MergeHints != null) && index <= Math.Min(RowLimit, sheet.Rows); index++)
         {
             var row = new string[width + 1];
             row[0] = index.ToString(CultureInfo.InvariantCulture);
@@ -369,15 +518,17 @@ internal sealed partial class PreviewOffice
         }));
         if (count == 0) { output.Add(Local("No slides.", "没有幻灯片。")); return; }
         var relationships = Relationships(part);
-        for (int i = 0; i < ids.Count && !output.Full; i++)
+        for (int i = 0; i < ids.Count; i++)
         {
             var target = Target(relationships, ids[i], "ppt/");
             if (target.Type != "slide") throw new InvalidDataException("Invalid slide relationship.");
             var title = new List<string>();
             var content = new List<string>();
+            string titleHint = null, snippetHint = null;
             bool limited = false;
             try
             {
+                readingOutline = true;
                 Xml(target.Target, "sld", P, xml => Children(xml, common => {
                     if (!Is(common, "cSld", P)) return;
                     Children(common, shapes => {
@@ -392,14 +543,32 @@ internal sealed partial class PreviewOffice
                             var destination = role == "title" || role == "ctrTitle" ? title : content;
                             foreach (var paragraph in body.Elements(A + "p"))
                             {
-                                string text = output.Text(String.Concat(paragraph.Descendants(A + "t").Select(x => x.Value)));
-                                if (text.Length != 0) destination.Add(text);
+                                string raw = String.Concat(paragraph.Descendants(A + "t").Select(x => x.Value));
+                                if (!output.Full)
+                                {
+                                    string text = output.Text(raw);
+                                    if (text.Length != 0) destination.Add(text);
+                                }
+                                if (destination == title && titleHint == null)
+                                {
+                                    string text = PlainHint(raw, 160);
+                                    if (text.Length != 0) titleHint = text;
+                                }
+                                if (destination == content && snippetHint == null)
+                                {
+                                    string text = PlainHint(raw, 240);
+                                    if (text.Length != 0) snippetHint = text;
+                                }
                             }
                         }
                     });
                 }));
             }
             catch (XmlLimit) { limited = output.Truncated = true; }
+            catch (TimeoutException) { if (!output.Full || !current()) throw; break; }
+            finally { readingOutline = false; }
+            slideHints.Add(new { index = i + 1, title = titleHint ?? snippetHint ?? "", snippet = snippetHint ?? titleHint ?? "" });
+            if (output.Full) continue;
             var page = (i + 1).ToString(CultureInfo.InvariantCulture) + "/" + count.ToString(CultureInfo.InvariantCulture);
             output.Add("## " + Local("Slide " + page, "第 " + page + " 页") +
                 (title.Count == 0 ? "" : " · " + title[0]) + "\n\n");

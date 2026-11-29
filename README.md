@@ -39,6 +39,7 @@ preview --version
 Supported options:
 
 - `--read-only`: Force read-only preview (disables autosave and `Ctrl+S` write-back).
+- `--new-window`: Open in an independent preview window for side-by-side comparison.
 - `--wait`: Wait until the preview window closes before exiting.
 - `--lang <zh|en>`: Override the interface language.
 - `--close`: Dismiss the currently active preview window.
@@ -59,12 +60,12 @@ Any external application can integrate with Preview using the standard [host pro
 
 Preview is self-contained across File Explorer, the desktop, CLI, and external hosts, and never falls back to external preview apps:
 
-- **Documents, tables & code**: Rendered Markdown (`.md`, `.markdown`), CSV/TSV aligned table preview (with source toggle), UTF-8 / UTF-16 / GBK / GB18030 plain text (non-UTF-8 shown read-only), and syntax-highlighted source code.
-- **Office documents (read-only)**: `.docx` (headings, paragraphs, lists, tables), `.xlsx` (multi-sheet cached values up to 120 × 24 per sheet), and `.pptx` (numbered slides in presentation order) with zero Office/WPS dependency. Legacy binary Office formats (`.doc`, `.xls`, `.ppt`) and password-protected files display a clear status card.
-- **PDF**: Multi-page PDF preview with on-demand page rendering, zoom, page jump, keyboard/wheel navigation (`←`/`→`, `PageUp`/`PageDown`), and on-demand per-page text extraction (`Ctrl+Shift+C`).
-- **Images & vector graphics**: Static and animated images (JPEG up to 50 MP, PNG, WebP, BMP, GIF, ICO, TIFF, SVG, and WIC-supported HEIC/AVIF) with zoom, drag-to-pan, 90° rotation, and `Ctrl+C` image copy.
-- **Audio & video playback**: Local playback with play/pause (`Space`), seek bar, duration, volume, and mute for common audio (`.mp3`, `.wav`, `.m4a`, `.flac`, `.ogg`, `.aac`, `.wma`) and video (`.mp4`, `.m4v`, `.mov`, `.webm`, `.mkv`) formats. Oversized videos or unsupported codecs automatically fall back to a poster frame or a clear status card.
-- **Folders & archives (read-only)**: Breadth-first folder overview (top-level items first, sortable by name/size/modified time, paginated, showing cloud placeholders) and read-only catalog inspection for `.zip` (with Windows OEM/GBK filename support), `.rar` (RAR4/RAR5), `.7z`, and `.tar`/`.gz`/`.tgz`/`.bz2`/`.xz` archives, including bounded single-entry preview without full extraction.
+- **Documents, tables & code**: Rendered Markdown (`.md`, `.markdown`, including offline math formulas and common Mermaid diagrams), CSV/TSV aligned table preview (with source toggle), UTF-8 / UTF-16 / GBK / GB18030 plain text with Head/Tail and chunked paging for files over 160 KiB, and syntax-highlighted source code.
+- **Office documents (read-only)**: `.docx` (headings, paragraphs, lists, tables, and bounded embedded images), `.xlsx` (multi-sheet cached values with column widths, styles, and merged cells), and `.pptx` (numbered slides with slide outline navigation) with zero Office/WPS dependency. Legacy binary Office formats (`.doc`, `.xls`, `.ppt`) and password-protected files display a clear status card.
+- **PDF**: Multi-page PDF preview with on-demand page rendering, zoom, page jump, collapsible thumbnail sidebar, keyboard/wheel navigation (`←`/`→`, `PageUp`/`PageDown`), and on-demand per-page selectable text extraction (`Ctrl+Shift+C`).
+- **Images, vector graphics & fonts**: Static and animated images (JPEG up to 50 MP, PNG, WebP, BMP, GIF, ICO, TIFF, SVG, WIC-supported HEIC/AVIF, and camera RAW embedded thumbnails) with zoom, drag-to-pan, 90° rotation, and `Ctrl+C` image copy. Font preview (`.ttf`/`.otf`) is opt-in (off by default to keep overhead minimal) and can be toggled from the tray menu.
+- **Audio & video playback**: Local playback with play/pause (`Space`), frame stepping (`,`/`.`), `Ctrl+C` current frame copy, seek bar, duration, volume, and mute for common audio (`.mp3`, `.wav`, `.m4a`, `.flac`, `.ogg`, `.aac`, `.wma`) and video (`.mp4`, `.m4v`, `.mov`, `.webm`, `.mkv`) formats. Oversized videos or unsupported codecs automatically fall back to a poster frame or a clear status card.
+- **Folders & archives (read-only)**: Breadth-first folder overview (top-level items first, sortable by name/size/modified time, paginated, showing cloud placeholders) and read-only catalog inspection for `.zip` (with Windows OEM/GBK filename support), `.rar` (RAR4/RAR5), `.7z`, and `.tar`/`.gz`/`.tgz`/`.bz2`/`.xz` archives, including bounded single-entry preview for text, images, PDF, Office, and light media without full extraction.
 
 When a local file is unsupported, exceeds current preview limits, or fails to load, Preview opens a compact status card explaining why and offering the standard Open or Locate action.
 
@@ -72,7 +73,7 @@ When a local file is unsupported, exceeds current preview limits, or fails to lo
 
 Preview opens on the active monitor (following File Explorer or the pointer) at no more than two thirds of that screen's width and height. Images fit without being stretched or cropped. Short documents open compactly, prose wraps to a readable width, and code and tables get more width when needed. Longer documents scroll. The opening limits do not restrict manual resizing; the text follows the window width.
 
-By default the title bar is hidden while keeping the top edge draggable. Move the pointer into the top quarter to reveal the file name and size. The action icons remain visible: hover over one to see its name and shortcut. Use **Ctrl+Shift+O** to open or show the original file, **Ctrl+Shift+H** to pin or auto-hide the bar, **Ctrl+Shift+T** to keep the window always on top, and **Ctrl+F** for in-page search across text, Markdown, Office documents, folders, and archives. Use **Alt+← / Alt+→** (or **← / →** when not editing, paging PDF, or zoomed in) to step through neighboring files in the same folder.
+By default the title bar is hidden while keeping the top edge draggable. Move the pointer into the top quarter to reveal the file name and size. The action icons remain visible: hover over one to see its name and shortcut. Use **Ctrl+Shift+O** to open or show the original file, **Ctrl+Shift+H** to pin or auto-hide the bar, **Ctrl+Shift+T** to keep the window always on top (new previews open in a separate window while pinned for side-by-side comparison), **Ctrl+`+` / Ctrl+`-` / Ctrl+`0`** to scale both content and window size together within the monitor work area, and **Ctrl+F** for in-page search across text, Markdown, Office documents, folders, and archives. Use **Alt+← / Alt+→** (or **← / →** when not editing, paging PDF, or zoomed in) to step through neighboring files in the same folder.
 
 If Windows keeps focus in the original file list, **Esc** and **Space** still work on the same selected item. Preview does not take focus back after you switch apps. The window process exits on close. Only the lightweight shortcut listener stays in the background if enabled; it does not replace the built-in Explorer preview pane or preload files.
 

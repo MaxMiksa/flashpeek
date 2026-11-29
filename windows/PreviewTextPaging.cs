@@ -1,0 +1,214 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Web.Script.Serialization;
+
+internal sealed partial class PreviewRequest
+{
+    private TextSession textPaging;
+    private sealed class TextSession
+    {
+        internal string Encoding, LinkedPath, Head;
+        internal int Bom;
+        internal long Size, Start, End, Revision;
+        internal PreviewEdit.Version Version;
+
+        internal object Page(string mode, long start, long end)
+        {
+            return new { totalBytes = Size, chunkStart = start, chunkEnd = end,
+                hasPrevious = start != 0, hasNext = end < Size, mode };
+        }
+
+        internal bool Legacy { get { return Encoding == "gb18030" || Encoding == "gbk"; } }
+        internal bool Wide { get { return Encoding == "utf-16le" || Encoding == "utf-16be"; } }
+        internal Encoding Codec()
+        {
+            return Legacy ? System.Text.Encoding.GetEncoding(Encoding == "gbk" ? 936 : 54936,
+                EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback) :
+                Wide ? (Encoding)new UnicodeEncoding(Encoding == "utf-16be", false, true) : Utf8;
+        }
+
+        // Input starts at a known character boundary. A zero return means that
+        // the last character needs bytes beyond this buffer.
+        internal int Complete(byte[] bytes, int at, int count)
+        {
+            int first = bytes[at], width = 1;
+            if (Wide)
+            {
+                if (count - at < 2) return 0;
+                int high = Encoding == "utf-16be" ? first : bytes[at + 1];
+                width = high >= 0xd8 && high <= 0xdb ? 4 : 2;
+            }
+            else if (Legacy)
+            {
+                if (first >= 0x81 && first <= 0xfe)
+                {
+                    if (count - at < 2) return 0;
+                    int second = bytes[at + 1];
+                    width = Encoding == "gb18030" && second >= '0' && second <= '9' ? 4 : 2;
+                }
+            }
+            else if (first >= 0xc2)
+                width = first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+            return width <= count - at ? width : 0;
+        }
+
+        internal int Prefix(byte[] bytes, int count)
+        {
+            int at = Bom, width;
+            while (at < count && (width = Complete(bytes, at, count)) != 0) at += width;
+            return at;
+        }
+
+        internal long Align(Stream input, long target, Func<bool> current)
+        {
+            if (target == 0 || target == Size || target == Start || target == End) return target;
+            if (target <= Bom) return Bom;
+            if (Legacy)
+            {
+                // A GB lead can also be a trail. Never guess from that byte.
+                // Prefer a validated page boundary, or a nearby byte that
+                // cannot occur inside either a GBK pair or a GB18030 quad.
+                long anchor = End <= target ? End : Start <= target ? Start : Bom;
+                anchor = Math.Max(anchor, Bom);
+                var bytes = new byte[32 * 1024 + 4];
+                long probe = Math.Max(anchor, target - (bytes.Length - 4));
+                int length = (int)(target - probe);
+                input.Position = probe;
+                if (Read(input, bytes, length) != length) throw new IOException();
+                for (int i = length - 1; i >= 0; --i)
+                    if (bytes[i] < 0x40 && (bytes[i] < '0' || bytes[i] > '9') || bytes[i] == 0x7f)
+                    { anchor = probe + i + 1; break; }
+                // No synchronizing byte: walk from the known boundary with
+                // constant memory and the same cancellation/deadline as reads.
+                while (anchor < target)
+                {
+                    if (!current()) throw new TimeoutException();
+                    input.Position = anchor;
+                    length = (int)Math.Min(bytes.Length, Size - anchor);
+                    if (Read(input, bytes, length) != length) throw new IOException();
+                    int at = 0, width;
+                    while (anchor + at < target && at < length && (width = Complete(bytes, at, length)) != 0)
+                        at += width;
+                    if (at == 0) throw new DecoderFallbackException();
+                    anchor += at;
+                }
+                return anchor;
+            }
+            if (Wide)
+            {
+                long aligned = target + (target - Bom) % 2;
+                if (aligned >= Size) return Size;
+                input.Position = aligned;
+                int first = input.ReadByte(), second = input.ReadByte();
+                int high = Encoding == "utf-16be" ? first : second;
+                if (second < 0) throw new DecoderFallbackException();
+                return high >= 0xdc && high <= 0xdf ? aligned + 2 : aligned;
+            }
+            input.Position = target;
+            for (int i = 0; i <= 3 && target < Size; ++i, ++target)
+            {
+                int value = input.ReadByte();
+                if (value < 0) throw new IOException();
+                if ((value & 0xc0) != 0x80) return target;
+            }
+            if (target == Size) return target;
+            throw new DecoderFallbackException();
+        }
+    }
+
+    internal void CheckTextChunk(Func<bool> keepWorking)
+    {
+        var session = textPaging;
+        if (session == null || !LiveSession() || !Has("text-chunk.json")) return;
+        using (PreviewOverview.PinParents(directory))
+        using (PreviewOverview.Pin(directory))
+        {
+            long revision;
+            var command = TakeCommand(Path.Combine(directory, "text-chunk.json"), out revision);
+            if (command == null || revision <= session.Revision) return;
+            session.Revision = revision;
+            var reply = new Dictionary<string, object> { { "revision", revision }, { "status", "invalid" } };
+            object action, value;
+            long offset = -1;
+            bool explicitOffset = command.TryGetValue("offset", out value);
+            if (explicitOffset && (value is int || value is long)) offset = Convert.ToInt64(value);
+            long start = 0, end = 0;
+            bool backward = false;
+            string mode = null;
+            if (command.Count == (explicitOffset ? 3 : 2) && command.TryGetValue("action", out action) &&
+                (!explicitOffset || offset >= 0 && offset <= session.Size))
+            {
+                switch (action as string)
+                {
+                    case "head": if (!explicitOffset) mode = "head"; break;
+                    case "tail": if (!explicitOffset) { mode = "tail"; backward = true; end = session.Size; } break;
+                    case "next": mode = "chunk"; start = explicitOffset ? offset : session.End; break;
+                    case "prev": mode = "chunk"; backward = true; end = explicitOffset ? offset : session.Start; break;
+                }
+            }
+            var deadline = Stopwatch.StartNew();
+            Func<bool> current = () => keepWorking() && LiveSession() && deadline.ElapsedMilliseconds < 2500;
+            if (mode != null && current())
+            {
+                try
+                {
+                    string ignored;
+                    using (var opened = OpenSnapshot(session.Version, session.LinkedPath, out ignored))
+                    {
+                        var stream = opened is PreviewLinkedFile ? ((PreviewLinkedFile)opened).Stream : (FileStream)opened;
+                        if (backward)
+                        {
+                            end = session.Align(stream, end, current);
+                            start = Math.Max(0, end - PreviewEdit.TextLimit);
+                        }
+                        start = session.Align(stream, start, current);
+                        if (!backward) end = start + Math.Min(PreviewEdit.TextLimit, session.Size - start);
+                        if (start == end) reply["status"] = "end";
+                        else
+                        {
+                            int count = (int)(end - start), bom = start == 0 ? session.Bom : 0;
+                            var bytes = new byte[count];
+                            stream.Position = start;
+                            if (Read(stream, bytes) != count) throw new IOException();
+                            int at = bom, width;
+                            while (at < count && (width = session.Complete(bytes, at, count)) != 0) at += width;
+                            if (end == session.Size && at != count) throw new DecoderFallbackException();
+                            string body = session.Codec().GetString(bytes, bom, at - bom);
+                            foreach (char c in body)
+                                if (Char.IsControl(c) && c != '\t' && c != '\r' && c != '\n' || c == '\uFFFE' || c == '\uFFFF')
+                                    throw new DecoderFallbackException();
+                            end = start + at;
+                            if (mode == "head") body = session.Head;
+                            reply["status"] = "ok";
+                            reply["body"] = body;
+                            reply["encoding"] = session.Encoding;
+                            reply["textPaging"] = session.Page(mode, start, end);
+                        }
+                    }
+                }
+                catch (DecoderFallbackException) { reply["status"] = "invalid-text"; }
+                catch (TimeoutException) { reply["status"] = "timeout"; }
+                catch (IOException) { reply["status"] = "changed"; }
+                catch (UnauthorizedAccessException) { reply["status"] = "changed"; }
+            }
+            if (!keepWorking() || !LiveSession()) return;
+            PublishOperation("text-chunk", reply);
+            if (Object.Equals(reply["status"], "ok")) { session.Start = start; session.End = end; }
+        }
+    }
+
+    private void PublishOperation(string operation, object reply)
+    {
+        string result = Path.Combine(directory, operation + "-result.json"),
+            temp = Path.Combine(directory, operation + "-result.tmp");
+        File.Delete(temp);
+        using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        using (var writer = new StreamWriter(stream, Utf8))
+            writer.Write(new JavaScriptSerializer().Serialize(reply));
+        if (File.Exists(result)) File.Replace(temp, result, null);
+        else File.Move(temp, result);
+    }
+}

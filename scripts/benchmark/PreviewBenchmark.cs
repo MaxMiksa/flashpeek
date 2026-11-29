@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Collections;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -32,8 +33,7 @@ internal sealed class PreviewBenchmark
         this.viewer = Path.GetFullPath(viewer);
         this.fixtures = Path.GetFullPath(fixtures);
         worker = Path.Combine(Path.GetDirectoryName(this.viewer), "PreviewMedia.exe");
-        root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "dev.preview.benchmark", "requests");
+        root = PreviewRequest.EnsureRoot();
     }
 
     private static int Main(string[] args)
@@ -44,7 +44,11 @@ internal sealed class PreviewBenchmark
         return 0;
     }
 
-    private void Send(object value) { Console.WriteLine(replies.Serialize(value)); }
+    private void Send(object value)
+    {
+        Console.WriteLine(replies.Serialize(value));
+        Console.Out.Flush();
+    }
 
     private void Run()
     {
@@ -90,10 +94,10 @@ internal sealed class PreviewBenchmark
                         cache = new PreviewImages();
                         Send(new { command.id, result = true });
                     }
-                    else if (command.action == "close")
+                    else if (command.action == "close" || command.action == "play")
                     {
                         bool dismiss = active != null && active.CanDismiss();
-                        if (dismiss) active.Launch(viewer, true);
+                        if (dismiss) active.Launch(viewer, true, command.action == "play");
                         Send(new { command.id, result = dismiss });
                     }
                     else Show(command);
@@ -124,6 +128,8 @@ internal sealed class PreviewBenchmark
         bool recycled = false, launched = false;
         string outcome = "cancelled", reason = "superseded";
         object notice = null;
+        object content = null;
+        double? readyElapsed = null;
         string result = null;
         var request = PreviewRequest.Stage(file, root, worker, current, begin: candidate => {
             candidate.Launch(viewer);
@@ -145,8 +151,11 @@ internal sealed class PreviewBenchmark
                         result = active.CanDismiss() ? "dismissible" : "ready";
                         outcome = "ready";
                         reason = null;
+                        // Like the old driver, time the marker, not JSON inspection.
+                        readyElapsed = clock.Elapsed.TotalMilliseconds - start;
                         var payload = replies.Deserialize<Dictionary<string, object>>(File.ReadAllText(active.RequestPath));
                         payload.TryGetValue("notice", out notice);
+                        content = Describe(payload);
                         break;
                     }
                     if (!current()) break;
@@ -189,7 +198,34 @@ internal sealed class PreviewBenchmark
                 finally { request.Dispose(); }
             }
         }
-        double elapsedMs = clock.Elapsed.TotalMilliseconds - start;
-        Send(new { command.id, result, elapsedMs, diagnostic = new { outcome, stage = "request", reason, recycled }, notice });
+        double elapsedMs = readyElapsed ?? clock.Elapsed.TotalMilliseconds - start;
+        Send(new { command.id, result, elapsedMs, diagnostic = new { outcome, stage = "request", reason, recycled }, notice, content });
+    }
+
+    private static object Describe(Dictionary<string, object> payload)
+    {
+        var content = new Dictionary<string, object>();
+        foreach (string key in new[] { "width", "height", "imageWidth", "imageHeight", "page", "pageCount",
+            "poster", "bodyFormat", "truncated" })
+        {
+            object value;
+            if (payload.TryGetValue(key, out value)) content[key] = value;
+        }
+        object item;
+        foreach (string key in new[] { "image", "body", "textPaging", "folderPages" })
+            if (payload.ContainsKey(key)) content[key] = true;
+        foreach (string key in new[] { "officeSheets", "officeSlides", "officeImages" })
+            if (payload.TryGetValue(key, out item) && item is ICollection) content[key] = ((ICollection)item).Count;
+        foreach (string key in new[] { "media", "overview" })
+            if (payload.TryGetValue(key, out item) && item is Dictionary<string, object>)
+            {
+                var data = (Dictionary<string, object>)item;
+                var info = new Dictionary<string, object>();
+                foreach (string field in new[] { "kind", "width", "height", "durationMs", "files", "folders",
+                    "truncated", "listLimited" })
+                    if (data.TryGetValue(field, out item)) info[field] = item;
+                content[key] = info;
+            }
+        return content;
     }
 }

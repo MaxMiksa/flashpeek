@@ -107,8 +107,9 @@ inline UINT bigEndian(const BYTE* bytes) {
     return (UINT(bytes[0]) << 24) | (UINT(bytes[1]) << 16) | (UINT(bytes[2]) << 8) | bytes[3];
 }
 
-HANDLE openLocalDisk(const wchar_t* path, ULONGLONG& length);
-HANDLE startLimits(SIZE_T memory);
+HANDLE openLocalDisk(const wchar_t* path, ULONGLONG& length, bool sequential = false);
+HANDLE startLimits(SIZE_T memory, DWORD milliseconds = 5000);
+void stagePlayback(const wchar_t* source, const wchar_t* output);
 void limitMemory(HANDLE job, SIZE_T bytes);
 void publish(IStream* bytes, const wchar_t* output);
 ComPtr<IWICBitmapSource> jpegReduced(IWICImagingFactory* wic, IWICBitmapFrameDecode* frame, Size full, Size target);

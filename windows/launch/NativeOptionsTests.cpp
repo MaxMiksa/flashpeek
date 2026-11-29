@@ -1,0 +1,73 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shellapi.h>
+#include <cstdio>
+#include "LaunchArguments.h"
+#include "../hotkey/Preferences.h"
+
+namespace {
+bool parse(const wchar_t* line, bool expected, bool newWindow = false,
+    std::initializer_list<std::wstring_view> values = {}) {
+    int count = 0;
+    const auto args = CommandLineToArgvW(line, &count);
+    if (!args) return false;
+    preview_launch::Arguments parsed;
+    const bool result = preview_launch::parseArguments(count, args, parsed);
+    const bool ok = result == expected && (!result || (parsed.newWindow == newWindow &&
+        parsed.values == std::vector<std::wstring_view>(values)));
+    LocalFree(args);
+    return ok;
+}
+
+bool arguments() {
+    const auto path = L"D:\\My Files\\a.txt";
+    const auto request = L"D:\\requests\\request.previewreq";
+    return parse(LR"(Preview.exe "D:\My Files\a.txt")", true, false, {path}) &&
+        parse(LR"(Preview.exe --new-window "D:\My Files\a.txt" --read-only)", true, true, {path, L"--read-only"}) &&
+        parse(LR"(Preview.exe "D:\My Files\a.txt" --new-window)", true, true, {path}) &&
+        parse(LR"(Preview.exe --new-window D:\requests\request.previewreq)", true, true, {request}) &&
+        parse(LR"(Preview.exe D:\requests\request.previewreq --new-window)", true, true, {request}) &&
+        parse(LR"(Preview.exe --new-window -- --new-window)", true, true, {L"--", L"--new-window"}) &&
+        parse(LR"(Preview.exe --lang --new-window a.txt)", true, false, {L"--lang", L"--new-window", L"a.txt"}) &&
+        parse(LR"(Preview.exe --new-window --new-window a.txt)", false) &&
+        parse(LR"(Preview.exe --new-window --close)", false) &&
+        parse(LR"(Preview.exe --new-window)", false);
+}
+
+bool write(const std::wstring& path, std::string_view bytes) {
+    preferences::File file{CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)};
+    DWORD written = 0;
+    return file.value != INVALID_HANDLE_VALUE &&
+        WriteFile(file.value, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size();
+}
+
+bool settings() {
+    wchar_t temp[MAX_PATH]{}, dir[MAX_PATH]{};
+    if (!GetTempPathW(ARRAYSIZE(temp), temp) || !GetTempFileNameW(temp, L"pvt", 0, dir) ||
+        !DeleteFileW(dir)) return false;
+    const auto path = std::wstring(dir) + L"\\preferences.json";
+    const std::string original = "\xef\xbb\xbf { \"other\":{\"a\":[true,-7.5e+2,\"字体\"]}, \"enable\\u0046ontPreview\":false }\r\n";
+    auto expected = original;
+    expected.replace(expected.rfind("false"), 5, "true");
+    const std::string invalid = "{\"unrelated\":1,}";
+    const std::string missingKey = R"({ "inner": {"enableFontPreview":true}, "text":"\"enableFontPreview\":true" })";
+    std::string actual;
+    const auto same = [&](const std::string& bytes) { return preferences::load(path, actual) && actual == bytes; };
+    bool ok = !preferences::fontEnabled(path) && preferences::toggleFont(path) && same(R"({"enableFontPreview":true})") &&
+        preferences::fontEnabled(path) && preferences::toggleFont(path) && same(R"({"enableFontPreview":false})") &&
+        !preferences::fontEnabled(path) && write(path, original) && preferences::toggleFont(path) && same(expected) &&
+        preferences::toggleFont(path) && same(original) && write(path, missingKey) && !preferences::fontEnabled(path) &&
+        preferences::toggleFont(path) && preferences::fontEnabled(path) &&
+        same(missingKey.substr(0, missingKey.size() - 2) + ",\"enableFontPreview\":true }") &&
+        write(path, invalid) && !preferences::fontEnabled(path) && !preferences::toggleFont(path) && same(invalid);
+    const bool cleaned = DeleteFileW(path.c_str()) && RemoveDirectoryW(dir);
+    return ok && cleaned;
+}
+}
+
+int main() {
+    if (!arguments()) { std::fputs("Launcher argument tests failed\n", stderr); return 1; }
+    if (!settings()) { std::fputs("Preferences tests failed\n", stderr); return 1; }
+    std::puts("Launcher argument and preferences tests passed.");
+}

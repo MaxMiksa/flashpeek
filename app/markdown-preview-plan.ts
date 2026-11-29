@@ -114,14 +114,15 @@ function sectionDocument(entries: Entry[]): TextViewDocument {
   return { blocks, footnotes: footnotes.length ? footnotes : undefined };
 }
 
-export function firstMarkdownFrame(source: string, height: number) {
-  const lineLimit = Math.max(8, Math.min(40, Math.ceil((height - 52) / 16)));
-  const limit = Math.min(source.length, 4096);
+export function firstMarkdownFrame(source: string, height: number, scale = 1) {
+  const lineLimit = Math.max(8, Math.min(40, Math.ceil((height - 52) / (16 * scale))));
+  const prefix = source.slice(0, 4096);
+  const limit = prefix.length;
   let start = 0, boundary = 0, fence = "", sawText = false;
   for (let i = 0; i < lineLimit && start < limit; i++) {
-    const next = source.indexOf("\n", start);
-    if (next < 0 || next >= limit) break;
-    const line = source.slice(start, next);
+    const next = prefix.indexOf("\n", start);
+    if (next < 0) break;
+    const line = prefix.slice(start, next);
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.trimEnd());
     if (marker && !fence) fence = marker[1];
     else if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim())
@@ -130,8 +131,8 @@ export function firstMarkdownFrame(source: string, height: number) {
     if (line.trim()) sawText = true;
     start = next + 1;
   }
-  const complete = start === source.length || limit === source.length && source.indexOf("\n", start) < 0;
-  const text = complete ? source : source.slice(0, boundary || start || limit);
+  const complete = limit === source.length && (start === limit || prefix.indexOf("\n", start) < 0);
+  const text = complete ? source : prefix.slice(0, boundary || start || limit);
   return { text, complete, plain: tableRanges(text.split(/\r\n?|\n/)).oversized.length > 0 };
 }
 

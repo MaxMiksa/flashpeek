@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include "../ProcessArguments.h"
+#include "LaunchArguments.h"
 
 namespace {
 constexpr std::wstring_view dismissFlag = L"--dismiss-preview=";
@@ -94,7 +95,7 @@ bool compatibleRunner(HWND window) {
 struct Handle {
     HANDLE value;
     explicit Handle(HANDLE value) : value(value) {}
-    ~Handle() { if (value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+    ~Handle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
     Handle(const Handle&) = delete;
     Handle& operator=(const Handle&) = delete;
 };
@@ -109,6 +110,11 @@ struct Change {
     Change& operator=(const Change&) = delete;
 };
 
+struct DirectorySearch {
+    HANDLE value;
+    ~DirectorySearch() { if (value != INVALID_HANDLE_VALUE) FindClose(value); }
+};
+
 std::wstring roaming() {
     PWSTR value = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &value))) return {};
@@ -117,10 +123,13 @@ std::wstring roaming() {
     return path;
 }
 
-int cli(const std::wstring& installed, int count, wchar_t** args) {
+int cli(const std::wstring& installed, const preview_launch::Arguments& args) {
     const auto host = installed + L"PreviewRequestHost.exe";
     std::wstring command = quoteArgument(host) + L" --cli";
-    for (int i = 1; i < count; ++i) command += L" " + quoteArgument(args[i]);
+    for (const auto arg : args.values) command += L" " + quoteArgument(arg);
+    // The broker still stages the file and handles edits. Its child launcher
+    // consumes this flag only on a CLI request, including retries.
+    if (!SetEnvironmentVariableW(preview_launch::cliNewWindowEnv, args.newWindow ? L"1" : nullptr)) return 1;
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
@@ -151,14 +160,117 @@ bool isRunner(DWORD processId, const std::wstring& runner) {
     return matches;
 }
 
-HWND findPreview(const std::wstring& runner, bool visible) {
+HWND findPreview(const std::wstring& runner, bool visible, DWORD expectedPid = 0) {
     for (HWND window = nullptr; (window = FindWindowExW(nullptr, window, L"NshWindow", nullptr));) {
         if (!compatibleRunner(window) || (visible && !IsWindowVisible(window))) continue;
         DWORD pid = 0;
         GetWindowThreadProcessId(window, &pid);
-        if (isRunner(pid, runner)) return window;
+        if ((!expectedPid || pid == expectedPid) && isRunner(pid, runner)) return window;
     }
     return nullptr;
+}
+
+DWORD readRunnerMarker(const std::wstring& marker, FILETIME created = {}) {
+    Handle file(CreateFileW(marker.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (file.value == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(file.value, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        info.nFileSizeHigh || !info.nFileSizeLow || info.nFileSizeLow > 10 ||
+        CompareFileTime(&info.ftLastWriteTime, &created) < 0) return 0;
+    char bytes[10];
+    DWORD read = 0;
+    if (!ReadFile(file.value, bytes, info.nFileSizeLow, &read, nullptr) || read != info.nFileSizeLow) return 0;
+    unsigned long long pid = 0;
+    for (DWORD i = 0; i < read; ++i) {
+        if (bytes[i] < '0' || bytes[i] > '9') return 0;
+        pid = 10 * pid + static_cast<unsigned>(bytes[i] - '0');
+    }
+    return pid <= MAXDWORD ? static_cast<DWORD>(pid) : 0;
+}
+
+bool pinned(const std::wstring& runner, const std::wstring& root) {
+    const auto active = findPreview(runner, true);
+    if (!active) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(active, &pid);
+    if (!pid) return false;
+    Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!process.value || !GetProcessTimes(process.value, &created, &exited, &kernel, &user)) return false;
+    // A live request opts into comparison by publishing a regular "pinned"
+    // marker containing its runner's decimal PID; remove on unpin. The time
+    // check rejects stale markers left by a runner whose PID was reused.
+    const auto inScope = [&](const std::wstring& scope) {
+        WIN32_FIND_DATAW entry{};
+        DirectorySearch search{FindFirstFileW((scope + L"\\*").c_str(), &entry)};
+        if (search.value == INVALID_HANDLE_VALUE) return false;
+        do {
+            if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || wcslen(entry.cFileName) != 36) continue;
+            const auto folder = scope + L"\\" + entry.cFileName + L"\\";
+            auto path = folder + L"request.previewreq";
+            if (requestPath(path, root + L"\\") && !terminal(folder, false) && exists(path) &&
+                exists(folder + L"presented") && readRunnerMarker(folder + L"pinned", created) == pid)
+                return true;
+        } while (FindNextFileW(search.value, &entry));
+        return false;
+    };
+    for (const auto host : {L"windows", L"cli"}) {
+        const auto legacy = root + L"\\" + host;
+        if (!plainDirectory(legacy)) continue;
+        const auto v2 = legacy + L"\\v2";
+        if (plainDirectory(v2)) {
+            const auto sessions = v2 + L"\\sessions";
+            if ((plainDirectory(sessions) && inScope(sessions)) || inScope(v2)) return true;
+        }
+        if (inScope(legacy)) return true;
+    }
+    return inScope(root);
+}
+
+std::string instancePacket(const std::wstring& path, bool space) {
+    const auto length = static_cast<int>(path.size());
+    const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path.data(), length,
+        nullptr, 0, nullptr, nullptr);
+    if (!size) return {};
+    std::string utf8(static_cast<size_t>(size), '\0');
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path.data(), length,
+        utf8.data(), size, nullptr, nullptr)) return {};
+    std::string packet = "{\"args\":[\"";
+    for (const auto c : utf8) {
+        if (static_cast<unsigned char>(c) < 0x20) return {};
+        if (c == '\\' || c == '"') packet += '\\';
+        packet += c;
+    }
+    packet += space ? "\",\"--space\"],\"cwd\":\"\"}" : "\"],\"cwd\":\"\"}";
+    return packet;
+}
+
+bool sendInstance(HWND window, std::string& packet) {
+    if (packet.empty()) return false;
+    COPYDATASTRUCT data{0x4E534849, static_cast<DWORD>(packet.size()), packet.data()};
+    DWORD_PTR result = 0;
+    return SendMessageTimeoutW(window, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data),
+        SMTO_ABORTIFHUNG | SMTO_BLOCK, 1500, &result) && result == 1;
+}
+
+bool deliverIndependent(const std::wstring& runner, const std::wstring& folder, const std::wstring& path,
+    const PROCESS_INFORMATION& child) {
+    // NSH 0.7.2 uses NSHI for secondInstance. Send only to the window owned by
+    // this child; passing the path on its command line would forward openFiles.
+    auto packet = instancePacket(path, false);
+    if (packet.empty()) return false;
+    const auto deadline = GetTickCount64() + 5000;
+    const bool alreadyRecycling = exists(folder + L"recycle");
+    while (GetTickCount64() < deadline && !terminal(folder, alreadyRecycling)) {
+        if (const auto window = findPreview(runner, false, child.dwProcessId)) {
+            AllowSetForegroundWindow(child.dwProcessId);
+            return sendInstance(window, packet);
+        }
+        if (WaitForSingleObject(child.hProcess, 20) != WAIT_TIMEOUT) break;
+    }
+    return false;
 }
 
 bool running(const std::wstring& runner) {
@@ -209,7 +321,7 @@ bool canSignal(HWND source) {
     return GetForegroundWindow() == source;
 }
 
-void activate(const std::wstring& runner, const std::wstring& folder, HWND source, bool staged) {
+void activate(const std::wstring& runner, const std::wstring& folder, HWND source, bool staged, DWORD expectedPid = 0) {
     Change changes(folder);
     bool alreadyRecycling = exists(folder + L"recycle");
     auto ended = [&] {
@@ -219,7 +331,7 @@ void activate(const std::wstring& runner, const std::wstring& folder, HWND sourc
     for (;;) {
         if (ended()) return;
         if (exists(folder + L"presented")) {
-            const auto target = findPreview(runner, true);
+            const auto target = findPreview(runner, true, expectedPid);
             if (target) {
                 if (ended() || !IsWindowVisible(target) || SetForegroundWindow(target)) return;
                 // Keep the existing foreground handoff when Windows denies the direct request.
@@ -258,21 +370,49 @@ int wmain(int count, wchar_t** args) try {
     if (!length || length >= executable.size()) return 1;
     executable.resize(length);
     const auto installed = executable.substr(0, executable.rfind(L'\\') + 1);
-    if (count <= 1 || !protocolArgument(args[1])) return cli(installed, count, args);
+    preview_launch::Arguments arguments;
+    if (!preview_launch::parseArguments(count, args, arguments)) {
+        std::fputs("preview: --new-window must accompany a single preview request\n", stderr);
+        return 2;
+    }
+    const auto& values = arguments.values;
+    if (values.empty() || !protocolArgument(values[0])) return cli(installed, arguments);
     const auto data = roaming();
     const auto app = data + L"\\dev.preview.windows";
     const auto root = app + L"\\requests";
     Request request{};
     const bool valid = !data.empty() && parse(root + L"\\",
-        count > 1 ? args[1] : L"", count > 2 ? args[2] : L"", count - 1, request);
-    if (!valid || !plainDirectory(app) || !plainDirectory(root) || !launchable(root, request.path)) return 2;
+        values[0], values.size() > 1 ? values[1] : L"", static_cast<int>(values.size()), request);
+    if (!valid || (request.dismiss && arguments.newWindow) ||
+        !plainDirectory(app) || !plainDirectory(root) || !launchable(root, request.path)) return 2;
     auto folder = request.path.substr(0, request.path.rfind(L'\\') + 1);
     const auto runner = installed + L"Preview.Runner.exe";
+    const auto isolated = folder + L"isolated";
+    if (request.dismiss && exists(isolated)) {
+        const auto pid = readRunnerMarker(isolated);
+        const auto window = pid ? findPreview(runner, false, pid) : nullptr;
+        auto packet = instancePacket(std::wstring(dismissFlag) + request.path, request.space);
+        return window && sendInstance(window, packet) ? 0 : 1;
+    }
     const HWND source = GetForegroundWindow();
     const bool handoff = !request.dismiss && !exists(folder + L"presented");
+    wchar_t cliFlag[2]{};
+    const auto relative = std::wstring_view(request.path).substr(root.size() + 1);
+    const bool cliNew = begins(relative, L"cli\\") &&
+        GetEnvironmentVariableW(preview_launch::cliNewWindowEnv, cliFlag, ARRAYSIZE(cliFlag)) == 1 && cliFlag[0] == L'1';
+    const bool independent = !request.dismiss && (arguments.newWindow || cliNew || pinned(runner, root));
+    if (independent) {
+        const auto bundle = installed + L"nsh-independent";
+        if (!plainDirectory(bundle) || !exists(bundle + L"\\app.json") || !exists(bundle + L"\\bundle.nshc") ||
+            !SetEnvironmentVariableW(L"NSH_APP_DIR", bundle.c_str())) {
+            std::fputs("preview: independent runner bundle is unavailable\n", stderr);
+            return 1;
+        }
+    }
     if (handoff) setMonitorHint(source);
     else SetEnvironmentVariableW(L"PREVIEW_LAUNCH_MONITOR", nullptr);
-    auto command = L"\"" + runner + L"\" \"" + (request.dismiss ? std::wstring(dismissFlag) : L"") + request.path + L"\"" +
+    auto command = quoteArgument(runner);
+    if (!independent) command += L" " + quoteArgument((request.dismiss ? std::wstring(dismissFlag) : L"") + request.path) +
         (request.space ? L" --space" : L"");
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
@@ -281,7 +421,7 @@ int wmain(int count, wchar_t** args) try {
     // start, in a per-launch file independent of any cancellable request directory.
     const auto launch = std::to_wstring(GetCurrentProcessId());
     const auto pidFile = root + L"\\runner-" + launch;
-    Handle pid(request.dismiss || running(runner) ? INVALID_HANDLE_VALUE :
+    Handle pid(request.dismiss || (!independent && running(runner)) ? INVALID_HANDLE_VALUE :
         CreateFileW(pidFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
             FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
     SetEnvironmentVariableW(L"PREVIEW_LAUNCH", pid.value != INVALID_HANDLE_VALUE ? launch.c_str() : nullptr);
@@ -292,6 +432,20 @@ int wmain(int count, wchar_t** args) try {
     if (!CreateProcessW(runner.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr,
         installed.c_str(), &startup, &child)) return 1;
     Handle process(child.hProcess), thread(child.hThread);
+    if (independent) {
+        // The managed broker can associate its request with the right runner.
+        Handle marker(CreateFileW(isolated.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        const auto value = std::to_string(child.dwProcessId);
+        DWORD written = 0;
+        if (marker.value == INVALID_HANDLE_VALUE ||
+            !WriteFile(marker.value, value.data(), static_cast<DWORD>(value.size()), &written, nullptr) ||
+            written != value.size()) {
+            if (marker.value != INVALID_HANDLE_VALUE) DeleteFileW(isolated.c_str());
+            TerminateProcess(process.value, 1);
+            return 1;
+        }
+    }
     if (pid.value != INVALID_HANDLE_VALUE) {
         const auto value = std::to_string(child.dwProcessId);
         DWORD written = 0;
@@ -299,10 +453,16 @@ int wmain(int count, wchar_t** args) try {
     }
     Change pidChanges(root, pid.value != INVALID_HANDLE_VALUE);
     if (ResumeThread(thread.value) == static_cast<DWORD>(-1)) {
+        if (independent) DeleteFileW(isolated.c_str());
         TerminateProcess(process.value, 1);
         return 1;
     }
-    if (handoff) activate(runner, folder, source, exists(folder + L"preparing"));
+    if (independent && !deliverIndependent(runner, folder, request.path, child)) {
+        TerminateProcess(process.value, 1); // Only our own child; never close the existing preview.
+        DeleteFileW(isolated.c_str());
+        return 1;
+    }
+    if (handoff) activate(runner, folder, source, exists(folder + L"preparing"), independent ? child.dwProcessId : 0);
     // A focus change can end activation before a cold runner has read its PID.
     if (pid.value != INVALID_HANDLE_VALUE) {
         const HANDLE signals[] = {process.value, pidChanges.value};

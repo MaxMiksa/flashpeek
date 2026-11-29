@@ -49,8 +49,18 @@ try {
     $previewEntry = Join-Path $nshProduct 'Preview.exe'
     $previewRunner = Join-Path $nshProduct 'Preview.Runner.exe'
     Move-Item -LiteralPath $previewEntry -Destination $previewRunner
+    # NSH 0.7.2 honors the child-only NSH_APP_DIR override. Keep the normal
+    # bundle untouched; the launcher starts the alternate without a file
+    # argument and delivers the request to that child's window by PID.
+    $independentBundle = Join-Path $nshProduct 'nsh-independent'
+    Copy-Item -LiteralPath (Join-Path $nshProduct 'nsh') -Destination $independentBundle -Recurse
+    $independentManifest = Join-Path $independentBundle 'app.json'
+    $independentConfig = Get-Content -Raw -LiteralPath $independentManifest | ConvertFrom-Json
+    if ($independentConfig.singleInstance -ne $true) { throw 'Expected an NSH single-instance bundle.' }
+    $independentConfig.singleInstance = $false
+    [IO.File]::WriteAllText($independentManifest, ($independentConfig | ConvertTo-Json -Depth 32 -Compress))
     Build-PreviewNative -OutputFile $previewEntry -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
-    Build-PreviewNative -OutputFile (Join-Path $nshProduct 'PreviewHotkey.exe') -AppIcon -IconResource 'hotkey\PreviewTray.rc' -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib')
+    Build-PreviewNative -OutputFile (Join-Path $nshProduct 'PreviewHotkey.exe') -AppIcon -IconResource 'hotkey\PreviewTray.rc' -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey\PreviewHotkey.manifest'
     $previewHost = Join-Path $nshProduct 'PreviewRequestHost.exe'
     $previewVersionSource = Join-Path $nshOutput 'PreviewBuild.g.cs'
     try {
@@ -80,6 +90,10 @@ try {
         $nshOldEntry.Delete()
         foreach ($previewProgram in 'Preview.exe','Preview.Runner.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $previewProgram),$nshPrefix+$previewProgram) | Out-Null
+        }
+        foreach ($independentFile in Get-ChildItem -LiteralPath $independentBundle -File -Recurse) {
+            $independentEntry = $independentFile.FullName.Substring($nshProduct.Length + 1).Replace('\','/')
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,$independentFile.FullName,$nshPrefix+$independentEntry) | Out-Null
         }
         foreach ($nshDoc in 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','ICON-LICENSE.txt','preview.ico','PreviewHotkey.exe','PreviewRequestHost.exe','PreviewMedia.exe','PreviewUpdater.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $nshDoc),$nshPrefix+$nshDoc) | Out-Null

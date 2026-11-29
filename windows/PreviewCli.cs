@@ -10,7 +10,7 @@ internal sealed class PreviewCli
 {
     private const string RunnerChannel = "nsh.app.dev.preview.windows.v2";
     internal string Target, Language, Command;
-    internal bool ReadOnly, Wait, Neighbors;
+    internal bool ReadOnly, Wait, Neighbors, NewWindow;
 
     internal static PreviewCli Parse(string[] args, int start = 0)
     {
@@ -39,6 +39,9 @@ internal sealed class PreviewCli
                 case "--neighbors":
                     if (options.Neighbors) throw new ArgumentException("Duplicate --neighbors.");
                     options.Neighbors = true; break;
+                case "--new-window":
+                    if (options.NewWindow) throw new ArgumentException("Duplicate --new-window.");
+                    options.NewWindow = true; break;
                 case "--lang":
                     if (options.Language != null || ++i >= args.Length || (args[i] != "zh" && args[i] != "en"))
                         throw new ArgumentException("Use --lang zh or --lang en once.");
@@ -56,7 +59,7 @@ internal sealed class PreviewCli
             }
         }
         if (options.Target == null) throw new ArgumentException("Specify a local file or folder. See preview --help.");
-        if (options.Neighbors && (options.ReadOnly || options.Wait || options.Language != null))
+        if (options.Neighbors && (options.ReadOnly || options.Wait || options.NewWindow || options.Language != null))
             throw new ArgumentException("Use --neighbors with a path only.");
         return options;
     }
@@ -101,11 +104,12 @@ internal sealed class PreviewCli
             switch (options.Command)
             {
                 case "help":
-                    Console.WriteLine("Usage: preview <file-or-folder> [--read-only] [--wait] [--lang zh|en]\n" +
+                    Console.WriteLine("Usage: preview <file-or-folder> [--read-only] [--wait] [--new-window] [--lang zh|en]\n" +
                         "       preview --close | --help | --version\n" +
                         "       preview --neighbors <file-or-folder>  List adjacent previewable items as JSON\n" +
                         "  --read-only   Preview without writing to the file\n" +
                         "  --wait        Wait until this preview closes\n" +
+                        "  --new-window  Open an independent comparison preview\n" +
                         "  --lang zh|en  Override the preview language\n" +
                         "  --close       Request normal closure of the current preview\n" +
                         "  -h, --help    Show this help\n" +
@@ -137,7 +141,8 @@ internal sealed class PreviewCli
         // Do not leak the terminal's redirected pipes into that background process.
         MakeStreamsPrivate();
         string command = "--cli-worker --path \"" + Target + (Target.EndsWith("\\", StringComparison.Ordinal) ? "\\" : "") + "\"" + (ReadOnly ? " --read-only" : "") +
-            (Language == null ? "" : " --lang " + Language) + (Wait ? " --wait" : "");
+            (Language == null ? "" : " --lang " + Language) + (Wait ? " --wait" : "") +
+            (NewWindow || Environment.GetEnvironmentVariable("PREVIEW_CLI_NEW_WINDOW") == "1" ? " --new-window" : "");
         using (var process = Process.Start(new ProcessStartInfo(typeof(PreviewCli).Assembly.Location, command) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
             RedirectStandardError = true, RedirectStandardInput = true, StandardOutputEncoding = Encoding.UTF8
@@ -197,25 +202,32 @@ internal sealed class PreviewCli
         PreviewRequest.SchedulePrune(cli: true);
         var request = PreviewRequest.Stage(Target, root, worker, readOnly: ReadOnly, language: Language, cliActions: true);
         if (request == null) throw new IOException("Could not stage the local file.");
+        request.ForceNewWindow = NewWindow;
         try
         {
             bool retried = false, fallback = false;
+            bool announced = false;
+            Action announce = () => { if (!announced) { opened(); announced = true; } };
             using (var changed = new AutoResetEvent(false))
             {
                 for (;;)
                 {
                     Action wake = () => { try { changed.Set(); } catch (ObjectDisposedException) { } };
                     request.Watch(wake);
-                    if (LaunchAndServe(ref request, viewer, worker, changed, wake, opened)) return 0;
+                    var launched = request;
+                    if (LaunchAndServe(ref request, viewer, worker, changed, wake, announce)) return 0;
+                    if (launched != request) { retried = false; fallback = false; }
                     if (!retried && request.Has("recycle"))
                     {
                         var clock = Stopwatch.StartNew();
-                        using (var wait = new RecycleWait(request.RecyclePid(), 0))
+                        uint isolated = request.IsolatedPid();
+                        using (var wait = new RecycleWait(isolated == 0 ? request.RecyclePid() : isolated, 0))
                         {
                             if (wait.ProcessExit != null) wait.ProcessExit.WaitOne(wait.Remaining(clock.ElapsedMilliseconds));
                             else Thread.Sleep(wait.Remaining(clock.ElapsedMilliseconds));
                             if (!wait.Exited(clock.ElapsedMilliseconds)) throw new IOException("Preview did not restart in time.");
                         }
+                        request.ResetRecycleLaunch();
                         retried = true;
                         continue;
                     }
@@ -250,6 +262,16 @@ internal sealed class PreviewCli
             {
                 for (;;)
                 {
+                    if (ready)
+                    {
+                        var recycled = request.TakeRecyclingReplacement(() => true);
+                        if (recycled != null)
+                        {
+                            request.Dispose();
+                            request = recycled;
+                            return false;
+                        }
+                    }
                     if (ready && runner != null && !runner.HasExited)
                     {
                         var next = request.CheckReplacement(worker, wake, () => !runner.HasExited,
@@ -258,6 +280,7 @@ internal sealed class PreviewCli
                         {
                             request.Dispose();
                             request = next;
+                            request.WarmAdjacent();
                         }
                     }
                     if (request.Has("closed") || request.Has("open") || request.Has("locate"))
@@ -272,15 +295,17 @@ internal sealed class PreviewCli
                     {
                         ready = true;
                         IntPtr window;
-                        runner = FindRunner(null, out window);
+                        string executable = Path.Combine(Path.GetDirectoryName(viewer), "Preview.Runner.exe");
+                        uint isolated = request.IsolatedPid();
+                        runner = isolated != 0 ? PreviewRequest.OpenRunner(executable, isolated) : FindRunner(executable, out window);
+                        request.WarmAdjacent();
                         opened();
                     }
                     if (ready)
                     {
                         request.CheckSave();
                         if (runner == null || runner.HasExited) throw new IOException("The preview window's process exited unexpectedly.");
-                        if (request.HasPdf) request.CheckPdfPage(() => !runner.HasExited, new WaitHandle[] { changed });
-                        request.CheckArchiveEntry(() => !runner.HasExited);
+                        request.CheckContentActions(() => !runner.HasExited, new WaitHandle[] { changed });
                     }
                     else if (launch.HasExited && launch.ExitCode != 0 || clock.ElapsedMilliseconds >= 10000)
                         throw new IOException("Preview did not open the file.");
