@@ -69,6 +69,22 @@ Preview is self-contained across File Explorer, the desktop, CLI, and external h
 
 When a local file is unsupported, exceeds current preview limits, or fails to load, Preview opens a compact status card explaining why and offering the standard Open or Locate action.
 
+## Comparison with alternatives
+
+Preview focuses on minimal idle residency, fast progressive first-screen loading, built-in editing with safety checks, and zero external plugin or Office dependencies. Performance figures below are measured on the same Windows 11 machine (`Preview` from the [2026-11-30 loading architecture](docs/benchmarks/windows-2026-11-30-loading-arch.md) and [release benchmarks](docs/benchmarks/windows-2026-11-30-after.md); `QuickLook 4.5.0` and `PowerToys Peek 0.97.2` from the [2026-11-28 same-machine benchmark](docs/benchmarks/windows-2026-11-28-after.md); `Seer` and `WinQuickLook` reflect public capabilities). See [docs/competitor-comparison.md](docs/competitor-comparison.md) for the full breakdown.
+
+| Dimension | Preview | QuickLook (QL-Win) | PowerToys Peek | Seer / Seer Pro | WinQuickLook |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **License & model** | Open-source (MIT), self-contained | Open-source (GPL), plugin-based | Open-source (MIT), PowerToys module | Commercial (free trial + paid Pro) | Open-source, minimal |
+| **Entry points** | Explorer/Desktop (`Space`), native CLI, standard host protocol | Explorer/Desktop + 3rd-party file managers | Explorer (`Ctrl+Space` / `Shift+Space`) | Explorer + 3rd-party file managers | Explorer/Desktop |
+| **Direct editing & save** | **Yes** — autosave for text/configs (with syntax validation), `Ctrl+S` for code, conflict protection | No (preview only) | No (copy text only) | No (copy text/frame only) | No (preview only) |
+| **Office & PDF** | Zero-dependency DOCX/XLSX/PPTX (+ bounded legacy `.doc`/`.xls`/`.ppt`) & multi-page PDF with native thumbnails and text copy | Requires plugins / Office handlers for Office; native PDF | Relies on Windows preview handlers; native PDF | Built-in Office & fast native PDF | Limited Office; basic PDF |
+| **Archives & folders** | Progressive paginated folder overview; ZIP/RAR/7z/TAR browsing with bounded single-entry & nested preview | Archive browsing via plugins | Folder summary only (no archive browsing) | Built-in multi-format archive browsing | Limited / none |
+| **Idle resident memory** | **9.4 MB WS / 1.6 MB private** (0 viewer processes) | 115.9 MB WS / 85.5 MB private | 104.7 MB WS / 78.4 MB private (+ host) | ~40–80 MB (resident daemon) | Very low |
+| **Small text open / memory** | **~285–303 ms / ~84–86 MB** (warm reopen **34.7–45.7 ms**) | 475 ms / 435 MB (cold 1,431 ms) | 876 ms / 467 MB (cold 901 ms) | Fast, moderate memory | Fast, low memory |
+| **32 MiB log** | **~293–336 ms / ~88 MB** (Head/Tail & chunked) | 880 ms / 504 MB | 849 ms / 848 MB | Stable, cache-dependent | Limited on huge files |
+| **Heavy formats & recovery** | 6,000-item folder **277 ms**; 12-slide PPTX **329 ms**; 24p PDF **172 MB peak**; heavy close resets to 0 viewer processes in **~152 ms** | 4K video 546 ms / 1,202 MB; burst peak 1,051 MB; keeps managed memory on hide | 4K video 876 ms / 516 MB; relies on shared PowerToys host | Fast native rendering; keeps background cache | Lightweight, limited on heavy formats |
+
 ## Use the preview window
 
 Preview opens on the active monitor (following File Explorer or the pointer) at no more than two thirds of that screen's width and height. Images fit without being stretched or cropped. Short documents open compactly, prose wraps to a readable width, and code and tables get more width when needed. Longer documents scroll. The opening limits do not restrict manual resizing; the text follows the window width.
