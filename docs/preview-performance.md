@@ -43,4 +43,4 @@ With a warm filesystem cache and a fresh isolated viewer each time, three interl
 
 These results exclude physical key delivery and the desktop compositor, and are not a first-open-after-sign-in or tail-latency measurement. The resident memory savings were substantial; first-open latency improved modestly for some files and varied across runs.
 
-For the latest release measurements covering progressive Markdown hydration, tray residency (8.1 MB working set / 1.4 MB private), Office/archive/folder/media playback, and 6-step rapid switching (89.0 ms), see [Windows Preview release benchmark · 2026-11-29](benchmarks/windows-2026-11-29.md).
+For the latest release measurements covering zero `conhost.exe` overhead, 39.1 ms warm-standby reopen (auto-exiting to 0 viewer processes after 2.5 s idle), tray residency (9.4 MB working set / 1.6 MB private), Office/archive/folder/media playback, and 6-step rapid switching, see [Windows Preview release benchmark · 2026-11-30](benchmarks/windows-2026-11-30.md).

@@ -57,6 +57,21 @@ internal sealed partial class PreviewRequest
 
         internal int Prefix(byte[] bytes, int count)
         {
+            // The decoder just validated the prefix. For UTF encodings only
+            // an incomplete character at the end can have been buffered.
+            if (!Legacy && count > Bom)
+            {
+                if (Wide)
+                {
+                    int end = count - (count - Bom) % 2;
+                    if (end == Bom) return end;
+                    int high = bytes[end - (Encoding == "utf-16be" ? 2 : 1)];
+                    return high >= 0xd8 && high <= 0xdb ? end - 2 : end;
+                }
+                int last = count - 1;
+                while (last > Bom && (bytes[last] & 0xc0) == 0x80) --last;
+                return Complete(bytes, last, count) == 0 ? last : count;
+            }
             int at = Bom, width;
             while (at < count && (width = Complete(bytes, at, count)) != 0) at += width;
             return at;

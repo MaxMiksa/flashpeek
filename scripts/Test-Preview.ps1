@@ -28,7 +28,7 @@ function Invoke-PreviewNativeTests {
     & $nativeOptions
     if ($LASTEXITCODE -ne 0) { throw 'NativeOptionsTests failed.' }
     if ($BuildExecutables) {
-        Build-PreviewNative -OutputFile (Join-Path $testRoot 'Preview.exe') -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
+        Build-PreviewNative -OutputFile (Join-Path $testRoot 'Preview.exe') -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
         Build-PreviewNative -OutputFile (Join-Path $testRoot 'PreviewHotkey.exe') -AppIcon -IconResource 'hotkey\PreviewTray.rc' -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey\PreviewHotkey.manifest'
     }
 }
@@ -62,7 +62,7 @@ if (!$ProductRegressionsOnly) {
     if ($PSCmdlet.ParameterSetName -eq 'NSH') {
         $hostSources = @(Get-ChildItem -LiteralPath $windows -Filter '*.cs' -File | ForEach-Object FullName)
         $hostOutput = Join-Path $testRoot 'PreviewRequestHost.exe'
-        & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll "/out:$hostOutput" $hostSources $versionSource
+        & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:winexe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll "/out:$hostOutput" $hostSources $versionSource
         if ($LASTEXITCODE -ne 0) { throw 'PreviewRequestHost compilation failed.' }
     }
 }

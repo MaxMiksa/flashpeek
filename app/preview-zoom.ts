@@ -21,6 +21,21 @@ export function zoomBounds(base:Size, current:Rect, work:Rect, minimum:Size, sca
   return {origin:{x,y},size:{width,height}};
 }
 
+export function previewFrame(base:Size, current:Rect | undefined, work:Rect, minimum:Size, scale:number) {
+  // For an in-place handoff, keep the current center. A newly revealed
+  // window starts from the center of the chosen monitor's work area.
+  return zoomBounds(base, current ?? work, work, minimum, scale);
+}
+
+export function interpolatePreviewFrame(from:Rect, to:Rect, progress:number): Rect {
+  const t = 1 - (1 - Math.min(1, Math.max(0, progress))) ** 3;
+  const blend = (a:number,b:number) => Math.round(a + (b - a) * t);
+  return {
+    origin:{x:blend(from.origin.x,to.origin.x),y:blend(from.origin.y,to.origin.y)},
+    size:{width:blend(from.size.width,to.size.width),height:blend(from.size.height,to.size.height)},
+  };
+}
+
 export function physicalZoomKey(code:string, logical?:string): -1 | 0 | 1 | undefined {
   if (code === "NumpadAdd" || code === "NumpadEqual" || logical === "+" || logical === "=") return 1;
   if (code === "NumpadSubtract" || logical === "-") return -1;

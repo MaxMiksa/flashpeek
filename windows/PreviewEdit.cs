@@ -237,6 +237,7 @@ internal sealed class PreviewEdit
         internal FileAttributes Attributes;
         internal uint CreatedLow, CreatedHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
         internal uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        internal long Length { get { return ((long)SizeHigh << 32) | SizeLow; } }
 
         internal bool Equals(Version other)
         {

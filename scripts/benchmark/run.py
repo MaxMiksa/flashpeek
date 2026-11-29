@@ -31,6 +31,8 @@ NAMES = {"preview.exe", "preview.runner.exe", "previewmedia.exe", "previewreques
 CONSOLES = {"conhost.exe", "openconsole.exe"}
 TRAY = "previewhotkey.exe"
 POLL = 0.025
+WARM_REOPEN_S = .75
+WARM_WINDOW_S = 2.5
 
 
 def command(program, args=(), lines=False):
@@ -318,7 +320,9 @@ def pause(tick):
     time.sleep(max(0, POLL - (time.perf_counter() - tick)))
 
 
-def has_title(meta, pids, file):
+def has_title(meta, pids, file, direct=False):
+    if direct:
+        return viewer_window(pids, file.name) is not None
     return any(file.name.casefold() in title.casefold() for title in meta.titles(pids))
 
 
@@ -349,13 +353,13 @@ def outcome(reply):
                 failure_reason=why, degradation=degradation)
 
 
-def observe(app, meter, meta, file, start, args, request):
+def observe(app, meter, meta, file, start, args, request, direct_title=False):
     shown, reply = None, None
     finish = start + args.timeout
     stable = (None, None)
     while (tick := time.perf_counter()) < finish:
         pids, *stable = meter.sample()
-        if shown is None and has_title(meta, pids, file):
+        if shown is None and has_title(meta, pids, file, direct_title):
             shown = time.perf_counter()
         if reply is None:
             reply = app.replies.pop(request, None)
@@ -422,36 +426,60 @@ def playback(app, meter, file, content, audio):
                 audio_peak_before=peak_before, audio_peak_after=round(peak, 6) if is_audio else None)
 
 
-def dismiss(app, meta, file, observed):
+def observe_close(app, meta, file, observed, reopen_after=None, check_expiry=False, direct_title=False):
     start = time.perf_counter()
     request = app.issue(action="close")
     meter = Meter(app)
     hidden = None
     recovered = None
     checkpoints = {}
-    while (tick := time.perf_counter()) < start + 3:
+    pids = []
+    checkpoints_at = (.30, 2.0, WARM_WINDOW_S, 3.0) if check_expiry else (.30, 2.0)
+    runner_exit = None
+    while (tick := time.perf_counter()) < start + (4.5 if check_expiry else 3.5):
         pids, private, ws = meter.sample()
-        if hidden is None and not has_title(meta, pids, file):
+        if hidden is None and not has_title(meta, pids, file, direct_title):
             hidden = time.perf_counter()
         if hidden is not None:
             if private == ws == 0 and recovered is None:
                 recovered = time.perf_counter()
-            for after in (.30, 2.0):
+            if not pids and runner_exit is None:
+                runner_exit = time.perf_counter()
+            for after in checkpoints_at:
                 if tick >= hidden + after and after not in checkpoints:
-                    checkpoints[after] = dict(private_bytes=private, working_set_bytes=ws)
-            if 2.0 in checkpoints or (.30 in checkpoints and private == ws == 0):
+                    checkpoints[after] = dict(private_bytes=private, working_set_bytes=ws,
+                                              runner_pids=pids, sampled_after_ms=round((tick - hidden) * 1000, 1))
+            if reopen_after is not None and tick >= hidden + reopen_after:
                 break
-        pause(tick)
+            if check_expiry and 3.0 in checkpoints:
+                break
+            if reopen_after is None and not check_expiry and .30 in checkpoints and private == ws == 0:
+                break
+        if hidden is not None and reopen_after is not None:
+            time.sleep(max(0, min(POLL - (time.perf_counter() - tick),
+                                  hidden + reopen_after - time.perf_counter())))
+        else:
+            pause(tick)
     result = app.reply(request).get("result") is True
     after = checkpoints.get(.30, {})
-    return dict(dismiss_accepted=result,
+    row = dict(dismiss_accepted=result,
                 dismiss_title_ms=round((hidden - start) * 1000, 1) if observed and hidden and result else None,
                 dismiss_resources_ms=round((recovered - start) * 1000, 1) if recovered and result else None,
                 after_dismiss_private_bytes=after.get("private_bytes") if result else None,
                 after_dismiss_working_set_bytes=after.get("working_set_bytes") if result else None,
-                after_dismiss_2s=checkpoints.get(2.0) if result else None,
+                after_dismiss_2s={k: checkpoints[2.0][k] for k in ("private_bytes", "working_set_bytes")}
+                if result and 2.0 in checkpoints else None,
                 dismiss_component_peak_processes=dict(meter.counts),
                 dismiss_new_same_session_console_peak=dict(meter.console))
+    if check_expiry:
+        row.update(warm_checkpoints={str(t): point for t, point in checkpoints.items()} if result else {},
+                   runner_exit_after_hide_ms=round((runner_exit - hidden) * 1000, 1)
+                   if observed and result and hidden is not None and runner_exit is not None else None)
+    return row, hidden if observed and result else None, pids
+
+
+def dismiss(app, meta, file, observed):
+    return observe_close(app, meta, file, observed)[0]
 
 
 def measure(app, meta, file, args, lane, trial, audio):
@@ -465,6 +493,46 @@ def measure(app, meta, file, args, lane, trial, audio):
     if row["status"] in ("ready", "degraded", "notice"):
         row.update(dismiss(app, meta, file, row["title_ms"] is not None))
     return dict(app="Preview", lane=lane, fixture=file.name, trial=trial, **row)
+
+
+def warm_reopen(app, meta, file, args, trial):
+    first_meter = Meter(app)
+    first_start = time.perf_counter()
+    initial = observe(app, first_meter, meta, file, first_start, args, app.issue(file=str(file)), direct_title=True)
+    first_pids, _, _ = first_meter.sample()
+    row = dict(app="Preview", lane="warm-reopen", fixture=file.name, trial=trial,
+               initial_title_ms=initial["title_ms"], initial_status=initial["status"],
+               initial_runner_pids=first_pids, initial_measurement=first_meter.result(),
+               title_observer="visible-enumwindows")
+    if initial["status"] not in ("ready", "degraded"):
+        return dict(row, status="initial-open-failed", title_ms=None)
+    close, hidden, warm_pids = observe_close(app, meta, file, initial["title_ms"] is not None,
+                                             reopen_after=WARM_REOPEN_S, direct_title=True)
+    row.update(initial_close=close, pre_reopen_runner_pids=warm_pids)
+    if hidden is None:
+        return dict(row, status="initial-hide-unverified", title_ms=None)
+    meter = Meter(app)
+    start = time.perf_counter()
+    request = app.issue(file=str(file))
+    row["reopen_after_hide_ms"] = round((start - hidden) * 1000, 1)
+    row.update(observe(app, meter, meta, file, start, args, request, direct_title=True))
+    reopened_pids, _, _ = meter.sample()
+    row.update(meter.result(), reopened_runner_pids=reopened_pids,
+               reused_runner=bool(set(first_pids) & set(warm_pids) & set(reopened_pids)))
+    if row["status"] in ("ready", "degraded"):
+        row.update(observe_close(app, meta, file, row["title_ms"] is not None, direct_title=True)[0])
+    return row
+
+
+def warm_expiry(app, meta, file, args, trial):
+    meter = Meter(app)
+    start = time.perf_counter()
+    row = observe(app, meter, meta, file, start, args, app.issue(file=str(file)), direct_title=True)
+    row.update(meter.result(), title_observer="visible-enumwindows")
+    if row["status"] in ("ready", "degraded"):
+        row.update(observe_close(app, meta, file, row["title_ms"] is not None,
+                                 check_expiry=True, direct_title=True)[0])
+    return dict(app="Preview", lane="warm-expiry", fixture=file.name, trial=trial, **row)
 
 
 def burst(app, meta, files, args, trial):
@@ -567,7 +635,7 @@ def run(args):
             except OSError as e:
                 audio_error = str(e)
         app = Preview(args.preview, stack.enter_context(pipe(driver, [args.preview, root])), initial, meta.proc.pid)
-        emit(dict(type="run", benchmark="3.0", time=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        emit(dict(type="run", benchmark="3.1", time=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                   os=platform.version(), windows=windows_info(), cpu=os.environ.get("PROCESSOR_IDENTIFIER"),
                   memory=psutil.virtual_memory().total, preview_commit=args.preview_commit,
                   preview_version=manifest["version"], app_id=manifest["id"],
@@ -575,6 +643,9 @@ def run(args):
                   launcher_built_at=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(args.preview.stat().st_mtime)),
                   python=platform.python_version(), pillow=PIL.__version__, psutil=psutil.__version__,
                   poll_ms=POLL * 1000, timeout_s=args.timeout, hold_s=args.hold, gap_s=args.gap, trials=args.trials,
+                  warm_reopen_target_s=WARM_REOPEN_S if args.warm else None,
+                  warm_window_s=WARM_WINDOW_S if args.warm else None,
+                  warm_standby_env=os.environ.get("PREVIEW_WARM_STANDBY_MS"),
                   audio_observer_error=audio_error, file_bytes={f.name: f.stat().st_size for f in
                   sorted(set(files + cold + play + burst_files)) if f.is_file()}))
         try:
@@ -601,6 +672,11 @@ def run(args):
                                 app.reset()
                     if args.burst:
                         emit(burst(app, meta, burst_files, args, trial))
+                        app.reset()
+                    if args.warm:
+                        emit(warm_reopen(app, meta, root / "small.txt", args, trial))
+                        app.reset()
+                        emit(warm_expiry(app, meta, root / "small.txt", args, trial))
                         app.reset()
                 finally:
                     app.stop_tray()
@@ -668,6 +744,7 @@ if __name__ == "__main__":
     measure_cli.add_argument("--gap", type=float, default=.30)
     measure_cli.add_argument("--burst", action=argparse.BooleanOptionalAction, default=True)
     measure_cli.add_argument("--repeat", action=argparse.BooleanOptionalAction, default=True)
+    measure_cli.add_argument("--warm", action=argparse.BooleanOptionalAction, default=True)
     report = modes.add_parser("summary")
     report.add_argument("input", type=Path)
     config = cli.parse_args()

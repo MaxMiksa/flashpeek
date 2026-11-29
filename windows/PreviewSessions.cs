@@ -56,42 +56,61 @@ internal sealed partial class PreviewRequest
         }
     }
 
-    private string PreparePlayback(FileStream source, string decoderPath, PreviewEdit.Version version, string worker, string ext, string kind,
-        Func<bool> current, Dictionary<string, object> data, WaitHandle[] cancellation, bool forceCopy)
+    private string PreparePlayback(string root, PreviewImages cache, long length, string decoderPath,
+        PreviewEdit.Version version, string worker, string ext, string kind, Func<bool> current,
+        Dictionary<string, object> data, WaitHandle[] cancellation, bool forceCopy)
     {
-        long length = source.Length;
         if (length > MediaWorker.PlaybackByteLimit) return "too-large";
         if (length < 16) return "media-failed";
         string staged = Path.Combine(directory, "media." + ext);
+        string poster = Path.Combine(directory, "media.tmp");
+        var key = new PreviewImages.Key(version, "poster");
+        if (kind == "video" && (image = cache.Find(root, key, data)) != null)
+        {
+            data["poster"] = true;
+            data["image"] = image.Name;
+            return null;
+        }
+        // The current viewer only accepts a regular file in the session, not
+        // the original path, a reparse point or a URL. If a link can't work,
+        // have the probing worker stage the default data stream on success.
+        bool copy = forceCopy || (version.Attributes & FileAttributes.ReadOnly) != 0 ||
+            !String.Equals(Path.GetPathRoot(staged), Path.GetPathRoot(decoderPath), StringComparison.OrdinalIgnoreCase);
         try
         {
             string status;
             int duration;
-            try { status = MediaWorker.Probe(worker, decoderPath, ext, kind, current, data, cancellation, out duration); }
+            try { status = MediaWorker.Probe(worker, decoderPath, ext, kind, current, data, cancellation, out duration,
+                poster, copy ? staged : null); }
             catch (IOException) { return "media-failed"; }
             catch (System.ComponentModel.Win32Exception) { return "media-failed"; }
             catch (InvalidOperationException) { return "media-failed"; }
             if (status != null) return status;
             if (!current()) return "media-failed";
+            if (data.ContainsKey("poster"))
+            {
+                image = cache.Stage(root, "jpg", null, poster);
+                derivativeKey = key;
+                data["image"] = image.Name;
+                return null;
+            }
 
             // Keep the legacy asset name without exposing the user's path or sending
             // a reparse point to the viewer. The validated source is pinned read-only.
             bool linked = false;
             try
             {
-                if (!forceCopy && (version.Attributes & FileAttributes.ReadOnly) == 0)
+                if (!copy)
                     using (PreviewOverview.PinParents(decoderPath))
                     using (PreviewOverview.Pin(directory))
                         linked = CreateHardLink(staged, decoderPath, IntPtr.Zero);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
-            // The renderer only accepts a local, non-reparse asset in this
-            // request. Never give it the original path, a junction, or a URL.
-            // Where hard links aren't supported, stream once in a killable
-            // worker. Keep the validated source pinned until it finishes.
-            if (!linked && (status = MediaWorker.StagePlayback(worker, decoderPath, staged, current, cancellation)) != null)
-                return status == "timeout" ? "playback-staging-timeout" : status;
+            // Unexpected link failures (e.g. a filesystem without hard links)
+            // still use the killable, bounded copy, never a path to the original.
+            if (!copy && !linked && (status = MediaWorker.StagePlayback(worker, decoderPath, staged, current, cancellation)) != null)
+                return status;
             var input = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
             try
             {

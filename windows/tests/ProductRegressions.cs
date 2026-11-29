@@ -203,7 +203,7 @@ internal static partial class RequestTests
             using (var start = PreviewRequest.Stage(first, root, readOnly: cli, language: "zh", cliActions: cli))
             {
                 var flags = (Dictionary<string, object>)ReadSessionFile(start, "request.previewreq")["navigable"];
-                Require(!(bool)flags["previous"] && (bool)flags["next"], "first visible file exposes only next");
+                Require((bool)flags["previous"] && (bool)flags["next"], "navigation is advertised without a first-screen directory scan");
                 WriteSessionFile(start, "ready", "");
                 Require(OfferReplacement(start, worker, "navigate", "{\"revision\":1,\"direction\":\"previous\"}", "unavailable") == null,
                     "directory boundary never wraps");

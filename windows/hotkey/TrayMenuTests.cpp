@@ -1,4 +1,7 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <cstdio>
+#include "GestureDispatch.h"
 #include "TrayMenuLayout.h"
 
 using namespace tray_menu;
@@ -44,6 +47,39 @@ bool navigation() {
         navigate(rows, 2, Direction::Up) == 6 && navigate(rows, 6, Direction::Home) == 2 &&
         navigate(rows, 2, Direction::End) == 6 && navigate(none, -1, Direction::Down) == -1;
 }
+
+bool firstRelease() {
+    using Dispatch = hotkey::Delivery;
+    hotkey::Gesture gesture;
+    Dispatch delivery;
+    LONG sequence = 0;
+    int captures = 0;
+    const auto accept = [&] { ++captures; return true; };
+    const auto release = [&] { sequence += 2; };
+    if (!gesture.down(VK_SPACE, accept) || delivery.next(sequence, 0, false) != Dispatch::None ||
+        !gesture.down(VK_SPACE, accept) || captures != 1 || sequence != 0) return false;
+    // No time or worker startup between down and up. The ticket stays pending
+    // whether the process is not started, still loading or exiting during wake.
+    if (!gesture.up(VK_SPACE, release) || sequence != 2 ||
+        delivery.next(sequence, 0, false) != Dispatch::Start ||
+        delivery.next(sequence, 0, true) != Dispatch::Wake ||
+        delivery.next(sequence, 0, false) != Dispatch::Start ||
+        delivery.next(sequence, sequence, false) != Dispatch::None ||
+        gesture.up(VK_SPACE, release)) return false;
+    // A rejected down (e.g. rename/search/dialog) must not become a capture
+    // on a repeat, even when focus now points back at a file list.
+    if (gesture.down(VK_SPACE, [] { return false; }) || gesture.down(VK_SPACE, accept) ||
+        gesture.up(VK_SPACE, release) || !gesture.down(VK_SPACE, accept) ||
+        !gesture.up(VK_SPACE, [] {}) || sequence != 2 || captures != 2) return false;
+    // In-progress writes cannot wake a broker. Two failed starts restore
+    // this ticket once, not a superseded or acknowledged gesture.
+    return delivery.next(3, 2, false) == Dispatch::None &&
+        delivery.next(4, 2, true) == Dispatch::Wake &&
+        delivery.next(4, 2, false) == Dispatch::Start &&
+        delivery.next(4, 2, false) == Dispatch::Start &&
+        delivery.next(4, 2, false) == Dispatch::Restore &&
+        delivery.next(4, 4, false) == Dispatch::None;
+}
 }
 
 int main() {
@@ -52,4 +88,6 @@ int main() {
     if (!placement()) return 1;
     if (!navigation()) { std::fputs("Tray menu navigation failed.\n", stderr); return 1; }
     std::puts("Tray menu DPI, work-area placement and keyboard navigation tests passed.");
+    if (!firstRelease()) { std::fputs("Hotkey release/dispatch failed.\n", stderr); return 1; }
+    std::puts("Hotkey immediate release, repeat rejection and cold host retry tests passed.");
 }

@@ -95,7 +95,7 @@ export function MermaidPreview(props:{code:string; zh:boolean; scale:number; fal
   const layout = drawing(diagram), n = (points:number) => points * props.scale;
   return <Scroll horizontal accessibilityLabel={props.zh ? "Mermaid 图表" : "Mermaid diagram"}
     style={{width:"100%",height:n(layout.height) + 12,backgroundColor:palette.codeBlock,borderRadius:radius.control}}>
-    <View style={{height:n(layout.height),width:n(layout.width)}}>
+    <View style={{flexDirection:"column",height:n(layout.height),width:n(layout.width)}}>
       <Image src={layout.src} fadeDuration={0} accessibilityElementsHidden
         style={{position:"absolute",top:0,left:0,width:"100%",height:"100%"}}/>
       <Each of={layout.marks}>{mark => <View style={{position:"absolute",top:n(mark().y),left:n(mark().x),

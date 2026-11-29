@@ -41,6 +41,19 @@ internal static partial class RequestTests
             }
             return;
         }
+        if (args.Length == 4 && args[0] == "--measure") {
+            var clock = Stopwatch.StartNew();
+            using (var request = PreviewRequest.Stage(args[1], args[2], args[3]))
+            {
+                double milliseconds = clock.Elapsed.TotalMilliseconds;
+                Require(request != null, "fixture request published");
+                var data = ReadSessionFile(request, "request.previewreq");
+                Console.WriteLine(new JavaScriptSerializer().Serialize(new {
+                    milliseconds, size = data["size"], media = data.ContainsKey("media"),
+                    body = data.ContainsKey("body"), paging = data.ContainsKey("textPaging") }));
+            }
+            return;
+        }
         if (args.Length == 3 && args[0] == "--product-regressions") { CheckProductRegressions(args[1], args[2]); return; }
         if (args.Length == 3 && args[0] == "--media-pipes") { CheckDetachedMediaPipes(args[1], args[2]); return; }
         if (args.Length == 1 && args[0] == "--wait") { Console.ReadLine(); return; }
@@ -49,6 +62,7 @@ internal static partial class RequestTests
         if (args.Length == 3) { RunWorkerFixture(args); return; }
         string fixtures = Path.Combine(Path.GetFullPath(args[0]), Guid.NewGuid().ToString("N"));
         string worker = Path.GetFullPath(args[1]);
+        CheckColdShellSelection();
         CheckProductRegressions(args[0], worker);
         string root = Path.Combine(fixtures, "windows");
         Directory.CreateDirectory(fixtures);
@@ -241,6 +255,41 @@ internal static partial class RequestTests
             }
             if (!Directory.EnumerateFileSystemEntries(fixtures).Any()) Directory.Delete(fixtures);
         }
+    }
+
+    private static void CheckColdShellSelection()
+    {
+        const string path = @"C:\fixtures\selected.txt";
+        int elapsed = 0, attempts = 0;
+        string selected = ShellSelection.ReadStable(() => true, (out string file) => {
+            attempts++;
+            file = elapsed >= 350 ? path : null;
+            return file != null;
+        }, delay => elapsed += delay);
+        Require(selected == path && elapsed >= 350 && attempts > 1, "first gesture survives cold Shell registration");
+
+        attempts = 0;
+        Require(ShellSelection.ReadStable(() => true, (out string file) => {
+            file = null;
+            attempts++;
+            return true; // A view confirmed no single file, not a transient miss.
+        }, delay => { throw new InvalidOperationException("Confirmed empty selection must not be retried."); }) == null &&
+            attempts == 1, "confirmed empty/multiple selection passes through promptly");
+
+        bool focused = true;
+        attempts = 0;
+        Require(ShellSelection.ReadStable(() => focused, (out string file) => {
+            file = null;
+            attempts++;
+            return false;
+        }, delay => { focused = false; }) == null && attempts == 1, "focus loss cancels Shell retries");
+        focused = true;
+        Require(ShellSelection.ReadStable(() => focused, (out string file) => {
+            file = path;
+            focused = false;
+            return true;
+        }, delay => { }) == null, "COM result is discarded if focus moved during the read");
+        Console.WriteLine("Cold Shell registration, confirmed empty selection and focus guards passed.");
     }
 
     private static void CheckOverviews(string fixtures, string root)
@@ -724,7 +773,7 @@ internal static partial class RequestTests
 
     private static void RunWorkerFixture(string[] args)
     {
-        if (args[0] == "webp" || args[0] == "probe") { Thread.Sleep(5000); return; }
+        if (args[0] == "webp" || args[0] == "probe-or-poster") { Thread.Sleep(5000); return; }
         if (args[0] == "pdf-text")
         {
             using (File.Create(args[2])) Thread.Sleep(5000);
@@ -746,7 +795,7 @@ internal static partial class RequestTests
             File.Delete(output);
             var deadline = Stopwatch.StartNew();
             int duration;
-            Require(MediaWorker.Probe(exe, png, "mp4", "video", () => true, data, null, out duration) == "timeout" &&
+            Require(MediaWorker.Probe(exe, png, "mp4", "video", () => true, data, null, out duration, output) == "timeout" &&
                 deadline.ElapsedMilliseconds < 2300 && !data.ContainsKey("media"), "wedged playback probe is killed without publishing media");
             Require(MediaWorker.Prepare(exe, "bmp", png, output, () => true, data, out kind) == "invalid-image",
                 "format claims must match the actual raster");

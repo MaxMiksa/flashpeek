@@ -6,7 +6,7 @@ import { isFontSpecimen, isOfficeMarkdown, isOverview, isPlayback, isRaster, isT
 import { isNavigable, type Navigable } from "./preview-interaction";
 import { isNotice, readOnlyFrom, type Notice, type ReadOnlyReason } from "./preview-notice";
 import { optionalStat } from "./request-files";
-import { inertSvg } from "./visual-source";
+import type { inertSvg } from "./visual-source";
 
 export type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
@@ -60,7 +60,8 @@ export async function previewPayload(value: unknown, request: string, supersedes
     zh:data.zh === true, openable:!nested && data.openable === true,
     locatable:!nested && data.locatable === true, navigable:nested ? undefined : data.navigable,
     reloadable:!nested && data.reloadable === true ? true : undefined, supersedes,
-    svgPreview:data.visualSource?.kind === "svg" && !data.truncated ? inertSvg(data.body!) : undefined,
+    svgPreview:data.visualSource?.kind === "svg" && !data.truncated ?
+      (await import("./visual-source")).inertSvg(data.body!) : undefined,
     editable: canEdit && (manual || data.editable === true) };
   if (next.image) {
     const info = await lstat(join(dirname(dirname(request)), next.image));

@@ -1,16 +1,17 @@
-import { Image, List, OffscreenCanvas, Text, View, batch, computed, effect, keymap, signal } from "nsh";
+import { Image, List, Text, View, batch, computed, cleanup, effect, keymap, signal } from "nsh";
 import type { ListRef } from "nsh";
 import { Button, Editor, Input } from "nsh/base";
 import { lstat, readFile, rename, unlink, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
 import { pageTarget, parsePageReply, parsePdfTextReply, pdfTextReplyLimit, type PdfCommand, type PdfFrame } from "../preview-content";
-import { Buffer } from "buffer";
 import { optionalStat, requestOperation } from "../request-files";
 import { visualCompensation, type VisualZoom } from "../preview-zoom";
 import { ChromeButton } from "./PreviewChrome";
 import { inlineInput } from "./SearchBar";
 import { chrome, palette, radius, space, type } from "./preview-theme";
+
+const stack = {width:"100%",flexDirection:"column"} as const;
 
 export function PdfPreview(props: {
   request: string; first: PdfFrame; count: number; zh: boolean; textAvailable: boolean; textByPage: boolean;
@@ -20,8 +21,8 @@ export function PdfPreview(props: {
   const frame = signal(props.first), busy = signal(false), error = signal(false);
   const surfaces = signal([props.first]);
   const rail = signal(false), loaded = signal(false), railStart = signal(1);
-  const thumbnails = signal(new Map<number,string>());
-  const failures = new Set<number>();
+  const thumbnails = signal<Map<number,string> | undefined>(undefined);
+  let failures: Set<number> | undefined, railRevision = 0;
   const bank = 256;
   const pages = computed(() => Array.from({length:Math.min(bank, props.count - railStart() + 1)}, (_, i) => railStart() + i));
   let visible:number[] = [], thumbJob:Promise<void> | undefined, thumbRequest:Promise<PdfFrame> | undefined;
@@ -42,7 +43,7 @@ export function PdfPreview(props: {
   const textCommand = join(dir, "pdf-text.json"), textTemp = join(dir, "pdf-text.tmp");
   const textResponse = join(dir, "pdf-text-result.json");
   const zh = props.zh;
-  effect(() => () => {
+  cleanup(() => {
     live = false;
     clearTimeout(decodeTimer);
     cancelAnimationFrame(presentFrame);
@@ -204,23 +205,20 @@ export function PdfPreview(props: {
 
   function queueThumbnail() {
     if (!live || !loaded() || !rail() || busy() || thumbJob) return;
-    const page = visible.find(p => !thumbnails().has(p) && !failures.has(p));
+    const page = visible.find(p => !thumbnails()?.has(p) && !failures?.has(p));
     if (page === undefined) return;
+    const revision = railRevision;
+    const current = () => live && rail() && revision === railRevision;
     thumbJob = (async () => {
       try {
-        const current = frame();
-        const next = page === current.page ? current : await (thumbRequest = fetchPage(page))
+        const active = frame();
+        const next = page === active.page ? active : await (thumbRequest = fetchPage(page))
           .finally(() => { thumbRequest = undefined; });
-        if (!live || !rail()) return;
-        const factor = Math.min(176 / next.width, 208 / next.height);
-        const width = Math.max(1, Math.round(next.width * factor)), height = Math.max(1, Math.round(next.height * factor));
-        const canvas = new OffscreenCanvas(width,height);
-        canvas.getContext("2d").drawImage(pathToFileURL(join(assets,next.image)).href,0,0,width,height);
-        const blob = await canvas.convertToBlob({scale:1});
-        const bytes = await blob.arrayBuffer();
-        if (!live || !rail()) return;
-        if (bytes.byteLength > 256 * 1024) throw Error("Thumbnail exceeded byte budget");
-        const src = "data:image/png;base64," + Buffer.from(bytes).toString("base64");
+        if (!current()) return;
+        const {pdfThumbnail} = await import("./pdf-thumbnail");
+        if (!current()) return;
+        const src = await pdfThumbnail(pathToFileURL(join(assets,next.image)).href,next,current);
+        if (!src || !current()) return;
         thumbnails.update(previous => {
           const cache = new Map(previous);
           cache.set(page,src);
@@ -230,7 +228,11 @@ export function PdfPreview(props: {
           }
           return cache;
         });
-      } catch { if (failures.size < 128) failures.add(page); else visible = []; }
+      } catch {
+        if (!current()) return;
+        failures ??= new Set();
+        if (failures.size < 128) failures.add(page); else visible = [];
+      }
     })().finally(() => {
       thumbJob = undefined;
       queueThumbnail();
@@ -280,27 +282,27 @@ export function PdfPreview(props: {
     return {x:Math.min(x,Math.max(-x,offset().x)),y:Math.min(y,Math.max(-y,offset().y))};
   };
 
-  return <View style={{flex:1,minHeight:0,backgroundColor:palette.imageCanvas}}>
-    <View style={{flex:1,minHeight:0,flexDirection:"row"}}>
+  return <View style={{...stack,flex:1,minHeight:0,backgroundColor:palette.imageCanvas}}>
+    <View style={{width:"100%",flex:1,minHeight:0,flexDirection:"row"}}>
       <If when={rail()}>
-        <View style={{width:108 * props.scale,maxWidth:"35%",paddingTop:chrome.height + space.sm,
+        <View style={{flexDirection:"column",width:108 * props.scale,maxWidth:"35%",paddingTop:chrome.height + space.sm,
           borderRightWidth:1,borderColor:palette.line,backgroundColor:palette.canvas}}
           onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}>
           <Each of={[railStart()]} key={value => value}>{start => <List each={pages()} estimatedItemSize={110 * props.scale}
             ref={ref => { thumbnailsList = ref; }}
             initialScrollIndex={Math.max(0,Math.min(pages().length - 1,frame().page - start()))}
-            style={{flex:1,minHeight:0}} accessibilityLabel={zh ? "PDF 页面缩略图" : "PDF page thumbnails"}
+            style={{...stack,flex:1,minHeight:0}} accessibilityLabel={zh ? "PDF 页面缩略图" : "PDF page thumbnails"}
             onViewableItemsChange={({viewableItems}) => {
               visible = viewableItems.filter(item => item.isViewable).slice(0,16).map(item => item.item);
               queueThumbnail();
             }}>
             {page => <Button accessibilityLabel={zh ? `跳到第 ${page()} 页` : `Go to page ${page()}`}
               onPress={() => void jump(page())} selected={page() === frame().page}
-              style={{height:110 * props.scale,alignItems:"center",justifyContent:"center",padding:space.xs,
+              style={{...stack,height:110 * props.scale,alignItems:"center",justifyContent:"center",padding:space.xs,
                 gap:space.xs,backgroundColor:page() === frame().page ? palette.selected : palette.canvas}}
               hoverStyle={{backgroundColor:palette.hover}} focusVisibleStyle={{backgroundColor:palette.hover}}>
               <View style={{height:82 * props.scale,width:"100%",backgroundColor:palette.codeBlock}}>
-                <If when={thumbnails().get(page())}>{src => <Image src={src()} fadeDuration={0} accessibilityElementsHidden
+                <If when={thumbnails()?.get(page())}>{src => <Image src={src()} fadeDuration={0} accessibilityElementsHidden
                   style={{width:"100%",height:"100%",objectFit:"contain"}}/>}</If>
               </View>
               <Text style={{color:palette.fg,fontSize:type.small * props.scale}}>{page()}</Text>
@@ -314,7 +316,7 @@ export function PdfPreview(props: {
           </View> : null}
         </View>
       </If>
-    <View style={{flex:1,minWidth:0,minHeight:0,overflow:"hidden"}} onLayout={({bounds}) => viewSize.set(bounds.size)}
+    <View style={{flexDirection:"column",flex:1,minWidth:0,minHeight:0,overflow:"hidden"}} onLayout={({bounds}) => viewSize.set(bounds.size)}
       onWheel={event => {
         if (textOpen() || !event.delta.y && !event.delta.x) return;
         const {delta, deltaMode} = event, unit = deltaMode === "lines" ? 24 : 1;
@@ -361,7 +363,7 @@ export function PdfPreview(props: {
         </View>}
       </Each>
       <If when={textOpen()}>
-        <View style={{position:"absolute",top:chrome.height + space.sm,right:space.sm,bottom:space.md,
+        <View style={{position:"absolute",flexDirection:"column",top:chrome.height + space.sm,right:space.sm,bottom:space.md,
           width:"54%",zIndex:2,padding:space.sm,borderRadius:radius.control,borderWidth:1,borderColor:palette.line,
           backgroundColor:palette.popup}}>
           {textStatus() === "truncated" ? <Text accessibilityLiveRegion="polite"
@@ -405,7 +407,9 @@ export function PdfPreview(props: {
       {props.count > 1 ? <>
       <ChromeButton icon="outline" label={rail() ? (zh ? "收起缩略图" : "Hide thumbnails") : (zh ? "展开缩略图" : "Show thumbnails")}
         selected={rail()} onPress={() => {
-          if (!rail()) { failures.clear(); setBank(frame().page); } else visible = [];
+          railRevision++;
+          if (!rail()) setBank(frame().page);
+          else { visible = []; failures = undefined; thumbnails.set(undefined); }
           rail.update(open => !open);
         }}/>
       <ChromeButton icon="previous" label={zh ? "上一页" : "Previous page"} shortcut="← / ↑ / Page Up"

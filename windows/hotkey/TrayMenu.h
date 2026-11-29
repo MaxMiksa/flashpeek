@@ -29,7 +29,7 @@ inline Rect rect(const RECT& r) { return {r.left, r.top, r.right, r.bottom}; }
 // Colors use DIB pixel order (0x00RRGGBB); GDI text and DWM take COLORREF instead.
 using Color = std::uint32_t;
 constexpr COLORREF colorRef(Color c) { return RGB((c >> 16) & 255, (c >> 8) & 255, c & 255); }
-struct Palette { Color background, border, hover, pressed, text, muted, divider, active, check; };
+struct Palette { Color background, border, hover, pressed, text, muted, divider, active, check; bool dark; };
 inline Palette systemPalette() {
     constexpr auto key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
     DWORD light = 0, size = sizeof(light);
@@ -38,8 +38,8 @@ inline Palette systemPalette() {
         if (RegGetValueW(HKEY_CURRENT_USER, key, L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size) != ERROR_SUCCESS)
             light = 0;
     }
-    return light ? Palette{0xf9f9fb, 0xdcdde2, 0xeceef2, 0xe2e4ea, 0x1a1b1e, 0x868890, 0xe5e6eb, 0x1b8a6b, 0x1a1b1e} :
-        Palette{0x202124, 0x383a3f, 0x32343a, 0x3e4148, 0xf3f4f6, 0x8e9198, 0x32343a, 0x5fd3b3, 0xf3f4f6};
+    return light ? Palette{0xf9f9fb, 0xdcdde2, 0xeceef2, 0xe2e4ea, 0x1a1b1e, 0x868890, 0xe5e6eb, 0x1b8a6b, 0x1a1b1e, false} :
+        Palette{0x202124, 0x383a3f, 0x32343a, 0x3e4148, 0xf3f4f6, 0x8e9198, 0x32343a, 0x5fd3b3, 0xf3f4f6, true};
 }
 
 class Popup {
@@ -57,7 +57,7 @@ class Popup {
     std::array<Rect, std::tuple_size_v<Rows>> items{};
     int hot = -1, pressed = -1;
     UINT pressButton{}, selected{};
-    bool closed{}, tracking{}, mouseInput{}, nativeBorder{}, restoreFocus{};
+    bool closed{}, tracking{}, mouseInput{}, nativeBorder{}, restoreFocus{}, firstFrameDrawn{};
 
     int px(int dip) const { return scale(dip, dpi); }
 
@@ -202,7 +202,8 @@ class Popup {
                 DrawTextW(buffer, row.text, -1, &text, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
             }
             const auto& r = paint.rcPaint;
-            BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, buffer, r.left, r.top, SRCCOPY);
+            if (BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, buffer, r.left, r.top, SRCCOPY) &&
+                r.left == 0 && r.top == 0 && r.right == width && r.bottom == height) firstFrameDrawn = true;
         }
         EndPaint(hwnd, &paint);
     }
@@ -235,6 +236,10 @@ class Popup {
                 if (bounds.right - bounds.left > 2 && bounds.bottom - bounds.top > 2) InflateRect(&bounds, -1, -1);
             }
             return 0;
+        case WM_NCPAINT: if (nativeBorder) return 0; break;
+        case WM_NCACTIVATE:
+            if (nativeBorder) return DefWindowProcW(hwnd, message, wParam, -1); // Change activation without repainting the frame.
+            break;
         case WM_NCHITTEST: return HTCLIENT;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: paint(hwnd); return 0;
@@ -342,21 +347,37 @@ public:
         if (!nominalWidth) return 0;
 
         dwm = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (const auto set = entryPoint<decltype(&DwmSetWindowAttribute)>(dwm, "DwmSetWindowAttribute")) {
+        const auto set = entryPoint<decltype(&DwmSetWindowAttribute)>(dwm, "DwmSetWindowAttribute");
+        bool cloaked = false;
+        if (set) {
+            constexpr BOOL enabled = TRUE;
+            constexpr DWORD useImmersiveDarkMode = 20; // DWMWA_USE_IMMERSIVE_DARK_MODE on older SDKs.
+            const BOOL dark = palette.dark ? TRUE : FALSE;
             constexpr auto corner = DWMWCP_ROUND;
             const auto border = colorRef(palette.border);
+            set(window, DWMWA_TRANSITIONS_FORCEDISABLED, &enabled, sizeof(enabled));
+            set(window, useImmersiveDarkMode, &dark, sizeof(dark));
             set(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
             nativeBorder = bounds.width() > 2 && bounds.height() > 2 &&
                 SUCCEEDED(set(window, DWMWA_BORDER_COLOR, &border, sizeof(border)));
+            cloaked = SUCCEEDED(set(window, DWMWA_CLOAK, &enabled, sizeof(enabled)));
         }
         if (!makeBuffer(bounds, nominalHeight)) return 0;
         if (keyboard) hot = navigate(rows, -1, Direction::Home);
+        const auto cancelled = [&] { return closed || WaitForSingleObject(stop, 0) != WAIT_TIMEOUT; };
+        if (cancelled() || !SetWindowPos(window, HWND_TOPMOST, bounds.left, bounds.top, bounds.width(), bounds.height(),
+            SWP_NOACTIVATE | SWP_FRAMECHANGED) || cancelled()) return 0;
+
         SetForegroundWindow(owner);
-        if (closed || WaitForSingleObject(stop, 0) != WAIT_TIMEOUT ||
-            !SetWindowPos(window, HWND_TOPMOST, bounds.left, bounds.top, bounds.width(), bounds.height(),
-                SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED)) return 0;
-        SetForegroundWindow(window);
-        if (closed || GetForegroundWindow() != window) return 0;
+        if (cancelled() || !SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0,
+            SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE) || cancelled() || GetForegroundWindow() != window) return 0;
+        // DWM can compose the cloaked window without exposing the unpainted surface.
+        if (!RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW) ||
+            !firstFrameDrawn || !GdiFlush() || cancelled()) return 0;
+        if (cloaked) {
+            constexpr BOOL disabled = FALSE;
+            if (FAILED(set(window, DWMWA_CLOAK, &disabled, sizeof(disabled))) || cancelled()) return 0;
+        }
         SetCapture(window);
         while (!closed && MsgWaitForMultipleObjectsEx(1, &stop, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + 1) {
             MSG message{};

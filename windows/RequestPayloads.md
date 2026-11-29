@@ -2,6 +2,16 @@
 
 External hosts can use the same read-only payloads as the bundled Explorer and CLI hosts. Start `Preview.exe` with the absolute path of `request.previewreq` in a UUID directory under `%APPDATA%\dev.preview.windows\requests`. Stage the files before publishing the UTF-8 request, and keep the request and assets alive until the viewer writes `closed`, `open`, or `failed`. The host handles `open` against its own authorized selection; the viewer never receives the original path. The bundled hosts additionally use their reserved `requests/windows` and `requests/cli` namespaces.
 
+### Optional warm standby (viewer integration)
+
+The launcher passes `PREVIEW_WARM_STANDBY_MS` to the runner: default 2500, clamped to 0–5000, with 0 for independent windows. A viewer adopting this contract needs to allowlist the variable in its process capabilities. Legacy viewers may ignore it and exit immediately.
+
+- On accepted close, hide immediately, cancel old request work and release the content/player. Then publish the normal terminal marker (`closed`, `open` or `locate`). This is the broker's permission to release leases and files; it must not wait for the renderer to quit.
+- Only the primary runner, now hidden and idle, may atomically publish the regular file `requests/warm-<pid>` containing its decimal PID. Arm a one-shot quit timer for the configured interval. For 0, skip the marker and quit immediately; do not use standby for recycle or an unsaved-close veto.
+- On a `secondInstance` with a valid request path, cancel standby and remove the marker before asynchronous payload reads. Continue with ordinary request validation; if the new request fails and the runner is still idle, quit. Check the close generation around asynchronous cleanup so an old close cannot re-arm or quit a newly active runner. On timeout remove the marker and quit. The launcher verifies the window's executable, PID and marker freshness; otherwise it uses normal single-instance startup. Never use the marker to extend the timeout or hold request assets.
+
+When the bundled broker advertises a direction in `navigable`, it means the command is available, not that the broker has already found a neighbor. It enumerates on demand and may reply `unavailable` at either boundary.
+
 In addition to `name`, `size`, `zh`, and `openable`, send exactly one content form. These forms are never editable.
 
 ## Folder and archive overview

@@ -8,14 +8,10 @@ import { pathToFileURL } from "url";
 import { byteLabel, isOfficeMarkdown, parseArchiveReply, parseFolderPage, type FolderPages, type Overview, type OverviewRow } from "../preview-content";
 import { catalogMatches, cycleMatch } from "../preview-interaction";
 import { boundedJson, publishReady, requestCancelled, requestOperation } from "../request-files";
-import { entryImageSize, entryText } from "../staged-entry";
-import { previewPayload, type Item } from "../preview-payload";
-import { inertSvg } from "../visual-source";
-import { ChromeTextButton, Icon, PreviewNotice, PreviewStatus } from "./PreviewChrome";
-import { ImagePreview } from "./ImagePreview";
-import { MediaPreview } from "./MediaPreview";
-import { PdfPreview } from "./PdfPreview";
-import { MarkdownPreview } from "../MarkdownPreview";
+import type { Item } from "../preview-payload";
+import type { OverviewSort } from "../preview-preferences";
+import { ChromeTextButton, Icon, OverviewSortControl, PreviewNotice, PreviewStatus } from "./PreviewChrome";
+import { ImagePreview, MediaPreview, PdfPreview, MarkdownPreview, prepareImage, prepareVisuals } from "../preview-features";
 import { canParseMarkdownForSearch, markdownOptions } from "../markdown-preview-plan";
 import { markdownStyles } from "./preview-theme";
 import { noticeReason } from "../preview-notice";
@@ -29,15 +25,18 @@ function modified(ms: number) {
   return `${d.getFullYear()}-${n(d.getMonth() + 1)}-${n(d.getDate())} ${n(d.getHours())}:${n(d.getMinutes())}`;
 }
 
-const rowStyle = { minHeight:32, paddingHorizontal:space.lg, flexDirection:"row", alignItems:"center", gap:space.sm,
+const column = {flexDirection:"column",width:"100%"} as const;
+const stack = {...column,flex:1,minHeight:0} as const;
+const rowStyle = { width:"100%", minHeight:32, paddingHorizontal:space.lg, flexDirection:"row", alignItems:"center", gap:space.sm,
   borderBottomWidth:1, borderColor:palette.line } as const;
 const nameStyle = {flex:1,minWidth:0,fontSize:type.chrome,color:palette.fg,numberOfLines:1,textOverflow:"ellipsis-middle"} as const;
-const sizeStyle = {width:68,textAlign:"right",fontSize:type.chrome,color:palette.secondary,numberOfLines:1,
+const sizeStyle = {flexShrink:0,textAlign:"right",fontSize:type.chrome,color:palette.secondary,numberOfLines:1,
   fontVariant:["tabular-nums"] as ["tabular-nums"]} as const;
-const rightStyle = (zip: boolean) => ({...sizeStyle,width:zip ? 76 : 117});
+const columns = {size:76,packed:76,modified:132};
+const meta = (key:keyof typeof columns, scale:number) => ({...sizeStyle,width:columns[key] * scale,fontSize:type.chrome * scale});
 
 function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boolean;
-  active:boolean; scale:number; onOpen?:() => void; busy:boolean}) {
+  active:boolean; scale:number; metaScale:number; packed:boolean; wide:boolean; onOpen?:() => void; busy:boolean}) {
   const folder = props.kind === "folder";
   const rowMetrics = () => ({...rowStyle,minHeight:32 * props.scale,paddingHorizontal:space.lg * props.scale,gap:space.sm * props.scale});
   const labels = () => [
@@ -46,14 +45,16 @@ function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boole
     props.row().partial ? (props.zh ? "部分" : "Partial") : "",
   ].filter(Boolean).join(" · ");
   const cells = () => <>
-    <Icon name={props.row().directory ? "folder" : "file"} size={16 * props.scale}/>
-    <Text style={{...nameStyle,fontSize:type.chrome * props.scale}}>{props.row().name}</Text>
-    {labels() ? <Text style={{fontSize:type.chrome * props.scale,color:palette.secondary,numberOfLines:1}}>{labels()}</Text> : null}
-    {props.row().encrypted ? <Icon name="lock" size={14 * props.scale}/> : null}
-    <Text style={{...sizeStyle,width:68 * props.scale,fontSize:type.chrome * props.scale}}>{!folder && props.row().directory || props.row().sizeKnown === false ? "—" :
+    <View style={{flex:1,minWidth:0,flexDirection:"row",alignItems:"center",gap:space.sm * props.metaScale}}>
+      <Icon name={props.row().directory ? "folder" : "file"} size={16 * props.metaScale}/>
+      <Text style={{...nameStyle,fontSize:type.chrome * props.scale}}>{props.row().name}</Text>
+      {props.wide && labels() ? <Text style={{fontSize:type.small * props.metaScale,color:palette.secondary,numberOfLines:1}}>{labels()}</Text> : null}
+      {props.wide && props.row().encrypted ? <Icon name="lock" size={14 * props.metaScale}/> : null}
+    </View>
+    <Text style={meta("size",props.metaScale)}>{!folder && props.row().directory || props.row().sizeKnown === false ? "—" :
       byteLabel(props.row().size)}</Text>
-    {props.kind === "7z" ? null : <Text style={{...rightStyle(!folder),width:(folder ? 117 : 76) * props.scale,fontSize:type.chrome * props.scale}}>{folder ? modified(props.row().modified) :
-      props.row().directory ? "—" : byteLabel(props.row().packed)}</Text>}
+    {props.packed ? <Text style={meta("packed",props.metaScale)}>{props.row().directory ? "—" : byteLabel(props.row().packed)}</Text> : null}
+    <Text style={meta("modified",props.metaScale)}>{props.row().modified ? modified(props.row().modified) : "—"}</Text>
   </>;
   return props.onOpen ?
     <Button accessibilityLabel={(props.zh ? "预览 " : "Preview ") + props.row().name} onPress={props.onOpen}
@@ -62,21 +63,21 @@ function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boole
       hoverStyle={{backgroundColor:palette.hover}} activeStyle={{backgroundColor:palette.pressed}}
       focusVisibleStyle={{backgroundColor:palette.hover}}>{cells()}</Button> :
     <View style={{...rowMetrics(),backgroundColor:props.active ? palette.highlight : palette.transparent}} role="row"
-      accessibilityLabel={props.row().encrypted ? (props.zh ? "已加密：" : "Encrypted: ") + props.row().name : undefined}>
+      accessibilityHint={[labels(),props.row().encrypted ? (props.zh ? "已加密" : "Encrypted") : ""].filter(Boolean).join(" · ") || undefined}>
       {cells()}
     </View>;
 }
 
-type Sort = "name" | "size" | "modified";
 type EntryView = {name:string; size:number; ext:string; nested?:Item; body?:string; truncated?:boolean; image?:{src:string;width:number;height:number}};
 
 export function OverviewPreview(props: {overview: Overview; zh: boolean; request:string; folderPages?:FolderPages;
   archiveEntry?:true; archiveFormat?:string; search:SearchNavigation; searchOpen:boolean;
+  sort:OverviewSort | null; onSort:(sort:OverviewSort) => void;
   scale:number; visualZoom:VisualZoom; openingSize:Bounds["size"]; onSpace:(toggle:(() => void) | undefined) => void;
   onActionFocus:(focus:boolean) => void; onFeedback:(label:string) => void; onZoomChange:(zoomed:boolean) => void}) {
   const data = props.overview, zh = props.zh, folder = data.kind === "folder";
   const rows = signal(data.entries.map((row, index) => ({row,index})));
-  const sort = signal<{key:Sort; asc:boolean} | null>(null);
+  const width = signal(props.openingSize.width);
   const loading = signal(false), page = signal(1), pageFailed = signal(false), archiveBusy = signal(false);
   const entry = signal<EntryView | undefined>(undefined);
   const paging = props.folderPages, dir = dirname(props.request);
@@ -84,7 +85,7 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
   let archiveRevision = 0, list: ListRef | undefined, live = true, searchFrame: number | undefined;
   let entryEditor: EditorRef | undefined;
   const ordered = computed(() => {
-    const mode = sort(), items = rows();
+    const mode = props.sort, items = rows();
     if (!mode) return items;
     return [...items].sort((a,b) => {
       const byName = a.row.name.localeCompare(b.row.name);
@@ -122,12 +123,9 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
   effect(() => {
     // Ordinary folders sort/search over all their staged rows. Very large
     // folders stay page-by-page so a keystroke cannot pull unbounded data.
-    if (paging && paging.total <= 5000 && (sort() || props.search.query()) &&
+    if (paging && paging.total <= 5000 && (props.sort || props.search.query()) &&
         !loading() && !pageFailed() && page() < paging.count) void more();
   });
-  function orderBy(key: Sort) {
-    sort.update(mode => ({key, asc:mode?.key === key ? !mode.asc : key === "name"}));
-  }
   async function more() {
     if (!live || !paging || page() >= paging.count || loading()) return;
     loading.set(true);
@@ -158,8 +156,10 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
       if ("previewRequest" in reply && reply.previewRequest !== undefined) {
         const sibling = join(dirname(dir), reply.previewRequest), request = join(sibling,"request.previewreq");
         if (sibling === dir || !(await lstat(sibling)).isDirectory()) throw Error("Invalid nested request directory");
+        const {previewPayload} = await import("../preview-payload");
         const nested = await previewPayload(await boundedJson(request, 1024 * 1024), request, undefined, true);
         if (nested.name !== reply.name || nested.size !== reply.size) throw Error("Mismatched nested entry");
+        await prepareVisuals(nested, isOfficeMarkdown(nested));
         if (!live || await requestCancelled(request) || !live) return;
         await publishReady(request);
         if (live) entry.set({name:reply.name,size:reply.size,ext:"",nested});
@@ -171,7 +171,10 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
       const ext = /\.[^.]+$/.exec(reply.name)?.[0].slice(1).toLowerCase() ?? "";
       const selected: EntryView = {name:reply.name,size:reply.size,ext};
       if (info.size <= 8 * 1024 * 1024 && (info.size <= 512 * 1024 || /^(?:png|jpe?g|gif|webp)$/.test(ext))) {
+        const {entryImageSize,entryText} = await import("../staged-entry");
+        if (!live) return;
         const bytes = await readFile(path);
+        if (!live) return;
         if (bytes.length !== info.size) throw Error();
         const dimensions = entryImageSize(bytes, ext);
         if (dimensions) selected.image = {...dimensions, src:pathToFileURL(path).href};
@@ -179,32 +182,37 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
           const limit = 160 * 1024;
           selected.truncated = info.size > limit;
           selected.body = entryText(reply.name, bytes.subarray(0,limit), selected.truncated);
-          if (ext === "svg" && selected.body && !selected.truncated) selected.image = inertSvg(selected.body);
+          if (ext === "svg" && selected.body && !selected.truncated)
+            selected.image = (await import("../visual-source")).inertSvg(selected.body);
         }
       }
+      if (selected.image && live) await prepareImage();
       if (live) entry.set(selected);
     } catch { if (live) props.onFeedback(zh ? "无法预览此归档条目" : "Couldn’t preview this archive entry"); }
     finally { if (live) archiveBusy.set(false); }
   }
   const sp = (points:number) => points * props.scale;
-  const nameLabel = zh ? "名称" : "Name", sizeLabel = zh ? "大小" : "Size", timeLabel = zh ? "修改时间" : "Modified";
-  const sortName = (label:string, key:Sort) => label + (sort()?.key === key ? sort()?.asc ? " ↑" : " ↓" : "");
   const packed = data.kind === "zip" || data.kind === "rar";
+  const metaScale = () => Math.min(props.scale, Math.max(0.75, width() / 365));
+  const wide = () => width() >= 460 * metaScale();
+  const showPacked = () => packed && wide();
   const stats = !folder
     ? (zh ? `${data.total} 个条目 · ${data.folders} 个文件夹` : `${data.total} entries · ${data.folders} folders`)
     : (zh ? `${data.files} 个文件 · ${data.folders} 个子文件夹` : `${data.files} files · ${data.folders} folders`);
   const sizes = packed ? `${byteLabel(data.bytes)} → ${byteLabel(data.packedBytes)}` : byteLabel(data.bytes);
   const rate = data.compression === null ? "" : (zh ? "压缩率 " : "Savings ") + `${(100 * data.compression).toFixed(1)}%`;
+  const summary = [folder ? "" : (props.archiveFormat ?? data.kind).toUpperCase(), stats, sizes, rate].filter(Boolean).join(" · ");
   const footnote = [data.timedOut ? (zh ? "扫描超时，统计不完整" : "Scan timed out; totals are partial") :
     data.truncated ? (zh ? "达到扫描上限，统计不完整" : "Scan limit reached; totals are partial") : "",
     data.listLimited && !paging ? (zh ? "仅列出前 500 项" : "First 500 entries listed") : "",
     data.skipped ? (zh ? `跳过 ${data.skipped} 项` : `${data.skipped} items skipped`) : ""].filter(Boolean).join(" · ");
   return <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
-    style={{flex:1,minHeight:0,paddingTop:props.searchOpen ? 0 : chrome.height}}>
+    onLayout={({bounds}) => width.set(bounds.size.width)}
+    style={{...stack,paddingTop:props.searchOpen ? 0 : chrome.height}}>
     {() => {
       const item = entry();
       if (!item) return null;
-      return <View style={{flex:1,minHeight:0}}>
+      return <View style={stack}>
         <View style={{flexDirection:"row",gap:space.xs,alignItems:"center",paddingHorizontal:space.sm,
           borderBottomWidth:1,borderColor:palette.line}}>
           <ChromeTextButton scale={props.scale} label={zh ? "返回压缩包目录" : "Back to archive"}
@@ -218,7 +226,7 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
           item.image ? <ImagePreview visualZoom={props.visualZoom} scale={props.scale} {...item.image} zh={zh} keyboard={() => !props.searchOpen}
           onReady={() => {}} onError={() => entry.set({...item,image:undefined})} onFeedback={props.onFeedback}
           onActionFocus={props.onActionFocus} onZoomChange={props.onZoomChange}/> :
-          item.body !== undefined ? <View style={{flex:1,minHeight:0,padding:space.sm}}>
+          item.body !== undefined ? <View style={{...stack,padding:space.sm}}>
             <Editor readOnly softWrap fontSize={sp(13)} lineHeight={sp(20)} activeLine={false} scrollBeyondLastLine={false}
               ref={ref => { entryEditor = ref; }}
               search={props.searchOpen ? {query:props.search.query()} : null}
@@ -230,32 +238,28 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
             reason={zh ? "此条目已提取，但不支持在压缩包内预览。" : "This entry was extracted, but its format can’t be previewed inside the archive."}/>}
       </View>;
     }}
-    <View accessibilityElementsHidden={!!entry()} style={{flex:1,minHeight:0,display:entry() ? "none" : "flex"}}>
-    <View style={{minHeight:sp(64),justifyContent:"center",gap:space.xs,paddingHorizontal:sp(space.lg),paddingVertical:sp(space.sm)}}>
-      <Text style={{color:palette.fg,fontSize:sp(type.body),fontWeight:"600"}}>
-        {folder ? stats : (props.archiveFormat ?? data.kind).toUpperCase() + " · " + stats}
-      </Text>
-      <Text style={{color:palette.fg,fontSize:sp(type.chrome)}}>{rate ? `${sizes}  ·  ${rate}` : sizes}</Text>
+    <View accessibilityElementsHidden={!!entry()} style={{...stack,display:entry() ? "none" : "flex"}}>
+    <View style={{width:"100%",flexDirection:"row",justifyContent:"space-between",alignItems:"center",
+      height:38 * metaScale(),flexShrink:0,gap:space.sm,paddingHorizontal:sp(space.lg)}}>
+      <Text accessibilityLabel={summary} style={{...nameStyle,textOverflow:"ellipsis",fontSize:type.chrome * metaScale()}}>{summary}</Text>
+      <OverviewSortControl sort={props.sort} zh={zh} scale={metaScale()} onSort={props.onSort}/>
     </View>
-    <View style={{...rowStyle,minHeight:sp(32),gap:sp(space.sm),paddingHorizontal:sp(space.lg),backgroundColor:palette.notice,borderTopWidth:1}}>
-      {folder ? <>
-        <View style={{flex:1,alignItems:"flex-start"}}><ChromeTextButton scale={props.scale} label={sortName(nameLabel,"name")} onPress={() => orderBy("name")}/></View>
-        <View style={{width:sp(68),alignItems:"flex-end"}}><ChromeTextButton scale={props.scale} label={sortName(sizeLabel,"size")} onPress={() => orderBy("size")}/></View>
-        <View style={{width:sp(117),alignItems:"flex-end"}}><ChromeTextButton scale={props.scale} label={sortName(timeLabel,"modified")} onPress={() => orderBy("modified")}/></View>
-      </> : <>
-        <Text style={{...nameStyle,fontSize:sp(type.chrome)}}>{zh ? "路径" : "Path"}</Text>
-        <Text style={{...sizeStyle,width:sp(68),fontSize:sp(type.chrome)}}>{zh ? "原始大小" : "Original"}</Text>
-        {data.kind === "7z" ? null : <Text style={{...rightStyle(true),width:sp(76),fontSize:sp(type.chrome)}}>{zh ? "压缩后" : "Packed"}</Text>}
-      </>}
+    <View role="row" style={{...rowStyle,minHeight:sp(32),flexShrink:0,gap:sp(space.sm),paddingHorizontal:sp(space.lg),
+      backgroundColor:palette.codeBlock,borderTopWidth:1}}>
+      <Text role="columnheader" style={{...nameStyle,color:palette.secondary,fontSize:type.chrome * metaScale()}}>{folder ?
+        (zh ? "名称" : "Name") : (zh ? "路径" : "Path")}</Text>
+      <Text role="columnheader" style={meta("size",metaScale())}>{zh ? "大小" : "Size"}</Text>
+      {showPacked() ? <Text role="columnheader" style={meta("packed",metaScale())}>{zh ? "压缩后" : "Packed"}</Text> : null}
+      <Text role="columnheader" style={meta("modified",metaScale())}>{zh ? "修改时间" : "Modified"}</Text>
     </View>
     <List each={ordered()} keyExtractor={value => String(value.index)} ref={ref => { list = ref; }}
       estimatedItemSize={sp(32)} role="table" accessibilityLabel={zh ? "条目" : "Entries"} focusable smoothWheel
-      style={{flex:1,minHeight:0}}
+      style={stack}
       empty={() => <Text style={{padding:space.lg,fontSize:sp(type.body),color:palette.fg}}>
         {zh ? "没有可显示的条目" : "No entries to show"}
       </Text>}>
       {(value, index) => <Entry row={() => value().row} kind={data.kind} zh={zh}
-        active={active() === index()} busy={archiveBusy()} scale={props.scale}
+        active={active() === index()} busy={archiveBusy()} scale={props.scale} metaScale={metaScale()} packed={showPacked()} wide={wide()}
         onOpen={props.archiveEntry && value().row.extractable ? () => void openEntry(value().index) : undefined}/>}
     </List>
     {footnote ? <Text style={{paddingHorizontal:sp(space.lg),paddingVertical:sp(space.sm),borderTopWidth:1,borderColor:palette.line,
@@ -263,7 +267,7 @@ export function OverviewPreview(props: {overview: Overview; zh: boolean; request
     {paging ? <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",
       paddingHorizontal:sp(space.lg),borderTopWidth:1,borderColor:palette.line}}>
       <Text style={{color:palette.secondary,fontSize:sp(type.chrome)}}>
-        {page() < paging.count && (sort() || props.searchOpen) ? (zh ? "已加载条目 · " : "Loaded entries · ") : ""}{rows().length} / {paging.total}
+        {page() < paging.count && (props.sort || props.searchOpen) ? (zh ? "已加载条目 · " : "Loaded entries · ") : ""}{rows().length} / {paging.total}
       </Text>
       {page() < paging.count ? <ChromeTextButton scale={props.scale} label={loading() ? (zh ? "正在加载…" : "Loading…") : (zh ? "加载更多" : "Load more")}
         disabled={loading()} onPress={() => void more()}/> : null}
@@ -307,8 +311,8 @@ function NestedPreview(props:{file:Item; scale:number; visualZoom:VisualZoom; op
     return searchText;
   }
   cleanup(() => props.onSearchEditor(undefined));
-  return <View style={{flex:1,minHeight:0}}>
-    <View accessibilityElementsHidden={props.searchOpen} style={{flex:1,minHeight:0,display:props.searchOpen ? "none" : "flex"}}>
+  return <View style={stack}>
+    <View accessibilityElementsHidden={props.searchOpen} style={{...stack,display:props.searchOpen ? "none" : "flex"}}>
       <MarkdownPreview body={f.body!} styles={markdownStyles} office workbook={/\.xlsx$/i.test(f.name)}
         zh={f.zh} request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides}
         scale={props.scale} openingSize={props.openingSize} onReady={() => {}} onActionFocus={props.onActionFocus}/>

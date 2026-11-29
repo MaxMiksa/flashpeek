@@ -170,8 +170,8 @@ export function MediaPreview(props: {media: Playback; src: string; name: string;
   const position = () => state().scrubbing ?? state().time;
   return <If when={!failed()} else={<PreviewStatus name={props.name} size={byteLabel(props.size)}
     reason={noticeReason({kind:"failed",code:"media-failed"},zh)}/> }>
-    <View style={{flex:1,minHeight:0,paddingTop:isVideo ? 0 : chrome.height,backgroundColor:palette.imageCanvas}}>
-      <View style={{flex:1,minHeight:0,alignItems:"center",justifyContent:"center",overflow:"hidden"}}
+    <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",paddingTop:isVideo ? 0 : chrome.height,backgroundColor:palette.imageCanvas}}>
+      <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",alignItems:"center",justifyContent:"center",overflow:"hidden"}}
         onLayout={({bounds}) => viewport.set(bounds.size)}>
         {isVideo ? <Video src={props.src} paused={!state().playing} controls={false} volume={state().volume} muted={state().muted}
           style={{width:"100%",height:"100%",objectFit:"contain",scale:zoomedFit()}} ref={value => { video = value; }}
@@ -186,7 +186,7 @@ export function MediaPreview(props: {media: Playback; src: string; name: string;
             objectFit:"contain",scale:zoomedFit(),pointerEvents:"none"}}/>}</If>
       </View>
       <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
-        style={{paddingHorizontal:space.md,paddingBottom:space.sm,paddingTop:space.xs,
+        style={{width:"100%",flexDirection:"column",flexShrink:0,paddingHorizontal:space.md,paddingBottom:space.sm,paddingTop:space.xs,
           backgroundColor:palette.canvas,borderTopWidth:1,borderColor:palette.line}}>
         <PlayerSlider label={zh ? "播放进度" : "Playback position"} value={position()} max={state().duration}
           step={0} disabled={!ready()} onChange={value => dispatch({type:"scrub",value})} onEnd={seek}/>

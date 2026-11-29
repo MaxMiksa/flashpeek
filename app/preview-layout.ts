@@ -1,7 +1,7 @@
 import { markdownTableColumns } from "./markdown-table";
 
 type Size = { width: number; height: number };
-type Document = { body: string; markdown: boolean; lineNumbers: boolean };
+type Document = { body: string; markdown: boolean; lineNumbers: boolean; footer?: number };
 
 export const minWindow: Size = { width: 280, height: 200 };
 const minimumDocument: Size = { width: 400, height: 220 };
@@ -159,7 +159,7 @@ function documentMetrics(doc: Document, cap: Size) {
   flushParagraph();
 
   function heightAt(width: number) {
-    let height = doc.markdown ? 96 : 68;
+    let height = (doc.markdown ? 96 : 68) + (doc.footer ?? 0);
     for (const block of blocks) {
       const usable = Math.max(1, width - block.extraWidth);
       // Tables scroll sideways; a wide row doesn't add wrapped lines.

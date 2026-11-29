@@ -18,10 +18,9 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
   const broken = signal(false), loaded = signal(false);
   const controls = signal(false);
   let controlsFrame: number | undefined;
-  cleanup(() => cancelAnimationFrame(controlsFrame));
   const win = currentWindow(), zh = props.zh;
   let pointer: {x:number;y:number} | undefined, live = true;
-  effect(() => () => { live = false; props.onZoomChange(false); });
+  cleanup(() => { live = false; cancelAnimationFrame(controlsFrame); props.onZoomChange(false); });
   effect(() => { props.onZoomChange(actual() || zoom() !== 1); });
   const odd = () => quarter() % 2 === 1;
   const pixelWidth = props.pixelWidth ?? props.width, pixelHeight = props.pixelHeight ?? props.height;
@@ -74,9 +73,9 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
     } catch { if (live) props.onFeedback(zh ? "无法复制此图像" : "Couldn’t copy this image"); }
   }
   effect(() => props.keyboard() ? keymap.bind("mod+c", () => void copy(), {when:"always",overFocused:true}) : undefined);
-  return <View style={{flex:1,minHeight:0,backgroundColor:palette.imageCanvas,overflow:"hidden"}}>
-    <View style={{flex:1,minHeight:0,overflow:"hidden"}}>
-    <View focusable={false} style={{flex:1,minHeight:0,cursor:canPan() ? "grab" : "default"}}
+  return <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",backgroundColor:palette.imageCanvas,overflow:"hidden"}}>
+    <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",overflow:"hidden"}}>
+    <View focusable={false} style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",cursor:canPan() ? "grab" : "default"}}
       onLayout={({bounds}) => size.set(bounds.size)}
       onWheel={e => { if (e.delta.y) zoomBy(Math.exp(-Math.sign(e.delta.y) * Math.min(0.45, Math.abs(e.delta.y) *
         (e.deltaMode === "lines" ? 0.18 : 0.009)))); }}
@@ -122,7 +121,7 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
       </Text> : null}
     </View> : null}
     </View>
-    {props.font ? <View style={{paddingHorizontal:space.md * (props.scale ?? 1),paddingVertical:space.sm * (props.scale ?? 1),
+    {props.font ? <View style={{flexDirection:"column",width:"100%",paddingHorizontal:space.md * (props.scale ?? 1),paddingVertical:space.sm * (props.scale ?? 1),
       borderTopWidth:1,borderColor:palette.line,backgroundColor:palette.canvas}}>
       <Text style={{color:palette.fg,fontSize:type.body * (props.scale ?? 1),fontWeight:"600"}}>{props.font.name}</Text>
       <Text style={{color:palette.secondary,fontSize:type.chrome * (props.scale ?? 1)}}>

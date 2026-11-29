@@ -3,8 +3,10 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <cwchar>
 #include <string>
+#include "GestureDispatch.h"
 #include "Preferences.h"
 #include "TrayMenu.h"
 #include "UpdateState.h"
@@ -39,15 +41,15 @@ struct Shared {
     HWND volatile root, view, focus;
     volatile LONG key, scan;
     PVOID volatile dismissView;
-    LONG warmup, watchFocus;
+    LONG reservedWarmup, watchFocus;
 };
 static_assert(sizeof(Shared) == 56 && FIELD_OFFSET(Shared, dismissView) == 40);
 struct View { HWND root, view, focus; };
 Shared* state;
 HANDLE dispatch, hostWake;
-int capturedKey, capturedScan;
+hotkey::Gesture gesture;
+int capturedScan;
 View captured;
-bool spaceHeld, escapeHeld;
 
 bool hasModifiers() {
     for (int key : {VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN})
@@ -92,34 +94,25 @@ LRESULT CALLBACK keyboard(int code, WPARAM kind, LPARAM data) {
         const auto& input = *reinterpret_cast<KBDLLHOOKSTRUCT*>(data);
         int key = static_cast<int>(input.vkCode);
         if (!(input.flags & LLKHF_INJECTED) && (key == VK_SPACE || key == VK_ESCAPE)) {
-            auto& held = key == VK_SPACE ? spaceHeld : escapeHeld;
             if (kind == WM_KEYDOWN || kind == WM_SYSKEYDOWN) {
-                if (!held && !capturedKey && !(input.flags & LLKHF_ALTDOWN) && !hasModifiers() && capture(captured) &&
-                    (key == VK_SPACE || captured.view == InterlockedCompareExchangePointer(&state->dismissView, nullptr, nullptr))) {
-                    capturedKey = key;
+                if (gesture.down(key, [&] {
+                    if ((input.flags & LLKHF_ALTDOWN) || hasModifiers() || !capture(captured) ||
+                        (key == VK_ESCAPE && captured.view != InterlockedCompareExchangePointer(&state->dismissView, nullptr, nullptr)))
+                        return false;
                     capturedScan = static_cast<int>(input.scanCode);
-                    if (key == VK_SPACE) {
-                        // Load the disposable host during the physical press/release gap.
-                        // The selection is still only captured on a validated key-up.
-                        InterlockedExchange(&state->warmup, 1);
-                        SetEvent(dispatch);
-                    }
-                }
-                held = true;
-                if (capturedKey == key) return 1;
+                    return true;
+                })) return 1;
             } else if (kind == WM_KEYUP || kind == WM_SYSKEYUP) {
-                held = false;
-                if (capturedKey == key) {
-                    capturedKey = 0;
-                    if (!hasModifiers() && focused(captured)) {
-                        InterlockedIncrement(&state->sequence);
-                        state->root = captured.root; state->view = captured.view; state->focus = captured.focus;
-                        state->key = key; state->scan = capturedScan;
-                        InterlockedIncrement(&state->sequence);
-                        SetEvent(dispatch);
-                    }
-                    return 1;
-                }
+                if (gesture.up(key, [&] {
+                    if ((input.flags & LLKHF_ALTDOWN) || hasModifiers() || !focused(captured)) return;
+                    // Commit before waking the broker. A cold host starts for a
+                    // complete release, never for a speculative key-down.
+                    InterlockedIncrement(&state->sequence);
+                    state->root = captured.root; state->view = captured.view; state->focus = captured.focus;
+                    state->key = key; state->scan = capturedScan;
+                    InterlockedIncrement(&state->sequence);
+                    SetEvent(dispatch);
+                })) return 1;
             }
         }
     }
@@ -420,9 +413,8 @@ struct Tray {
 
     void initialize() {
         wchar_t local[MAX_PATH];
-        const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, ARRAYSIZE(local));
-        if (length && length < ARRAYSIZE(local)) {
-            const auto data = std::wstring(local, length) + L"\\Preview\\";
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, local))) {
+            const auto data = std::wstring(local) + L"\\Preview\\";
             statePath = data + L"update-state.json";
             preferencesPath = data + L"preferences.json";
         }
@@ -444,11 +436,19 @@ struct Tray {
     }
 };
 
+LONG value(volatile LONG& field) { return InterlockedCompareExchange(&field, 0, 0); }
+
+void allowForGesture(DWORD pid, LONG seq) {
+    const View view{state->root, state->view, state->focus};
+    if (pid && state->key == VK_SPACE && !hasModifiers() && focused(view) && value(state->sequence) == seq)
+        AllowSetForegroundWindow(pid);
+}
+
 struct Broker {
     const std::wstring& folder;
     HANDLE map, wake, stop;
 
-    HANDLE start() const {
+    HANDLE start(LONG seq) const {
         HANDLE inherited[] = {map, wake, stop};
         SIZE_T bytes = 0;
         InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
@@ -465,10 +465,16 @@ struct Broker {
                 startup.StartupInfo.cb = sizeof(startup);
                 startup.lpAttributeList = attributes;
                 PROCESS_INFORMATION child{};
-                if (CreateProcessW(worker.c_str(), args.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+                if (CreateProcessW(worker.c_str(), args.data(), nullptr, nullptr, TRUE,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED,
                     nullptr, folder.c_str(), &startup.StartupInfo, &child)) {
+                    allowForGesture(child.dwProcessId, seq);
+                    SetEvent(wake); // Auto-reset event stays signalled until the host can wait.
+                    if (ResumeThread(child.hThread) == static_cast<DWORD>(-1)) {
+                        TerminateProcess(child.hProcess, 1);
+                        CloseHandle(child.hProcess);
+                    } else result = child.hProcess;
                     CloseHandle(child.hThread);
-                    result = child.hProcess;
                 }
             }
             DeleteProcThreadAttributeList(attributes);
@@ -477,8 +483,6 @@ struct Broker {
         return result;
     }
 };
-
-LONG value(volatile LONG& field) { return InterlockedCompareExchange(&field, 0, 0); }
 
 void restoreUnclaimed(LONG seq) {
     View view{state->root, state->view, state->focus};
@@ -492,34 +496,35 @@ void restoreUnclaimed(LONG seq) {
 DWORD WINAPI brokerThread(void* pointer) {
     const auto& config = *static_cast<Broker*>(pointer);
     Handle worker;
-    LONG launchedFor = 0;
+    hotkey::Delivery delivery;
     HANDLE events[] = {config.stop, dispatch, nullptr};
     for (;;) {
         DWORD next = WaitForMultipleObjects(worker.value ? 3 : 2, events, FALSE, INFINITE);
         if (next != WAIT_OBJECT_0 + 1 && next != WAIT_OBJECT_0 + 2) break;
-        if (next == WAIT_OBJECT_0 + 2) {
-            // A normal exit can race a new key-up. The unclaimed ticket causes a fresh worker.
+        if (worker.value && WaitForSingleObject(worker.value, 0) == WAIT_OBJECT_0) {
             worker.reset();
             InterlockedExchange(&state->watchFocus, 0);
             InterlockedExchangePointer(&state->dismissView, nullptr);
         }
-        const bool warm = InterlockedExchange(&state->warmup, 0) != 0;
-        const LONG seq = value(state->sequence);
-        const bool input = seq && !(seq & 1) && seq != value(state->acknowledged);
-        if (!input && (!warm || worker.value)) continue;
-        if (!worker.value) {
-            // Don't repeatedly restart a worker that couldn't claim this gesture.
-            if (next != WAIT_OBJECT_0 + 2 || seq != launchedFor || warm) {
-                launchedFor = input ? seq : 0;
-                worker.reset(config.start());
+        while (WaitForSingleObject(config.stop, 0) == WAIT_TIMEOUT) {
+            const LONG seq = value(state->sequence), ack = value(state->acknowledged);
+            const auto action = delivery.next(seq, ack, worker.value != nullptr);
+            if (action == hotkey::Delivery::None) break;
+            if (action == hotkey::Delivery::Wake) {
+                allowForGesture(GetProcessId(worker.value), seq);
+                SetEvent(config.wake);
+                break;
             }
-            events[2] = worker.value;
+            if (action == hotkey::Delivery::Start) {
+                worker.reset(config.start(seq));
+                if (worker.value) break;
+                continue; // Retry a failed launch without needing another key.
+            }
+            if (value(state->sequence) == seq && InterlockedCompareExchange(&state->acknowledged, seq, ack) == ack)
+                restoreUnclaimed(seq);
+            break;
         }
-        if (input && worker.value) SetEvent(config.wake);
-        else if (input) {
-            InterlockedExchange(&state->acknowledged, seq);
-            restoreUnclaimed(seq);
-        }
+        events[2] = worker.value;
     }
     // Stop may have been signalled while the tray menu owns a modal message loop.
     if (const auto window = FindWindowW(trayClass, nullptr)) PostMessageW(window, WM_CANCELMODE, 0, 0);
@@ -626,7 +631,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) try {
         startup.cb = sizeof(startup);
         PROCESS_INFORMATION child{};
         auto command = L"\"" + exe + L"\"";
-        if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &child))
+        if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &child))
             return 1;
         CloseHandle(child.hThread);
         Handle process(child.hProcess);

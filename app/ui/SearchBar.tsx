@@ -23,7 +23,7 @@ export function SearchBar(props: {zh:boolean; query:string; current:number; coun
   cleanup(() => { cancelAnimationFrame(frame); props.onFocusHandle(undefined); props.onInputFocus(false); });
   effect(() => focused() && !composing() ? keymap.bind({"enter":() => props.onMove(1),
     "shift+enter":() => props.onMove(-1)}, {when:"always",overFocused:true}) : undefined);
-  return <View style={{flexDirection:"row",alignItems:"center",paddingHorizontal:space.sm,paddingVertical:space.xs,
+  return <View style={{width:"100%",flexShrink:0,flexDirection:"row",alignItems:"center",paddingHorizontal:space.sm,paddingVertical:space.xs,
     gap:space.xs,borderBottomWidth:1,borderColor:palette.line,backgroundColor:palette.canvas}} role="search">
     <Input accessibilityLabel={zh ? "在页面中查找" : "Find in preview"}
       placeholder={zh ? "查找…" : "Find…"} value={props.query} maxLength={256}

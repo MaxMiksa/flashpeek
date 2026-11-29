@@ -10,7 +10,7 @@ internal sealed partial class PreviewRequest
     // The native launcher writes the owned runner's PID before resuming it.
     // Preserve that binding across in-window navigation and reload.
     internal bool ForceNewWindow { get; set; }
-    internal uint IsolatedPid() { return ReadRunnerMarker(directory, "isolated"); }
+    internal uint IsolatedPid() { return Has("isolated") ? ReadRunnerMarker(directory, "isolated") : 0; }
 
     internal void ResetRecycleLaunch()
     {

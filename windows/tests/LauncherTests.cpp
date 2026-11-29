@@ -82,6 +82,69 @@ bool terminalMarkers() {
     return ok && terminal(folder, false);
 }
 
+bool foregroundActivation() {
+    const auto source = reinterpret_cast<HWND>(1), target = reinterpret_cast<HWND>(2), other = reinterpret_cast<HWND>(3);
+    struct Window {
+        preview_launch::ForegroundIntent intent;
+        HWND foreground, target, other;
+        std::string calls;
+        bool pinned{}, canFocus{}, visible{true}, switchOnRaise{}, switchOnDenial{}, correctFlags{true};
+        bool allowed() const { return visible && intent.permits(foreground, target); }
+        bool topmost() const { return pinned; }
+        bool position(HWND after, UINT flags) {
+            correctFlags &= flags == (SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            calls += after == HWND_TOPMOST ? 'T' : after == HWND_NOTOPMOST ? 'N' : '?';
+            if (after == HWND_TOPMOST && switchOnRaise) switchAway();
+            return true;
+        }
+        void bring() { calls += 'B'; }
+        bool focus() {
+            calls += 'F';
+            if (switchOnDenial) switchAway();
+            return canFocus;
+        }
+        void focusWithAttachedInput() { calls += 'A'; }
+        void switchAway() { foreground = other; intent.observe(other, false); }
+    };
+    const auto fresh = [&] { return Window{{source}, source, target, other, {}}; };
+    using preview_launch::raiseReadyWindow;
+    auto cold = fresh();
+    cold.visible = false;
+    raiseReadyWindow(cold);
+    if (!cold.calls.empty()) return false;
+    cold.visible = cold.canFocus = true;
+    raiseReadyWindow(cold);
+    if (!cold.correctFlags || cold.calls != "TNBF") return false;
+
+    auto pinned = fresh();
+    pinned.pinned = true;
+    pinned.foreground = target; // The runner may activate itself while showing.
+    pinned.intent.observe(target, true);
+    raiseReadyWindow(pinned);
+    if (pinned.calls != "TBFA") return false;
+    pinned.foreground = source;
+    pinned.intent.observe(source, false);
+    raiseReadyWindow(pinned);
+    if (pinned.calls != "TBFA") return false;
+
+    auto cancelled = fresh();
+    cancelled.switchAway();
+    cancelled.foreground = source; // Even switching away and back cancels the old handoff.
+    raiseReadyWindow(cancelled);
+    if (!cancelled.calls.empty()) return false;
+    auto duringRaise = fresh();
+    duringRaise.switchOnRaise = true;
+    raiseReadyWindow(duringRaise);
+    if (duringRaise.calls != "TN") return false;
+    auto denied = fresh();
+    raiseReadyWindow(denied);
+    if (denied.calls != "TNBFA") return false;
+    auto switched = fresh();
+    switched.switchOnDenial = true;
+    raiseReadyWindow(switched);
+    return switched.calls == "TNBF";
+}
+
 int main() {
     const std::wstring root = LR"(C:\Users\Example User\AppData\Roaming\dev.preview.windows\requests\)";
     const std::wstring id = L"01234567-89ab-4cde-8123-456789abcdef";
@@ -116,6 +179,10 @@ int main() {
         !protocolArgument(dismiss + shell) || !protocolArgument(L"D:\\foreign\\request.PREVIEWREQ") ||
         protocolArgument(L".\\file.previewreq") || protocolArgument(L"--version") || protocolArgument(L"D:\\file.txt") ||
         quoteArgument(L"a b\\") != L"\"a b\\\\\"" || quoteArgument(L"a\"b") != L"\"a\\\"b\"") return 1;
-    if (!terminalMarkers() || !stagingJunctions(id) || !protocolChannels()) return 1;
+    if (!terminalMarkers() || !stagingJunctions(id) || !protocolChannels() ||
+        standbyMs(L"") != 2500 || standbyMs(L"0") != 0 || standbyMs(L"125") != 125 ||
+        standbyMs(L"-1") != 2500 || standbyMs(L"999999999999") != 5000) return 1;
+    if (!foregroundActivation()) { std::fputs("Foreground activation regression.\n", stderr); return 1; }
     std::puts("Launcher argument, staging scope, junction, instance channel and terminal marker tests passed.");
+    std::puts("Foreground activation: readiness, pin retention, input fallback and focus departure passed.");
 }

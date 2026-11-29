@@ -94,8 +94,8 @@ function MergedWorksheet(props:GridProps) {
     }}
     style={{...parts.root,flex:1,minHeight:0,overflow:"hidden"}} focusVisibleStyle={{borderColor:palette.link}}
     contentStyle={{height:"100%"}}>
-    <View style={{width:width(),height:"100%",flexShrink:0}}>
-      <View role="row" style={{height:h(),backgroundColor:palette.codeBlock}}>
+    <View style={{flexDirection:"column",width:width(),height:"100%",flexShrink:0}}>
+      <View role="row" style={{width:"100%",height:h(),flexShrink:0,backgroundColor:palette.codeBlock}}>
         <Each of={indices(columns())} key={i => i}>{i => <View role="columnheader" style={{...edge,position:"absolute",
           left:offsets[i()] * scale(),width:(offsets[i() + 1] - offsets[i()]) * scale(),height:h()}}>
           <WorksheetValue columnHeader column={i()} text={grid.headers[i()]} scale={scale()}/>
@@ -104,7 +104,7 @@ function MergedWorksheet(props:GridProps) {
           <WorksheetValue columnHeader column={0} text={grid.headers[0]} scale={scale()}/>
         </View>
       </View>
-      <Scroll ref={ref => { vertical = ref; }} style={{flex:1,minHeight:0}} onScroll={scrollY}>
+      <Scroll ref={ref => { vertical = ref; }} style={{flex:1,width:"100%",minHeight:0}} onScroll={scrollY}>
         <View style={{width:width(),height:grid.rowCount * h()}}>
           <Each of={visible()} key={cell => cellKey(cell.row,cell.column)}>{cell =>
             <View role="cell" style={{...edge,position:"absolute",top:cell().row * h(),
@@ -160,7 +160,7 @@ export function PreviewGrid(props: GridProps) {
     data.set(slice(start, start + rows.length));
   }
   return <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
-    style={props.height === undefined ? { flex:1,minHeight:0 } : { height:n(props.height) }}>
+    style={{width:"100%",flexDirection:"column",...(props.height === undefined ? {flex:1,minHeight:0} : {height:n(props.height)})}}>
     <DataTable style={{flex:1,minHeight:0}}
     accessibilityLabel={props.label} styles={parts} fontSize={n(type.chrome)}
     columns={columns()} data={data().rows} dataStart={data().start} rowCount={grid.rowCount} rowHeight={n(rowHeight)}

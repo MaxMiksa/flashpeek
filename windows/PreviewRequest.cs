@@ -66,15 +66,11 @@ internal sealed partial class PreviewRequest : IDisposable
             drive == DriveType.Ram;
     }
 
-    private static Dictionary<string, object> Metadata(string source, string language, bool folder)
+    private static Dictionary<string, object> Metadata(string source, string language)
     {
-        long size = 0;
-        try { if (!folder) size = new FileInfo(source).Length; } // metadata only, including cloud placeholders
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
         return new Dictionary<string, object> {
             { "name", Path.GetFileName(source) == "" ? Path.GetPathRoot(source).TrimEnd('\\') : Path.GetFileName(source) },
-            { "size", size }, { "openable", false },
+            { "size", 0L }, { "openable", false },
             { "zh", (language ?? CultureInfo.CurrentUICulture.TwoLetterISOLanguageName) == "zh" }
         };
     }
@@ -97,7 +93,7 @@ internal sealed partial class PreviewRequest : IDisposable
         bool folder = (initial & FileAttributes.Directory) != 0;
         if (folder && source.Length > 3) source = source.TrimEnd('\\');
         root = root ?? EnsureRoot();
-        var request = NewRequest(root, source, Metadata(source, language, folder));
+        var request = NewRequest(root, source, Metadata(source, language));
         if (archiveName != null) request.metadata["name"] = archiveName;
         request.readOnlyRequested = readOnly;
         request.strictAccessRequested = strictAccess;
@@ -105,7 +101,6 @@ internal sealed partial class PreviewRequest : IDisposable
         if (cliActions) request.metadata["locatable"] = true;
         bool staged = false, ownsCache = cache == null;
         bool pdf = !folder && String.Equals(Path.GetExtension(source), ".pdf", StringComparison.OrdinalIgnoreCase);
-        cache = cache ?? new PreviewImages(pdf);
         try
         {
             var data = new Dictionary<string, object>(request.metadata);
@@ -116,6 +111,8 @@ internal sealed partial class PreviewRequest : IDisposable
             bool zip = ext == "zip";
             bool archive = PreviewOverview.IsArchive(ext);
             bool office = PreviewOffice.Supports(ext), readingCatalog = false;
+            if (cache == null && (mode != null || playback != null || office && worker != null))
+                cache = new PreviewImages(pdf);
             string failure;
             Action start = begin == null ? (Action)null : () => {
                 if (request.Preparing || !current() || publish != null && !publish()) return;
@@ -127,7 +124,7 @@ internal sealed partial class PreviewRequest : IDisposable
             try
             {
                 if (inaccessible) throw new UnauthorizedAccessException();
-                var attributes = File.GetAttributes(source);
+                var attributes = initial;
                 bool binary = mode != null || archive || office || playback != null;
                 bool unsupported = !binary && !TextExtensions.Contains(ext) && !TextNames.Contains(name);
                 const FileAttributes unsafeLeaf = FileAttributes.Device | FileAttributes.ReparsePoint;
@@ -164,7 +161,7 @@ internal sealed partial class PreviewRequest : IDisposable
                         bool safe = linked != null || (direct != null && PreviewEdit.IsLocalHandle(direct, source, out version));
                         if (safe)
                         {
-                            data["size"] = request.metadata["size"] = stream.Length;
+                            data["size"] = request.metadata["size"] = version.Length;
                             if (linked != null)
                             {
                                 data["readOnlyReason"] = "directory-link";
@@ -189,13 +186,8 @@ internal sealed partial class PreviewRequest : IDisposable
                         }
                         else if (playback != null)
                         {
-                            failure = request.PreparePlayback(stream, decoderPath, version, worker, ext, playback, current, data,
-                                cancellationSignals, forceCopy: archiveName != null);
-                            // Don't invoke the same codec again if probing wedged.
-                            if (failure != null && failure != "timeout" && playback == "video" && current())
-                                failure = request.PrepareImage(stream, decoderPath, root, worker, mode, version, cache, current,
-                                    null, data, cancellationSignals);
-                            if (failure == "playback-staging-timeout") failure = "timeout";
+                            failure = request.PreparePlayback(root, cache, version.Length, decoderPath, version, worker, ext,
+                                playback, current, data, cancellationSignals, forceCopy: archiveName != null);
                         }
                         else if (mode != null)
                         {
@@ -215,7 +207,7 @@ internal sealed partial class PreviewRequest : IDisposable
                         }
                         else
                         {
-                            failure = ReadText(stream, stream.Length, source, ext,
+                            failure = ReadText(stream, version.Length, source, ext,
                                 editMode, readOnly, writable, redirected,
                                 version, data, out request.edit, out request.textPaging) ? null : "invalid-text";
                             if (request.textPaging != null && linked != null) request.textPaging.LinkedPath = linked.ResolvedPath;
@@ -253,6 +245,14 @@ internal sealed partial class PreviewRequest : IDisposable
                     failure.EndsWith("-limit", StringComparison.Ordinal) ? "limit" : "failed";
                 object visual;
                 data.TryGetValue("visualSource", out visual);
+                if (!folder && (long)request.metadata["size"] == 0)
+                {
+                    // For notices without a validated handle (including cloud
+                    // placeholders), recover size from metadata without reading.
+                    try { request.metadata["size"] = new FileInfo(source).Length; }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
                 data = request.Notice(failureKind, failure);
                 if (visual != null) data["visualSource"] = visual;
                 if (failure == "image-codec-unavailable")
@@ -261,7 +261,7 @@ internal sealed partial class PreviewRequest : IDisposable
                 AddFormatNoticeDetail(data, failure, mode);
             }
             request.completeText = data.ContainsKey("body") && !Object.Equals(true, data.ContainsKey("truncated") ? data["truncated"] : null);
-            if (archiveName == null) request.AddReplacementCapabilities(data, current);
+            if (archiveName == null) request.AddReplacementCapabilities(data, folder);
             staged = request.Publish(data, () => current() && (publish == null || publish()) && current());
             if (staged && request.derivativeKey != null && request.image != null)
                 cache.Remember(root, request.derivativeKey.Value, request.image, data);
@@ -274,7 +274,7 @@ internal sealed partial class PreviewRequest : IDisposable
                 try { request.Cancel(); }
                 finally { request.Dispose(); }
             }
-            if (ownsCache) cache.Dispose();
+            if (ownsCache && cache != null) cache.Dispose();
         }
     }
 
@@ -388,14 +388,17 @@ internal sealed partial class PreviewRequest : IDisposable
             throw new IOException("Redirected Preview staging directory.");
         var directory = Path.Combine(root, Guid.NewGuid().ToString("D"));
         Directory.CreateDirectory(directory);
-        return new PreviewRequest(directory, source, AcquireDirectoryLease(directory)) { metadata = metadata };
+        return new PreviewRequest(directory, source, AcquireDirectoryLease(directory, fresh: true)) { metadata = metadata };
     }
 
-    private static FileStream AcquireDirectoryLease(string directory)
+    private static FileStream AcquireDirectoryLease(string directory, bool fresh = false)
     {
         if (PreviewEdit.IsRedirected(directory)) throw new IOException("Redirected Preview request directory.");
         string leases = EnsureLeaseDirectory(Path.GetDirectoryName(directory));
         string path = Path.Combine(leases, Path.GetFileName(directory) + ".lease");
+        // A fresh UUID must not reuse any file, including a reparse point.
+        if (fresh) return new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
+            1, FileOptions.DeleteOnClose);
         try
         {
             if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Device | Cloud)) != 0)
@@ -437,7 +440,7 @@ internal sealed partial class PreviewRequest : IDisposable
             string code = MediaWorker.Failure(mode);
             var data = request.Notice(mode == "raw" ? "unsupported" : "failed", code);
             AddFormatNoticeDetail(data, code, mode);
-            request.AddReplacementCapabilities(data, current);
+            request.AddReplacementCapabilities(data, false);
             staged = request.Publish(data, current);
             return staged ? request : null;
         }
@@ -485,7 +488,7 @@ internal sealed partial class PreviewRequest : IDisposable
         paging = null;
         var bytes = new byte[(int)Math.Min(size, PreviewEdit.TextLimit)];
         int count = Read(stream, bytes);
-        bool truncated = size != count || stream.Length != count;
+        bool truncated = size != count || !writable && stream.Length != count;
         int bom = count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
         Encoding encoding = Utf8;
         string encodingName = "utf-8";
@@ -561,7 +564,8 @@ internal sealed partial class PreviewRequest : IDisposable
             data["textPaging"] = paging.Page("head", 0, paging.End);
         }
         if (ext == "svg") data["visualSource"] = new { kind = "svg" }; // Inert text; consumer must sanitize before rendering.
-        string reason = redirected || PreviewEdit.IsRedirected(path) ? "directory-link" :
+        // The caller has already pinned and validated the path used to open it.
+        string reason = redirected ? "directory-link" :
             encodingName != "utf-8" ? "non-utf8" : truncated ? "truncated" :
             (lf && crlf || cr && (lf || crlf)) ? "mixed-line-endings" : cr ? "cr-line-endings" :
             version.Links != 1 ? "hard-link" : readOnly ? "requested-read-only" :
@@ -880,7 +884,6 @@ internal sealed partial class PreviewRequest : IDisposable
 
     public void Dispose()
     {
-        CancelAdjacentWarmup();
         DropReplacement();
         var session = pdf;
         if (watcher != null) { watcher.Dispose(); watcher = null; }

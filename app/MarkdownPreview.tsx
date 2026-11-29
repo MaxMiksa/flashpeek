@@ -8,19 +8,31 @@ import { dirname, join } from "path";
 import { pathToFileURL } from "url";
 import { diagramBlock, prepareRichMarkdown, slideSections } from "./markdown-rich";
 import type { OfficeImage, OfficeSheet, OfficeSlide } from "./preview-content";
-import { MermaidPreview } from "./ui/MermaidPreview";
 import { documentExceedsTwoViewports, embeddedGridHeight } from "./preview-layout";
 import { worksheetPreview, type ColumnWindow, type Worksheet } from "./worksheet-preview";
 import { ChromeButton } from "./ui/PreviewChrome";
 import { PreviewGrid } from "./ui/PreviewGrid";
 import { chrome, motion, palette, radius, space, type } from "./ui/preview-theme";
 
-const viewport = { flex: 1, minHeight: 0 };
-const verticalInsets = { paddingTop: chrome.height + space.sm, paddingBottom: space.reading };
+const stack = {flexDirection:"column",width:"100%"} as const;
+const viewport = { ...stack,flex:1,minHeight:0 };
 const readingInset = space.xl;
 const column = { width: "100%" } as const;
 const plainViewport = { ...column, minWidth: 0, height: 200, backgroundColor: palette.codeBlock };
 const officeOptions = { ...markdownOptions, links: false, math: false };
+
+function LazyMermaid(props:Parameters<typeof import("./ui/MermaidPreview").MermaidPreview>[0]) {
+  const renderer = signal<typeof import("./ui/MermaidPreview").MermaidPreview | undefined>(undefined);
+  let live = true;
+  cleanup(() => { live = false; });
+  void import("./ui/MermaidPreview").then(module => {
+    if (live) renderer.set(module.MermaidPreview);
+  }).catch(() => {});
+  return <>{() => {
+    const Mermaid = renderer();
+    return Mermaid ? <Mermaid {...props}/> : props.fallback();
+  }}</>;
+}
 
 function PlainBlock(props: { readText: () => string; onFailure: () => void; scale:number }) {
   const text = signal<string | undefined>(undefined);
@@ -163,7 +175,7 @@ function ReadingPreview(props: PreviewProps) {
   const renderCustom = (node: TextViewCustomNode) => {
     if (node.name === diagramBlock && typeof node.data === "string") {
       const code = node.data;
-      return <MermaidPreview code={code} zh={props.zh} scale={props.scale} fallback={() =>
+      return <LazyMermaid code={code} zh={props.zh} scale={props.scale} fallback={() =>
         <TextView document={{blocks:[{type:"codeBlock",language:"mermaid",code}]}} style={column} styles={styles()} selectable/>}/>;
     }
     if (typeof node.data !== "number") return null;
@@ -198,7 +210,7 @@ function ReadingPreview(props: PreviewProps) {
       const document = current === "short" ? shortDocument() : undefined;
       const body = current === "short" ? source : first.text;
       return <Scroll style={viewport} contentOffset={{y:firstOffset}} onScroll={e => { offset = e.offset.y; }}
-        contentStyle={{...verticalInsets,paddingTop:chrome.height + zoom(space.sm),paddingBottom:zoom(space.reading),paddingHorizontal:zoom(readingInset),alignItems:"center"}}>
+        contentStyle={{...stack,paddingTop:chrome.height + zoom(space.sm),paddingBottom:zoom(space.reading),paddingHorizontal:zoom(readingInset),alignItems:"center"}}>
         <TextView markdown={document ? undefined : body} document={document}
           options={props.office ? officeOptions : {...markdownOptions,math:false}}
           links={current === "short" || first.complete ? links : "report"} selectable style={column}
@@ -208,8 +220,8 @@ function ReadingPreview(props: PreviewProps) {
     }
     return <View style={viewport} selectable>
       <List ref={ref => { list = ref; }} each={sections()} estimatedItemSize={zoom(sectionSize * 24)}
-        contentOffset={{ y:firstOffset }} style={viewport} contentStyle={{...verticalInsets,paddingTop:chrome.height + zoom(space.sm),paddingBottom:zoom(space.reading)}}>
-        {section => <View style={{ alignItems: "center", paddingHorizontal:zoom(readingInset),paddingTop:zoom(section().inset) }}>
+        contentOffset={{ y:firstOffset }} style={viewport} contentStyle={{paddingTop:chrome.height + zoom(space.sm),paddingBottom:zoom(space.reading)}}>
+        {section => <View style={{...stack,alignItems:"center",paddingHorizontal:zoom(readingInset),paddingTop:zoom(section().inset)}}>
           <TextView document={section().document} links={links} selectable style={column}
             styles={styles()} renderCustom={renderCustom} renderImage={images ? renderImage : undefined}/>
         </View>}
@@ -264,7 +276,7 @@ function WorkbookPreview(props: { sheets: Worksheet[]; zh: boolean; openingSize:
       if (frame === undefined && bounds.size.width > 0) frame = requestAnimationFrame(() => props.onReady(false));
     }}>
     <View style={{flexDirection:"row",alignItems:"center",gap:space.sm}}>
-      <View style={{flex:1,minWidth:0,gap:space.xs}}>
+      <View style={{flex:1,minWidth:0,flexDirection:"column",gap:space.xs}}>
         <Text style={{color:palette.fg,fontSize:n(type.h3),fontWeight:"600",numberOfLines:1}}>{current().name}</Text>
         <Text style={{color:palette.fg,fontSize:n(type.chrome),numberOfLines:2}}>{current().caption}</Text>
       </View>
@@ -278,9 +290,12 @@ function WorkbookPreview(props: { sheets: Worksheet[]; zh: boolean; openingSize:
       </View> : null}
     </View>
     <Each of={[index()]} key={value => value}>
-      {sheet => props.sheets[sheet()].grid ? <PreviewGrid grid={props.sheets[sheet()].grid!} label={props.sheets[sheet()].name}
-        worksheet scale={props.scale} sheet={props.hints?.[sheet()]} openingWidth={props.openingSize.width - space.md * 2}
-        openingHeight={props.openingSize.height - chrome.height - 76} onActionFocus={props.onActionFocus}/> : null}
+      {sheet => {
+        const grid = props.sheets[sheet()].grid;
+        return grid ? <PreviewGrid grid={grid} label={props.sheets[sheet()].name} worksheet scale={props.scale}
+          sheet={props.hints?.[sheet()]} openingWidth={props.openingSize.width - space.md * 2}
+          openingHeight={props.openingSize.height - chrome.height - 76} onActionFocus={props.onActionFocus}/> : null;
+      }}
     </Each>
   </View>;
 }
@@ -301,17 +316,17 @@ function SlidesPreview(props:PreviewProps & {slides:OfficeSlide[]}) {
   const n = (size:number) => size * props.scale;
   let ready:number | undefined;
   cleanup(() => cancelAnimationFrame(ready));
-  return <View style={{...viewport,paddingTop:chrome.height + space.xs,flexDirection:"row"}}
+  return <View style={{flex:1,minHeight:0,width:"100%",paddingTop:chrome.height + space.xs,flexDirection:"row"}}
     onLayout={({bounds}) => {
       if (ready === undefined && bounds.size.width > 0) ready = requestAnimationFrame(() => props.onReady(false));
     }}>
     <List each={props.slides} keyExtractor={slide => String(slide.index)} estimatedItemSize={n(88)}
       accessibilityLabel={props.zh ? "幻灯片导航" : "Slide navigation"}
       onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
-      style={{width:n(150),maxWidth:"40%",borderRightWidth:1,borderColor:palette.line,paddingHorizontal:n(space.xs)}}>
+      style={{flexDirection:"column",width:n(150),maxWidth:"40%",borderRightWidth:1,borderColor:palette.line,paddingHorizontal:n(space.xs)}}>
       {slide => <Button accessibilityLabel={`${props.zh ? "幻灯片" : "Slide"} ${slide().index}: ${slide().title}`}
         selected={selected() === slide().index} onPress={() => selected.set(slide().index)}
-        style={{minHeight:n(86),justifyContent:"center",padding:n(space.sm),gap:n(space.xs),
+        style={{...stack,minHeight:n(86),justifyContent:"center",padding:n(space.sm),gap:n(space.xs),
           borderBottomWidth:1,borderColor:palette.line,backgroundColor:selected() === slide().index ? palette.selected : palette.canvas}}
         hoverStyle={{backgroundColor:palette.hover}} focusVisibleStyle={{backgroundColor:palette.hover}}>
         <Text style={{color:palette.fg,fontSize:n(type.chrome),fontWeight:"600",numberOfLines:2}}>
@@ -322,7 +337,7 @@ function SlidesPreview(props:PreviewProps & {slides:OfficeSlide[]}) {
       </Button>}
     </List>
     <Each of={[selected()]} key={index => index}>{index => <Scroll style={{flex:1,minWidth:0}}
-      contentStyle={{paddingHorizontal:n(space.lg),paddingVertical:n(space.sm)}}>
+      contentStyle={{...stack,paddingHorizontal:n(space.lg),paddingVertical:n(space.sm)}}>
       {sections.has(index()) ? <TextView markdown={sections.get(index())!} options={officeOptions}
         links="report" selectable styles={readingStyles(props.styles,props.scale)}/> :
         <Text style={{color:palette.fg,fontSize:n(type.body)}}>{props.zh ? "此页超出正文预览范围。" : "This slide is outside the excerpt."}</Text>}

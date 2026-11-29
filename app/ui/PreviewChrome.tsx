@@ -1,5 +1,6 @@
 import { Image, Text, View, effect, reduceMotion, signal, untracked } from "nsh";
-import { Button, Tooltip } from "nsh/base";
+import { Button, Toggle, ToggleGroup, Tooltip } from "nsh/base";
+import type { OverviewSort } from "../preview-preferences";
 import { chrome, motion, palette, radius, shortcuts, space, type } from "./preview-theme";
 
 const icons = {
@@ -13,6 +14,8 @@ const icons = {
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   previous: '<path d="m15 18-6-6 6-6"/>',
   next: '<path d="m9 18 6-6-6-6"/>',
+  ascending: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
+  descending: '<path d="M12 5v14m-6-6 6 6 6-6"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   outline: '<path d="M4 6h16M8 12h12M8 18h12"/>',
   text: '<path d="M4 7V4h16v3M12 4v16m-4 0h8"/>',
@@ -79,6 +82,28 @@ export function ChromeTextButton(props: {label:string; onPress:() => void; disab
     hoverStyle={hoverStyle} activeStyle={pressedStyle} focusVisibleStyle={focusStyle} disabledStyle={{opacity:0.45}}>
     <Text style={{color:palette.fg,fontSize:n(type.chrome),numberOfLines:1}}>{props.label}</Text>
   </Button>;
+}
+
+export function OverviewSortControl(props:{sort:OverviewSort | null; zh:boolean; scale:number; onSort:(sort:OverviewSort) => void}) {
+  const n = (size:number) => size * props.scale;
+  const segment = (key:OverviewSort["key"], label:string) => {
+    const selected = () => props.sort?.key === key;
+    return <Toggle pressed={selected()} pressedStyle={{backgroundColor:palette.selected}}
+      accessibilityLabel={selected() ? label + (props.sort?.asc ?
+        (props.zh ? "，升序" : ", ascending") : (props.zh ? "，降序" : ", descending")) : label}
+      onChange={() => props.onSort({key,asc:selected() ? !props.sort?.asc : key === "name"})}
+      style={{flexDirection:"row",alignItems:"center",height:n(24),gap:n(space.xs),paddingHorizontal:n(space.xs + 2),
+        borderRadius:radius.control}} hoverStyle={hoverStyle} activeStyle={pressedStyle} focusVisibleStyle={focusStyle}>
+      <Text style={{fontSize:n(type.small),color:palette.fg,numberOfLines:1}}>{label}</Text>
+      {selected() ? <Icon name={props.sort?.asc ? "ascending" : "descending"} size={n(11)}/> : null}
+    </Toggle>;
+  };
+  return <ToggleGroup style={{flexDirection:"row",alignItems:"center",flexShrink:0,padding:2,
+    borderWidth:1,borderColor:palette.line,borderRadius:radius.control + 2,backgroundColor:palette.codeBlock}}>
+    {segment("name",props.zh ? "名称" : "Name")}
+    {segment("size",props.zh ? "大小" : "Size")}
+    {segment("modified",props.zh ? "修改时间" : "Modified")}
+  </ToggleGroup>;
 }
 
 export function PreviewChrome(props: {
@@ -162,12 +187,24 @@ export function PreviewChrome(props: {
 }
 
 export function PreviewNotice(props: { label: string; warning?: boolean; docked?: boolean;
-  actions?: {label:string; onPress:() => void}[]; onActionFocus?: (focused:boolean) => void }) {
+  actions?: {label:string; onPress:() => void}[]; onActionFocus?: (focused:boolean) => void;
+  dismissLabel?:string; onDismiss?:() => void }) {
+  if (props.onDismiss) return <View onFocusIn={() => props.onActionFocus?.(true)} onFocusOut={() => props.onActionFocus?.(false)}
+    style={{flexShrink:0,paddingRight:space.md,paddingBottom:space.md,
+      flexDirection:"column",alignItems:"flex-end",pointerEvents:"box-none"}}>
+    <Button onPress={props.onDismiss} accessibilityLabel={props.label} accessibilityHint={props.dismissLabel}
+      style={{maxWidth:"80%",flexDirection:"row",alignItems:"center",gap:space.sm,paddingVertical:space.xs,paddingHorizontal:space.sm,
+        backgroundColor:palette.floatingControl,borderWidth:1,borderColor:palette.glassEdge,borderRadius:radius.control}}
+      hoverStyle={hoverStyle} activeStyle={pressedStyle} focusVisibleStyle={focusStyle}>
+      <Text accessibilityLiveRegion="polite" style={{flexShrink:1,minWidth:0,fontSize:type.chrome,color:palette.fg}}>{props.label}</Text>
+      <Icon name="close" size={13}/>
+    </Button>
+  </View>;
   return <View accessibilityLiveRegion={props.warning ? "assertive" : "polite"}
     role={props.warning ? "alert" : undefined}
     style={props.docked
-      ? {paddingHorizontal:space.md,paddingBottom:space.md,alignItems:"flex-end",pointerEvents:props.actions ? "box-none" : "none"}
-      : {position:"absolute",zIndex:1,bottom:space.md,left:space.md,right:space.md,alignItems:"flex-end",pointerEvents:"none"}}>
+      ? {flexDirection:"column",width:"100%",paddingHorizontal:space.md,paddingBottom:space.md,alignItems:"flex-end",pointerEvents:props.actions ? "box-none" : "none"}
+      : {position:"absolute",flexDirection:"column",zIndex:1,bottom:space.md,left:space.md,right:space.md,alignItems:"flex-end",pointerEvents:"none"}}>
     <View onFocusIn={() => props.onActionFocus?.(true)} onFocusOut={() => props.onActionFocus?.(false)}
       style={{maxWidth:"100%",paddingVertical:space.xs,paddingHorizontal:space.sm,
       flexDirection:"row",alignItems:"center",flexWrap:"wrap",gap:space.xs,
@@ -182,9 +219,9 @@ export function PreviewNotice(props: { label: string; warning?: boolean; docked?
 }
 
 export function PreviewStatus(props: { name: string; size: string; reason: string; detail?: string }) {
-  return <View style={{flex:1,justifyContent:"center",paddingTop:chrome.height,paddingBottom:space.md,
+  return <View style={{flex:1,width:"100%",flexDirection:"column",justifyContent:"center",paddingTop:chrome.height,paddingBottom:space.md,
     paddingHorizontal:space.lg}}>
-    <View style={{gap:space.xs,padding:space.md,backgroundColor:palette.notice,
+    <View style={{width:"100%",flexDirection:"column",gap:space.xs,padding:space.md,backgroundColor:palette.notice,
       borderWidth:1,borderColor:palette.line,borderRadius:radius.control}}>
       <View style={{flexDirection:"row",alignItems:"center",gap:space.md}}>
         <Text style={{fontSize:type.body,fontWeight:"600",color:palette.fg,flexShrink:1,minWidth:0,

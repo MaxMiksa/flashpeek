@@ -221,7 +221,6 @@ internal unsafe sealed class PreviewRequestHost
         PreviewRequest request = null;
         try
         {
-            if (active != null) active.CancelAdjacentWarmup();
             if (!Current(input) || !view.StillFocused()) return;
             string selected = selection.Read(view);
             if (!Current(input) || !view.StillFocused()) return;
@@ -364,7 +363,6 @@ internal unsafe sealed class PreviewRequestHost
             if (pendingComparison)
             {
                 comparisons.Add(pending);
-                pending.WarmAdjacent();
                 pending = null;
                 pendingComparison = false;
                 Wake();
@@ -376,7 +374,6 @@ internal unsafe sealed class PreviewRequestHost
                 else active.Dispose();
             }
             active = pending;
-            active.WarmAdjacent();
             activeSelection = active.Original;
             pending = null;
             activeView = pendingView;
@@ -446,16 +443,18 @@ internal unsafe sealed class PreviewRequestHost
         {
             request.Dispose();
             request = next;
-            request.WarmAdjacent();
             Wake();
         }
         bool fileAction = request.Has("open") || request.Has("locate");
-        uint pid = request.IsolatedPid();
+        // A hidden renderer may stay warm, but never keep its old broker
+        // session alive. "closed" acknowledges player teardown, not process exit.
+        bool terminal = fileAction || request.Has("closed") || request.Has("failed") || request.Has("cancelled");
+        uint pid = terminal ? 0 : request.IsolatedPid();
         bool exited = false;
         if (pid != 0)
             using (var runner = PreviewRequest.OpenRunner(Path.Combine(Path.GetDirectoryName(viewer), "Preview.Runner.exe"), pid))
                 exited = runner == null;
-        if (fileAction || exited || request.Has("closed") || request.Has("failed") || request.Has("cancelled"))
+        if (terminal || exited)
         {
             var ended = request;
             request = null;

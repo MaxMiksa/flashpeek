@@ -162,7 +162,6 @@ internal sealed class PreviewCli
 
     internal static int Worker(string[] args)
     {
-        Console.OutputEncoding = new UTF8Encoding(false);
         MakeStreamsPrivate();
         bool reported = false;
         PreviewCli options = null;
@@ -189,7 +188,14 @@ internal sealed class PreviewCli
     private static void Report(string message)
     {
         // Losing the CLI's pipe (e.g. Ctrl+C) is not a reason to interrupt a live editor.
-        try { Console.WriteLine(message.Replace('\r', ' ').Replace('\n', ' ')); }
+        // This GUI worker has redirected stdout but no console code page to set.
+        try
+        {
+            var bytes = Encoding.UTF8.GetBytes(message.Replace('\r', ' ').Replace('\n', ' ') + "\r\n");
+            var pipe = Console.OpenStandardOutput();
+            pipe.Write(bytes, 0, bytes.Length);
+            pipe.Flush();
+        }
         catch (IOException) { }
     }
 
@@ -199,7 +205,6 @@ internal sealed class PreviewCli
         string viewer = Path.Combine(folder, "Preview.exe");
         string worker = Path.Combine(folder, "PreviewMedia.exe");
         string root = PreviewRequest.EnsureRoot(cli: true);
-        PreviewRequest.SchedulePrune(cli: true);
         var request = PreviewRequest.Stage(Target, root, worker, readOnly: ReadOnly, language: Language, cliActions: true);
         if (request == null) throw new IOException("Could not stage the local file.");
         request.ForceNewWindow = NewWindow;
@@ -207,7 +212,12 @@ internal sealed class PreviewCli
         {
             bool retried = false, fallback = false;
             bool announced = false;
-            Action announce = () => { if (!announced) { opened(); announced = true; } };
+            Action announce = () => {
+                if (announced) return;
+                opened();
+                announced = true;
+                PreviewRequest.SchedulePrune(cli: true);
+            };
             using (var changed = new AutoResetEvent(false))
             {
                 for (;;)
@@ -280,7 +290,6 @@ internal sealed class PreviewCli
                         {
                             request.Dispose();
                             request = next;
-                            request.WarmAdjacent();
                         }
                     }
                     if (request.Has("closed") || request.Has("open") || request.Has("locate"))
@@ -298,7 +307,6 @@ internal sealed class PreviewCli
                         string executable = Path.Combine(Path.GetDirectoryName(viewer), "Preview.Runner.exe");
                         uint isolated = request.IsolatedPid();
                         runner = isolated != 0 ? PreviewRequest.OpenRunner(executable, isolated) : FindRunner(executable, out window);
-                        request.WarmAdjacent();
                         opened();
                     }
                     if (ready)
@@ -340,9 +348,10 @@ internal sealed class PreviewCli
         window = IntPtr.Zero;
         for (var candidate = IntPtr.Zero; (candidate = FindWindowEx(IntPtr.Zero, candidate, "NshWindow", null)) != IntPtr.Zero;)
         {
-            if (!IsWindowVisible(candidate) || GetProp(candidate, RunnerChannel) == IntPtr.Zero) continue;
+            if (!IsWindowVisible(candidate) || GetProp(candidate, RunnerChannel) != IntPtr.Zero) continue;
             int pid;
             GetWindowThreadProcessId(candidate, out pid);
+            if (pid == 0 || !HasReceiver(pid)) continue;
             Process process = null;
             try
             {
@@ -360,6 +369,18 @@ internal sealed class PreviewCli
             finally { if (process != null) process.Dispose(); }
         }
         return null;
+    }
+
+    private static bool HasReceiver(int pid)
+    {
+        // The NSH channel property is on a separate hidden window of the same process.
+        for (var receiver = IntPtr.Zero; (receiver = FindWindowEx(IntPtr.Zero, receiver, "NshWindow", null)) != IntPtr.Zero;)
+        {
+            if (GetProp(receiver, RunnerChannel) == IntPtr.Zero) continue;
+            int receiverPid;
+            if (GetWindowThreadProcessId(receiver, out receiverPid) != 0 && receiverPid == pid) return true;
+        }
+        return false;
     }
 
     private static bool Expected(Exception error)

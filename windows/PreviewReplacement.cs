@@ -22,14 +22,13 @@ internal sealed partial class PreviewRequest
         return candidate;
     }
 
-    private void AddReplacementCapabilities(Dictionary<string, object> data, Func<bool> current)
+    private void AddReplacementCapabilities(Dictionary<string, object> data, bool folder)
     {
-        var adjacent = FindAdjacent(current);
-        if (adjacent != null)
-        {
-            data["navigable"] = new { previous = adjacent.previous != null, next = adjacent.next != null };
-            warmNext = adjacent.next;
-        }
+        // These flags advertise the command, not a directory snapshot. The
+        // broker resolves the requested direction (or returns unavailable)
+        // only on navigation. No enumeration or prefetch competes with paint.
+        if (!folder || Path.GetDirectoryName(Original) != null)
+            data["navigable"] = new { previous = true, next = true };
         if (edit != null) data["reloadable"] = true;
     }
 
@@ -68,7 +67,6 @@ internal sealed partial class PreviewRequest
         bool reload = Has("reload.json");
         string operation = reload ? "reload" : "navigate";
         if (!reload && !Has("navigate.json")) return null;
-        CancelAdjacentWarmup();
         try
         {
             long revision;

@@ -24,12 +24,12 @@
     "application": true,
     "audio": true,
     "clipboard": true,
-    "process": { "env": ["PREVIEW_LAUNCH", "PREVIEW_LAUNCH_MONITOR", "LOCALAPPDATA"] },
+    "process": { "env": ["PREVIEW_LAUNCH", "PREVIEW_LAUNCH_MONITOR", "PREVIEW_WARM_STANDBY_MS"] },
     "openUrl": {"schemes":["http","https"]},
     "windows": {"kinds":["normal"],"levels":["normal","floating"],"max":1},
     "fs": {
-      "read":["${dataDir}/requests","${dataDir}/top-bar.preference","${homeDir}/AppData/Local/Preview/update-state.json"],
-      "write":["${dataDir}/requests","${dataDir}/top-bar.preference","${dataDir}/top-bar.preference.tmp"]
+      "read":["${dataDir}/requests","${dataDir}/top-bar.preference","${homeDir}/Preview"],
+      "write":["${dataDir}/requests","${homeDir}/Preview"]
     }
   }
 }

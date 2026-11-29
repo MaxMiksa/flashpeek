@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Threading;
 using System.Web.Script.Serialization;
 
 internal sealed partial class PreviewRequest
@@ -53,87 +52,6 @@ internal sealed partial class PreviewRequest
         int natural = StrCmpLogicalW(a, b);
         return natural == 0 ? StringComparer.OrdinalIgnoreCase.Compare(a, b) : natural;
     }
-
-    private string warmNext;
-    private Timer warmTimer;
-    private volatile bool warmCancelled;
-    private readonly object warmIoGate = new object();
-    private IntPtr warmIoThread;
-
-    internal void WarmAdjacent()
-    {
-        string next = warmNext;
-        if (next == null || warmCancelled || !LiveSession()) return;
-        warmNext = null;
-        // Only the OS page cache is warmed. Never retain file data or trust
-        // this probe when the user actually navigates.
-        warmTimer = new Timer(ignored => {
-            var clock = Stopwatch.StartNew();
-            Func<bool> current = () => !warmCancelled && clock.ElapsedMilliseconds < 25 && LiveSession();
-            try
-            {
-                lock (warmIoGate)
-                {
-                    if (warmCancelled) return;
-                    // CancelSynchronousIo needs THREAD_TERMINATE. This handle
-                    // refers only to this callback's own thread, until it returns.
-                    warmIoThread = OpenThread(1, false, GetCurrentThreadId());
-                    if (warmIoThread == IntPtr.Zero) return;
-                }
-                using (var budget = new Timer(unused => CancelWarmIo(), null, 25, Timeout.Infinite))
-                {
-                    if (!current() || !IsLocalPath(next)) return;
-                    using (PreviewOverview.PinParents(next))
-                    {
-                        if (!current() || (File.GetAttributes(next) & (Cloud | NonFile | FileAttributes.ReparsePoint)) != 0 ||
-                            !current()) return;
-                        using (var file = PreviewLinkedFile.OpenLocal(next, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                        {
-                            PreviewEdit.Version version;
-                            if (current() && PreviewEdit.IsLocalHandle(file, next, out version) && file.Length > 0 &&
-                                file.Length <= 64 * 1024 && current())
-                            {
-                                int count = (int)Math.Min(file.Length, 4096);
-                                file.Read(new byte[count], 0, count);
-                            }
-                        }
-                    }
-                }
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            finally
-            {
-                lock (warmIoGate)
-                {
-                    if (warmIoThread != IntPtr.Zero) CloseWarmThread(warmIoThread);
-                    warmIoThread = IntPtr.Zero;
-                }
-                var timer = Interlocked.Exchange(ref warmTimer, null);
-                if (timer != null) timer.Dispose();
-            }
-        }, null, 150, Timeout.Infinite);
-    }
-
-    internal void CancelAdjacentWarmup()
-    {
-        warmCancelled = true;
-        warmNext = null;
-        var timer = Interlocked.Exchange(ref warmTimer, null);
-        if (timer != null) timer.Dispose();
-        CancelWarmIo();
-    }
-
-    private void CancelWarmIo()
-    {
-        lock (warmIoGate)
-            if (warmIoThread != IntPtr.Zero) CancelSynchronousIo(warmIoThread);
-    }
-
-    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
-    [DllImport("kernel32.dll")] private static extern IntPtr OpenThread(uint access, bool inherit, uint id);
-    [DllImport("kernel32.dll")] private static extern bool CancelSynchronousIo(IntPtr thread);
-    [DllImport("kernel32.dll", EntryPoint = "CloseHandle")] private static extern bool CloseWarmThread(IntPtr thread);
 
     private int folderPageCount;
     private const string FolderPagePrefix = "folder-page-";

@@ -521,25 +521,27 @@ std::vector<SampleAt> samples(UINT count, int offset, int span, UINT limit, UINT
     return result;
 }
 
-template<bool continuous>
+template<bool continuous, bool packed = false>
 Raster videoRaster(IMFMediaBuffer* buffer, IMFMediaType* type, Size full, WICRect crop,
     Size target, Orientation orientation) {
-    UINT stride = MFGetAttributeUINT32(type, MF_MT_DEFAULT_STRIDE, full.w);
+    constexpr UINT lumaStep = packed ? 2 : 1, chromaStep = packed ? 4 : 2;
+    const UINT uvWidth = (full.w + 1) / 2, uvHeight = packed ? full.h : (full.h + 1) / 2;
+    const UINT rowBytes = uvWidth * chromaStep;
+    UINT stride = MFGetAttributeUINT32(type, MF_MT_DEFAULT_STRIDE, rowBytes);
     require(stride <= 65536);
     const FrameLock lock(buffer, static_cast<LONG>(stride));
-    const UINT uvWidth = (full.w + 1) / 2, uvHeight = (full.h + 1) / 2;
-    require(lock.scan && lock.base && lock.pitch >= static_cast<LONG>(uvWidth * 2) && lock.pitch <= 65536);
+    require(lock.scan && lock.base && lock.pitch >= static_cast<LONG>(rowBytes) && lock.pitch <= 65536);
     const auto offset = reinterpret_cast<UINT_PTR>(lock.scan) - reinterpret_cast<UINT_PTR>(lock.base);
     const auto pitch = static_cast<UINT>(lock.pitch);
-    require(offset <= lock.length && ULONGLONG(pitch) * (full.h + uvHeight - 1) + uvWidth * 2 <= lock.length - offset);
-    const BYTE* uv = lock.scan + pitch * full.h;
+    require(offset <= lock.length && ULONGLONG(pitch) * ((packed ? 0 : full.h) + uvHeight - 1) + rowBytes <= lock.length - offset);
+    const BYTE* uv = packed ? lock.scan : lock.scan + pitch * full.h;
     const auto siting = MFGetAttributeUINT32(type, MF_MT_VIDEO_CHROMA_SITING, MFVideoChromaSubsampling_MPEG2);
     const auto xs = samples(target.w, crop.X, crop.Width, full.w, 1, 0);
     const auto ys = samples(target.h, crop.Y, crop.Height, full.h, 1, 0);
     const auto us = samples(target.w, crop.X, crop.Width, uvWidth, 2,
         siting & MFVideoChromaSubsampling_Horizontally_Cosited ? 0. : .5);
-    const auto vs = samples(target.h, crop.Y, crop.Height, uvHeight, 2,
-        siting & MFVideoChromaSubsampling_Vertically_Cosited ? 0. : .5);
+    const auto vs = samples(target.h, crop.Y, crop.Height, uvHeight, packed ? 1 : 2,
+        packed || (siting & MFVideoChromaSubsampling_Vertically_Cosited) ? 0. : .5);
     const UINT matrix = MFGetAttributeUINT32(type, MF_MT_YUV_MATRIX, MFVideoTransferMatrix_Unknown);
     const bool bt709 = matrix == MFVideoTransferMatrix_BT709 ||
         (matrix == MFVideoTransferMatrix_Unknown && full.h >= 720);
@@ -559,10 +561,11 @@ Raster videoRaster(IMFMediaBuffer* buffer, IMFMediaType* type, Size full, WICRec
         const BYTE *uvTop = uv + pitch * sv.low, *uvBottom = uv + pitch * sv.high;
         for (UINT x = 0; x < target.w; ++x) {
             const auto sx = xs[x], su = us[x];
-            const int luma = cy * (sy.lerp(sx.lerp(top[sx.low], top[sx.high]),
-                sx.lerp(bottom[sx.low], bottom[sx.high])) - (fullRange ? 0 : 16));
+            const int luma = cy * (sy.lerp(sx.lerp(top[sx.low * lumaStep], top[sx.high * lumaStep]),
+                sx.lerp(bottom[sx.low * lumaStep], bottom[sx.high * lumaStep])) - (fullRange ? 0 : 16));
             const auto chroma = [&](UINT plane) {
-                const UINT a = su.low * 2 + plane, b = su.high * 2 + plane;
+                const UINT component = packed ? plane * 2 + 1 : plane;
+                const UINT a = su.low * chromaStep + component, b = su.high * chromaStep + component;
                 return sv.lerp(su.lerp(uvTop[a], uvTop[b]), su.lerp(uvBottom[a], uvBottom[b])) - 128;
             };
             const int u = chroma(0), v = chroma(1);
@@ -580,16 +583,14 @@ const wchar_t* mediaMime(Source* source, std::wstring_view ext, LONGLONG* editOf
 
 #include "VideoFrame.inl"
 
-Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std::wstring_view ext,
-    FrameInfo* frame = nullptr) {
-    auto source = openLocal(path, frame ? 128ull << 20 : maxVideoRead);
-    if (frame && source->Length() > (128ull << 20)) throw Limit::Bytes;
-    require(ext == L"mp4" || ext == L"m4v" || ext == L"mov" || ext == L"webm" || ext == L"mkv");
-    LONGLONG editOffset = -1;
-    const auto mime = mediaMime(source.Get(), ext, frame ? &editOffset : nullptr);
-    Foundation media;
+bool videoExtension(std::wstring_view ext) {
+    return ext == L"mp4" || ext == L"m4v" || ext == L"mov" || ext == L"webm" || ext == L"mkv";
+}
+
+ComPtr<IMFSourceReader> sourceReader(Source* source, std::wstring_view ext, const wchar_t* mime,
+    bool thumbnail, bool converters) {
     ComPtr<IMFByteStream> bytes;
-    check(MFCreateMFByteStreamOnStreamEx(source.Get(), &bytes));
+    check(MFCreateMFByteStreamOnStreamEx(source, &bytes));
     ComPtr<IMFAttributes> streamInfo;
     check(bytes.As(&streamInfo));
     const auto hint = std::wstring(L"media.") + std::wstring(ext);
@@ -597,10 +598,23 @@ Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std
     check(streamInfo->SetString(MF_BYTESTREAM_CONTENT_TYPE, mime));
     ComPtr<IMFAttributes> options;
     check(MFCreateAttributes(&options, 2));
-    if (!frame) check(options->SetUINT32(MF_LOW_LATENCY, TRUE));
-    check(options->SetUINT32(MF_READWRITE_DISABLE_CONVERTERS, TRUE));
+    if (thumbnail) check(options->SetUINT32(MF_LOW_LATENCY, TRUE));
+    if (!converters) check(options->SetUINT32(MF_READWRITE_DISABLE_CONVERTERS, TRUE));
     ComPtr<IMFSourceReader> reader;
     check(MFCreateSourceReaderFromByteStream(bytes.Get(), options.Get(), &reader));
+    return reader;
+}
+
+ComPtr<IMFMediaType> decodedType(bool video) {
+    ComPtr<IMFMediaType> type;
+    check(MFCreateMediaType(&type));
+    check(type->SetGUID(MF_MT_MAJOR_TYPE, video ? MFMediaType_Video : MFMediaType_Audio));
+    check(type->SetGUID(MF_MT_SUBTYPE, video ? MFVideoFormat_NV12 : MFAudioFormat_PCM));
+    return type;
+}
+
+Result renderPoster(IWICImagingFactory* wic, ComPtr<IMFSourceReader>& reader, IStream* output,
+    FrameInfo* frame, LONGLONG editOffset, bool nv12Rejected = false) {
     constexpr DWORD video = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
     check(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE));
     check(reader->SetStreamSelection(video, TRUE));
@@ -612,11 +626,15 @@ Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std
     const Size original = full;
     const auto nativeArea = visibleArea(native.Get(), original);
     const UINT rotation = MFGetAttributeUINT32(native.Get(), MF_MT_VIDEO_ROTATION, 0);
-    ComPtr<IMFMediaType> outputType;
-    check(MFCreateMediaType(&outputType));
-    check(outputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
-    check(outputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12));
-    check(reader->SetCurrentMediaType(video, nullptr, outputType.Get()));
+    auto outputType = decodedType(true);
+    const auto status = nv12Rejected ? MF_E_INVALIDMEDIATYPE : reader->SetCurrentMediaType(video, nullptr, outputType.Get());
+    if (FAILED(status)) {
+        if (frame) throw status;
+        // A decoder that can't negotiate the playback format may still
+        // supply packed 4:2:2 for a still, on the very same reader.
+        check(outputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_YUY2));
+        check(reader->SetCurrentMediaType(video, nullptr, outputType.Get()));
+    }
     ComPtr<ICodecAPI> codecApi;
     if (SUCCEEDED(reader->GetServiceForStream(video, GUID_NULL, IID_PPV_ARGS(&codecApi)))) {
         VARIANT option{};
@@ -655,15 +673,34 @@ Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std
         rotation == MFVideoRotationFormat_180 ? Orientation::halfTurn :
         rotation == MFVideoRotationFormat_270 ? Orientation::counterclockwise : Orientation::normal;
     const auto target = bounded(visible);
-    auto raster = orientation == Orientation::normal
-        ? videoRaster<true>(buffer.Get(), outputType.Get(), full, crop, target, orientation)
-        : videoRaster<false>(buffer.Get(), outputType.Get(), full, crop, target, orientation);
+    GUID subtype{};
+    check(outputType->GetGUID(MF_MT_SUBTYPE, &subtype));
+    require(subtype == MFVideoFormat_NV12 || subtype == MFVideoFormat_YUY2);
+    auto raster = subtype == MFVideoFormat_YUY2 ?
+        (orientation == Orientation::normal
+            ? videoRaster<true, true>(buffer.Get(), outputType.Get(), full, crop, target, orientation)
+            : videoRaster<false, true>(buffer.Get(), outputType.Get(), full, crop, target, orientation)) :
+        (orientation == Orientation::normal
+            ? videoRaster<true>(buffer.Get(), outputType.Get(), full, crop, target, orientation)
+            : videoRaster<false>(buffer.Get(), outputType.Get(), full, crop, target, orientation));
     buffer.Reset();
     sample.Reset();
     reader.Reset();
     const auto result = encode(wic, raster, visible, output, false, orientation);
     if (frame && frame->copy) frame->raster = std::make_unique<Raster>(std::move(raster));
     return result;
+}
+
+Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std::wstring_view ext,
+    FrameInfo* frame) {
+    require(videoExtension(ext));
+    auto source = openLocal(path, frame ? 128ull << 20 : maxVideoRead);
+    if (source->Length() > (128ull << 20)) throw Limit::Bytes;
+    LONGLONG editOffset = -1;
+    const auto mime = mediaMime(source.Get(), ext, frame ? &editOffset : nullptr);
+    Foundation media;
+    auto reader = sourceReader(source.Get(), ext, mime, !frame, false);
+    return renderPoster(wic, reader, output, frame, editOffset);
 }
 
 DWORD be32(const BYTE* p) {
@@ -795,44 +832,83 @@ const wchar_t* mediaMime(Source* source, std::wstring_view ext, LONGLONG* editOf
     return mime;
 }
 
-void probe(const wchar_t* path, std::wstring_view ext) {
-    constexpr ULONGLONG playbackLimit = 128ull << 20;
-    auto source = openLocal(path, maxVideoRead);
-    if (source->Length() > playbackLimit) throw Limit::Bytes;
-    const auto mime = mediaMime(source.Get(), ext);
-    const bool video = ext == L"mp4" || ext == L"m4v" || ext == L"mov" || ext == L"webm" || ext == L"mkv";
-
-    Foundation media;
-    ComPtr<IMFByteStream> bytes;
-    check(MFCreateMFByteStreamOnStreamEx(source.Get(), &bytes));
-    ComPtr<IMFAttributes> info;
-    check(bytes.As(&info));
-    const auto hint = std::wstring(L"media.") + std::wstring(ext);
-    check(info->SetString(MF_BYTESTREAM_ORIGIN_NAME, hint.c_str()));
-    check(info->SetString(MF_BYTESTREAM_CONTENT_TYPE, mime));
-    ComPtr<IMFSourceReader> reader;
-    check(MFCreateSourceReaderFromByteStream(bytes.Get(), nullptr, &reader));
+bool playable(IMFSourceReader* reader, bool video, Size& dimensions, ULONGLONG& duration,
+    bool fallback, bool& decoderRejected) {
     ComPtr<IMFMediaType> native;
     const auto stream = static_cast<DWORD>(video ? MF_SOURCE_READER_FIRST_VIDEO_STREAM : MF_SOURCE_READER_FIRST_AUDIO_STREAM);
     check(reader->GetNativeMediaType(stream, 0, &native));
-    Size dimensions{};
     if (video) {
         check(MFGetAttributeSize(native.Get(), MF_MT_FRAME_SIZE, &dimensions.w, &dimensions.h));
         if (!dimensions.w || !dimensions.h || dimensions.w > 2048 || dimensions.h > 2048 ||
-            dimensions.w * dimensions.h > 3000000) throw Limit::Pixels;
+            dimensions.w * dimensions.h > 3000000) {
+            if (fallback) return false;
+            throw Limit::Pixels;
+        }
     }
-    // A native track alone doesn't establish that a decoder is present.
-    ComPtr<IMFMediaType> decoded;
-    check(MFCreateMediaType(&decoded));
-    check(decoded->SetGUID(MF_MT_MAJOR_TYPE, video ? MFMediaType_Video : MFMediaType_Audio));
-    check(decoded->SetGUID(MF_MT_SUBTYPE, video ? MFVideoFormat_NV12 : MFAudioFormat_PCM));
-    check(reader->SetCurrentMediaType(stream, nullptr, decoded.Get()));
     PROPVARIANT value{};
-    check(reader->GetPresentationAttribute(static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE), MF_PD_DURATION, &value));
-    const auto duration = value.vt == VT_UI8 ? value.uhVal.QuadPart : 0;
+    const auto status = reader->GetPresentationAttribute(static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE), MF_PD_DURATION, &value);
+    duration = SUCCEEDED(status) && value.vt == VT_UI8 ? value.uhVal.QuadPart : 0;
     PropVariantClear(&value);
-    require(duration >= 10000 && duration <= 7ull * 24 * 60 * 60 * 10000000);
-    std::printf("{\"durationMs\":%llu,\"width\":%u,\"height\":%u}\n", duration / 10000, dimensions.w, dimensions.h);
+    if (duration < 10000 || duration > 7ull * 24 * 60 * 60 * 10000000) return false;
+    // A native track alone doesn't establish that a decoder is present.
+    decoderRejected = FAILED(reader->SetCurrentMediaType(stream, nullptr, decodedType(video).Get()));
+    return !decoderRejected;
+}
+
+ULONGLONG canonicalPcmDuration(Source* source) {
+    // Fast path only for a conventional 44-byte header plus interleaved
+    // 16-bit PCM. Any other RIFF layout or codec goes through MF as before.
+    const auto length = source->Length();
+    BYTE header[44];
+    if (length < sizeof(header) + 2) return 0;
+    readAt(source, 0, header, sizeof(header));
+    seek(source);
+    const auto u16 = [&](UINT offset) { return UINT(header[offset]) | UINT(header[offset + 1]) << 8; };
+    const auto u32 = [&](UINT offset) { return u16(offset) | u16(offset + 2) << 16; };
+    if (std::memcmp(header, "RIFF", 4) || std::memcmp(header + 8, "WAVEfmt ", 8) ||
+        std::memcmp(header + 36, "data", 4) || u32(4) != length - 8 ||
+        u32(16) != 16 || u16(20) != 1 || u16(34) != 16 || u32(40) != length - sizeof(header)) return 0;
+    const auto channels = u16(22), rate = u32(24), frame = u16(32), bytes = u32(40), perSecond = u32(28);
+    if (channels < 1 || channels > 2 || rate < 8000 || rate > 192000 || frame != channels * 2 ||
+        perSecond != rate * frame || bytes % frame) return 0;
+    return ULONGLONG(bytes) * 10000000 / perSecond;
+}
+
+void probeOrPoster(const wchar_t* path, std::wstring_view ext, const wchar_t* output, const wchar_t* staged) {
+    auto source = openLocal(path, maxVideoRead);
+    if (source->Length() > (128ull << 20)) throw Limit::Bytes;
+    if (output && ext == L"wav") {
+        const auto duration = canonicalPcmDuration(source.Get());
+        if (duration >= 10000) {
+            if (staged) stagePlayback(path, staged);
+            std::printf("{\"playable\":true,\"durationMs\":%llu,\"width\":0,\"height\":0}\n", duration / 10000);
+            return;
+        }
+    }
+    const auto mime = mediaMime(source.Get(), ext);
+    const bool video = videoExtension(ext), fallback = video && output;
+    Foundation media;
+    auto reader = sourceReader(source.Get(), ext, mime, fallback, true);
+    Size dimensions{};
+    ULONGLONG duration = 0;
+    bool decoderRejected = false;
+    if (!playable(reader.Get(), video, dimensions, duration, fallback, decoderRejected)) {
+        require(fallback);
+        ComPtr<IStream> bytes;
+        check(CreateStreamOnHGlobal(nullptr, TRUE, &bytes));
+        ComPtr<IWICImagingFactory> wic;
+        check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
+        const auto result = renderPoster(wic.Get(), reader, bytes.Get(), nullptr, -1, decoderRejected);
+        publish(bytes.Get(), output);
+        std::printf("{\"poster\":true,\"width\":%u,\"height\":%u,\"imageWidth\":%u,\"imageHeight\":%u,\"format\":\"jpg\"}\n",
+            result.full.w, result.full.h, result.output.w, result.output.h);
+        return;
+    }
+    reader.Reset();
+    if (staged) stagePlayback(path, staged);
+    if (output) std::fputs("{\"playable\":true,", stdout);
+    else std::fputc('{', stdout);
+    std::printf("\"durationMs\":%llu,\"width\":%u,\"height\":%u}\n", duration / 10000, dimensions.w, dimensions.h);
 }
 
 // System bsdtar uses this same inbox library, but its CLI does not enable the
@@ -899,14 +975,19 @@ void rawArchive(const wchar_t* path, std::wstring_view format) {
 static int runMedia(int argc, wchar_t** argv) {
     if (argc < 4) return 2;
     const std::wstring_view mode(argv[1]);
-    if (mode != L"jpeg" && mode != L"png" && mode != L"poster" && mode != L"pdf" &&
+    const bool combined = mode == L"probe-or-poster";
+    if (!combined && mode != L"jpeg" && mode != L"png" && mode != L"poster" && mode != L"pdf" &&
         mode != L"pdf-text" && mode != L"probe" && mode != L"archive-raw" && mode != L"stage-playback" &&
         mode != L"raw" && mode != L"font" && mode != L"video-frame" && !extendedMode(mode)) return 2;
     UINT page = mode == L"pdf-text" ? 0 : 1;
     FrameInfo frame;
     FontInfo font;
     std::wstring_view posterExt = L"mp4"; // Original standalone helper invocation.
-    if (mode == L"video-frame") {
+    if (combined) {
+        if ((argc != 6 && argc != 8) || std::wstring_view(argv[4]) != L"--ext" ||
+            (argc == 8 && std::wstring_view(argv[6]) != L"--stage")) return 2;
+        posterExt = argv[5];
+    } else if (mode == L"video-frame") {
         if ((argc != 8 && argc != 9) || std::wstring_view(argv[4]) != L"--ext" ||
             std::wstring_view(argv[6]) != L"--position-ms" || !argv[7][0]) return 2;
         posterExt = argv[5];
@@ -933,13 +1014,14 @@ static int runMedia(int argc, wchar_t** argv) {
             std::puts("{}");
             return 0;
         }
-        const DWORD milliseconds = mode == L"probe" || mode == L"poster" ? 1250 :
+        const DWORD milliseconds = combined && argc == 8 ? 2400 : (combined || mode == L"probe" || mode == L"poster") ? 1250 :
             mode == L"video-frame" ? 1100 : 5000;
-        const File job(startLimits((mode == L"poster" || mode == L"probe" || mode == L"video-frame" ||
+        const File job(startLimits((combined || mode == L"poster" || mode == L"probe" || mode == L"video-frame" ||
             mode == L"raw" ? 256ull : 160ull) << 20, milliseconds));
         ComApartment apartment;
-        if (mode == L"probe") {
-            probe(argv[2], argv[3]);
+        if (combined || mode == L"probe") {
+            probeOrPoster(argv[2], combined ? posterExt : std::wstring_view(argv[3]),
+                combined ? argv[3] : nullptr, combined && argc == 8 ? argv[7] : nullptr);
             return 0;
         }
         if (mode == L"archive-raw") {

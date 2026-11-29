@@ -46,41 +46,56 @@ export function worksheetPreview(body: string): Worksheet[] {
   if (!/^\d+ (?:sheets|张工作表)\r?\n/.test(body)) return [];
   const sheets: Worksheet[] = [];
   let sheet: Worksheet | undefined;
-  let offsets: [number, number][] = [], header = "";
+  let header = "", spans: {start:number; end:number}[] = [], rowCount = 0;
+  function openGrid(header:string, spans:{start:number;end:number}[], rowCount:number):Grid {
+    const offsets = new Uint32Array(rowCount);
+    let row = 0;
+    for (const span of spans) {
+      for (let at = span.start; at < span.end; ) {
+        offsets[row++] = at;
+        const next = body.indexOf("\n", at);
+        at = next < 0 ? span.end : next + 1;
+      }
+    }
+    return {headers:cells(header), rowCount, readRow:(index, columns) => {
+      if (index < 0 || index >= rowCount) return [];
+      const start = offsets[index], end = body.indexOf("\n", start);
+      return cells(body.slice(start, end < 0 ? body.length : end), columns);
+    }};
+  }
+  function finish() {
+    if (!sheet || !header) return;
+    const head = header, blocks = spans, rows = rowCount;
+    // Only the mounted worksheet owns row offsets or decoded headers.
+    Object.defineProperty(sheet, "grid", {get:() => openGrid(head,blocks,rows)});
+  }
   for (let at = 0; at < body.length;) {
     const end = body.indexOf("\n", at);
     const line = body.slice(at, end < 0 ? body.length : end).trimEnd();
     at = end < 0 ? body.length : end + 1;
     if (line.startsWith("## ")) {
+      finish();
       sheet = { name: unescapeCell(line.slice(3)), caption: "" };
       sheets.push(sheet);
-      offsets = [];
+      spans = [];
+      rowCount = 0;
       header = "";
     } else if (sheet && (!header || header === line) && /^\| (?:Row|行) \| A \|/.test(line)) {
       const delimiterEnd = body.indexOf("\n", at);
       if (delimiterEnd < 0 || !/^\| (?:--- \| )*--- \|\r?$/.test(body.slice(at, delimiterEnd))) continue;
       at = delimiterEnd + 1;
+      const start = at;
       while (body.startsWith("| ", at)) {
         const next = body.indexOf("\n", at);
-        const stop = next < 0 ? body.length : next;
-        offsets.push([at, stop]);
-        at = stop + 1;
+        rowCount++;
+        at = next < 0 ? body.length : next + 1;
       }
-      if (sheet.grid) sheet.grid.rowCount = offsets.length;
-      else {
-        const rows = offsets;
-        header = line;
-        sheet.grid = {
-          headers:cells(line), rowCount:rows.length,
-          readRow: (index, columns) => {
-            const offset = rows[index];
-            return offset ? cells(body.slice(...offset), columns) : [];
-          },
-        };
-      }
+      if (start !== at) spans.push({start,end:at});
+      header = line;
     } else if (sheet && line) {
       sheet.caption += (sheet.caption ? "\n" : "") + unescapeCell(line);
     }
   }
+  finish();
   return sheets;
 }

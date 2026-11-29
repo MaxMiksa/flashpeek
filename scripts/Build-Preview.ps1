@@ -59,14 +59,14 @@ try {
     if ($independentConfig.singleInstance -ne $true) { throw 'Expected an NSH single-instance bundle.' }
     $independentConfig.singleInstance = $false
     [IO.File]::WriteAllText($independentManifest, ($independentConfig | ConvertTo-Json -Depth 32 -Compress))
-    Build-PreviewNative -OutputFile $previewEntry -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
+    Build-PreviewNative -OutputFile $previewEntry -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
     Build-PreviewNative -OutputFile (Join-Path $nshProduct 'PreviewHotkey.exe') -AppIcon -IconResource 'hotkey\PreviewTray.rc' -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey\PreviewHotkey.manifest'
     $previewHost = Join-Path $nshProduct 'PreviewRequestHost.exe'
     $previewVersionSource = Join-Path $nshOutput 'PreviewBuild.g.cs'
     try {
         "internal static class PreviewBuild { internal const string Version = `"$previewVersion`"; }" |
             Set-Content -LiteralPath $previewVersionSource -Encoding Ascii
-        & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll "/win32icon:$previewIcon" "/out:$previewHost" $previewWindowsSources $previewVersionSource
+        & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:winexe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll "/win32icon:$previewIcon" "/out:$previewHost" $previewWindowsSources $previewVersionSource
         if ($LASTEXITCODE -ne 0) { throw 'PreviewRequestHost compilation failed.' }
     } finally { Remove-Item -LiteralPath $previewVersionSource -ErrorAction SilentlyContinue }
     $previewUpdater = Join-Path $nshProduct 'PreviewUpdater.exe'

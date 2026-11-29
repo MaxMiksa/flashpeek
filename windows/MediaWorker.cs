@@ -70,6 +70,13 @@ internal static class MediaWorker
             mode == "poster" ? 1400 : mode == "video-frame" ? 1250 :
             mode == "raw" || mode == "font" ? 4500 : 1800);
         if (status != null) return status == "unsupported-type" && mode == "raw" ? failed : status;
+        return ValidateImage(result, mode, output, current, data, ref kind, page, positionMs, copy);
+    }
+
+    private static string ValidateImage(Dictionary<string, object> result, string mode, string output,
+        Func<bool> current, Dictionary<string, object> data, ref string kind, int page, int positionMs, bool copy)
+    {
+        string failed = Failure(mode);
         object format;
         if (result != null && result.TryGetValue("format", out format))
         {
@@ -120,17 +127,26 @@ internal static class MediaWorker
     }
 
     internal static string Probe(string worker, string source, string ext, string kind, Func<bool> current,
-        Dictionary<string, object> data, WaitHandle[] cancellation, out int duration)
+        Dictionary<string, object> data, WaitHandle[] cancellation, out int duration, string poster, string asset = null)
     {
         duration = 0;
         Dictionary<string, object> result;
-        string status = Run(worker, "probe \"" + source + "\" " + ext, "media-failed", current,
-            out result, null, cancellation, 1400);
+        string status = Run(worker, "probe-or-poster \"" + source + "\" \"" + poster + "\" --ext " + ext +
+            (asset == null ? "" : " --stage \"" + asset + "\""), "media-failed", current,
+            out result, null, cancellation, asset == null ? 1400 : 2500);
         if (status != null) return status;
+        object decision;
+        if (kind == "video" && result.TryGetValue("poster", out decision) && Object.Equals(decision, true))
+        {
+            string format = "jpg";
+            return ValidateImage(result, "poster", poster, current, data, ref format, 1, 0, false);
+        }
+        if (!result.TryGetValue("playable", out decision) || !Object.Equals(decision, true)) return "media-failed";
         duration = PositiveInt(result, "durationMs");
         int w = PositiveInt(result, "width"), h = PositiveInt(result, "height");
-        if (duration == 0 || duration > 604800000 || kind == "video" &&
-            (w == 0 || h == 0 || w > 2048 || h > 2048 || w * h > 3000000)) return "media-failed";
+        if (duration == 0 || duration > 604800000 || (kind == "video"
+            ? w == 0 || h == 0 || w > 2048 || h > 2048 || w * h > 3000000
+            : w != 0 || h != 0)) return "media-failed";
         data["media"] = new { kind, asset = "media." + ext, durationMs = duration, width = w, height = h };
         return null;
     }

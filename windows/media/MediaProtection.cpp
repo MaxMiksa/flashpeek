@@ -106,14 +106,14 @@ HANDLE startLimits(SIZE_T memory, DWORD milliseconds) {
     return handle;
 }
 
-static HANDLE createOutput(const wchar_t* output, ULONG options = 0) {
+static HANDLE createOutput(const wchar_t* output, ULONG options = 0, ULONG attributes = FILE_ATTRIBUTE_NORMAL) {
     // Never overwrite a pre-existing file. Delete-on-close is part of the
     // create itself, so even a killed process can't leave a partial output.
     LocalPath local(output);
     File file(INVALID_HANDLE_VALUE);
     IO_STATUS_BLOCK io{};
     const auto status = NtCreateFile(&file.handle, FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE,
-        &local.attributes, &io, nullptr, FILE_ATTRIBUTE_NORMAL, 0, FILE_CREATE,
+        &local.attributes, &io, nullptr, attributes, 0, FILE_CREATE,
         diskOptions | FILE_DELETE_ON_CLOSE | options, nullptr, 0);
     if (status < 0) throw HRESULT_FROM_WIN32(RtlNtStatusToDosError(status));
     validateDisk(file.handle, output);
@@ -131,16 +131,19 @@ void stagePlayback(const wchar_t* source, const wchar_t* output) {
     ULONGLONG left = 0;
     const File input(openLocalDisk(source, left, true));
     if (left > (128ull << 20)) throw Limit::Bytes;
-    const File file(createOutput(output, FILE_SEQUENTIAL_ONLY));
+    // These assets live only for the request. Let the cache manager keep hot
+    // pages in memory instead of eagerly writing them back to disk.
+    const File file(createOutput(output, FILE_SEQUENTIAL_ONLY, FILE_ATTRIBUTE_TEMPORARY));
     // Stream only the default data stream, never copy alternate streams or
     // source attributes. A timeout/kill closes and deletes incomplete output.
-    BYTE buffer[64 * 1024];
+    constexpr DWORD block = 1024 * 1024;
+    const auto buffer = std::make_unique<BYTE[]>(block);
     while (left) {
-        const auto count = static_cast<DWORD>(std::min<ULONGLONG>(left, sizeof(buffer)));
+        const auto count = static_cast<DWORD>(std::min<ULONGLONG>(left, block));
         DWORD read = 0, written = 0;
-        checkWin(ReadFile(input.handle, buffer, count, &read, nullptr));
+        checkWin(ReadFile(input.handle, buffer.get(), count, &read, nullptr));
         require(read == count);
-        checkWin(WriteFile(file.handle, buffer, count, &written, nullptr));
+        checkWin(WriteFile(file.handle, buffer.get(), count, &written, nullptr));
         require(written == count);
         left -= count;
     }

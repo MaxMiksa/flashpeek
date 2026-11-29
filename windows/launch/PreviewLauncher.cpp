@@ -8,11 +8,24 @@
 #include <string>
 #include <string_view>
 #include "../ProcessArguments.h"
+#include "ForegroundActivation.h"
 #include "LaunchArguments.h"
 
 namespace {
 constexpr std::wstring_view dismissFlag = L"--dismiss-preview=";
 constexpr wchar_t runnerChannel[] = L"nsh.app.dev.preview.windows.v2";
+constexpr wchar_t warmStandbyEnv[] = L"PREVIEW_WARM_STANDBY_MS";
+
+DWORD standbyMs(std::wstring_view value) {
+    constexpr DWORD defaultMs = 2500, maxMs = 5000;
+    if (value.empty()) return defaultMs;
+    DWORD ms = 0;
+    for (auto c : value) {
+        if (c < L'0' || c > L'9') return defaultMs;
+        if (ms <= maxMs) ms = ms * 10 + (c - L'0');
+    }
+    return ms > maxMs ? maxMs : ms;
+}
 
 bool begins(std::wstring_view text, std::wstring_view prefix) {
     return text.size() >= prefix.size() && text.substr(0, prefix.size()) == prefix;
@@ -100,6 +113,100 @@ struct Handle {
     Handle& operator=(const Handle&) = delete;
 };
 
+bool redirected(HANDLE handle) {
+    DWORD mode = 0;
+    return handle && handle != INVALID_HANDLE_VALUE && GetFileType(handle) != FILE_TYPE_UNKNOWN &&
+        !GetConsoleMode(handle, &mode);
+}
+
+struct CliStreams {
+    // A CREATE_NO_WINDOW child cannot write the parent's console handles.
+    // Keep real redirections direct; only relay streams bound to CONOUT$.
+    struct Relay {
+        Handle read{nullptr}, writer{nullptr}, thread{nullptr};
+        HANDLE target = nullptr;
+        static DWORD WINAPI run(void* value) {
+            auto& relay = *static_cast<Relay*>(value);
+            char buffer[4096];
+            DWORD count = 0;
+            while (ReadFile(relay.read.value, buffer, sizeof(buffer), &count, nullptr) && count) {
+                for (DWORD at = 0, written = 0; at < count; at += written)
+                    if (!WriteFile(relay.target, buffer + at, count - at, &written, nullptr) || !written) break;
+            }
+            return 0;
+        }
+        void seal() {
+            if (writer.value) { CloseHandle(writer.value); writer.value = nullptr; }
+        }
+        ~Relay() {
+            seal();
+            if (thread.value) WaitForSingleObject(thread.value, INFINITE);
+        }
+    };
+    Handle console{nullptr};
+    HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE), error = GetStdHandle(STD_ERROR_HANDLE);
+    Relay relays[2];
+
+    CliStreams() {
+        if (!redirected(output) || !redirected(error)) {
+            if (AttachConsole(ATTACH_PARENT_PROCESS) || GetLastError() == ERROR_ACCESS_DENIED)
+                console.value = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (!redirected(output)) output = console.value;
+            if (!redirected(error)) error = console.value;
+        }
+    }
+
+    void report(std::string_view message) const {
+        DWORD written = 0;
+        if (error && error != INVALID_HANDLE_VALUE)
+            WriteFile(error, message.data(), static_cast<DWORD>(message.size()), &written, nullptr);
+    }
+
+    bool bind(Handle& child, HANDLE source, int relay) {
+        if (source != console.value && redirected(source))
+            return DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &child.value,
+                0, TRUE, DUPLICATE_SAME_ACCESS) != FALSE;
+        SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+        if (!source || source == INVALID_HANDLE_VALUE) {
+            child.value = CreateFileW(L"NUL", relay < 0 ? GENERIC_READ : GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            return child.value != INVALID_HANDLE_VALUE;
+        }
+        auto& pipe = relays[relay];
+        pipe.target = source;
+        if (!CreatePipe(&pipe.read.value, &pipe.writer.value, &inherit, 0) ||
+            !SetHandleInformation(pipe.read.value, HANDLE_FLAG_INHERIT, 0)) return false;
+        child.value = pipe.writer.value;
+        pipe.writer.value = nullptr;
+        pipe.thread.value = CreateThread(nullptr, 0, Relay::run, &pipe, 0, nullptr);
+        return pipe.thread.value != nullptr;
+    }
+};
+
+struct HandleList {
+    LPPROC_THREAD_ATTRIBUTE_LIST value = nullptr;
+    ~HandleList() {
+        if (value) {
+            DeleteProcThreadAttributeList(value);
+            HeapFree(GetProcessHeap(), 0, value);
+        }
+    }
+    bool init(HANDLE (&handles)[3]) {
+        SIZE_T bytes = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+        auto list = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(), 0, bytes));
+        if (!list) return false;
+        if (!InitializeProcThreadAttributeList(list, 1, 0, &bytes)) {
+            HeapFree(GetProcessHeap(), 0, list);
+            return false;
+        }
+        value = list;
+        return UpdateProcThreadAttribute(value, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            handles, sizeof(handles), nullptr, nullptr) != FALSE;
+    }
+};
+
 struct Change {
     HANDLE value;
     explicit Change(const std::wstring& folder, bool watch = true) : value(watch ?
@@ -115,9 +222,9 @@ struct DirectorySearch {
     ~DirectorySearch() { if (value != INVALID_HANDLE_VALUE) FindClose(value); }
 };
 
-std::wstring roaming() {
+std::wstring knownFolder(REFKNOWNFOLDERID id) {
     PWSTR value = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &value))) return {};
+    if (FAILED(SHGetKnownFolderPath(id, 0, nullptr, &value))) return {};
     std::wstring path(value);
     CoTaskMemFree(value);
     return path;
@@ -130,18 +237,28 @@ int cli(const std::wstring& installed, const preview_launch::Arguments& args) {
     // The broker still stages the file and handles edits. Its child launcher
     // consumes this flag only on a CLI request, including retries.
     if (!SetEnvironmentVariableW(preview_launch::cliNewWindowEnv, args.newWindow ? L"1" : nullptr)) return 1;
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-    startup.dwFlags = STARTF_USESTDHANDLES;
+    CliStreams streams;
+    Handle in(nullptr), out(nullptr), err(nullptr);
+    const auto input = GetStdHandle(STD_INPUT_HANDLE);
+    if (!streams.bind(in, redirected(input) ? input : nullptr, -1) ||
+        !streams.bind(out, streams.output, 0) || !streams.bind(err, streams.error, 1)) return 1;
+    HANDLE handles[]{in.value, out.value, err.value};
+    HandleList whitelist;
+    if (!whitelist.init(handles)) return 1;
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.hStdInput = in.value;
+    startup.StartupInfo.hStdOutput = out.value;
+    startup.StartupInfo.hStdError = err.value;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.lpAttributeList = whitelist.value;
     PROCESS_INFORMATION child{};
-    // Inherit the console or redirected standard streams and preserve the caller's CWD.
-    if (!CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &child)) {
-        std::fputs("preview: could not start PreviewRequestHost.exe\n", stderr);
+    if (!CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE,
+        EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr, nullptr, &startup.StartupInfo, &child)) {
+        streams.report("preview: could not start PreviewRequestHost.exe\r\n");
         return 1;
     }
+    for (auto* stream : {&out, &err}) { CloseHandle(stream->value); stream->value = nullptr; }
     Handle process(child.hProcess), thread(child.hThread);
     DWORD result = 1;
     if (WaitForSingleObject(process.value, INFINITE) == WAIT_OBJECT_0) GetExitCodeProcess(process.value, &result);
@@ -160,9 +277,10 @@ bool isRunner(DWORD processId, const std::wstring& runner) {
     return matches;
 }
 
-HWND findPreview(const std::wstring& runner, bool visible, DWORD expectedPid = 0) {
+// NSH puts the channel marker on its hidden IPC window, not on the viewer.
+HWND findReceiver(const std::wstring& runner, DWORD expectedPid = 0) {
     for (HWND window = nullptr; (window = FindWindowExW(nullptr, window, L"NshWindow", nullptr));) {
-        if (!compatibleRunner(window) || (visible && !IsWindowVisible(window))) continue;
+        if (!compatibleRunner(window)) continue;
         DWORD pid = 0;
         GetWindowThreadProcessId(window, &pid);
         if ((!expectedPid || pid == expectedPid) && isRunner(pid, runner)) return window;
@@ -170,7 +288,17 @@ HWND findPreview(const std::wstring& runner, bool visible, DWORD expectedPid = 0
     return nullptr;
 }
 
-DWORD readRunnerMarker(const std::wstring& marker, FILETIME created = {}) {
+HWND findViewer(const std::wstring& runner, DWORD expectedPid = 0) {
+    for (HWND window = nullptr; (window = FindWindowExW(nullptr, window, L"NshWindow", nullptr));) {
+        if (!IsWindowVisible(window) || compatibleRunner(window)) continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(window, &pid);
+        if (pid && (!expectedPid || pid == expectedPid) && findReceiver(runner, pid)) return window;
+    }
+    return nullptr;
+}
+
+DWORD readRunnerMarker(const std::wstring& marker, FILETIME created = {}, FILETIME* written = nullptr) {
     Handle file(CreateFileW(marker.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     BY_HANDLE_FILE_INFORMATION info{};
@@ -186,11 +314,12 @@ DWORD readRunnerMarker(const std::wstring& marker, FILETIME created = {}) {
         if (bytes[i] < '0' || bytes[i] > '9') return 0;
         pid = 10 * pid + static_cast<unsigned>(bytes[i] - '0');
     }
+    if (written) *written = info.ftLastWriteTime;
     return pid <= MAXDWORD ? static_cast<DWORD>(pid) : 0;
 }
 
 bool pinned(const std::wstring& runner, const std::wstring& root) {
-    const auto active = findPreview(runner, true);
+    const auto active = findViewer(runner);
     if (!active) return false;
     DWORD pid = 0;
     GetWindowThreadProcessId(active, &pid);
@@ -255,6 +384,92 @@ bool sendInstance(HWND window, std::string& packet) {
         SMTO_ABORTIFHUNG | SMTO_BLOCK, 1500, &result) && result == 1;
 }
 
+struct ActivationWatch {
+    static inline thread_local ActivationWatch* listening{};
+    const std::wstring& runner;
+    preview_launch::ForegroundIntent intent;
+    HWINEVENTHOOK hook{};
+    HWND reuse{};
+    HANDLE child{};
+    DWORD childPid{};
+    bool exact{};
+
+    ActivationWatch(const std::wstring& runner, HWND source, bool enabled) : runner(runner), intent{source} {
+        if (enabled) {
+            listening = this;
+            hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+                changed, 0, 0, WINEVENT_OUTOFCONTEXT);
+        }
+    }
+    ~ActivationWatch() {
+        if (hook) UnhookWinEvent(hook);
+        if (listening == this) listening = nullptr;
+    }
+    static void CALLBACK changed(HWINEVENTHOOK, DWORD, HWND window, LONG, LONG, DWORD, DWORD) {
+        if (!listening) return;
+        try { listening->observe(window); }
+        catch (...) { listening->intent.abandoned = true; }
+    }
+    bool forwarded() const { return child && !exact && WaitForSingleObject(child, 0) == WAIT_OBJECT_0; }
+    bool candidate(HWND window) const {
+        if (!IsWindowVisible(window)) return false;
+        DWORD pid = 0, reusedPid = 0;
+        GetWindowThreadProcessId(window, &pid);
+        if (reuse) GetWindowThreadProcessId(reuse, &reusedPid);
+        return pid && (pid == reusedPid || pid == childPid || forwarded()) && findViewer(runner, pid) == window;
+    }
+    void observe(HWND window) {
+        if (!intent.abandoned && window && window != intent.source && window != intent.entered)
+            intent.observe(window, candidate(window));
+        else intent.observe(window, false);
+    }
+    HWND refresh() {
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+        const auto foreground = GetForegroundWindow();
+        observe(foreground);
+        return foreground;
+    }
+    bool permits(HWND target) { return intent.permits(refresh(), target); }
+    void grant(DWORD pid, HWND target = nullptr) {
+        if (pid && permits(target)) AllowSetForegroundWindow(pid);
+    }
+    HWND readyWindow() const {
+        // Prefer the actual receiving instance; only fall back after NSH's
+        // short-lived forwarding child relinquishes the single-instance path.
+        if (childPid) {
+            if (auto window = findViewer(runner, childPid)) return window;
+            if (!forwarded()) return nullptr;
+        }
+        DWORD reusedPid = 0;
+        if (reuse && GetWindowThreadProcessId(reuse, &reusedPid) && reusedPid)
+            if (auto window = findViewer(runner, reusedPid)) return window;
+        return exact ? nullptr : findViewer(runner);
+    }
+};
+
+bool deliverWarm(ActivationWatch& watch, const std::wstring& root, const std::wstring& path, DWORD ms, bool handoff) {
+    const auto window = watch.reuse;
+    if (!ms || !window) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    if (!pid || findViewer(watch.runner, pid)) return false;
+    Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid));
+    FILETIME created{}, exited{}, kernel{}, user{}, written{}, now{};
+    if (!process.value || !GetProcessTimes(process.value, &created, &exited, &kernel, &user) ||
+        readRunnerMarker(root + L"\\warm-" + std::to_wstring(pid), created, &written) != pid) return false;
+    GetSystemTimePreciseAsFileTime(&now);
+    const auto ticks = [](FILETIME t) { return (ULONGLONG(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+    // Leave a short margin for the viewer's timer. Failure uses normal NSH
+    // single-instance startup; never extend the lease or kill a runner here.
+    constexpr ULONGLONG margin = 1000000; // 100 ms in FILETIME units
+    if (ticks(now) < ticks(written) || ticks(now) - ticks(written) + margin >= ULONGLONG(ms) * 10000 ||
+        WaitForSingleObject(process.value, 0) != WAIT_TIMEOUT) return false;
+    auto packet = instancePacket(path, false);
+    if (handoff) watch.grant(pid, window);
+    return sendInstance(window, packet);
+}
+
 bool deliverIndependent(const std::wstring& runner, const std::wstring& folder, const std::wstring& path,
     const PROCESS_INFORMATION& child) {
     // NSH 0.7.2 uses NSHI for secondInstance. Send only to the window owned by
@@ -264,17 +479,14 @@ bool deliverIndependent(const std::wstring& runner, const std::wstring& folder, 
     const auto deadline = GetTickCount64() + 5000;
     const bool alreadyRecycling = exists(folder + L"recycle");
     while (GetTickCount64() < deadline && !terminal(folder, alreadyRecycling)) {
-        if (const auto window = findPreview(runner, false, child.dwProcessId)) {
-            AllowSetForegroundWindow(child.dwProcessId);
-            return sendInstance(window, packet);
-        }
+        if (const auto window = findReceiver(runner, child.dwProcessId)) return sendInstance(window, packet);
         if (WaitForSingleObject(child.hProcess, 20) != WAIT_TIMEOUT) break;
     }
     return false;
 }
 
 bool running(const std::wstring& runner) {
-    if (findPreview(runner, false)) return true;
+    if (findReceiver(runner)) return true;
     // A starting runner may not have created its window yet.
     Handle processes(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
     if (processes.value == INVALID_HANDLE_VALUE) return false;
@@ -312,59 +524,91 @@ void setMonitorHint(HWND source) {
         SetEnvironmentVariableW(L"PREVIEW_LAUNCH_MONITOR", value);
 }
 
-bool canSignal(HWND source) {
+bool canAttach(HWND foreground) {
     GUITHREADINFO gui{};
     gui.cbSize = sizeof(gui);
-    if (!GetGUIThreadInfo(0, &gui) || (gui.flags & 0x1e) || gui.hwndCapture) return false;
+    if (!foreground || IsHungAppWindow(foreground) || !GetGUIThreadInfo(0, &gui) ||
+        (gui.flags & 0x1e) || gui.hwndCapture) return false;
     for (int key : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN})
         if (GetAsyncKeyState(key) < 0) return false;
-    return GetForegroundWindow() == source;
+    return GetForegroundWindow() == foreground;
 }
 
-void activate(const std::wstring& runner, const std::wstring& folder, HWND source, bool staged, DWORD expectedPid = 0) {
+struct ReadyWindow {
+    ActivationWatch& watch;
+    const std::wstring& folder;
+    const bool alreadyRecycling;
+    const HWND window;
+    const DWORD pid;
+
+    bool stillOurs() const {
+        DWORD current = 0;
+        return GetWindowThreadProcessId(window, &current) && current == pid && findViewer(watch.runner, pid) == window;
+    }
+    bool allowed() {
+        return watch.permits(window) && !terminal(folder, alreadyRecycling) &&
+            IsWindowVisible(window) && !IsIconic(window) && !IsHungAppWindow(window) && stillOurs();
+    }
+    bool topmost() const { return (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }
+    bool position(HWND after, UINT flags) const {
+        return stillOurs() && SetWindowPos(window, after, 0, 0, 0, 0, flags);
+    }
+    void bring() const { BringWindowToTop(window); }
+    bool focus() const { return SetForegroundWindow(window) != FALSE; }
+    void focusWithAttachedInput() {
+        const auto foreground = GetForegroundWindow();
+        if (foreground == window || !canAttach(foreground) || !allowed()) return;
+        const auto caller = GetCurrentThreadId();
+        const auto input = GetWindowThreadProcessId(foreground, nullptr);
+        // refresh() already created the caller's message queue. Attach only for
+        // the fallback attempt; never remain linked to another app's input.
+        if (!input || input == caller || GetForegroundWindow() != foreground ||
+            !AttachThreadInput(caller, input, TRUE)) return;
+        struct Detach {
+            DWORD caller, input;
+            ~Detach() { AttachThreadInput(caller, input, FALSE); }
+        } detach{caller, input};
+        if (allowed()) focus();
+    }
+};
+
+void activate(ActivationWatch& watch, const std::wstring& folder, bool alreadyRecycling) {
     Change changes(folder);
-    bool alreadyRecycling = exists(folder + L"recycle");
-    auto ended = [&] {
-        return GetForegroundWindow() != source || terminal(folder, alreadyRecycling);
-    };
-    const auto deadline = GetTickCount64() + (staged ? 3600ull : 1800ull);
+    const auto deadline = GetTickCount64() + 10000; // Match the broker's presentation budget.
     for (;;) {
-        if (ended()) return;
-        if (exists(folder + L"presented")) {
-            const auto target = findPreview(runner, true, expectedPid);
-            if (target) {
-                if (ended() || !IsWindowVisible(target) || SetForegroundWindow(target)) return;
-                // Keep the existing foreground handoff when Windows denies the direct request.
-                // Never try again after the user moves to a different window.
-                if (!source || !canSignal(source)) return;
-                INPUT keys[3]{};
-                for (auto& key : keys) key.type = INPUT_KEYBOARD;
-                keys[0].ki.wVk = VK_LMENU;
-                keys[1].ki.wVk = 0xff;
-                keys[1].ki.dwFlags = KEYEVENTF_KEYUP;
-                keys[2].ki.wVk = VK_LMENU;
-                keys[2].ki.dwFlags = KEYEVENTF_KEYUP;
-                const UINT sent = SendInput(ARRAYSIZE(keys), keys, sizeof(INPUT));
-                if (sent != ARRAYSIZE(keys)) {
-                    if (sent) SendInput(1, keys + 2, sizeof(INPUT));
+        watch.refresh();
+        if (watch.intent.abandoned || terminal(folder, alreadyRecycling)) return;
+        const bool presented = exists(folder + L"presented");
+        if (presented) {
+            if (const auto window = watch.readyWindow()) {
+                DWORD pid = 0;
+                GetWindowThreadProcessId(window, &pid);
+                ReadyWindow ready{watch, folder, alreadyRecycling, window, pid};
+                if (ready.allowed()) {
+                    watch.grant(pid, window);
+                    preview_launch::raiseReadyWindow(ready);
                     return;
                 }
-                if (changes.value != INVALID_HANDLE_VALUE) WaitForSingleObject(changes.value, 24);
-                if (!ended() && IsWindowVisible(target)) SetForegroundWindow(target);
-                return;
+                if (watch.intent.abandoned) return;
             }
         }
         const auto now = GetTickCount64();
-        if (now >= deadline || changes.value == INVALID_HANDLE_VALUE ||
-            WaitForSingleObject(changes.value, static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0 ||
-            !FindNextChangeNotification(changes.value)) return;
+        if (now >= deadline) return;
+        const DWORD count = changes.value != INVALID_HANDLE_VALUE ? 1 : 0;
+        const auto remaining = static_cast<DWORD>(deadline - now);
+        // The file marker can arrive before the window is visible. There may
+        // be no second filesystem change to wake the watcher in that case.
+        const DWORD wait = (presented || !count) && remaining > 25 ? 25 : remaining;
+        const auto signal = MsgWaitForMultipleObjectsEx(count, &changes.value, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (signal == WAIT_FAILED || (count && signal == WAIT_OBJECT_0 && !FindNextChangeNotification(changes.value)))
+            return;
     }
 }
 #endif
 }
 
 #ifndef PREVIEW_LAUNCHER_TEST
-int wmain(int count, wchar_t** args) try {
+int launch(int count, wchar_t** args) try {
     std::wstring executable(32768, L'\0');
     const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
     if (!length || length >= executable.size()) return 1;
@@ -372,12 +616,12 @@ int wmain(int count, wchar_t** args) try {
     const auto installed = executable.substr(0, executable.rfind(L'\\') + 1);
     preview_launch::Arguments arguments;
     if (!preview_launch::parseArguments(count, args, arguments)) {
-        std::fputs("preview: --new-window must accompany a single preview request\n", stderr);
+        CliStreams().report("preview: --new-window must accompany a single preview request\r\n");
         return 2;
     }
     const auto& values = arguments.values;
     if (values.empty() || !protocolArgument(values[0])) return cli(installed, arguments);
-    const auto data = roaming();
+    const auto data = knownFolder(FOLDERID_RoamingAppData);
     const auto app = data + L"\\dev.preview.windows";
     const auto root = app + L"\\requests";
     Request request{};
@@ -390,25 +634,39 @@ int wmain(int count, wchar_t** args) try {
     const auto isolated = folder + L"isolated";
     if (request.dismiss && exists(isolated)) {
         const auto pid = readRunnerMarker(isolated);
-        const auto window = pid ? findPreview(runner, false, pid) : nullptr;
+        const auto window = pid ? findReceiver(runner, pid) : nullptr;
         auto packet = instancePacket(std::wstring(dismissFlag) + request.path, request.space);
         return window && sendInstance(window, packet) ? 0 : 1;
     }
     const HWND source = GetForegroundWindow();
     const bool handoff = !request.dismiss && !exists(folder + L"presented");
+    const bool alreadyRecycling = handoff && exists(folder + L"recycle");
+    ActivationWatch activation(runner, source, handoff);
     wchar_t cliFlag[2]{};
     const auto relative = std::wstring_view(request.path).substr(root.size() + 1);
     const bool cliNew = begins(relative, L"cli\\") &&
         GetEnvironmentVariableW(preview_launch::cliNewWindowEnv, cliFlag, ARRAYSIZE(cliFlag)) == 1 && cliFlag[0] == L'1';
     const bool independent = !request.dismiss && (arguments.newWindow || cliNew || pinned(runner, root));
+    if (!request.dismiss && !independent) activation.reuse = findReceiver(runner);
     if (independent) {
         const auto bundle = installed + L"nsh-independent";
         if (!plainDirectory(bundle) || !exists(bundle + L"\\app.json") || !exists(bundle + L"\\bundle.nshc") ||
             !SetEnvironmentVariableW(L"NSH_APP_DIR", bundle.c_str())) {
-            std::fputs("preview: independent runner bundle is unavailable\n", stderr);
+            CliStreams().report("preview: independent runner bundle is unavailable\r\n");
             return 1;
         }
     }
+    wchar_t standby[32]{};
+    const auto lengthMs = GetEnvironmentVariableW(warmStandbyEnv, standby, ARRAYSIZE(standby));
+    const auto ms = standbyMs(lengthMs < ARRAYSIZE(standby) ? std::wstring_view(standby, lengthMs) : L"");
+    // Legacy viewers don't consume this opt-in and keep quitting immediately.
+    if (!request.dismiss && !independent && deliverWarm(activation, root, request.path, ms, handoff)) {
+        activation.exact = true;
+        if (handoff) activate(activation, folder, alreadyRecycling);
+        return 0;
+    }
+    const auto standbyValue = std::to_wstring(independent ? 0 : ms);
+    if (!SetEnvironmentVariableW(warmStandbyEnv, standbyValue.c_str())) return 1;
     if (handoff) setMonitorHint(source);
     else SetEnvironmentVariableW(L"PREVIEW_LAUNCH_MONITOR", nullptr);
     auto command = quoteArgument(runner);
@@ -426,10 +684,12 @@ int wmain(int count, wchar_t** args) try {
             FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
     SetEnvironmentVariableW(L"PREVIEW_LAUNCH", pid.value != INVALID_HANDLE_VALUE ? launch.c_str() : nullptr);
     const auto deadline = GetTickCount64() + 3600;
-    // NSH resolves its configured dataDir from this child-only anchor. Keep the
-    // public Roaming protocol root (including redirected profiles) across app IDs.
-    if (!SetEnvironmentVariableW(L"USERPROFILE", data.c_str())) return 1;
-    if (!CreateProcessW(runner.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr,
+    // NSH 0.7.2 uses USERPROFILE for dataDir on Windows, but tries HOME first
+    // for filesystem grants. Keep the Roaming protocol and Local settings separate.
+    const auto local = knownFolder(FOLDERID_LocalAppData);
+    if (local.empty() || !SetEnvironmentVariableW(L"HOME", local.c_str()) ||
+        !SetEnvironmentVariableW(L"USERPROFILE", data.c_str())) return 1;
+    if (!CreateProcessW(runner.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr,
         installed.c_str(), &startup, &child)) return 1;
     Handle process(child.hProcess), thread(child.hThread);
     if (independent) {
@@ -452,6 +712,14 @@ int wmain(int count, wchar_t** args) try {
         WriteFile(pid.value, value.data(), static_cast<DWORD>(value.size()), &written, nullptr);
     }
     Change pidChanges(root, pid.value != INVALID_HANDLE_VALUE);
+    activation.child = process.value;
+    activation.childPid = child.dwProcessId;
+    activation.exact = independent;
+    if (handoff) {
+        DWORD recipient = 0;
+        if (activation.reuse) GetWindowThreadProcessId(activation.reuse, &recipient);
+        activation.grant(recipient ? recipient : child.dwProcessId, activation.reuse);
+    }
     if (ResumeThread(thread.value) == static_cast<DWORD>(-1)) {
         if (independent) DeleteFileW(isolated.c_str());
         TerminateProcess(process.value, 1);
@@ -462,7 +730,7 @@ int wmain(int count, wchar_t** args) try {
         DeleteFileW(isolated.c_str());
         return 1;
     }
-    if (handoff) activate(runner, folder, source, exists(folder + L"preparing"), independent ? child.dwProcessId : 0);
+    if (handoff) activate(activation, folder, alreadyRecycling);
     // A focus change can end activation before a cold runner has read its PID.
     if (pid.value != INVALID_HANDLE_VALUE) {
         const HANDLE signals[] = {process.value, pidChanges.value};
@@ -475,4 +743,13 @@ int wmain(int count, wchar_t** args) try {
     }
     return 0;
 } catch (...) { return 1; }
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    int count = 0;
+    auto args = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!args) return 2;
+    const int result = launch(count, args);
+    LocalFree(args);
+    return result;
+}
 #endif

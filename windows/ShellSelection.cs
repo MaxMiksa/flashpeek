@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 internal struct FileView
 {
@@ -70,11 +71,36 @@ internal sealed class ShellSelection : IDisposable
 {
     private static readonly Guid ShellWindowsClass = new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39");
     private static readonly Guid TopLevelBrowser = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837");
+    private static readonly int[] ShellRetryDelays = { 25, 50, 100, 200, 200, 200 };
 
     private IShellWindows windows;
 
     internal string Read(FileView target)
     {
+        return ReadStable(target.StillFocused, (out string path) => TryRead(target, out path), Thread.Sleep);
+    }
+
+    // False means the captured view wasn't ready, not that it had no single
+    // selection. Never retry a confirmed empty/multiple selection or follow focus.
+    internal delegate bool ReadAttempt(out string path);
+
+    internal static string ReadStable(Func<bool> focused, ReadAttempt read, Action<int> wait)
+    {
+        for (int retry = 0; focused(); retry++)
+        {
+            string path;
+            bool available = read(out path);
+            if (!focused()) return null;
+            if (available) return path;
+            if (retry == ShellRetryDelays.Length) return null;
+            wait(ShellRetryDelays[retry]);
+        }
+        return null;
+    }
+
+    private bool TryRead(FileView target, out string selected)
+    {
+        selected = null;
         try
         {
             if (windows == null) windows = (IShellWindows)Activator.CreateInstance(Type.GetTypeFromCLSID(ShellWindowsClass));
@@ -83,80 +109,117 @@ internal sealed class ShellSelection : IDisposable
                 object location = 0, empty = null, desktop;
                 int handle;
                 int hr = windows.FindWindowSW(ref location, ref empty, 8, out handle, 1, out desktop);
+                if (hr == 0) return TryReadWindow(desktop, target, out selected); // SWC_DESKTOP, SWFO_NEEDDISPATCH
+                Release(desktop);
                 if (hr < 0) Marshal.ThrowExceptionForHR(hr);
-                return hr == 0 ? ReadWindow(desktop, target) : null; // SWC_DESKTOP, SWFO_NEEDDISPATCH
+                return false;
             }
 
             int count;
             int status = windows.GetCount(out count);
             if (status < 0) Marshal.ThrowExceptionForHR(status);
-            if (status != 0) return null;
+            if (status != 0) return false;
             for (int i = 0; i < count; i++)
             {
                 object browser;
-                if (windows.Item(i, out browser) != 0) continue;
-                var selected = ReadWindow(browser, target);
-                if (selected != null) return selected;
+                if (windows.Item(i, out browser) != 0) { Release(browser); continue; }
+                if (TryReadWindow(browser, target, out selected)) return true;
             }
-            return null;
+            return false;
         }
-        catch (COMException) { Dispose(); return null; }
+        catch (COMException error)
+        {
+            Dispose();
+            return !ShellBusy(error.ErrorCode);
+        }
     }
 
     public void Dispose() { Release(windows); windows = null; }
 
-    private static string ReadWindow(object window, FileView target)
+    private static bool TryReadWindow(object window, FileView target, out string selected)
     {
+        selected = null;
         try
         {
             var provider = window as IShellServiceProvider;
-            if (provider == null) return null;
+            if (provider == null) return false;
             var id = typeof(IShellBrowser).GUID;
             // The browser service can be per-tab. Match the actual Shell view HWND
             // rather than the frame HWND shared by all tabs.
             var service = target.Desktop ? TopLevelBrowser : id;
             IShellBrowser browser;
-            if (provider.QueryService(ref service, ref id, out browser) != 0 && !target.Desktop)
+            int status = provider.QueryService(ref service, ref id, out browser);
+            if (status != 0 && !target.Desktop)
             {
+                Release(browser);
                 service = TopLevelBrowser;
-                if (provider.QueryService(ref service, ref id, out browser) != 0) return null;
+                status = provider.QueryService(ref service, ref id, out browser);
             }
-            if (browser == null) return null;
+            if (browser == null) return false;
             try
             {
                 IShellView view;
-                if (browser.QueryActiveShellView(out view) != 0 || view == null) return null;
+                if (status != 0) return false;
+                int active = browser.QueryActiveShellView(out view);
+                if (view == null) return false;
                 try
                 {
                     IntPtr viewWindow;
-                    if (view.GetWindow(out viewWindow) != 0 || viewWindow != target.View) return null;
-                    return ReadItem(view);
+                    if (active != 0 || view.GetWindow(out viewWindow) != 0 || viewWindow != target.View) return false;
+                    return TryReadItem(view, out selected);
                 }
                 finally { Release(view); }
             }
             finally { Release(browser); }
         }
-        catch (COMException) { return null; } // A tab may close while enumerating.
+        catch (COMException) { return false; } // A tab may close while enumerating.
         finally { Release(window); }
     }
 
-    private static string ReadItem(IShellView view)
+    private static bool ShellBusy(int status)
     {
+        switch (unchecked((uint)status))
+        {
+            case 0x80010001: // RPC_E_CALL_REJECTED
+            case 0x80010007: // RPC_E_SERVER_DIED
+            case 0x80010012: // RPC_E_SERVER_DIED_DNE
+            case 0x80010108: // RPC_E_DISCONNECTED
+            case 0x8001010A: // RPC_E_SERVERCALL_RETRYLATER
+            case 0x8001010B: // RPC_E_SERVERCALL_REJECTED
+            case 0x800401FD: // CO_E_OBJNOTCONNECTED
+            case 0x800706BA: // RPC_S_SERVER_UNAVAILABLE
+            case 0x80080005: // CO_E_SERVER_EXEC_FAILURE
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryReadItem(IShellView view, out string selected)
+    {
+        selected = null;
         IShellItemArray items;
         var iid = typeof(IShellItemArray).GUID;
-        if (view.GetItemObject(1, ref iid, out items) != 0 || items == null) return null; // SVGIO_SELECTION
+        int status = view.GetItemObject(1, ref iid, out items); // SVGIO_SELECTION
+        if (items == null) return !ShellBusy(status);
         try
         {
+            if (status != 0) return !ShellBusy(status);
             uint count;
+            status = items.GetCount(out count);
+            if (status != 0) return !ShellBusy(status);
+            if (count != 1) return true;
             IShellItem item;
-            if (items.GetCount(out count) != 0 || count != 1 || items.GetItemAt(0, out item) != 0 ||
-                item == null) return null;
+            status = items.GetItemAt(0, out item);
+            if (item == null) return !ShellBusy(status);
             try
             {
+                if (status != 0) return !ShellBusy(status);
                 IntPtr path;
-                if (item.GetDisplayName(0x80058000, out path) != 0) return null; // SIGDN_FILESYSPATH
-                try { return Marshal.PtrToStringUni(path); }
+                status = item.GetDisplayName(0x80058000, out path); // SIGDN_FILESYSPATH
+                try { if (status == 0) selected = Marshal.PtrToStringUni(path); }
                 finally { Marshal.FreeCoTaskMem(path); }
+                return !ShellBusy(status);
             }
             finally { Release(item); }
         }
