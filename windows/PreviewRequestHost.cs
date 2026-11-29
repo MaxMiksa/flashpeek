@@ -342,11 +342,7 @@ internal unsafe sealed class PreviewRequestHost
             if (!scheduledCleanup)
             {
                 scheduledCleanup = true;
-                ThreadPool.QueueUserWorkItem(ignored => {
-                    try { PreviewRequest.Prune(); }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
-                });
+                PreviewRequest.SchedulePrune();
             }
         }
         else if (pending.Has("failed") && pending.HasImage)

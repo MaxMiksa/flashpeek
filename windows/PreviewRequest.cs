@@ -595,9 +595,18 @@ internal sealed partial class PreviewRequest : IDisposable
         }
     }
 
-    internal static void Prune()
+    internal static void SchedulePrune(bool cli = false)
     {
-        var root = EnsureRoot();
+        ThreadPool.QueueUserWorkItem(ignored => {
+            try { Prune(cli); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        });
+    }
+
+    internal static void Prune(bool cli = false, string roaming = null)
+    {
+        var root = EnsureRoot(cli, roaming);
         var cutoff = DateTime.UtcNow.AddDays(-1);
         foreach (var entry in new DirectoryInfo(root).EnumerateFileSystemInfos())
         {

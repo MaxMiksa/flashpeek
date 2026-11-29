@@ -920,6 +920,28 @@ internal static class RequestTests
             Require(!(bool)ReadRequest(cli)["zh"] && !ReadOnly(cli), "CLI English retains shell edit rules");
         using (File.Open(original, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Reject(() => PreviewRequest.Stage(original, cli, strictAccess: true), "CLI inaccessible target");
+
+        var stale = DateTime.UtcNow.AddDays(-2);
+        Func<string, bool, string> pdfRequest = (parent, expired) => {
+            string dir = Directory.CreateDirectory(Path.Combine(parent, Guid.NewGuid().ToString("D"))).FullName;
+            foreach (string marker in new[] { "request.previewreq", "pdf-text.json", "pdf-text.tmp",
+                "pdf-text-result.json", "pdf-text-result.tmp", "pdf-text-data.tmp" })
+                File.WriteAllText(Path.Combine(dir, marker), "");
+            if (expired) Directory.SetLastWriteTimeUtc(dir, stale);
+            return dir;
+        };
+        string expiredCli = pdfRequest(cli, true), recentCli = pdfRequest(cli, false);
+        string expiredShell = pdfRequest(windows, true), expiredExternal = pdfRequest(Path.GetDirectoryName(cli), true);
+        string staleImage = Path.Combine(cli, "image-" + new string('a', 64) + ".png"), unknown = Path.Combine(cli, "unrelated.tmp");
+        foreach (string file in new[] { staleImage, unknown })
+        {
+            File.WriteAllText(file, "");
+            File.SetLastWriteTimeUtc(file, stale);
+        }
+        PreviewRequest.Prune(cli: true, roaming: roaming);
+        Require(!Directory.Exists(expiredCli) && !File.Exists(staleImage), "CLI prunes expired staging and PDF text artifacts");
+        Require(Directory.Exists(recentCli) && File.Exists(unknown) && Directory.Exists(expiredShell) &&
+            Directory.Exists(expiredExternal), "CLI pruning preserves recent, unrelated and other namespaces' files");
     }
 
     private static void Reject(Action action, string label)

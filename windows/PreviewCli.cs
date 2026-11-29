@@ -166,7 +166,9 @@ internal sealed class PreviewCli
     {
         string folder = AppDomain.CurrentDomain.BaseDirectory;
         string viewer = Path.Combine(folder, "Preview.exe");
-        var request = PreviewRequest.Stage(Target, PreviewRequest.EnsureRoot(cli: true),
+        string root = PreviewRequest.EnsureRoot(cli: true);
+        PreviewRequest.SchedulePrune(cli: true);
+        var request = PreviewRequest.Stage(Target, root,
             Path.Combine(folder, "PreviewMedia.exe"), readOnly: ReadOnly, language: Language, strictAccess: true);
         if (request == null) throw new IOException("Could not stage the local file.");
         try

@@ -1,3 +1,5 @@
+import { markdownTableColumns } from "./markdown-table";
+
 type Size = { width: number; height: number };
 type Document = { body: string; markdown: boolean; lineNumbers: boolean };
 
@@ -42,7 +44,7 @@ function documentMetrics(doc: Document, cap: Size) {
   const blocks: Block[] = [];
   let preferred = minWidth;
   let start = 0, blankRows = 0;
-  let paragraph = 0, paragraphLines = 0, possibleTableGutter = 0;
+  let paragraph = 0, paragraphLines = 0, possibleTableHeader = "";
   let fence = "", firstCodeRow = false, tableRows = 0, tableWidth = 0;
   function flushTable() {
     if (!tableRows) return;
@@ -61,7 +63,7 @@ function documentMetrics(doc: Document, cap: Size) {
   function resetParagraph() {
     paragraph = 0;
     paragraphLines = 0;
-    possibleTableGutter = 0;
+    possibleTableHeader = "";
   }
   function tableGutters(line: string) {
     let pipes = 0;
@@ -107,14 +109,13 @@ function documentMetrics(doc: Document, cap: Size) {
       flushTable();
       continue;
     }
-    if (paragraphLines === 1 && possibleTableGutter && line.includes("|") &&
-        /^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$/.test(line.trimStart())) {
+    const columns = paragraphLines === 1 ? markdownTableColumns(possibleTableHeader, raw) : 0;
+    if (columns) {
       tableRows = 1;
-      tableWidth = paragraph + possibleTableGutter;
+      tableWidth = paragraph + Math.min(64, columns) * 20;
       resetParagraph();
       continue;
     }
-    const cells = tableGutters(line);
     const heading = /^ {0,3}(#{1,6})\s+/.exec(line);
     const underline = paragraphLines ? /^ {0,3}(=+|-+)$/.exec(line) : null;
     if (underline) {
@@ -127,7 +128,7 @@ function documentMetrics(doc: Document, cap: Size) {
     if (line.includes("[")) line = line.replace(/!?\[([^\[\]]*)\](?:\([^()]*\)|\[[^\[\]]*\])/g, "$1");
     if (tableRows && !heading && !/^ {0,3}(?:>|[-+*][ \t]|\d{1,9}[.)][ \t]|(?:-{3,}|\*{3,}|_{3,})$)/.test(line)) {
       tableRows++;
-      tableWidth = Math.max(tableWidth, estimatedWidth(line, 15, false, extent) + cells);
+      tableWidth = Math.max(tableWidth, estimatedWidth(line, 15, false, extent) + tableGutters(line));
       continue;
     }
     flushTable();
@@ -145,7 +146,7 @@ function documentMetrics(doc: Document, cap: Size) {
         paragraph = Math.min(extent, paragraph + join + estimatedWidth(line, 15, false, extent - paragraph - join));
       }
       paragraphLines++;
-      possibleTableGutter = cells;
+      possibleTableHeader = raw;
       if (raw.endsWith("  ") || line.endsWith("\\")) {
         flushParagraph();
       }

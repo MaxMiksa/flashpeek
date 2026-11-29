@@ -1,5 +1,6 @@
 import type { MarkdownOptions, TextViewBlock, TextViewDocument, TextViewFootnote, TextViewInline, TextViewTable } from "nsh/base";
 import { skipHighlighting } from "./load-budget";
+import { markdownTableColumns } from "./markdown-table";
 
 export const markdownOptions = { html: false, images: false };
 const virtualizeAfter = 96;
@@ -155,23 +156,17 @@ function oversizedUtf8(source: string, start: number, end: number) {
 // a fence-like line inside another block need not actually open a fence.
 function tableRanges(lines: string[]) {
   const oversized: { start: number; end: number }[] = [];
-  const delimiter = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?$/;
-  const container = /^(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)]|\[\^[^\]]+\]:)[ \t]+)+/;
   const blank = /^[ \t]*$/;
-  const width = (line: string) => line.split("|").length - Number(line.startsWith("|")) - Number(line.endsWith("|"));
   let hasTable = false, cells = 0;
   for (let end = 0; end < lines.length;) {
     const start = end++;
     if (blank.test(lines[start])) continue;
     while (end < lines.length && !blank.test(lines[end])) end++;
     for (let i = start + 1; i < end; i++) {
-      const rule = lines[i].trim().replace(container, "");
-      if (!(rule.includes("|") || lines[i - 1].includes("|")) || !delimiter.test(rule)) continue;
+      const columns = markdownTableColumns(lines[i - 1], lines[i]);
+      if (!columns) continue;
       hasTable = true;
-      // Count raw delimiters (including escaped pipes in the header) so the
-      // estimate never depends on TextView's inline escape rules.
-      const header = lines[i - 1].trim().replace(container, "");
-      const cost = Math.max(width(header), width(rule)) * (end - i);
+      const cost = columns * (end - i);
       if (cells + cost > tableCellBudget) {
         oversized.push({ start:i - 1, end });
         break;

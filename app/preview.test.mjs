@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -8,9 +9,18 @@ import { ImageBudget } from "./load-budget.ts";
 import { control, isOfficeMarkdown, isOverview, isPlayback, mediaByteLimit, mediaTime, pageTarget, parsePageReply, parsePdfTextReply, pdfTextLimit,
   transport, validOfficeFields, validPixels } from "./preview-content.ts";
 import { isNotice, noticeReason } from "./preview-notice.ts";
-import { documentExceedsTwoViewports, previewWindowSize } from "./preview-layout.ts";
 import { worksheetPreview } from "./worksheet-preview.ts";
 import { waitForRequest } from "./request-files.ts";
+
+const layoutUrl = new URL("./preview-layout.ts", import.meta.url);
+const layoutHooks = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    return nextResolve(context.parentURL === layoutUrl.href && specifier === "./markdown-table"
+      ? "./markdown-table.ts" : specifier, context);
+  },
+});
+const { documentExceedsTwoViewports, previewWindowSize } = await import(layoutUrl.href);
+layoutHooks.deregister();
 
 test("opening width trades near-cap wrapping for height without stretching short notes", () => {
   const work = {width:1920,height:900};
@@ -40,12 +50,23 @@ test("the outline threshold measures wrapped content at the opening width, stric
 });
 
 test("tall embedded tables occupy at most 11 rows in the outline height estimate", () => {
-  const table = "| A | B |\n| --- | --- |\n" + "| Data | Value |\n".repeat(600);
-  const body = "# Report\n\n" + table + "\n## Summary\n\nA short paragraph.";
   const doc = body => ({body, markdown:true, lineNumbers:false});
   const viewport = {width:650, height:300};
-  assert.equal(documentExceedsTwoViewports(doc(body), viewport), false);
-  assert.equal(documentExceedsTwoViewports(doc(body + "\n\n" + "Another paragraph.\n\n".repeat(12)), viewport), true);
+  const wrap = table => "# Report\n\n" + table + "\n## Summary\n\nA short paragraph.";
+  for (const [header, row] of [
+    ["| A | B |\n| --- | --- |", "| Data | Value |"],
+    ["Header\n:--:", "A long cell without pipes"],
+    ["Header\n:---", "A long cell without pipes"],
+    ["Header\n---:", "A long cell without pipes"],
+  ]) {
+    const body = wrap(header + "\n" + (row + "\n").repeat(600));
+    assert.equal(documentExceedsTwoViewports(doc(body), viewport), false);
+    assert.equal(documentExceedsTwoViewports(doc(body + "\n\n" + "Another paragraph.\n\n".repeat(12)), viewport), true);
+  }
+  for (const underline of ["---", "==="]) {
+    const body = wrap(`Heading | Title\n${underline}\n` + "Long prose without table syntax.\n".repeat(600));
+    assert.equal(documentExceedsTwoViewports(doc(body), viewport), true, "Setext preserves the estimated prose height");
+  }
 });
 
 test("PDF text accepts only bounded replies for the current revision", () => {

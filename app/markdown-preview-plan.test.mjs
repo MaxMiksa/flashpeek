@@ -6,8 +6,8 @@ import { test } from "node:test";
 const planUrl = new URL("./markdown-preview-plan.ts", import.meta.url);
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    const budgetImport = context.parentURL === planUrl.href && specifier === "./load-budget";
-    return nextResolve(budgetImport ? "./load-budget.ts" : specifier, context);
+    const local = context.parentURL === planUrl.href && ["./load-budget", "./markdown-table"].includes(specifier);
+    return nextResolve(local ? specifier + ".ts" : specifier, context);
   },
 });
 const { firstMarkdownFrame, planMarkdownPreview, plainBlockName, plainBlockText,
@@ -110,6 +110,45 @@ test("a small source cannot expand to a million cells during hydration", () => {
     assert.match(input.trim(), /^PREVIEWBLOCK\d+X0$/);
     return {blocks:[]};
   });
+});
+
+test("pipe-less alignment delimiters identify single-column tables, not Setext headings", () => {
+  for (const delimiter of [":--:", ":---", "---:"]) {
+    const short = `Header\n${delimiter}\nValue`;
+    const cell = value => ({content:[text(value)]});
+    const table = {type:"table", head:[cell("Header")], rows:[[cell("Value")]]};
+    const plan = formatted(planFixture(short, {blocks:[table]}));
+    assert.deepEqual(plan.sections[0].document.blocks, [table]);
+
+    const long = `Header\n${delimiter}\n` + "Value\n".repeat(8192);
+    assert.equal(firstMarkdownFrame(long, 650).plain, false, "an on-screen single-column prefix is safe");
+    const fallback = formatted(planMarkdownPreview(long, input => {
+      assert.match(input.trim(), /^PREVIEWBLOCK\d+X0$/);
+      return {blocks:[paragraph(text(input.trim()))]};
+    }));
+    assert.deepEqual(fallback.sections[0].document.blocks, [placeholder(0)]);
+    assert.deepEqual(fallback.plainBlocks, [long]);
+  }
+  for (const [underline, level] of [["---", 2], ["===", 1]]) {
+    const title = heading("Heading | Title", level);
+    const source = `Heading | Title\n${underline}\n` + "Prose\n".repeat(8192);
+    const plan = formatted(planFixture(source, {blocks:[title]}));
+    assert.deepEqual(plan.sections[0].document.blocks, [title]);
+  }
+});
+
+test("a single-column table shares the cell budget with multi-column tables on both paths", () => {
+  const wide = [Array(390).fill("h").join("|"), Array(390).fill("-").join("|"), ...Array(20).fill("x")].join("\n");
+  const single = "Header\n:--:\nValue\nValue";
+  const source = wide + "\n\n" + single; // 8,190 + 3 expanded cells.
+  assert.deepEqual(firstMarkdownFrame(source, 650), {text:source, complete:true, plain:true});
+  assert.equal(firstMarkdownFrame(wide, 650).plain, false);
+  const plan = formatted(planMarkdownPreview(source, input => {
+    assert.equal(input.trimEnd().slice(0, wide.length), wide);
+    assert.ok(!input.includes(single));
+    return {blocks:[paragraph(text(input.match(/PREVIEWBLOCK\d+X0/)[0]))]};
+  }));
+  assert.deepEqual(plan.plainBlocks, [single]);
 });
 
 test("first paint uses a bounded prefix, then headings get exact virtualized jump targets", () => {
