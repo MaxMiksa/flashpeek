@@ -1,15 +1,17 @@
-"""Verify the Windows package's icon payloads without running any executables."""
+"""Verify Windows package icons without running any executables (requires Pillow)."""
 
 import argparse
 import ctypes as ct
 from ctypes import wintypes as wt
+from io import BytesIO
 from pathlib import Path
 import struct
 from zipfile import ZipFile
 
+from PIL import Image
+
 RT_ICON, RT_GROUP_ICON = 3, 14
 IDI_APP_ICON = 101
-PNG = b"\x89PNG\r\n\x1a\n"
 ICO_ENTRY = struct.Struct("<BBBBHHII")
 GROUP_ENTRY = struct.Struct("<BBBBHHIH")
 SIZES = {16, 24, 32, 48, 64, 128, 256}
@@ -31,6 +33,27 @@ def frames_from_ico(data):
         frames[w or 256, h or 256] = data[offset:offset + length]
     require(len(frames) == count, "Duplicate ICO dimensions")
     return frames
+
+
+def verify_transparent_frame(data, size, label):
+    with Image.open(BytesIO(data)) as image:
+        require(image.format == "PNG" and image.size == size, f"{label}: invalid PNG frame")
+        rgba = image.convert("RGBA")
+        w, h = size
+        corners = ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1))
+        require(all(rgba.getpixel(point)[3] == 0 for point in corners),
+                f"{label}: expected four fully transparent corners")
+        require(any(color == (0x1C, 0x27, 0x4C, 255) for _, color in rgba.getcolors(w * h)),
+                f"{label}: missing opaque #1C274C foreground")
+        alpha = rgba.getchannel("A")
+        if w == 256:
+            require(alpha.getpixel((w // 2, h // 8)) == 0,
+                    f"{label}: expected clear space between brackets")
+        for x in (0, w * 3 // 4):
+            for y in (0, h * 3 // 4):
+                _, peak = alpha.crop((x, y, x + w // 4, y + h // 4)).getextrema()
+                require(0 < peak <= 128 and (w != 256 or peak == 128),
+                        f"{label}: expected a 50%-opacity bracket")
 
 
 def frame_groups(exe, group_id=None):
@@ -99,9 +122,9 @@ def main():
     frames = frames_from_ico(ico)
     require(set(frames) == {(size, size) for size in SIZES}, "Unexpected icon dimensions")
     for size, data in frames.items():
-        require(data.startswith(PNG) and struct.unpack_from(">II", data, 16) == size,
-                f"Invalid PNG frame: {size}")
+        verify_transparent_frame(data, size, f"preview.ico {size[0]}px")
     require(frames[256, 256] == (assets / "preview-256.png").read_bytes(), "256px PNG differs from ICO")
+    print("Standalone PNG and all seven ICO frames: transparent corners and opaque #1C274C verified")
 
     runner = "Preview.Runner.exe"
     runner_icon = (product / "nsh" / "icon.ico").read_bytes()
