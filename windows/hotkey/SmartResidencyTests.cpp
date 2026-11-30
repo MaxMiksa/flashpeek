@@ -6,6 +6,39 @@ using residency::Mode;
 using residency::Policy;
 
 namespace {
+bool delayedForeground() {
+    using residency::Foreground;
+    constexpr int other = 1, explorer = 2, superseded = 3;
+    int current = other;
+    auto read = [&] { return current; };
+    auto isExplorer = [=](int window) { return window == explorer; };
+    auto classify = [&](int event) { return residency::classifyForeground(event, read, isExplorer); };
+
+    Policy policy;
+    policy.select(Mode::Smart);
+    // The event arrives first; the single recheck reads Explorer without another event.
+    if (classify(explorer) != Foreground::Recheck) return false;
+    current = explorer;
+    if (!policy.observe(classify(0) == Foreground::Explorer, true, 300) || policy.remaining(300)) return false;
+    if (classify(explorer) != Foreground::Explorer) return false;
+
+    // Departure can lead the query too. Start grace when the recheck sees the new window.
+    if (classify(other) != Foreground::Recheck) return false;
+    current = other;
+    if (!policy.observe(classify(0) == Foreground::Explorer, true, 600) || policy.remaining(600) != 5000) return false;
+    if (policy.observe(classify(0) == Foreground::Explorer, true, 5600)) return false;
+
+    // A stale Explorer event must not warm another window or request a second retry.
+    if (classify(explorer) != Foreground::Recheck) return false;
+    current = superseded;
+    if (classify(0) != Foreground::Other) return false;
+
+    current = explorer;
+    auto switchesDuringCheck = [&](int window) { current = other; return isExplorer(window); };
+    return residency::classifyForeground(explorer, read, switchesDuringCheck) == Foreground::Recheck &&
+        classify(0) == Foreground::Other;
+}
+
 bool foreground() {
     Policy policy;
     policy.select(Mode::Smart);
@@ -50,9 +83,9 @@ bool overrides() {
 }
 
 int main() {
-    if (!foreground() || !returning() || !overrides()) {
+    if (!delayedForeground() || !foreground() || !returning() || !overrides()) {
         std::fputs("Smart residency policy failed.\n", stderr);
         return 1;
     }
-    std::puts("Smart residency activation, grace, recovery and manual override tests passed.");
+    std::puts("Smart residency foreground race, activation, grace, recovery and manual override tests passed.");
 }

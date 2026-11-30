@@ -27,6 +27,7 @@ constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run
 constexpr wchar_t runName[] = L"FlashPeekHotkey";
 constexpr UINT trayCallback = WM_APP + 1, duplicateNotice = WM_APP + 2, iconAppearanceChanged = WM_APP + 3;
 constexpr UINT residencyForegroundChanged = WM_APP + 4;
+constexpr UINT foregroundRecheckMs = 200;
 
 struct Handle {
     HANDLE value{};
@@ -51,7 +52,7 @@ struct View { HWND root, view, focus; };
 Shared* state;
 HANDLE dispatch, hostWake;
 // WinEvent delivers on the hook's message thread, which also owns the tray.
-HWND residencyWindow;
+HWND residencyWindow, residencyEventWindow;
 bool residencyCheckPosted;
 hotkey::Gesture gesture;
 int capturedScan;
@@ -68,8 +69,7 @@ bool named(HWND window, const wchar_t* expected) {
     return GetClassNameW(window, name, ARRAYSIZE(name)) && wcscmp(name, expected) == 0;
 }
 
-bool foregroundExplorer() {
-    const auto window = GetForegroundWindow();
+bool isExplorerWindow(HWND window) {
     // Desktop shell views and standard Open/Save dialogs are intentionally not triggers.
     if (!window || GetAncestor(window, GA_ROOT) != window || !IsWindowVisible(window) || IsIconic(window) ||
         !IsWindowEnabled(window) ||
@@ -86,7 +86,7 @@ bool foregroundExplorer() {
     if (explorer.back() != L'\\') explorer += L'\\';
     explorer += L"explorer.exe";
     return CompareStringOrdinal(image, static_cast<int>(imageLength), explorer.c_str(),
-        static_cast<int>(explorer.size()), TRUE) == CSTR_EQUAL && window == GetForegroundWindow() && !IsIconic(window);
+        static_cast<int>(explorer.size()), TRUE) == CSTR_EQUAL && !IsIconic(window);
 }
 
 bool capture(View& out) {
@@ -112,10 +112,13 @@ bool focused(View view) {
     return capture(now) && now.root == view.root && now.view == view.view && now.focus == view.focus;
 }
 
-void CALLBACK focusChanged(HWINEVENTHOOK, DWORD event, HWND, LONG, LONG, DWORD, DWORD) {
+void CALLBACK focusChanged(HWINEVENTHOOK, DWORD event, HWND window, LONG, LONG, DWORD, DWORD) {
     if (InterlockedCompareExchange(&state->watchFocus, 0, 0)) SetEvent(hostWake);
-    if (event == EVENT_SYSTEM_FOREGROUND && residencyWindow && !residencyCheckPosted)
-        residencyCheckPosted = !!PostMessageW(residencyWindow, residencyForegroundChanged, 0, 0);
+    if (event == EVENT_SYSTEM_FOREGROUND && residencyWindow) {
+        residencyEventWindow = window;
+        if (!residencyCheckPosted)
+            residencyCheckPosted = !!PostMessageW(residencyWindow, residencyForegroundChanged, 0, 0);
+    }
 }
 
 LRESULT CALLBACK keyboard(int code, WPARAM kind, LPARAM data) {
@@ -186,7 +189,7 @@ bool autostart(const std::wstring& exe) {
 struct Tray {
     enum class Action { None, Background, Check, Update };
     enum : UINT { ToggleStartup = 1, ToggleFont, SetInstant, CheckUpdate, Exit, UpdateTimer, IconRetry,
-        SetLowMemory, SetSmart, ResidencyCooldown };
+        SetLowMemory, SetSmart, ResidencyCooldown, ForegroundRecheck };
     using Mode = residency::Mode;
     const std::wstring& exe;
     const std::wstring& folder;
@@ -197,7 +200,7 @@ struct Tray {
     std::wstring statePath, preferencesPath, pending, lastShown;
     HWND window{};
     residency::Policy residencyPolicy;
-    bool cooldownTimer{};
+    bool cooldownTimer{}, foregroundRecheckTimer{};
     HICON icon{};
     UINT taskbarCreated{}, iconDpi{};
     shell_icon::Theme iconTheme = shell_icon::Theme::Dark;
@@ -391,10 +394,24 @@ struct Tray {
         cooldownTimer = false;
     }
 
-    void updateResidency() {
-        const bool explorer = residencyWindow && foregroundExplorer();
+    void cancelForegroundRecheck() {
+        if (foregroundRecheckTimer) KillTimer(window, ForegroundRecheck);
+        foregroundRecheckTimer = false;
+    }
+
+    void updateResidency(HWND eventWindow = nullptr) {
+        using residency::Foreground;
+        auto foreground = Foreground::Other;
+        if (residencyWindow) {
+            foreground = residency::classifyForeground(eventWindow, GetForegroundWindow, isExplorerWindow);
+            if (foreground == Foreground::Recheck) {
+                foregroundRecheckTimer = SetTimer(window, ForegroundRecheck, foregroundRecheckMs, nullptr) != 0;
+                if (foregroundRecheckTimer) return;
+                foreground = residency::classifyForeground(HWND{}, GetForegroundWindow, isExplorerWindow);
+            }
+        }
         const auto now = GetTickCount64();
-        bool warm = residencyPolicy.observe(explorer, watchesForeground, now);
+        bool warm = residencyPolicy.observe(foreground == Foreground::Explorer, watchesForeground, now);
         if (const auto remaining = residencyPolicy.remaining(now)) {
             if (!cooldownTimer) {
                 cooldownTimer = SetTimer(window, ResidencyCooldown, remaining, nullptr) != 0;
@@ -406,6 +423,8 @@ struct Tray {
     }
 
     void selectMode(Mode mode) {
+        cancelForegroundRecheck();
+        residencyEventWindow = nullptr;
         residencyPolicy.select(mode);
         residencyWindow = mode == Mode::Smart && watchesForeground ? window : nullptr;
         updateResidency();
@@ -477,9 +496,18 @@ struct Tray {
         } else if (message == WM_TIMER && wParam == ResidencyCooldown) {
             self->cancelCooldown();
             self->updateResidency();
+        } else if (message == WM_TIMER && wParam == ForegroundRecheck) {
+            if (self->foregroundRecheckTimer) {
+                self->cancelForegroundRecheck();
+                // Read the actual foreground once; a superseded event must not warm Explorer.
+                self->updateResidency();
+            }
         } else if (message == residencyForegroundChanged) {
+            const auto eventWindow = residencyEventWindow;
+            residencyEventWindow = nullptr;
             residencyCheckPosted = false;
-            if (residencyWindow) self->updateResidency();
+            self->cancelForegroundRecheck();
+            if (residencyWindow) self->updateResidency(eventWindow);
         } else if (message == duplicateNotice) {
             if (!self->added) self->addIcon();
             self->balloon(self->label(L"FlashPeek 空格预览已在后台运行", L"FlashPeek’s Space shortcut is already running."));
@@ -709,6 +737,7 @@ int listen(const std::wstring& executable) {
             }
         } catch (...) { }
         residencyWindow = nullptr;
+        tray.cancelForegroundRecheck();
         tray.cancelCooldown();
         tray.syncResident(false);
         SetEvent(stop.value);
