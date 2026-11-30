@@ -1,0 +1,32 @@
+# PNG / PDF 首绘与关窗回收
+
+在 Windows 交互会话中运行，使用 NSH 0.7.2 和本目录的 Python 依赖：
+
+~~~powershell
+python -B scripts/benchmark/run_observations.py --smoke --output-dir "$env:TEMP\flashpeek-paint-smoke"
+~~~
+
+输出目录必须不存在。Smoke 仅测一张透明 PNG 和一份两页 PDF，各一轮；去掉
+`--smoke` 则使用 12 MP 透明 PNG 和 24 页 PDF，可用 `--trials` 设置轮数。
+脚本从工作树的临时副本构建便携包，并在不切换到前台的独立 Win32 桌面测量。
+入口是基准驱动经正常启动器发请求，不启动托盘，不模拟 Explorer 空格。
+每轮预览进程冷启动，素材文件缓存预热。
+
+## 读数口径
+
+- `window_appeared_ms`：发请求到首次枚举到该进程树内可见的 NSH 窗口，不用标题判断。
+- `first_content_paint_ms`：同一起点，到该窗口客户区首次采到四个位置正确的素材色块；
+  PDF 要匹配首页而不是其他页，标题、控件与空白不算。`paint_capture_ms` 单记采样成本，
+  `preview_internal_ready_ms` 和 `request_staged_ms` 是独立的驱动读数。这不是显示器光学
+  首帧或可交互性测试。如果候选占位和正片在探针上不可区分（例如同图放大），不得把
+  此像素匹配当作正片来源证明；对照试验须先增加能区分二者的判据。
+- `memory_before_close` 对照 `memory_after_hide`：首绘和 ready 后固定保持 250 ms，
+  正常请求关闭。以首次观察到窗口隐藏为 0 秒，在 0 / 1 / 3 / 15 秒读 `private_bytes`
+  与 `working_set_bytes`。原始数据记录每次实际偏移、采集时长及 PID。全树按
+  [Windows Job 成员](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+  统计，涵盖脱离已退出父进程的子孙，不含基准驱动、监听器或树外系统服务。
+  `Working Set` 可能重复计共享页；空树记 0，读数不完整记 `null`。等待期间不重置、
+  不强制终止，也不因提前归零而跳过后续采样。
+
+原始数据在 `observations.jsonl`；`verified: false` 不计入有效样本。
+Smoke 只做仪器校验，不据此判定性能收益。

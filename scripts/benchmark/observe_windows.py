@@ -55,6 +55,7 @@ enum_func = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 enum_windows = api(user, "EnumWindows", w.BOOL, enum_func, w.LPARAM)
 visible = api(user, "IsWindowVisible", w.BOOL, w.HWND)
 title = api(user, "GetWindowTextW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
+class_name = api(user, "GetClassNameW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
 get_dc = api(user, "GetDC", w.HDC, w.HWND)
 release_dc = api(user, "ReleaseDC", c.c_int, w.HWND, w.HDC)
 print_window = api(user, "PrintWindow", w.BOOL, w.HWND, w.HDC, w.UINT)
@@ -130,6 +131,24 @@ def viewer_window(pids, fixture):
             found.append(window)
             return False
         return True
+    enum_windows(enum_func(check), 0)
+    return found[0] if found else None
+
+
+def visible_preview_window(pids):
+    """Find the visible NSH surface in the owned request tree, without reading its title."""
+    if not pids:
+        return None
+    found = []
+
+    def check(window, _):
+        pid, name = w.DWORD(), c.create_unicode_buffer(64)
+        if (visible(window) and window_pid(window, c.byref(pid)) and pid.value in pids
+                and class_name(window, name, len(name)) and name.value == "NshWindow"):
+            found.append(window)
+            return False
+        return True
+
     enum_windows(enum_func(check), 0)
     return found[0] if found else None
 
