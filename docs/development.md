@@ -49,6 +49,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Generate-TestDatas
 [FlashPeek CI](../.github/workflows/ci.yml) runs on pull requests and pushes to `main`, and can be started manually.
 
 - **Preview logic and headless UI:** Node 24 runs the logic regressions without the full Windows fixture dataset. NSH runs the Markdown outline and Office component tests with its headless runner.
-- **Windows native tests and portable package:** the existing test/build entry points check TypeScript, native helpers and backend behavior, then build and validate the Windows package, packaged CLI protocol and installer payload. GitHub Actions keeps the verified portable ZIP for five days, ready for optional manual testing.
+- **Windows native tests and portable package:** the existing test/build entry points check TypeScript, native helpers and backend behavior, then build and validate the Windows package, packaged CLI protocol and installer payload. CI uses the Windows Server 2022 image with Visual Studio 2022 because the C++17 Windows SDK projection still uses an experimental coroutine header rejected by newer MSVC versions. GitHub Actions keeps the verified portable ZIP for five days, ready for optional manual testing.
 
 Both jobs verify the pinned NSH SDK's checksum. CI does not publish a release, sign an installer, test a real Explorer desktop or simulate a full installer upgrade. Validate those separately before a release; the headless CLI probe substitutes a test runner and does not open the GUI.
