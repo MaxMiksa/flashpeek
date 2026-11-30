@@ -5,7 +5,7 @@ import type { EditorRef, TextViewCustomNode, TextViewImage, TextViewStyles, Text
 import { autoOpenOutline, firstMarkdownFrame, inlineLabel, markdownOptions, plainBlockName, plainBlockText,
   sectionSize, stageMarkdownPreview, tableBlockName, type OutlineEntry, type Section } from "./markdown-preview-plan";
 import { markdownLineCount, markdownRowAt, markdownRowLines, placeMarkdownEditor, type MarkdownPositionReader } from "./markdown-reading-position";
-import { activeMarkdownSection, buildMarkdownOutline } from "./markdown-outline-tree";
+import { activeMarkdownSection, buildMarkdownOutline, markdownReadingEdge } from "./markdown-outline-tree";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
 import { diagramBlock, prepareRichMarkdown, slideSections } from "./markdown-rich";
@@ -166,6 +166,7 @@ function ReadingPreview(props: PreviewProps) {
   const headerInset = () => props.headerInset ?? chrome.height;
   const estimatedRowHeight = () => zoom(readingPosition ? 54 : sectionSize * 24);
   let spyFrame: number | undefined;
+  const readingHeight = signal(0);
   let spyMeasuring = false, spyQueued = false, disposed = false;
   let jumpTimer: ReturnType<typeof setTimeout> | undefined;
   let jumpRevision = 0;
@@ -192,7 +193,7 @@ function ReadingPreview(props: PreviewProps) {
         if (!position || list !== current || revision !== jumpRevision || !spyAllowed()) return;
         const rows = sections();
         if (!rows[position.index]) return;
-        activeSection.set(activeMarkdownSection(outline(),position,headerInset() + space.md,rows.length,
+        activeSection.set(activeMarkdownSection(outline(),position,markdownReadingEdge(headerInset(),readingHeight()),rows.length,
           index => rowHeights.get(rows[index]) || estimatedRowHeight(), index => zoom(rows[index].inset)));
       }).catch(() => {}).finally(() => {
         spyMeasuring = false;
@@ -217,6 +218,7 @@ function ReadingPreview(props: PreviewProps) {
     if (!open() || mode() !== "formatted") return;
     // Recheck when the overlay or document scale moves the readable edge without a scroll event.
     headerInset();
+    readingHeight();
     estimatedRowHeight();
     outline();
     scheduleOutlineSpy();
@@ -416,11 +418,12 @@ function ReadingPreview(props: PreviewProps) {
           onJump={jumpToSection}/>
       </If>
       <List ref={ref => { list = ref; }} testID="markdown-reading" each={sections()} estimatedItemSize={estimatedRowHeight()}
+        onLayout={({bounds}) => readingHeight.set(bounds.size.height)}
         onScroll={open() ? onReadingScroll : undefined} onWheel={open() ? releaseOutlineJump : undefined}
         onScrollDragStart={open() ? releaseOutlineJump : undefined}
         initialScrollIndex={initialRow?.index}
         contentOffset={initialRow ? undefined : { y:firstOffset }} style={{flex:1,minWidth:0,minHeight:0}} contentStyle={{paddingTop:(props.headerInset ?? chrome.height) + (outline().length ? chrome.control : 0) + zoom(space.sm),paddingBottom:zoom(space.reading)}}>
-        {(section,index) => <View style={{...stack,alignItems:"center",paddingHorizontal:zoom(readingInset),paddingTop:zoom(section().inset)}}
+        {(section,index) => <View testID={`markdown-section-${index()}`} style={{...stack,alignItems:"center",paddingHorizontal:zoom(readingInset),paddingTop:zoom(section().inset)}}
           onLayout={readingPosition || outline().length ? ({bounds}) => recordRow(section(),index(),bounds.size.height) : undefined}>
           <TextView document={section().document} links={links} selectable style={column}
             styles={styles()} renderCustom={renderCustom} renderImage={images ? renderImage : undefined}/>

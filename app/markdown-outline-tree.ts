@@ -52,6 +52,13 @@ export function outlineIndexAt(rows: readonly OutlineEntry[], section: number) {
 
 type ListPosition = { index:number; offset:number };
 
+// A heading takes over when it reaches the upper quarter of the unobscured
+// reading area, rather than waiting until its predecessor has left the view.
+export function markdownReadingEdge(headerInset:number, viewportHeight:number) {
+  const top = Math.max(0,headerInset);
+  return viewportHeight > top ? top + (viewportHeight - top) * 0.25 : top;
+}
+
 export function activeMarkdownSection(outline: readonly OutlineEntry[], position: ListPosition,
     readingEdge:number, rowCount:number, heightAt:(index:number) => number, insetAt:(index:number) => number) {
   let {index,offset} = position;
