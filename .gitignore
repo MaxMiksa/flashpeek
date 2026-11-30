@@ -2,3 +2,5 @@
 /dist/
 /.validation-runtime/
 /test-data/
+/docs/benchmark-dashboard/
+/docs/benchmarks/

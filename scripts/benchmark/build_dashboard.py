@@ -1,4 +1,4 @@
-"""Generate the offline FlashPeek benchmark dashboard's data from durable sources."""
+"""Generate dashboard data from locally supplied archives in docs/benchmarks/."""
 from collections import Counter, defaultdict
 import argparse
 import hashlib
@@ -55,8 +55,14 @@ def desktop():
     result = []
     for ident, stem, name, cohort, series, report in DESKTOP:
         path = RAW / (stem + ".jsonl")
+        if not path.is_file():
+            continue
         records = [r for r in load_jsonl(path) if r.get("series") == series]
-        head = next(r for r in records if r.get("type") == "run")
+        head = next((r for r in records if r.get("type") == "run"), None)
+        if head is None and not records:
+            continue
+        if head is None:
+            raise ValueError(f"Missing run header in {path} (series={series!r})")
         grouped = defaultdict(list)
         for row in records:
             if "lane" not in row or "app" not in row:
@@ -77,9 +83,11 @@ def desktop():
                 grouped[("FlashPeek", "idle", "—")].append({
                     "idle_private_bytes": reading["private_bytes"], "idle_working_set_bytes": reading["working_set_bytes"],
                     "status": "监听器专项"})
-            standby = load_jsonl(RAW / "windows-2026-11-28-peek-standby.jsonl")
-            grouped[("PowerToys Peek", "idle", "—")].extend(
-                dict(r, status="待机 UI 专项") for r in standby if r.get("lane") == "runner-standby")
+            standby = RAW / "windows-2026-11-28-peek-standby.jsonl"
+            if standby.is_file():
+                for r in load_jsonl(standby):
+                    if r.get("lane") == "runner-standby":
+                        grouped[("PowerToys Peek", "idle", "—")].append(dict(r, status="待机 UI 专项"))
         metrics = [{
             "product": product, "lane": lane, "fixture": fixture,
             "statuses": dict(Counter(r.get("status") or "未记录状态" for r in rows)),
@@ -212,6 +220,7 @@ def main():
         if not OUT.exists() or OUT.read_text(encoding="utf-8") != payload:
             raise SystemExit("Dashboard data is stale. Run: python scripts/benchmark/build_dashboard.py")
     else:
+        OUT.parent.mkdir(parents=True, exist_ok=True)
         OUT.write_text(payload, encoding="utf-8")
 
 
