@@ -347,7 +347,11 @@ test("the atlas is sanitized in full and cannot mix paged source with its visual
     assert.ok(inertSvg("<svg>" + "<g/>".repeat(32767) + "</svg>"));
     assert.equal(inertSvg("<svg>" + "<g/>".repeat(32768) + "</svg>"),undefined);
     assert.equal(inertSvg("<svg>" + "<g>".repeat(48) + "</g>".repeat(48) + "</svg>"),undefined);
-    const atlas = await readFile(new URL("../test-data/07-svg-03-large-layered-atlas.svg",import.meta.url),"utf8");
+    // The regression needs a large valid SVG, not the full Windows fixture dataset.
+    const pathMarkup = '<path d="M10 20 q28 -23 47 12 t29 30 l-35 13 z" fill="#eee" stroke="#444" stroke-width="1.25"/>';
+    const atlas = '<svg xmlns="http://www.w3.org/2000/svg" width="960" height="600">' +
+      ('<g opacity="0.8">' + pathMarkup.repeat(101) + '</g>').repeat(20) + '</svg>';
+    assert.ok(Buffer.byteLength(atlas) > 160 * 1024);
     await writeFile(join(dir,"source.txt"),atlas);
     const data = {name:"atlas.svg",size:Buffer.byteLength(atlas),body:"",visualSource:{kind:"svg",staged:true}};
     const request = join(dir,"request.previewreq");

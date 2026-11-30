@@ -1,0 +1,60 @@
+# FlashPeek 同行设计调研
+
+对照的是源码与官方说明，不是新跑分。FlashPeek 基线 `dba8960`、QuickLook `48f37a3`、PowerToys Peek `abe9f4e`。GNOME Sushi `78425ca` 仅作为生命周期设计参照，不做跨操作系统性能排名。已有的 [Windows 历史跑分](benchmarks/windows-2026-11-28-after.md) 与 [WinQuickLook 记录](benchmarks/windows-2026-11-30-winquicklook.md) 使用不同版本、入口或指标，不能拼成排名，更不能当作这些改动的收益。
+
+## 功能：优先借鉴什么
+
+| 优先级 | 功能 | 采用边界 |
+| --- | --- | --- |
+| 高 | 像 [Microsoft Peek](https://learn.microsoft.com/en-us/windows/powertoys/peek) 一样在选中的多个文件间切换 | 当前 `windows/ShellSelection.cs` 明确拒绝多选。先只支持「在已选集合内预览」，保留原顺序及当前项，并测试编辑草稿和失败恢复；不要顺便放宽焦点规则或允许单次批量加载。 |
+| 中 | 可改预览快捷键 | 保持空格默认，先解决冲突、禁用与恢复默认；不能拦截普通编辑框输入。 |
+| 中 | 只读 SQLite 表预览 | 只有确有需求再做。首屏限制为最多 200 行并限制 BLOB，无扩展、无写入、无用户 SQL。 |
+| 中 | 内容变动后重新读取 | 可参考 [QuickLook 选项](https://github.com/QL-Win/QuickLook/blob/48f37a3/OPTIONS.md)。只对干净或只读预览考虑自动重载；有草稿时只提示，不丢草稿。 |
+| 低 | IPYNB、Graphviz 等专用格式 | [同行扩展](https://github.com/QL-Win/QuickLook.WebPlugins) 证明存在需求，不证明应把整个插件体系或更多 shell 集成带进来。 |
+
+## 各格式：当前路径、启发和验证
+
+### 图片与 SVG
+
+- [QuickLook 的图像路径](https://github.com/QL-Win/QuickLook/blob/48f37a3/QuickLook.Plugin/QuickLook.Plugin.ImageViewer/AnimatedImage/Providers/NativeProvider.cs#L41-L128) 按视口和 EXIF 方向选择解码尺寸，先出缩略图，再按需切换完整图。尺寸提示不是绝对内存上限。[Peek](https://github.com/microsoft/PowerToys/blob/abe9f4e/src/modules/peek/Peek.FilePreviewer/Previewers/MediaPreviewer/ImagePreviewer.cs#L96-L181) 反而优先完整图，失败后才走 [Shell 缓存](https://github.com/microsoft/PowerToys/blob/abe9f4e/src/modules/peek/Peek.FilePreviewer/Previewers/Helpers/ThumbnailHelper.cs#L50-L87)，不强制实时生成；[SVG 交给 WebView2](https://github.com/microsoft/PowerToys/blob/abe9f4e/src/modules/peek/Peek.FilePreviewer/Previewers/WebBrowserPreviewer/WebBrowserPreviewer.cs#L113-L169) 可作复杂矢量兼容性对照，不能由此推断内存。
+- FlashPeek 已用 WIC 做 JPEG 解码器内降采样（`windows/media/PreviewMedia.cpp`）。优先实验透明大 PNG：逐段计时「缩放 → 编码 → 临时落盘 → UI 二次解码」，再尝试单变量简化中间产物。保持 2048 边长、3MP 像素约束及透明度、方向和视觉质量。
+- Shell 缓存是另一个独立实验，分别测命中、未命中、过期、旋转和模糊，缓存不能替代原路径，不能为了生成缩略图阻塞首屏。
+
+### PDF
+
+- QuickLook [将文档读到 MemoryStream](https://github.com/QL-Win/QuickLook/blob/48f37a3/QuickLook.Plugin/QuickLook.Plugin.PDFViewer/PdfDocumentWrapper.cs#L24-L55)，[回收缩略图列表容器](https://github.com/QL-Win/QuickLook/blob/48f37a3/QuickLook.Plugin/QuickLook.Plugin.PDFViewer/PdfViewerControl.xaml#L25-L68)，但 [页渲染有全局锁](https://github.com/QL-Win/QuickLook/blob/48f37a3/QuickLook.Plugin/QuickLook.Plugin.PDFViewer/PdfPageExtension.cs#L29-L66)。Peek 的包装层把 PDF 交给 WebView2，不能证明其内部如何分页或释放内存。
+- FlashPeek 保留前景优先、小缩图、取消和短文档租约。先试按 DPI/视口选少量缩略图尺寸档、窗口缩放停稳后再渲染；对多页扫描件、超长 PDF 同测时间、清晰度和取消后回收。不先换引擎。
+
+### Markdown、文本与代码
+
+- [QuickLook 文本](https://github.com/QL-Win/QuickLook/blob/48f37a3/QuickLook.Plugin/QuickLook.Plugin.TextViewer/TextViewerPanel.cs#L331-L405) 设 5 MiB 上限、0.5 MiB 后关闭高亮；[Markdown 另走整文件读取](https://github.com/QL-Win/QuickLook/blob/48f37a3/QuickLook.Plugin/QuickLook.Plugin.MarkdownViewer/MarkdownPanel.cs#L65-L103)。[Peek](https://github.com/microsoft/PowerToys/blob/abe9f4e/src/modules/peek/Peek.FilePreviewer/Previewers/WebBrowserPreviewer/Helpers/ReadHelper.cs#L15-L60) 有界检测编码，再回卷分块解码，但仍累积完整字符串。
+- 保留 FlashPeek 160 KiB / 4,000 行首屏限制、对齐编码边界的日志分页、Markdown 可视区渲染。值得单测的是长 ASCII 前缀之后才出现非 ASCII 的编码准确性，不是扩大默认加载上限；包括跨页码点、超长单行、代码块和目录定位。
+
+### Office
+
+- [Peek](https://github.com/microsoft/PowerToys/blob/abe9f4e/src/modules/peek/Peek.FilePreviewer/Previewers/ShellPreviewHandlerPreviewer/ShellPreviewHandlerPreviewer.cs#L81-L168) 利用进程外 Shell handler 和 CLSID factory 缓存，并在 [关窗时清理](https://github.com/microsoft/PowerToys/blob/abe9f4e/src/modules/peek/Peek.FilePreviewer/Previewers/ShellPreviewHandlerPreviewer/ShellPreviewHandlerPreviewer.cs#L260-L331)。可借鉴有界复用、崩溃和释放的管理，不宜用 Office 依赖替代现有首张幻灯片、表格窗口和首段渐进预览。
+- 若做高保真备选，按已安装/未安装 handler 分组，计入 `prevhost.exe` 开销；同测字体、可编辑草稿和只读边界。
+
+### 归档与文件夹
+
+- [QuickLook](https://github.com/QL-Win/QuickLook/blob/48f37a3/QuickLook.Plugin/QuickLook.Plugin.ArchiveViewer/ArchiveFile/ArchiveInfoPanel.xaml.cs#L75-L153) 与 [Peek](https://github.com/microsoft/PowerToys/blob/abe9f4e/src/modules/peek/Peek.FilePreviewer/Previewers/Archives/ArchivePreviewer.cs#L80-L187) 对压缩 tar 前向枚举、按项检查取消；Peek 也按扩展名缓存图标。
+- FlashPeek 文件夹先出首屏再索引；归档不是同一机制。保留 500 条首屏、50,000 条目录及 ZIP 中央目录 8 MiB 上限；不要宣称 ZIP 当前在完整读取中央目录前就可见。可比较大归档超过首屏后的按需滚动、早停与索引取消，保持成员验证、跨卷边界与只解压明确选中的内容。
+
+### 音视频
+
+- [Peek](https://github.com/microsoft/PowerToys/blob/abe9f4e/src/modules/peek/Peek.FilePreviewer/Previewers/MediaPreviewer/VideoPreviewer.cs#L103-L152) 先探测编码，再创建 MediaSource；[QuickLook](https://github.com/QL-Win/QuickLook/blob/48f37a3/QuickLook.Plugin/QuickLook.Plugin.VideoViewer/Plugin.cs#L55-L109) 用 MediaInfo 读尺寸和旋转。
+- FlashPeek Media Foundation 路径已有 NV12/YUY2、单线程、样本次数和输出尺寸上限。海报首屏、成功播放、第一次 seek 分开测；不能拿静态海报和完整播放器比速度。包含长 GOP、有旋转、无视频流和不支持编码时的退出。
+
+## 架构：保留并完善现有边界
+
+[QuickLook 的管道](https://github.com/QL-Win/QuickLook/blob/48f37a3/QuickLook/PipeServerManager.cs#L132-L165) 能撤掉仍在UI队列中的请求，并不等于能取消已进入编解码器的工作。[Peek](https://github.com/microsoft/PowerToys/blob/abe9f4e/src/modules/peek/peek/dllmain.cpp#L560-L649) 预先启动 UI 进程并根据前台事件唤醒，[在各阶段检查取消](https://github.com/microsoft/PowerToys/blob/abe9f4e/src/modules/peek/Peek.FilePreviewer/FilePreview.xaml.cs#L235-L301)，不能把它等同于 FlashPeek 正在评估的智能驻留。[Sushi](https://github.com/GNOME/sushi/blob/78425ca/src/core/main.js#L30-L40) 空闲约 12 秒退场，也有[过期任务清理和加载 watchdog](https://github.com/GNOME/sushi/blob/78425ca/src/core/mainWindow.js#L291-L369)。
+
+FlashPeek 现有轻量监听、最近请求优先、前台资格判断和内存回收值得保留。优先测快速切换 20 个文件时过期任务、临时文件和整个进程树的释放；不为复制同行架构重写 IPC。
+
+## 试验和合并门槛
+
+1. **先固定基线与用例。** 每轮固定原始基线 SHA、比较 SHA、构建工具、依赖、Windows 版本、硬件/电源模式、DPI 和素材校验和。记录进程冷/暖、系统文件缓存冷/暖及入口，不跨机器混成一个数。若主分支变化，在最新主分支上再验证候选。
+2. **先验证仪器。** 区分原生 worker 输出、窗口出现、真实内容首绘、可操作四个事件。窗口标题不能代替看见内容；同时采集进程树 private bytes 和 working set（后者共享页可能重复），记录临时文件和 0/1/3/15 秒后的回收。
+3. **多版本、单变量、成对跑。** 至少 20 次交错或随机排序的 A/B；收益小或噪声大就增加轮数。记录全量用例的逐次数据、p50/p95、失败/超时/空白次数和量化波动；不截取最快的一批。复验方向一致后才声称有收益。
+4. **全量守门。** 除目标性能或新功能外，所有已有格式、冷热和模式都列出差值，不允许错误、失焦或草稿丢失，不用清晰度或内容损失换速度。试验前为各指标设定绝对及相对的可接受波动；少数小退步单列，显著倒退或统计不确定则不合并。每个优化 PR 附运行命令、版本、原始数据与汇总。无人值守的无桌面 runner 只能证明它实际测到的子系统，不代替 Windows Explorer 首绘。
+5. **排序。** 先补真实首绘和取消采集；第一轮做透明 PNG 中间路径，另起版本测 Shell 热缓存；随后按实测决定是否做 PDF DPI 尺寸档和 ZIP 追加分页。此文档不声称任何改动已经变快或省内存。

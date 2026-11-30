@@ -53,3 +53,12 @@ For a visual check of the packaged build on Windows:
 - [Windows Preview Benchmark](windows-preview-benchmark.md)
 - [Competitor Comparison](competitor-comparison.md)
 - [Text Autosave & Memory Measurements](text-autosave.md)
+
+## GitHub Actions checks
+
+[FlashPeek CI](../.github/workflows/ci.yml) runs on pull requests and pushes to `main`, and can be started manually.
+
+- **Preview logic and headless UI:** Node 24 runs the logic regressions without the full Windows fixture dataset. NSH runs the Markdown outline and Office component tests with its headless runner.
+- **Windows native tests and portable package:** the existing test/build entry points check TypeScript, native helpers and backend behavior, then build and validate the Windows package, packaged CLI protocol and installer payload. GitHub Actions keeps the verified portable ZIP for five days, ready for optional manual testing.
+
+The native media helper uses C++20 for C++/WinRT coroutines; other native helpers keep C++17. Both jobs verify the pinned NSH SDK's checksum. CI does not publish a release, sign an installer, test a real Explorer desktop or simulate a full installer upgrade. Validate those separately before a release; the headless CLI probe substitutes a test runner and does not open the GUI.
