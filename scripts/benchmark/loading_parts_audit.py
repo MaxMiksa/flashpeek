@@ -73,7 +73,7 @@ def verify_listing(get_part):
 
 def audit_folder(app, bench):
     directory = Path(app.reply(app.issue(action="begin-folder-audit"))["auditRequest"]).resolve().parent
-    expected = bench / "folder-audit/dev.preview.windows/requests/windows/v2/sessions"
+    expected = bench / "folder-audit/dev.flashpeek.windows/requests/windows/v2/sessions"
     if directory.parent != expected.resolve():
         raise ValueError("Unexpected isolated audit directory")
     payload = json.loads((directory / "request.previewreq").read_text(encoding="utf-8-sig"))

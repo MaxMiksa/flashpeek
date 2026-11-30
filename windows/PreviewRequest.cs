@@ -454,7 +454,7 @@ internal sealed partial class PreviewRequest : IDisposable
     private static PreviewRequest NewRequest(string root, string source, Dictionary<string, object> metadata)
     {
         if (PreviewEdit.IsRedirected(Directory.CreateDirectory(root).FullName))
-            throw new IOException("Redirected Preview staging directory.");
+            throw new IOException("Redirected FlashPeek staging directory.");
         var directory = Path.Combine(root, Guid.NewGuid().ToString("D"));
         Directory.CreateDirectory(directory);
         return new PreviewRequest(directory, source, AcquireDirectoryLease(directory, fresh: true)) { metadata = metadata };
@@ -462,7 +462,7 @@ internal sealed partial class PreviewRequest : IDisposable
 
     private static FileStream AcquireDirectoryLease(string directory, bool fresh = false)
     {
-        if (PreviewEdit.IsRedirected(directory)) throw new IOException("Redirected Preview request directory.");
+        if (PreviewEdit.IsRedirected(directory)) throw new IOException("Redirected FlashPeek request directory.");
         string leases = EnsureLeaseDirectory(Path.GetDirectoryName(directory));
         string path = Path.Combine(leases, Path.GetFileName(directory) + ".lease");
         // A fresh UUID must not reuse any file, including a reparse point.
@@ -471,7 +471,7 @@ internal sealed partial class PreviewRequest : IDisposable
         try
         {
             if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Device | Cloud)) != 0)
-                throw new IOException("Unsafe Preview request lease.");
+                throw new IOException("Unsafe FlashPeek request lease.");
         }
         catch (FileNotFoundException) { } // New requests and abandoned directories have no lease yet.
         // Delete-on-close must not touch the request directory's timestamp.
@@ -481,7 +481,7 @@ internal sealed partial class PreviewRequest : IDisposable
     private static string EnsureLeaseDirectory(string root)
     {
         string leases = Directory.CreateDirectory(Path.Combine(root, LeaseDirectoryName)).FullName;
-        if (PreviewEdit.IsRedirected(leases)) throw new IOException("Redirected Preview lease directory.");
+        if (PreviewEdit.IsRedirected(leases)) throw new IOException("Redirected FlashPeek lease directory.");
         return leases;
     }
 
@@ -921,7 +921,7 @@ internal sealed partial class PreviewRequest : IDisposable
     internal Process StartViewer(string viewer, bool dismiss = false, bool space = false)
     {
         string folder = Path.GetDirectoryName(viewer);
-        bool independent = !dismiss && (ForceNewWindow || HasComparisonWindow(Path.Combine(folder, "Preview.Runner.exe")));
+        bool independent = !dismiss && (ForceNewWindow || HasComparisonWindow(Path.Combine(folder, "FlashPeek.Runner.exe")));
         string command = "\"" + (dismiss ? "--dismiss-preview=" : "") + RequestPath + "\"" +
             (dismiss && space ? " --space" : "") + (independent ? " --new-window" : "");
         return Process.Start(new ProcessStartInfo(viewer, command)
@@ -936,11 +936,11 @@ internal sealed partial class PreviewRequest : IDisposable
         // Exclude all older namespaces, including v2 requests with inline leases.
         string path = roaming ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         if (String.IsNullOrEmpty(path)) throw new IOException("Could not locate roaming AppData.");
-        foreach (string name in new[] { "dev.preview.windows", "requests", cli ? "cli" : "windows", "v2", "sessions" })
+        foreach (string name in new[] { "dev.flashpeek.windows", "requests", cli ? "cli" : "windows", "v2", "sessions" })
         {
             path = Path.Combine(path, name);
             if ((Directory.CreateDirectory(path).Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("Redirected Preview staging directory.");
+                throw new IOException("Redirected FlashPeek staging directory.");
         }
         EnsureLeaseDirectory(path);
         return path;

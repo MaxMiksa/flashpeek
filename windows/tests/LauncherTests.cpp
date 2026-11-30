@@ -57,9 +57,9 @@ bool protocolChannels() {
     const auto old = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
     const auto current = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
     const auto marker = reinterpret_cast<HANDLE>(1);
-    const bool isolated = old && current && SetPropW(old, L"nsh.app.dev.preview.windows", marker) &&
+    const bool isolated = old && current && SetPropW(old, L"nsh.app.dev.flashpeek.windows", marker) &&
         SetPropW(current, runnerChannel, marker) && !compatibleRunner(old) && compatibleRunner(current);
-    if (old) { RemovePropW(old, L"nsh.app.dev.preview.windows"); DestroyWindow(old); }
+    if (old) { RemovePropW(old, L"nsh.app.dev.flashpeek.windows"); DestroyWindow(old); }
     if (current) { RemovePropW(current, runnerChannel); DestroyWindow(current); }
     return isolated;
 }
@@ -83,7 +83,7 @@ bool terminalMarkers() {
 }
 
 // Exercise actual NSHI packets and HWND/PID/image checks without touching
-// the input desktop, its foreground window, or any installed Preview process.
+// the input desktop, its foreground window, or any installed FlashPeek process.
 struct DirectTest {
     HDESK desktop;
     std::wstring root, folder, path;
@@ -315,7 +315,7 @@ bool foregroundActivation() {
 }
 
 static bool observerInheritsNativeEnvironment() {
-    const auto name = L"Local\\Preview.Test.Hints." + std::to_wstring(GetCurrentProcessId());
+    const auto name = L"Local\\FlashPeek.Test.Hints." + std::to_wstring(GetCurrentProcessId());
     Handle received(CreateEventW(nullptr,TRUE,FALSE,name.c_str()));
     if (!received.value || !SetEnvironmentVariableW(L"PREVIEW_TEST_HINT_ENV",L"native")) return false;
     ObserverEnvironment beforeRunner(true);
@@ -329,14 +329,14 @@ static bool observerInheritsNativeEnvironment() {
 
 int main(int argc, char** argv) {
     if (argc == 4 && std::string_view(argv[1]) == "--internal-request-hints") {
-        const auto name = L"Local\\Preview.Test.Hints." + std::to_wstring(strtoul(argv[2],nullptr,10));
+        const auto name = L"Local\\FlashPeek.Test.Hints." + std::to_wstring(strtoul(argv[2],nullptr,10));
         Handle received(OpenEventW(EVENT_MODIFY_STATE,FALSE,name.c_str()));
         wchar_t value[16]{};
         return received.value && GetEnvironmentVariableW(L"PREVIEW_TEST_HINT_ENV",value,ARRAYSIZE(value)) &&
             std::wstring_view(value) == L"native" && SetEvent(received.value) ? 0 : 1;
     }
     if (!observerInheritsNativeEnvironment()) return 1;
-    const std::wstring root = LR"(C:\Users\Example User\AppData\Roaming\dev.preview.windows\requests\)";
+    const std::wstring root = LR"(C:\Users\Example User\AppData\Roaming\dev.flashpeek.windows\requests\)";
     const std::wstring id = L"01234567-89ab-4cde-8123-456789abcdef";
     const auto file = root + id + L"\\request.previewreq";
     const auto shell = root + L"windows\\" + id + L"\\request.previewreq";

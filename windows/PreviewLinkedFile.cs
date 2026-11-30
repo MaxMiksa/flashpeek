@@ -63,10 +63,10 @@ internal sealed class PreviewLinkedFile : IDisposable
             if (handle.IsInvalid || GetFileType(handle) != 1 || // FILE_TYPE_DISK
                 !GetFileInformationByHandleEx(handle, 9, out info, 8) || // FileAttributeTagInfo
                 (info.Attributes & (FileAttributes.Directory | FileAttributes.Device | PreviewRequest.Cloud)) != FileAttributes.Directory)
-                throw new IOException("Preview source directory is unavailable.");
+                throw new IOException("FlashPeek source directory is unavailable.");
             if ((info.Attributes & FileAttributes.ReparsePoint) == 0) continue;
             if (!allowLinks || (info.Tag != JunctionTag && info.Tag != SymlinkTag))
-                throw new IOException("Preview source directory has an unsupported redirection.");
+                throw new IOException("FlashPeek source directory has an unsupported redirection.");
             linked = true;
         }
         return linked;

@@ -11,7 +11,7 @@ $ErrorActionPreference = 'Stop'
 $previewCompiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $windows = Join-Path $PSScriptRoot '..\windows'
 $updater = Join-Path $PSScriptRoot '..\updater'
-$testRoot = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('preview-tests-' + [guid]::NewGuid().ToString('N')))).FullName
+$testRoot = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('flashpeek-tests-' + [guid]::NewGuid().ToString('N')))).FullName
 function Invoke-PreviewNativeTests {
     param([switch]$BuildExecutables)
     . (Join-Path $PSScriptRoot 'PreviewNativeBuild.ps1')
@@ -28,8 +28,8 @@ function Invoke-PreviewNativeTests {
     & $nativeOptions
     if ($LASTEXITCODE -ne 0) { throw 'NativeOptionsTests failed.' }
     if ($BuildExecutables) {
-        Build-PreviewNative -OutputFile (Join-Path $testRoot 'Preview.exe') -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
-        Build-PreviewNative -OutputFile (Join-Path $testRoot 'PreviewHotkey.exe') -AppIcon -IconResource 'hotkey\PreviewTray.rc' -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey\PreviewHotkey.manifest'
+        Build-PreviewNative -OutputFile (Join-Path $testRoot 'FlashPeek.exe') -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
+        Build-PreviewNative -OutputFile (Join-Path $testRoot 'FlashPeekHotkey.exe') -AppIcon -IconResource 'hotkey\PreviewTray.rc' -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey\PreviewHotkey.manifest'
     }
 }
 if ($PSCmdlet.ParameterSetName -eq 'Native') {
@@ -46,24 +46,24 @@ if ($PSCmdlet.ParameterSetName -eq 'NSH') {
             if ($LASTEXITCODE -ne 0) { throw 'NSH check failed.' }
         } finally { Pop-Location }
     }
-    $media = Join-Path $testRoot 'PreviewMedia.exe'
+    $media = Join-Path $testRoot 'FlashPeekMedia.exe'
     & (Join-Path $PSScriptRoot 'Build-PreviewMedia.ps1') -OutputFile $media
 } else {
-    $media = Join-Path (Get-Item -LiteralPath $PackageDir).FullName 'PreviewMedia.exe'
-    if (!(Test-Path -LiteralPath $media -PathType Leaf)) { throw 'Build Preview first; pass the unpacked Preview product directory.' }
+    $media = Join-Path (Get-Item -LiteralPath $PackageDir).FullName 'FlashPeekMedia.exe'
+    if (!(Test-Path -LiteralPath $media -PathType Leaf)) { throw 'Build FlashPeek first; pass the unpacked FlashPeek product directory.' }
 }
 $versionSource = Join-Path $testRoot 'PreviewBuild.g.cs'
 $version = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\app\nsh.json') | ConvertFrom-Json).version
-if ($version -cnotmatch '^[0-9A-Za-z.+-]+$') { throw 'Invalid Preview version.' }
+if ($version -cnotmatch '^[0-9A-Za-z.+-]+$') { throw 'Invalid FlashPeek version.' }
 "internal static class PreviewBuild { internal const string Version = `"$version`"; }" |
     Set-Content -LiteralPath $versionSource -Encoding Ascii
 if (!$ProductRegressionsOnly) {
     Invoke-PreviewNativeTests -BuildExecutables:($PSCmdlet.ParameterSetName -eq 'NSH')
     if ($PSCmdlet.ParameterSetName -eq 'NSH') {
         $hostSources = @(Get-ChildItem -LiteralPath $windows -Filter '*.cs' -File | ForEach-Object FullName)
-        $hostOutput = Join-Path $testRoot 'PreviewRequestHost.exe'
+        $hostOutput = Join-Path $testRoot 'FlashPeekRequestHost.exe'
         & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:winexe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll "/out:$hostOutput" $hostSources $versionSource
-        if ($LASTEXITCODE -ne 0) { throw 'PreviewRequestHost compilation failed.' }
+        if ($LASTEXITCODE -ne 0) { throw 'FlashPeekRequestHost compilation failed.' }
     }
 }
 if ($PSCmdlet.ParameterSetName -eq 'Package') {

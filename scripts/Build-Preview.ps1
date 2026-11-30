@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$NshExe,
     [Parameter(Mandatory)][string]$OutputDir,
-    [string]$FeedUrl = 'https://github.com/MaxMiksa/preview/releases/latest/download/preview-update.json',
+    [string]$FeedUrl = 'https://github.com/MaxMiksa/flashpeek/releases/latest/download/flashpeek-update.json',
     [ValidatePattern('^[A-Za-z0-9-]+$')][string]$Channel = 'stable'
 )
 $ErrorActionPreference = 'Stop'
@@ -46,9 +46,9 @@ try {
     if ($LASTEXITCODE -ne 0 -or $nshVersion -notmatch '\b0\.7\.2\b') { throw "Expected NSH 0.7.2, got: $nshVersion" }
     & $nshCommand package --target windows -o $nshOutput
     if ($LASTEXITCODE -ne 0) { throw 'NSH packaging failed.' }
-    $nshProduct = Join-Path $nshOutput 'Preview'
-    $previewEntry = Join-Path $nshProduct 'Preview.exe'
-    $previewRunner = Join-Path $nshProduct 'Preview.Runner.exe'
+    $nshProduct = Join-Path $nshOutput 'FlashPeek'
+    $previewEntry = Join-Path $nshProduct 'FlashPeek.exe'
+    $previewRunner = Join-Path $nshProduct 'FlashPeek.Runner.exe'
     Move-Item -LiteralPath $previewEntry -Destination $previewRunner
     # NSH 0.7.2 honors the child-only NSH_APP_DIR override. Keep the normal
     # bundle untouched; the launcher starts the alternate without a file
@@ -61,44 +61,44 @@ try {
     $independentConfig.singleInstance = $false
     [IO.File]::WriteAllText($independentManifest, ($independentConfig | ConvertTo-Json -Depth 32 -Compress))
     Build-PreviewNative -OutputFile $previewEntry -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
-    Build-PreviewNative -OutputFile (Join-Path $nshProduct 'PreviewHotkey.exe') -AppIcon -IconResource 'hotkey\PreviewTray.rc' -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey\PreviewHotkey.manifest'
-    $previewHost = Join-Path $nshProduct 'PreviewRequestHost.exe'
+    Build-PreviewNative -OutputFile (Join-Path $nshProduct 'FlashPeekHotkey.exe') -AppIcon -IconResource 'hotkey\PreviewTray.rc' -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey\PreviewHotkey.manifest'
+    $previewHost = Join-Path $nshProduct 'FlashPeekRequestHost.exe'
     $previewVersionSource = Join-Path $nshOutput 'PreviewBuild.g.cs'
     try {
         "internal static class PreviewBuild { internal const string Version = `"$previewVersion`"; }" |
             Set-Content -LiteralPath $previewVersionSource -Encoding Ascii
         & $previewCompiler /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:winexe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll "/win32icon:$previewIcon" "/out:$previewHost" $previewWindowsSources $previewVersionSource
-        if ($LASTEXITCODE -ne 0) { throw 'PreviewRequestHost compilation failed.' }
+        if ($LASTEXITCODE -ne 0) { throw 'FlashPeekRequestHost compilation failed.' }
     } finally { Remove-Item -LiteralPath $previewVersionSource -ErrorAction SilentlyContinue }
-    $previewUpdater = Join-Path $nshProduct 'PreviewUpdater.exe'
+    $previewUpdater = Join-Path $nshProduct 'FlashPeekUpdater.exe'
     $previewUpdaterSources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '..\updater') -Filter '*.cs' -File | ForEach-Object FullName)
     & $previewCompiler /nologo /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll "/win32icon:$previewIcon" "/out:$previewUpdater" $previewUpdaterSources
-    if ($LASTEXITCODE -ne 0) { throw 'PreviewUpdater compilation failed.' }
-    & (Join-Path $PSScriptRoot 'Build-PreviewMedia.ps1') -OutputFile (Join-Path $nshProduct 'PreviewMedia.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'FlashPeekUpdater compilation failed.' }
+    & (Join-Path $PSScriptRoot 'Build-PreviewMedia.ps1') -OutputFile (Join-Path $nshProduct 'FlashPeekMedia.exe')
     Copy-Item -LiteralPath $nshLicense -Destination (Join-Path $nshProduct 'NSH-LICENSE-APACHE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $nshProduct 'LICENSE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../docs/CONFIG-PARSER-LICENSES.txt') -Destination $nshProduct
     foreach ($previewAsset in ($previewIconFiles + 'ICON-LICENSE.txt')) {
         Copy-Item -LiteralPath (Join-Path $previewIconDir $previewAsset) -Destination $nshProduct
     }
-    'Preview bundles the prebuilt Windows runner from NSH v0.7.2 (Longbridge, Apache-2.0). Source: https://github.com/longbridge/nsh/tree/v0.7.2' |
+    'FlashPeek bundles the prebuilt Windows runner from NSH v0.7.2 (Longbridge, Apache-2.0). Source: https://github.com/longbridge/nsh/tree/v0.7.2' |
         Set-Content -LiteralPath (Join-Path $nshProduct 'THIRD-PARTY-NOTICE.txt') -Encoding UTF8
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $nshZip = [IO.Compression.ZipFile]::Open((Join-Path $nshOutput 'Preview.zip'), [IO.Compression.ZipArchiveMode]::Update)
+    $nshZip = [IO.Compression.ZipFile]::Open((Join-Path $nshOutput 'FlashPeek.zip'), [IO.Compression.ZipArchiveMode]::Update)
     try {
-        $nshOldEntry = $nshZip.Entries | Where-Object Name -eq 'Preview.exe' | Select-Object -First 1
+        $nshOldEntry = $nshZip.Entries | Where-Object Name -eq 'FlashPeek.exe' | Select-Object -First 1
         $nshPrefix = $nshOldEntry.FullName
-        $nshPrefix = $nshPrefix.Substring(0,$nshPrefix.Length - 'Preview.exe'.Length)
+        $nshPrefix = $nshPrefix.Substring(0,$nshPrefix.Length - 'FlashPeek.exe'.Length)
         $nshOldEntry.Delete()
-        foreach ($previewProgram in 'Preview.exe','Preview.Runner.exe') {
+        foreach ($previewProgram in 'FlashPeek.exe','FlashPeek.Runner.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $previewProgram),$nshPrefix+$previewProgram) | Out-Null
         }
         foreach ($independentFile in Get-ChildItem -LiteralPath $independentBundle -File -Recurse) {
             $independentEntry = $independentFile.FullName.Substring($nshProduct.Length + 1).Replace('\','/')
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,$independentFile.FullName,$nshPrefix+$independentEntry) | Out-Null
         }
-        foreach ($previewFile in ($previewIconFiles + 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','ICON-LICENSE.txt','PreviewHotkey.exe','PreviewRequestHost.exe','PreviewMedia.exe','PreviewUpdater.exe')) {
+        foreach ($previewFile in ($previewIconFiles + 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','ICON-LICENSE.txt','FlashPeekHotkey.exe','FlashPeekRequestHost.exe','FlashPeekMedia.exe','FlashPeekUpdater.exe')) {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $previewFile),$nshPrefix+$previewFile) | Out-Null
         }
     } finally { $nshZip.Dispose() }
@@ -107,16 +107,16 @@ try {
     $env:Path = $nshOldPath
 }
 
-# Keep the installer input outside the portable tree and never add it to Preview.zip.
+# Keep the installer input outside the portable tree and never add it to FlashPeek.zip.
 $previewInstallerInput = New-Item -ItemType Directory -Path (Join-Path $nshOutput 'installer-input')
 @{ mode = 'installed'; version = $previewVersion; channel = $Channel; feedUrl = $previewFeed.AbsoluteUri } |
     ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $previewInstallerInput.FullName 'install-manifest.json') -Encoding UTF8
-$previewIss = Join-Path $nshOutput 'Preview.iss'
+$previewIss = Join-Path $nshOutput 'FlashPeek.iss'
 $previewTemplate = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'Preview.iss')
-$previewTemplate.Replace('@PREVIEW_VERSION@', $previewVersion) | Set-Content -LiteralPath $previewIss -Encoding UTF8
+$previewTemplate.Replace('@FLASHPEEK_VERSION@', $previewVersion) | Set-Content -LiteralPath $previewIss -Encoding UTF8
 if ($previewIscc) {
     & $previewIscc $previewIss
-    if ($LASTEXITCODE -ne 0) { throw 'Preview-Setup compilation failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'FlashPeek-Setup compilation failed.' }
 } else {
-    Write-Host 'Inno Setup (ISCC.exe) not found. Preview.zip and Preview.iss are ready; compile Preview.iss with Inno Setup 6 to create Preview-Setup.exe.'
+    Write-Host 'Inno Setup (ISCC.exe) not found. FlashPeek.zip and FlashPeek.iss are ready; compile FlashPeek.iss with Inno Setup 6 to create FlashPeek-Setup.exe.'
 }

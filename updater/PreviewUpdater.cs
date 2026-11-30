@@ -40,8 +40,8 @@ internal static class PreviewUpdater
     public static int Main(string[] args)
     {
         return Run(args, AppDomain.CurrentDomain.BaseDirectory, Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "dev.preview.windows"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Preview"),
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "dev.flashpeek.windows"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlashPeek"),
             Path.GetTempPath(), DateTime.UtcNow, Console.Out, Console.Error);
     }
 
@@ -52,7 +52,7 @@ internal static class PreviewUpdater
         {
             string action = args.Length > 0 ? args[0] : "";
             if (!background && action != "--check" && action != "--update")
-                throw new ArgumentException("Usage: PreviewUpdater --check [--manifest <url-or-file>] | --update [--manifest <url-or-file>] [--dry-run] | --check-background");
+                throw new ArgumentException("Usage: FlashPeekUpdater --check [--manifest <url-or-file>] | --update [--manifest <url-or-file>] [--dry-run] | --check-background");
             string manifest = null;
             bool dryRun = false;
             for (int i = 1; i < args.Length; i++)
@@ -112,7 +112,7 @@ internal static class PreviewUpdater
                 error is InvalidOperationException || error is CryptographicException || error is NotSupportedException ||
                 error is OverflowException || error is System.Security.SecurityException)) throw;
             if (background) return 0;
-            errors.WriteLine("PreviewUpdater: " + error.Message);
+            errors.WriteLine("FlashPeekUpdater: " + error.Message);
             return error is ArgumentException ? 2 : 1;
         }
     }
@@ -148,7 +148,7 @@ internal static class PreviewUpdater
             request.AllowAutoRedirect = false;
             request.Timeout = 15000;
             request.ReadWriteTimeout = 15000;
-            request.UserAgent = "PreviewUpdater";
+            request.UserAgent = "FlashPeekUpdater";
             using (var response = (HttpWebResponse)request.GetResponse())
             {
                 int status = (int)response.StatusCode;
@@ -239,7 +239,7 @@ internal static class PreviewUpdater
 
     private static void DownloadAndVerify(Uri uri, string expected, string temp, Action<string> install)
     {
-        string file = Path.Combine(temp, "Preview-Setup-" + Guid.NewGuid().ToString("N") + ".exe");
+        string file = Path.Combine(temp, "FlashPeek-Setup-" + Guid.NewGuid().ToString("N") + ".exe");
         bool created = false, started = false;
         try
         {
@@ -262,8 +262,8 @@ internal static class PreviewUpdater
 
     private static void StartInstaller(string file, string folder)
     {
-        string viewer = Path.Combine(folder, "Preview.Runner.exe");
-        var runners = Process.GetProcessesByName("Preview.Runner");
+        string viewer = Path.Combine(folder, "FlashPeek.Runner.exe");
+        var runners = Process.GetProcessesByName("FlashPeek.Runner");
         int session;
         using (var self = Process.GetCurrentProcess()) session = self.SessionId;
         try
@@ -279,14 +279,14 @@ internal static class PreviewUpdater
             }
         }
         finally { foreach (var runner in runners) runner.Dispose(); }
-        string hotkey = Path.Combine(folder, "PreviewHotkey.exe");
+        string hotkey = Path.Combine(folder, "FlashPeekHotkey.exe");
         bool restart = RunHotkey(hotkey, "--status") == 0;
         string runValue = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run",
-            "PreviewHotkey", null) as string;
+            "FlashPeekHotkey", null) as string;
         string tasks = String.Equals(runValue, "\"" + hotkey + "\"", StringComparison.OrdinalIgnoreCase) ? "hotkey" : "!hotkey";
         try
         {
-            if (RunHotkey(hotkey, "--stop") != 0) throw new IOException("Could not stop PreviewHotkey gracefully.");
+            if (RunHotkey(hotkey, "--stop") != 0) throw new IOException("Could not stop FlashPeekHotkey gracefully.");
             // Do not wait: the installer must replace this updater executable.
             using (var setup = Process.Start(new ProcessStartInfo(file, "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /MERGETASKS=" + tasks) {
                 UseShellExecute = false, WorkingDirectory = folder

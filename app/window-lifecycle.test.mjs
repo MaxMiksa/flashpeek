@@ -33,7 +33,7 @@ test("the dismissible read-only pill floats above the document without reserving
 
 test("global preferences merge concurrent writers and preserve every unrelated value", async () => {
   const dir = await mkdtemp(join(tmpdir(), "preview-prefs-"));
-  const path = join(dir, "Preview", "preferences.json");
+  const path = join(dir, "FlashPeek", "preferences.json");
   try {
     assert.deepEqual(await readPreferences(path, true), {pinHeader:true,overviewSort:null});
     await writePreferences(path, {pinHeader:false});
@@ -48,7 +48,7 @@ test("global preferences merge concurrent writers and preserve every unrelated v
     await writes;
     assert.deepEqual(await readPreferences(path),{pinHeader:true,overviewSort});
     assert.ok((await readFile(path,"utf8")).includes(unknown));
-    assert.deepEqual(await readdir(join(dir, "Preview")),["preferences.json"]);
+    assert.deepEqual(await readdir(join(dir, "FlashPeek")),["preferences.json"]);
     await writeFile(path, "{malformed");
     await assert.rejects(writePreferences(path,{pinHeader:true}));
     assert.equal(await readFile(path,"utf8"),"{malformed");

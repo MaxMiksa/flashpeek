@@ -41,20 +41,21 @@ def report(label, values, baseline=None):
 def check_cli(suite):
     # No CREATE_NO_WINDOW on GUI entry points: test their own PE subsystem
     # and leave both stdout and stderr redirected in the launcher.
-    for name in ("Preview.exe", "PreviewRequestHost.exe", "PreviewMedia.exe"):
+    for name in ("FlashPeek.exe", "FlashPeekRequestHost.exe", "FlashPeekMedia.exe"):
         with (suite / name).open("rb") as pe:
             pe.seek(0x3c)
             pe.seek(struct.unpack("<I", pe.read(4))[0] + 24 + 68)
             assert struct.unpack("<H", pe.read(2)) == (2,), name
-    for flag, expected, code in (("--help", b"Usage: preview", 0), ("--version", None, 0),
-                                 ("--invalid", b"preview:", 2), ("--new-window", b"preview:", 2)):
-        cli = subprocess.run([suite / "Preview.exe", flag], capture_output=True, timeout=10)
+    for flag, expected, code in (("--help", b"Usage: flashpeek", 0), ("--version", b"FlashPeek ", 0),
+                                 ("--invalid", b"flashpeek:", 2), ("--new-window", b"flashpeek:", 2)):
+        cli = subprocess.run([suite / "FlashPeek.exe", flag], capture_output=True, timeout=10)
         assert cli.returncode == code, cli
         payload = cli.stderr if code else cli.stdout
         assert not (cli.stdout if code else cli.stderr)
-        assert (expected in payload if expected else payload.strip()[0:1].isdigit()), cli
+        assert payload.startswith(expected), cli
         if flag == "--version":
-            print("CLI help/version/stderr OK; version " + payload.decode("ascii").strip())
+            assert payload.removeprefix(expected).strip()[0:1].isdigit(), cli
+            print("CLI help/version/stderr OK: " + payload.decode("ascii").strip())
 
 
 class Consoles:
@@ -71,7 +72,7 @@ class Consoles:
         while not self.stop.is_set():
             for pid, parent, name in processes():
                 if pid not in self.initial and name in {
-                        "preview.exe", "previewmedia.exe", "previewrequesthost.exe", "preview.runner.exe", "conhost.exe"}:
+                        "flashpeek.exe", "flashpeekmedia.exe", "flashpeekrequesthost.exe", "flashpeek.runner.exe", "conhost.exe"}:
                     self.seen[pid] = (parent, name)
             self.samples += 1
             self.stop.wait(0.005)
@@ -81,7 +82,7 @@ class Consoles:
         self.observer.join()
 
     def report(self):
-        launchers = {"preview.exe", "previewmedia.exe", "previewrequesthost.exe", "preview.runner.exe"}
+        launchers = {"flashpeek.exe", "flashpeekmedia.exe", "flashpeekrequesthost.exe", "flashpeek.runner.exe"}
         def in_test(pid):
             for _ in range(5):
                 if pid == os.getpid():
@@ -92,10 +93,10 @@ class Consoles:
             return False
         attributable = {pid for pid, (parent, name) in self.seen.items() if name == "conhost.exe" and
                         self.seen.get(parent, (None, None))[1] in launchers and in_test(pid)}
-        assert self.samples and {"preview.exe", "previewmedia.exe"} <= {
+        assert self.samples and {"flashpeek.exe", "flashpeekmedia.exe"} <= {
             name for pid, (_, name) in self.seen.items() if in_test(pid)}
         assert not attributable, {pid: self.seen[self.seen[pid][0]] for pid in attributable}
-        print(f"Preview chain conhost.exe: 0 observed ({self.samples} process snapshots, 5 ms polling).")
+        print(f"FlashPeek chain conhost.exe: 0 observed ({self.samples} process snapshots, 5 ms polling).")
 
 
 def check_binary_office(root, samples, inspect):
@@ -174,12 +175,16 @@ def main():
     parser.add_argument("--baseline", type=Path, help="Optional offline test workspace from the previous version")
     opts = parser.parse_args()
     suite = opts.test_workspace or next((path for path in
-        sorted(Path(tempfile.gettempdir()).glob("preview-tests-*"), key=os.path.getmtime, reverse=True)
-        if all((path / name).is_file() for name in ("UpdaterTests.exe", "RequestTests.exe", "Preview.exe", "PreviewMedia.exe"))), None)
+        sorted(Path(tempfile.gettempdir()).glob("flashpeek-tests-*"), key=os.path.getmtime, reverse=True)
+        if all((path / name).is_file() for name in ("UpdaterTests.exe", "RequestTests.exe", "FlashPeek.exe", "FlashPeekMedia.exe"))), None)
     if suite is None:
         parser.error("Run scripts/Test-Preview.ps1 first or pass the printed workspace.")
     suite = suite.resolve()
     baseline = opts.baseline.resolve() if opts.baseline else None
+    if baseline:
+        baseline_worker = baseline / "FlashPeekMedia.exe"
+        if not baseline_worker.is_file():
+            baseline_worker = (baseline / "PreviewMedia.exe").resolve(strict=True)  # Historical baseline.
     with contextlib.ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="preview-media-regression-")))
         requests = root / "requests"
@@ -189,7 +194,7 @@ def main():
 
         def inspect(path, staging=requests):
             import ctypes
-            raw = run(suite / "RequestTests.exe", "--inspect", path, staging, suite / "PreviewMedia.exe")
+            raw = run(suite / "RequestTests.exe", "--inspect", path, staging, suite / "FlashPeekMedia.exe")
             try:
                 return json.loads(raw)
             except UnicodeDecodeError:
@@ -220,17 +225,17 @@ def main():
             merged, separate = [], []
             for idx in range(7):
                 jpg = root / f"combined-{idx}.jpg"
-                time_ms, payload = elapsed(lambda: run(suite / "PreviewMedia.exe", "probe-or-poster",
+                time_ms, payload = elapsed(lambda: run(suite / "FlashPeekMedia.exe", "probe-or-poster",
                                                        mp4, jpg, "--ext", "mp4"))
                 assert json.loads(payload)["poster"] and jpg.is_file()
                 merged.append(time_ms)
                 jpg.unlink()
                 if baseline:
                     def old_poster():
-                        probe = subprocess.run([baseline / "PreviewMedia.exe", "probe", mp4, "mp4"],
+                        probe = subprocess.run([baseline_worker, "probe", mp4, "mp4"],
                                                capture_output=True, timeout=10)
                         assert probe.returncode == 3
-                        run(baseline / "PreviewMedia.exe", "poster", mp4, jpg, "--ext", "mp4")
+                        run(baseline_worker, "poster", mp4, jpg, "--ext", "mp4")
                     separate.append(elapsed(old_poster)[0])
                     jpg.unlink()
         consoles.report()
@@ -254,7 +259,7 @@ def main():
                "-pix_fmt", "yuv420p", timed)
         for position, expected, channel in ((850, 8_000_000, 0), (1050, 10_000_000, 2), (1950, 19_000_000, 2)):
             still = root / f"frame-{position}.jpg"
-            frame_reply = json.loads(run(suite / "PreviewMedia.exe", "video-frame", timed, still,
+            frame_reply = json.loads(run(suite / "FlashPeekMedia.exe", "video-frame", timed, still,
                                          "--ext", "mp4", "--position-ms", str(position)))
             assert frame_reply["frameTime100ns"] == expected, frame_reply
             with Image.open(still) as frame_image:
@@ -287,9 +292,9 @@ def main():
             reply = inspect(wav, cross_requests)
             assert reply["media"]["kind"] == "audio" and reply["media"]["asset"] == "media.wav", reply
             staged_pcm = cross_requests / "verify.wav"
-            combined = json.loads(run(suite / "PreviewMedia.exe", "probe-or-poster", wav,
+            combined = json.loads(run(suite / "FlashPeekMedia.exe", "probe-or-poster", wav,
                                       cross_requests / "unused.jpg", "--ext", "wav", "--stage", staged_pcm))
-            mf = json.loads(run(suite / "PreviewMedia.exe", "probe", staged_pcm, "wav"))
+            mf = json.loads(run(suite / "FlashPeekMedia.exe", "probe", staged_pcm, "wav"))
             assert combined["playable"] and combined["durationMs"] == mf["durationMs"] == reply["media"]["durationMs"]
             decoded = run("ffmpeg", "-v", "error", "-nostdin", "-i", staged_pcm, "-t", "0.05",
                           "-f", "s16le", "-")
@@ -310,10 +315,10 @@ def main():
             prepares, new, old = [], [], []
             for _ in range(7):
                 prepares.append(json.loads(run(suite / "RequestTests.exe", "--measure", path, staging,
-                                              suite / "PreviewMedia.exe")))
+                                              suite / "FlashPeekMedia.exe")))
                 if baseline:
                     old.append(elapsed(lambda: run(baseline / "RequestTests.exe", "--inspect", path, staging,
-                                                   baseline / "PreviewMedia.exe"))[0])
+                                                   baseline_worker))[0])
                     new.append(elapsed(lambda: inspect(path, staging))[0])
             assert all(row[key] and row["size"] == path.stat().st_size for row in prepares), prepares
             if baseline:

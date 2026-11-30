@@ -1,5 +1,5 @@
 [package]
-name = "preview-resident-runner"
+name = "flashpeek-resident-runner"
 edition = "2024"
 rust-version = "1.97"
 publish = false

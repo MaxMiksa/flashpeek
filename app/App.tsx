@@ -43,7 +43,7 @@ const requestRoot = process.dataDir ? join(process.dataDir, "requests") : "";
 const requestPrefix = requestRoot && requestRoot.replace(/\\/g, "/").toLowerCase() + "/";
 const topBarPreference = process.dataDir ? join(process.dataDir, "top-bar.preference") : "";
 // The packaged Windows launcher binds this NSH filesystem anchor to LocalAppData.
-const settingsDir = "${homeDir}/Preview";
+const settingsDir = "${homeDir}/FlashPeek";
 const preferencesPath = settingsDir + "/preferences.json";
 
 function requestPath(input: string) {
@@ -66,7 +66,7 @@ function mark(request: string, kind: "presented" | "ready" | "failed" | DismissA
 }
 
 async function readRunnerPid() {
-  const launch = process.env.PREVIEW_LAUNCH ?? "";
+  const launch = process.env.FLASHPEEK_LAUNCH ?? "";
   if (!requestRoot || !/^[1-9][0-9]{0,9}$/.test(launch)) return "";
   const file = join(requestRoot, "runner-" + launch);
   try {
@@ -164,7 +164,7 @@ function saveLabel(status: SaveStatus, zh: boolean, manual: boolean) {
 function App() {
   const win = currentWindow();
   const item = signal<Item | null>(null);
-  const primingShell = signal(process.env.PREVIEW_RESIDENT === "renew");
+  const primingShell = signal(process.env.FLASHPEEK_RESIDENT === "renew");
   // Only a render model, never an active item or a filesystem request. Prepare
   // the real text layout and toolbar glyphs on the hidden successor.
   const emptyShell: Item = {request:"",name:"",size:0,openable:false,locatable:false,zh:false,body:""};
@@ -196,7 +196,7 @@ function App() {
   let returnFocus: EditorRef | undefined;
   let searchFocus: (() => void) | undefined;
   const chromeVisible = computed(() => !autoHide() || hoverTop() || actionFocused() || searchOpen());
-  const monitorHint = process.env.PREVIEW_LAUNCH_MONITOR;
+  const monitorHint = process.env.FLASHPEEK_LAUNCH_MONITOR;
   let firstWindow = true;
   const legacyPin = readLegacyPin();
   let preferenceWrite = Promise.resolve();
@@ -222,8 +222,8 @@ function App() {
   let replacing = false, replacementRevision = 0;
   let recycle = "";
   const runnerPid = readRunnerPid();
-  const standbyMs = standbyMilliseconds(process.env.PREVIEW_WARM_STANDBY_MS);
-  let resident = standbyMs > 0 && !!process.env.PREVIEW_RESIDENT;
+  const standbyMs = standbyMilliseconds(process.env.FLASHPEEK_WARM_STANDBY_MS);
+  let resident = standbyMs > 0 && !!process.env.FLASHPEEK_RESIDENT;
   const idleMarker = (permanent:boolean) => runnerPid.then(pid =>
     manifest.singleInstance && standbyMs > 0 ? warmMarker(requestRoot,pid,permanent) : undefined);
   const standby = createWarmStandby(standbyMs, idleMarker(false), () => Application.quit(), idleMarker(true));
@@ -618,8 +618,8 @@ function App() {
     try {
       await AlertDialog.show({
         title:zh ? "新版本 v" + update() : "Version " + update() + " is available",
-        description:zh ? "请从 Preview 托盘菜单安装更新，或在安装目录运行 PreviewUpdater.exe --update。"
-          : "Use the Preview tray menu to install the update, or run PreviewUpdater.exe --update from the installation folder.",
+        description:zh ? "请从 FlashPeek 托盘菜单安装更新，或在安装目录运行 FlashPeekUpdater.exe --update。"
+          : "Use the FlashPeek tray menu to install the update, or run FlashPeekUpdater.exe --update from the installation folder.",
         closeOnEscape:true,
         actions:[{id:"ok", label:zh ? "知道了" : "OK", role:"cancel"}],
       });
@@ -915,7 +915,7 @@ function App() {
       if (!handoff) {
         win.show();
       }
-      win.set({title: next.name + " — Preview"});
+      win.set({title: next.name + " — FlashPeek"});
       requestAnimationFrame(() => {
         if (item() !== next) return;
         if (!next.image && !markdown && !next.svgPreview && !next.media?.cover) painted(next);
@@ -1024,7 +1024,7 @@ function App() {
       [key, () => { if (key.startsWith("alt+") || !editorFocused()) navigate(direction); }])),
       {when:"notEditing", repeat:true});
   });
-  if (!reading && (process.env.PREVIEW_RESIDENT === "prewarm" || primingShell())) {
+  if (!reading && (process.env.FLASHPEEK_RESIDENT === "prewarm" || primingShell())) {
     // NSH's implicit content window is separate from its hidden IPC host.
     win.hide();
     const ready = () => { void standby.enter(() => serial === 0 && !item(), false, resident); };

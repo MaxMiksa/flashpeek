@@ -2,14 +2,14 @@ param([Parameter(Mandatory)][string]$PackageDir,[Parameter(Mandatory)][string]$W
 $ErrorActionPreference = 'Stop'
 $destination = Join-Path (Resolve-Path -LiteralPath $Workspace).Path 'isolated'
 if (Test-Path -LiteralPath $destination) { throw 'Choose a fresh workspace.' }
-$package = Join-Path $destination 'Preview'
+$package = Join-Path $destination 'FlashPeek'
 New-Item -ItemType Directory -Path $destination | Out-Null
 Copy-Item -LiteralPath $PackageDir -Recurse -Destination $package
-$id = 'dev.preview.windows.bench-' + [guid]::NewGuid().ToString('N')
+$id = 'dev.flashpeek.windows.bench-' + [guid]::NewGuid().ToString('N')
 foreach ($dir in 'nsh','nsh-independent') {
     $file = Join-Path $package "$dir/app.json"
     $manifest = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
-    if ($manifest.id -cne 'dev.preview.windows.v2') { throw 'Expected the production app ID.' }
+    if ($manifest.id -cne 'dev.flashpeek.windows.v2') { throw 'Expected the production app ID.' }
     $manifest.id = $id
     [IO.File]::WriteAllText($file, ($manifest | ConvertTo-Json -Depth 32 -Compress))
 }
@@ -24,11 +24,11 @@ Copy-Item -LiteralPath (Join-Path $repo 'assets') -Recurse -Destination $destina
 Copy-Item -LiteralPath (Join-Path $repo 'scripts/PreviewNativeBuild.ps1') -Destination (Join-Path $destination 'scripts')
 $cpp = Join-Path $destination 'windows/launch/PreviewLauncher.cpp'
 $old = [IO.File]::ReadAllText($cpp)
-$new = $old.Replace('L"nsh.app.dev.preview.windows.v2"', ('L"nsh.app.' + $id + '"'))
+$new = $old.Replace('L"nsh.app.dev.flashpeek.windows.v2"', ('L"nsh.app.' + $id + '"'))
 if ($old -ceq $new) { throw 'Missing launcher channel.' }
 [IO.File]::WriteAllText($cpp,$new)
 $cpp = Join-Path $destination 'windows/hotkey/PreviewHotkey.cpp'
 [IO.File]::WriteAllText($cpp, "#define PREVIEW_TEST_LISTENER 1`r`n" + [IO.File]::ReadAllText($cpp))
 . (Join-Path $destination 'scripts/PreviewNativeBuild.ps1')
-Build-PreviewNative -OutputFile "$package/Preview.exe" -AppIcon -Sources 'launch/PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch/PreviewLauncher.manifest'
-Build-PreviewNative -OutputFile "$package/PreviewHotkey.exe" -AppIcon -IconResource 'hotkey/PreviewTray.rc' -Sources 'hotkey/PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey/PreviewHotkey.manifest'
+Build-PreviewNative -OutputFile "$package/FlashPeek.exe" -AppIcon -Sources 'launch/PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch/PreviewLauncher.manifest'
+Build-PreviewNative -OutputFile "$package/FlashPeekHotkey.exe" -AppIcon -IconResource 'hotkey/PreviewTray.rc' -Sources 'hotkey/PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey/PreviewHotkey.manifest'

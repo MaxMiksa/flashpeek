@@ -116,7 +116,7 @@ internal sealed partial class PreviewRequest
         lock (partsGate)
         {
             if (partsWorker != null || !Array.Exists(partLanes, l => l.Pending != null)) return;
-            partsWorker = new Thread(DrainParts) { IsBackground = true, Name = "Preview read-only session" };
+            partsWorker = new Thread(DrainParts) { IsBackground = true, Name = "FlashPeek read-only session" };
             partsWorker.Start();
         }
     }

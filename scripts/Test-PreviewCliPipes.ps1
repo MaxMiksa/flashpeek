@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 # By default substitute only the renderer. Interactive acceptance uses an isolated
 # window plus --new-window; never issue a global --close or stop another installation.
 $tempBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-$fixture = Join-Path $tempBase ('preview-cli-pipes-' + [Guid]::NewGuid().ToString('N'))
+$fixture = Join-Path $tempBase ('flashpeek-cli-pipes-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($fixture)
 try {
     $entryDir = $fixture
@@ -13,9 +13,9 @@ try {
         # its file association. Match a unique document before any dismissal.
         $entryDir = (Resolve-Path -LiteralPath $PackageDir).Path
     }
-    $runner = Join-Path $entryDir 'Preview.Runner.exe'
+    $runner = Join-Path $entryDir 'FlashPeek.Runner.exe'
     if (!$WithViewer) {
-        foreach ($name in 'Preview.exe','PreviewRequestHost.exe') {
+        foreach ($name in 'FlashPeek.exe','FlashPeekRequestHost.exe') {
             Copy-Item -LiteralPath (Join-Path $PackageDir $name) -Destination $fixture
         }
         $source = Join-Path $fixture 'Probe.cs'
@@ -49,11 +49,11 @@ internal static class Probe {
     [IO.File]::WriteAllText($target, 'CLI pipe regression')
     $started = Join-Path $fixture 'started'
     $release = Join-Path $fixture 'release'
-    $sessions = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'dev.preview.windows\requests\cli\v2\sessions'
+    $sessions = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'dev.flashpeek.windows\requests\cli\v2\sessions'
     function Close-TestViewer([string]$directory) {
         # MainWindowHandle may refer to the NSH IPC window. Address the exact
         # acknowledged session instead of guessing the foreground HWND.
-        $close = [Diagnostics.ProcessStartInfo]::new((Join-Path $entryDir 'Preview.exe'))
+        $close = [Diagnostics.ProcessStartInfo]::new((Join-Path $entryDir 'FlashPeek.exe'))
         $close.UseShellExecute = $false
         $close.ArgumentList.Add('--dismiss-preview=' + (Join-Path $directory 'request.previewreq'))
         $proc = [Diagnostics.Process]::Start($close)
@@ -61,7 +61,7 @@ internal static class Probe {
         finally { $proc.Dispose() }
     }
     foreach ($waitMode in $false,$true) {
-        $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $entryDir 'Preview.exe'), ('"{0}"' -f $target))
+        $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $entryDir 'FlashPeek.exe'), ('"{0}"' -f $target))
         if ($WithViewer) { $info.Arguments += ' --new-window' }
         if ($waitMode) { $info.Arguments += ' --wait' }
         $info.UseShellExecute = $false
@@ -125,23 +125,30 @@ internal static class Probe {
         if (!$WithViewer) { Remove-Item -LiteralPath $started,$release }
         Write-Host "CLI process exit and stdout/stderr EOF verified (wait=$waitMode)."
     }
-    $info.Arguments = '--invalid-pipe-test-option'
-    $cli = [Diagnostics.Process]::Start($info)
-    try {
-        $stdout = $cli.StandardOutput.ReadToEndAsync()
-        $stderr = $cli.StandardError.ReadToEndAsync()
-        if (!$cli.WaitForExit(3500) -or ![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout,$stderr), 1500) -or
-            $cli.ExitCode -ne 2 -or $stdout.Result -or $stderr.Result -notmatch 'unexpected option') {
-            throw 'Expected the argument diagnostic on stderr and empty stdout.'
-        }
-        Write-Host 'CLI diagnostics still go to stderr.'
-    } finally { $cli.Dispose() }
+    $version = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../app/nsh.json') | ConvertFrom-Json).version
+    foreach ($case in @(
+        @{ Arg = '--help'; Code = 0; StdOut = '^Usage: flashpeek '; StdErr = '\A\z' }
+        @{ Arg = '--version'; Code = 0; StdOut = ('\AFlashPeek ' + [regex]::Escape($version) + '\s*\z'); StdErr = '\A\z' }
+        @{ Arg = '--invalid-pipe-test-option'; Code = 2; StdOut = '\A\z'; StdErr = '^flashpeek: Unexpected option' }
+    )) {
+        $info.Arguments = $case.Arg
+        $cli = [Diagnostics.Process]::Start($info)
+        try {
+            $stdout = $cli.StandardOutput.ReadToEndAsync()
+            $stderr = $cli.StandardError.ReadToEndAsync()
+            if (!$cli.WaitForExit(3500) -or ![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout,$stderr), 1500) -or
+                $cli.ExitCode -ne $case.Code -or $stdout.Result -cnotmatch $case.StdOut -or $stderr.Result -cnotmatch $case.StdErr) {
+                throw "Unexpected CLI exit code, stdout or stderr for $($case.Arg)."
+            }
+        } finally { $cli.Dispose() }
+    }
+    Write-Host 'FlashPeek CLI help, version and stderr diagnostics verified.'
 } finally {
     # Allow normal protocol cleanup even after a timeout; never touch other installations.
     if (!$WithViewer) { [IO.File]::WriteAllText((Join-Path $fixture 'release'), '') }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $owned = @(Get-Process -Name Preview,Preview.Runner,PreviewRequestHost -ErrorAction SilentlyContinue |
+        $owned = @(Get-Process -Name FlashPeek,FlashPeek.Runner,FlashPeekRequestHost -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -and (Split-Path -Parent $_.Path) -eq $fixture })
         if ($owned.Count) { Start-Sleep -Milliseconds 50 }
     } while ($owned.Count -and $timer.ElapsedMilliseconds -lt 5000)

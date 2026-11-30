@@ -1130,7 +1130,7 @@ static int runMedia(int argc, wchar_t** argv) {
     } catch (Limit limit) {
         return static_cast<int>(limit);
     } catch (HRESULT hr) {
-        std::fprintf(stderr, "Preview media error %08lx\n", static_cast<unsigned long>(hr));
+        std::fprintf(stderr, "FlashPeekMedia error %08lx\n", static_cast<unsigned long>(hr));
         if (hr == STG_E_READFAULT) return static_cast<int>(Limit::Bytes);
     } catch (...) {}
     return 1;

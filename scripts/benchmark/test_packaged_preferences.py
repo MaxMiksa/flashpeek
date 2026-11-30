@@ -1,7 +1,7 @@
 """Interactive-desktop smoke test: native launcher, NSH filesystem, then a fresh CLI runner.
 
 Run after Prepare.ps1, with pywinauto installed, on a Windows test profile
-without an existing Preview preferences file. The installed tray is restored.
+without an existing FlashPeek preferences file. The installed tray is restored.
 """
 import argparse
 from contextlib import contextmanager
@@ -18,7 +18,7 @@ from pywinauto import Desktop
 from pywinauto.uia_defines import NoPatternInterfaceError
 
 from observe_windows import api, processes, set_dpi, user, viewer_window
-from run import HERE, Metadata, Preview, command, original_tray, pipe
+from run import HERE, Metadata, FlashPeek, command, original_tray, pipe
 
 post_message = api(user, "PostMessageW", w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
 
@@ -38,16 +38,16 @@ def scratch_preferences():
     local = c.create_unicode_buffer(260)
     if c.windll.shell32.SHGetFolderPathW(None, 0x1c, None, 0, local) != 0:
         raise RuntimeError("Windows LocalAppData is unavailable")
-    folder = Path(local.value) / "Preview"
+    folder = Path(local.value) / "FlashPeek"
     path = folder / "preferences.json"
     scratch = path.with_suffix(".json.test.tmp")
     lock = path.with_suffix(".json.lock")
     ui_tmp = path.with_suffix(".json.ui.tmp")
     had_folder = folder.exists()
     if folder.is_symlink() or (folder.exists() and folder.lstat().st_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT):
-        raise RuntimeError("Do not test against a redirected Preview settings directory")
+        raise RuntimeError("Do not test against a redirected FlashPeek settings directory")
     if any(os.path.lexists(p) for p in (path, scratch, lock, ui_tmp)):
-        raise RuntimeError("Use a test profile without existing Preview preferences or lock files")
+        raise RuntimeError("Use a test profile without existing FlashPeek preferences or lock files")
     try:
         yield path, scratch
     finally:
@@ -70,7 +70,7 @@ def settings(path):
 def window(app, fixture):
     def probe():
         live, _ = app.discover()
-        pids = [p.pid for p, name in live if name == "preview.runner.exe"]
+        pids = [p.pid for p, name in live if name == "flashpeek.runner.exe"]
         hwnd = viewer_window(pids, fixture.name)
         return (hwnd, pids) if hwnd else None
 
@@ -95,16 +95,16 @@ def press(element):
 
 
 def run(package, workspace):
-    exe = package / "Preview.exe"
+    exe = package / "FlashPeek.exe"
     fixture = workspace / "fixtures" / "folder-overview"
     font = fixture.parent / "preferences-smoke.ttf"
     if os.path.lexists(font):
         raise RuntimeError("Use a benchmark workspace without a preferences-smoke.ttf fixture")
     with original_tray(), scratch_preferences() as (path, scratch), \
          pipe("pwsh", ["-NoProfile", "-File", HERE / "Observe-ProcessTitle.ps1"]) as observer, \
-         pipe(workspace / "PreviewBenchmark.exe", [exe, fixture.parent]) as driver:
+         pipe(workspace / "FlashPeekBenchmark.exe", [exe, fixture.parent]) as driver:
         meta = Metadata(observer)
-        app = Preview(exe, driver, list(processes()), meta.proc.pid)
+        app = FlashPeek(exe, driver, list(processes()), meta.proc.pid)
         cli = None
         try:
             request = app.issue(file=str(fixture))
@@ -116,7 +116,7 @@ def run(package, workspace):
             eventually(lambda: settings(path).get("overviewSort") == sort,
                        "First-launch sort did not reach LocalAppData")
             assert app.reply(app.issue(action="close"))["result"] is True
-            eventually(lambda: not any(name == "preview.runner.exe" for _, name in app.discover()[0]),
+            eventually(lambda: not any(name == "flashpeek.runner.exe" for _, name in app.discover()[0]),
                        "First runner did not exit")
 
             # Model the native tray updating its member between entries, with
@@ -135,7 +135,7 @@ def run(package, workspace):
             eventually(lambda: not any(path.with_suffix(s).exists() for s in (".json.lock", ".json.ui.tmp")),
                        "Temporary preference files were not removed")
             assert post_message(view.handle, 0x0010, 0, 0), "Could not request CLI window close"
-            eventually(lambda: not any(name == "preview.runner.exe" for _, name in app.discover()[0]),
+            eventually(lambda: not any(name == "flashpeek.runner.exe" for _, name in app.discover()[0]),
                        "CLI Runner did not exit")
 
             # The host uses the default Windows LocalAppData path, not a
@@ -144,7 +144,7 @@ def run(package, workspace):
             reply = app.reply(app.issue(file=str(font)))
             assert reply["diagnostic"]["outcome"] == "ready" and reply["notice"] is None, reply
             assert app.reply(app.issue(action="close"))["result"] is True
-            eventually(lambda: not any(name == "preview.runner.exe" for _, name in app.discover()[0]),
+            eventually(lambda: not any(name == "flashpeek.runner.exe" for _, name in app.discover()[0]),
                        "Font preview Runner did not exit")
         finally:
             if cli is not None and cli.poll() is None:
@@ -162,6 +162,6 @@ if __name__ == "__main__":
     parser.add_argument("--workspace", type=lambda p: Path(p).resolve(strict=True), required=True)
     args = parser.parse_args()
     set_dpi(-4)
-    os.environ.pop("PREVIEW_WARM_STANDBY_MS", None)
+    os.environ.pop("FLASHPEEK_WARM_STANDBY_MS", None)
     run(args.package, args.workspace)
     print("Packaged preferences: first write, fresh CLI read, shared-document update and font backend passed.")

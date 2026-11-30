@@ -6,7 +6,7 @@ from pathlib import Path
 import random
 import time
 
-from run import HERE, Metadata, Preview, measure, pipe, processes, set_dpi
+from run import HERE, Metadata, FlashPeek, measure, pipe, processes, set_dpi
 
 
 def run(args):
@@ -23,8 +23,8 @@ def run(args):
             out.flush()
         initial = list(processes())
         meta = Metadata(resources.enter_context(pipe("pwsh", ["-NoProfile", "-File", HERE / "Observe-ProcessTitle.ps1"])))
-        driver = resources.enter_context(pipe(args.driver or args.workspace.resolve() / "PreviewBenchmark.exe", [exe, fixtures, "--comparison"]))
-        app = Preview(exe, driver, initial, meta.proc.pid)
+        driver = resources.enter_context(pipe(args.driver or args.workspace.resolve() / "FlashPeekBenchmark.exe", [exe, fixtures, "--comparison"]))
+        app = FlashPeek(exe, driver, initial, meta.proc.pid)
         emit(dict(type="run", lane_kind="comparison", label=args.label, time=time.strftime("%FT%T%z"),
                   trials=args.trials, preview=str(exe), file_bytes={f.name:f.stat().st_size for f in files}))
         try:

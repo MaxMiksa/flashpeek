@@ -1,4 +1,4 @@
-"""Preview Windows production-package performance benchmark."""
+"""FlashPeek Windows production-package performance benchmark."""
 import argparse
 from collections import Counter, defaultdict
 from contextlib import ExitStack, contextmanager
@@ -28,10 +28,10 @@ NEW = ("document.docx", "workbook.xlsx", "slides.pptx", "archive.zip", "folder-o
        "video-4k-poster.mp4", "word97.doc")
 PLAYBACK = ("audio.wav", "video-playback.mp4", "playback-uhd.mp4")
 COLD = ("small.txt", "large.png")
-NAMES = {"preview.exe", "preview.runner.exe", "previewmedia.exe", "previewrequesthost.exe",
-         "previewhotkey.exe", "previewupdater.exe", "previewbenchmark.exe"}
+NAMES = {"flashpeek.exe", "flashpeek.runner.exe", "flashpeekmedia.exe", "flashpeekrequesthost.exe",
+         "flashpeekhotkey.exe", "flashpeekupdater.exe", "flashpeekbenchmark.exe"}
 CONSOLES = {"conhost.exe", "openconsole.exe"}
-TRAY = "previewhotkey.exe"
+TRAY = "flashpeekhotkey.exe"
 POLL = 0.025
 WARM_REOPEN_S = .75
 WARM_WINDOW_S = 2.5
@@ -77,10 +77,10 @@ class Metadata:
         return []
 
 
-class Preview:
+class FlashPeek:
     def __init__(self, exe, driver, initial, observer_pid, whole_tree=False):
         self.exe = exe
-        self.hotkey = exe.with_name("PreviewHotkey.exe")
+        self.hotkey = exe.with_name("FlashPeekHotkey.exe")
         self.driver = driver
         # Windows may keep an exited parent's PID in live process metadata, and
         # may then reuse that PID. Never walk from a stale PID into old processes.
@@ -89,7 +89,7 @@ class Preview:
         self.started_at = psutil.Process(driver.pid).create_time()
         self.console_seen = set()
         self.console_parents = {}
-        self.harness_pids = {driver.pid: "previewbenchmark.exe", observer_pid: "title-observer"}
+        self.harness_pids = {driver.pid: "flashpeekbenchmark.exe", observer_pid: "title-observer"}
         self.harness_consoles = {}
         self.whole_tree = whole_tree
         self.session = session(os.getpid())
@@ -102,7 +102,7 @@ class Preview:
         self.forced = 0
         threading.Thread(target=self.read, daemon=True).start()
         if self.queue.get(timeout=8).get("type") != "driver":
-            raise RuntimeError("Preview benchmark host did not start")
+            raise RuntimeError("FlashPeek benchmark host did not start")
 
     def read(self):
         for line in self.driver.stdout:
@@ -130,12 +130,12 @@ class Preview:
         self.drain()
         snapshot = list(processes())
         alive = {pid: (parent, name) for pid, parent, name in snapshot}
-        # Standard package uses its real singleton. Preflight excludes other Preview
+        # Standard package uses its real singleton. Preflight excludes other FlashPeek
         # viewers, and path verification keeps unrelated processes out of cleanup.
         existing = {pid: (p, name) for pid, (p, name) in self.owned.items()
                     if p.is_running() and alive.get(pid, (None, None))[1] == name}
         for pid, _, name in snapshot:
-            if name not in NAMES or name == "previewbenchmark.exe" or pid in existing:
+            if name not in NAMES or name == "flashpeekbenchmark.exe" or pid in existing:
                 continue
             try:
                 p = psutil.Process(pid)
@@ -251,7 +251,7 @@ def original_tray():
             else:
                 resident.append(psutil.Process(pid))
     if busy or len(resident) > 1:
-        raise RuntimeError(f"Close existing Preview windows before benchmarking: {busy}")
+        raise RuntimeError(f"Close existing FlashPeek windows before benchmarking: {busy}")
     original = Path(resident[0].exe()) if resident else None
     if original and session(resident[0].pid) != session(os.getpid()):
         raise RuntimeError("Existing tray is not in the benchmark desktop session")
@@ -260,7 +260,7 @@ def original_tray():
         if original:
             stop = command(original, ["--stop"])
             if stop.wait(6) != 0:
-                raise RuntimeError("Could not safely stop the existing Preview tray")
+                raise RuntimeError("Could not safely stop the existing FlashPeek tray")
             resident[0].wait(3)
             stopped = True
         yield
@@ -269,7 +269,7 @@ def original_tray():
             restored = command(original)
             time.sleep(.30)
             if restored.poll() is not None or command(original, ["--status"]).wait(3) != 0:
-                raise RuntimeError("Could not restore the original Preview tray")
+                raise RuntimeError("Could not restore the original FlashPeek tray")
 
 
 @contextmanager
@@ -278,9 +278,9 @@ def private_desktop(package, app_id):
     import ctypes as c
     from ctypes import wintypes as w
     from observe_windows import api, user
-    if not re.fullmatch(r"dev\.preview\.windows\.bench-[a-f0-9]{32}", app_id):
+    if not re.fullmatch(r"dev\.flashpeek\.windows\.bench-[a-f0-9]{32}", app_id):
         raise RuntimeError("Expected a unique isolated package")
-    if package.parent.name != "isolated" or any(name == "previewbenchmark.exe" for _, _, name in processes()):
+    if package.parent.name != "isolated" or any(name == "flashpeekbenchmark.exe" for _, _, name in processes()):
         raise RuntimeError("Expected isolated workspace and no other benchmark")
     current = api(user, "GetThreadDesktop", w.HANDLE, w.DWORD)(c.windll.kernel32.GetCurrentThreadId())
     front = api(user, "OpenInputDesktop", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)(0, False, 1)
@@ -351,7 +351,7 @@ class Meter:
                 continue
             self.active_pids.append(p.pid)
             counts[name] += 1
-            if name == "preview.runner.exe":
+            if name == "flashpeek.runner.exe":
                 pids.append(p.pid)
             try:
                 with p.oneshot():
@@ -602,7 +602,7 @@ def measure(app, meta, file, args, lane, trial, audio):
     row.update(meter.result())
     if row["status"] in ("ready", "degraded", "notice"):
         row.update(dismiss(app, meta, file, row["title_ms"] is not None))
-    return dict(app="Preview", lane=lane, fixture=file.name, trial=trial, **row)
+    return dict(app="FlashPeek", lane=lane, fixture=file.name, trial=trial, **row)
 
 
 def warm_reopen(app, meta, file, args, trial):
@@ -610,7 +610,7 @@ def warm_reopen(app, meta, file, args, trial):
     first_start = time.perf_counter()
     initial = observe(app, first_meter, meta, file, first_start, args, app.issue(file=str(file)), direct_title=True)
     first_pids, _, _ = first_meter.sample()
-    row = dict(app="Preview", lane="warm-reopen", fixture=file.name, trial=trial,
+    row = dict(app="FlashPeek", lane="warm-reopen", fixture=file.name, trial=trial,
                initial_title_ms=initial["title_ms"], initial_status=initial["status"],
                initial_runner_pids=first_pids, initial_measurement=first_meter.result(),
                title_observer="visible-enumwindows")
@@ -642,7 +642,7 @@ def warm_expiry(app, meta, file, args, trial):
     if row["status"] in ("ready", "degraded"):
         row.update(observe_close(app, meta, file, row["title_ms"] is not None,
                                  check_expiry=True, direct_title=True)[0])
-    return dict(app="Preview", lane="warm-expiry", fixture=file.name, trial=trial, **row)
+    return dict(app="FlashPeek", lane="warm-expiry", fixture=file.name, trial=trial, **row)
 
 
 def burst(app, meta, files, args, trial):
@@ -672,7 +672,7 @@ def burst(app, meta, files, args, trial):
     row.update(meter.result())
     if row["status"] in ("ready", "degraded", "notice"):
         row.update(dismiss(app, meta, files[-1], row["title_ms"] is not None))
-    return dict(app="Preview", lane="burst", fixture=files[-1].name, trial=trial,
+    return dict(app="FlashPeek", lane="burst", fixture=files[-1].name, trial=trial,
                 request_count=len(files), intermediate_titles_before_next=len(intermediate),
                 steps=steps, dispatch_span_ms=requests[-1][1], **row)
 
@@ -689,10 +689,10 @@ def idle(app, args, trial):
         time.sleep(.30)
         samples.append(meter.sample()[1:])
     if app.tray.poll() is not None or not all(a and b for a, b in samples):
-        raise RuntimeError("PreviewHotkey.exe did not stay resident")
+        raise RuntimeError("FlashPeekHotkey.exe did not stay resident")
     if command(app.hotkey, ["--status"]).wait(3) != 0:
-        raise RuntimeError("PreviewHotkey.exe did not report ready")
-    return dict(app="Preview", lane="idle", trial=trial, idle_samples_bytes=samples,
+        raise RuntimeError("FlashPeekHotkey.exe did not report ready")
+    return dict(app="FlashPeek", lane="idle", trial=trial, idle_samples_bytes=samples,
                 idle_private_bytes=int(statistics.median(a for a, _ in samples)),
                 idle_working_set_bytes=int(statistics.median(b for _, b in samples)), **meter.result())
 
@@ -709,12 +709,12 @@ def printable(row):
 
 
 def run(args):
-    if args.preview.name != "Preview.exe" or not args.preview.is_file():
-        raise ValueError("Use Preview.exe from the latest unmodified portable package")
+    if args.preview.name != "FlashPeek.exe" or not args.preview.is_file():
+        raise ValueError("Use FlashPeek.exe from the latest unmodified portable package")
     manifest = json.loads(args.preview.with_name("nsh").joinpath("app.json").read_text(encoding="utf-8-sig"))
-    if not manifest["id"].startswith("dev.preview.windows") or not args.preview.with_name("PreviewHotkey.exe").is_file():
-        raise ValueError("The benchmark requires the normal Preview release and its tray executable")
-    driver = args.workspace / "PreviewBenchmark.exe"
+    if not manifest["id"].startswith("dev.flashpeek.windows") or not args.preview.with_name("FlashPeekHotkey.exe").is_file():
+        raise ValueError("The benchmark requires the normal FlashPeek release and its tray executable")
+    driver = args.workspace / "FlashPeekBenchmark.exe"
     root = args.workspace / "fixtures"
     files = [root / name for name in args.files]
     cold = [root / name for name in args.cold]
@@ -745,7 +745,7 @@ def run(args):
                 audio = stack.enter_context(AudioPeak())
             except OSError as e:
                 audio_error = str(e)
-        app = Preview(args.preview, stack.enter_context(pipe(driver, [args.preview, root])), initial, meta.proc.pid)
+        app = FlashPeek(args.preview, stack.enter_context(pipe(driver, [args.preview, root])), initial, meta.proc.pid)
         emit(dict(type="run", benchmark="3.2", isolated_desktop=args.isolated, pixel_observer=args.pixels, time=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                   os=platform.version(), windows=windows_info(), cpu=os.environ.get("PROCESSOR_IDENTIFIER"),
                   memory=psutil.virtual_memory().total, preview_commit=args.preview_commit,
@@ -756,7 +756,7 @@ def run(args):
                   poll_ms=POLL * 1000, timeout_s=args.timeout, hold_s=args.hold, gap_s=args.gap, trials=args.trials,
                   warm_reopen_target_s=WARM_REOPEN_S if args.warm else None,
                   warm_window_s=WARM_WINDOW_S if args.warm else None,
-                  warm_standby_env=os.environ.get("PREVIEW_WARM_STANDBY_MS"),
+                  warm_standby_env=os.environ.get("FLASHPEEK_WARM_STANDBY_MS"),
                   audio_observer_error=audio_error, file_bytes={f.name: f.stat().st_size for f in
                   sorted(set(files + cold + play + burst_files)) if f.is_file()}))
         try:
@@ -802,7 +802,7 @@ def run(args):
                       last_new_same_session_console_counts=dict(consoles),
                       sampled_new_same_session_console_pids=sorted(app.console_seen)))
             if live:
-                raise RuntimeError("Test Preview processes remain")
+                raise RuntimeError("Test FlashPeek processes remain")
 
 
 def median(rows, key, divisor=1):

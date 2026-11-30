@@ -7,7 +7,7 @@ OUT_DIR = ROOT / "assets" / "charts"
 
 # Exact same 5 scenarios in the exact same order on both panels (all 4 tools 5/5).
 SCENARIOS = [
-    # (label, Preview (Instant resident), QuickLook 4.5.0, PowerToys Peek 0.97.2, WinQuickLook 3.11.11)
+    # (label, FlashPeek (Instant resident), QuickLook 4.5.0, PowerToys Peek 0.97.2, WinQuickLook 3.11.11)
     ("1,400-line TS", (88, 471, 851, 88), (170, 428, 572, 212)),
     ("Long Markdown", (66, 496, 853, 85), (152, 690, 413, 415)),
     ("32 MiB log", (42, 880, 849, 564), (168, 504, 848, 497)),
@@ -132,7 +132,7 @@ def render_svg(theme_name: str) -> str:
         t, "Memory Usage", "MB", MEMORY_ROWS, 1300, [0, 300, 600, 900, 1200], 498, 466
     )
 
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 478" width="980" height="478" role="img" aria-label="Preview vs QuickLook vs PowerToys Peek vs WinQuickLook benchmark comparison">
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 478" width="980" height="478" role="img" aria-label="FlashPeek vs QuickLook vs PowerToys Peek vs WinQuickLook benchmark comparison">
   <style>
     text {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-variant-numeric: tabular-nums; }}
   </style>
@@ -144,7 +144,7 @@ def render_svg(theme_name: str) -> str:
 
   <g transform="translate(418, 23)">
     <rect x="0" y="0" width="13" height="13" rx="3" fill="{t["preview"]}"/>
-    <text x="19" y="11" font-size="12.5" font-weight="800" fill="{t["preview_text"]}">Preview v0.2.0</text>
+    <text x="19" y="11" font-size="12.5" font-weight="800" fill="{t["preview_text"]}">FlashPeek v0.2.0</text>
     <rect x="128" y="1" width="11" height="11" rx="2.5" fill="{t["quicklook"]}"/>
     <text x="145" y="10.5" font-size="11.5" fill="{t["muted"]}">QuickLook 4.5.0</text>
     <rect x="252" y="1" width="11" height="11" rx="2.5" fill="{t["peek"]}"/>
@@ -160,8 +160,8 @@ def render_svg(theme_name: str) -> str:
   {right}
 
   <!-- Footnotes -->
-  <text x="20" y="452" font-size="11" fill="{t["muted"]}">Idle resident (WS / private): <tspan font-weight="800" fill="{t["preview_text"]}">Preview 89.1 / 78.2 MB</tspan> (Low-memory: 9.5 / 1.6 MB) · QuickLook 115.9 / 85.5 MB · Peek 104.7 / 78.4 MB · WinQuickLook 129.8 / 97.0 MB</text>
-  <text x="20" y="468" font-size="10.5" fill="{t["muted"]}">Note: <tspan font-weight="700" fill="{t["text"]}">Preview</tspan> shown in default Instant resident mode (small text 38 ms; reclaims to 80.9 MB private when idle). WinQuickLook measured via Explorer hotkey (raw Markdown; 0/5 on TXT/JPEG/PDF/PPTX).</text>
+  <text x="20" y="452" font-size="11" fill="{t["muted"]}">Idle resident (WS / private): <tspan font-weight="800" fill="{t["preview_text"]}">FlashPeek 89.1 / 78.2 MB</tspan> (Low-memory: 9.5 / 1.6 MB) · QuickLook 115.9 / 85.5 MB · Peek 104.7 / 78.4 MB · WinQuickLook 129.8 / 97.0 MB</text>
+  <text x="20" y="468" font-size="10.5" fill="{t["muted"]}">Note: <tspan font-weight="700" fill="{t["text"]}">FlashPeek</tspan> shown in default Instant resident mode (small text 38 ms; reclaims to 80.9 MB private when idle). WinQuickLook measured via Explorer hotkey (raw Markdown; 0/5 on TXT/JPEG/PDF/PPTX).</text>
 </svg>
 '''
 

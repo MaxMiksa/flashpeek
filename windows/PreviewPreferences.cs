@@ -9,7 +9,7 @@ internal static class PreviewPreferences
     {
         const int limit = 16 * 1024;
         path = path ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Preview", "preferences.json");
+            "FlashPeek", "preferences.json");
         try
         {
             using (var pins = PreviewOverview.PinParents(path))

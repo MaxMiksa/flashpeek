@@ -1,4 +1,4 @@
-"""Generate and verify Preview's local Windows fixtures (Python 3.11, no network)."""
+"""Generate and verify FlashPeek's local Windows fixtures (Python 3.11, no network)."""
 
 import argparse
 import codecs
@@ -317,7 +317,7 @@ def images_and_vectors(data):
     for i, (tier, layers, motifs, intent) in enumerate((
         ("small", 2, 3, "Basic shapes, scaling and a gradient."),
         ("medium", 7, 29, "Grouped paths, opacity and transforms."),
-        ("large", 20, 101, "Valid SVG with over 2,000 paths; exceeds Preview's 160 KiB drawing limit and exercises source fallback."),
+        ("large", 20, 101, "Valid SVG with over 2,000 paths; exceeds FlashPeek's 160 KiB drawing limit and exercises source fallback."),
     ), 1):
         body = ['<svg xmlns="http://www.w3.org/2000/svg" width="960" height="600" viewBox="0 0 960 600">',
                 '<defs><linearGradient id="dawn"><stop stop-color="#64d1c3"/>'
@@ -947,8 +947,8 @@ def byte_label(size):
 
 
 def manifest(data, groups):
-    output = [MARKER, "", "# Preview test dataset", "",
-              "Synthetic local fixtures. Open this index in Preview, or sort the root by name and step between samples.",
+    output = [MARKER, "", "# FlashPeek test dataset", "",
+              "Synthetic local fixtures. Open this index in FlashPeek, or sort the root by name and step between samples.",
               f"Seed: {SEED}. Font choices depend on the Windows installation; codec/library versions can affect bytes.",
               "Folder sizes are the sum of file bytes below each folder. The real .env.* name sorts outside the numeric "
               "sequence because its leading dot and prefix are required for protection.", "",

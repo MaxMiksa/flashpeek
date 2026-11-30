@@ -8,7 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 
-// Benchmark-only host: stage real fixtures with Preview's production limits,
+// Benchmark-only host: stage real fixtures with FlashPeek's production limits,
 // then use the public request and marker protocol. Never act on open or save.
 internal sealed class PreviewBenchmark
 {
@@ -37,7 +37,7 @@ internal sealed class PreviewBenchmark
         comparison = mode == "--comparison";
         loadingEval = mode == "--loading-eval";
         this.fixtures = Path.GetFullPath(fixtures);
-        worker = Path.Combine(Path.GetDirectoryName(this.viewer), "PreviewMedia.exe");
+        worker = Path.Combine(Path.GetDirectoryName(this.viewer), "FlashPeekMedia.exe");
         root = PreviewRequest.EnsureRoot();
     }
 

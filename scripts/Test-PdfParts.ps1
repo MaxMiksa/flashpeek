@@ -1,4 +1,4 @@
-param([string]$MediaWorker = (Join-Path $PSScriptRoot '..\dist\Preview\PreviewMedia.exe'))
+param([string]$MediaWorker = (Join-Path $PSScriptRoot '..\dist\FlashPeek\FlashPeekMedia.exe'))
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $worker = (Get-Item -LiteralPath $MediaWorker).FullName

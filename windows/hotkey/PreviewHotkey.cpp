@@ -13,16 +13,16 @@
 
 namespace {
 #ifdef PREVIEW_TEST_LISTENER
-constexpr wchar_t instance[] = L"Local\\Preview.Hotkey.Test";
-constexpr wchar_t stopName[] = L"Local\\Preview.Hotkey.Test.Stop";
-constexpr wchar_t trayClass[] = L"Preview.Hotkey.Tray.Test";
+constexpr wchar_t instance[] = L"Local\\FlashPeek.Hotkey.Test";
+constexpr wchar_t stopName[] = L"Local\\FlashPeek.Hotkey.Test.Stop";
+constexpr wchar_t trayClass[] = L"FlashPeek.Hotkey.Tray.Test";
 #else
-constexpr wchar_t instance[] = L"Local\\Preview.Hotkey";
-constexpr wchar_t stopName[] = L"Local\\Preview.Hotkey.Stop";
-constexpr wchar_t trayClass[] = L"Preview.Hotkey.Tray";
+constexpr wchar_t instance[] = L"Local\\FlashPeek.Hotkey";
+constexpr wchar_t stopName[] = L"Local\\FlashPeek.Hotkey.Stop";
+constexpr wchar_t trayClass[] = L"FlashPeek.Hotkey.Tray";
 #endif
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-constexpr wchar_t runName[] = L"PreviewHotkey";
+constexpr wchar_t runName[] = L"FlashPeekHotkey";
 constexpr UINT trayCallback = WM_APP + 1, duplicateNotice = WM_APP + 2, iconAppearanceChanged = WM_APP + 3;
 
 struct Handle {
@@ -167,7 +167,7 @@ struct Tray {
     const std::wstring& folder;
     const HANDLE stop;
     const bool chinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
-    const std::wstring updater = folder + L"PreviewUpdater.exe";
+    const std::wstring updater = folder + L"FlashPeekUpdater.exe";
     std::wstring statePath, preferencesPath, pending, lastShown;
     HWND window{};
     HICON icon{};
@@ -196,10 +196,10 @@ struct Tray {
     }
 
     const wchar_t* tip() const {
-        if (action == Action::Update) return label(L"Preview · 正在更新", L"Preview · Updating");
-        if (action == Action::Check) return label(L"Preview · 正在检查更新", L"Preview · Checking for updates");
-        if (!pending.empty()) return label(L"Preview · 有新版本可更新", L"Preview · Update available");
-        return label(L"Preview · 空格预览正在监听", L"Preview · Space preview is active");
+        if (action == Action::Update) return label(L"FlashPeek · 正在更新", L"FlashPeek · Updating");
+        if (action == Action::Check) return label(L"FlashPeek · 正在检查更新", L"FlashPeek · Checking for updates");
+        if (!pending.empty()) return label(L"FlashPeek · 有新版本可更新", L"FlashPeek · Update available");
+        return label(L"FlashPeek · 空格预览正在监听", L"FlashPeek · Space preview is active");
     }
 
     bool iconRect(RECT& rect) const {
@@ -268,7 +268,7 @@ struct Tray {
         auto info = iconData();
         info.uFlags = NIF_INFO | NIF_REALTIME;
         info.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND | (quiet ? NIIF_RESPECT_QUIET_TIME : 0);
-        wcscpy_s(info.szInfoTitle, L"Preview");
+        wcscpy_s(info.szInfoTitle, L"FlashPeek");
         wcsncpy_s(info.szInfo, message, _TRUNCATE);
         return !!Shell_NotifyIconW(NIM_MODIFY, &info);
     }
@@ -282,7 +282,7 @@ struct Tray {
 
     void announce() {
         if (!added || pending.empty() || pending == lastShown) return;
-        constexpr auto key = L"Software\\dev.preview.windows\\UpdateNotifications";
+        constexpr auto key = L"Software\\dev.flashpeek.windows\\UpdateNotifications";
         DWORD notified = 0, size = sizeof(notified);
         if (RegGetValueW(HKEY_CURRENT_USER, key, pending.c_str(), RRF_RT_REG_DWORD, nullptr, &notified, &size) == ERROR_SUCCESS && notified) {
             lastShown = pending;
@@ -325,7 +325,7 @@ struct Tray {
         if (previous == Action::Background) announce();
         if (previous == Action::Check) {
             if (result != 0) balloon(label(L"无法检查更新，请稍后重试。", L"Could not check for updates. Try again later."));
-            else if (pending.empty()) balloon(label(L"Preview 已是最新版本。", L"Preview is up to date."));
+            else if (pending.empty()) balloon(label(L"FlashPeek 已是最新版本。", L"FlashPeek is up to date."));
             else announce();
         } else if (previous == Action::Update && result != 0) {
             balloon(label(L"未能启动安装，请关闭预览窗口或检查网络后重试。", L"Could not start the installation. Close any preview window or check your connection and try again."));
@@ -334,11 +334,11 @@ struct Tray {
 
     void syncResident(bool enabled) {
         if (InterlockedExchange(&state->resident, enabled) == static_cast<LONG>(enabled)) return;
-        if (enabled) SetPropW(window, L"Preview.InstantResident", ULongToHandle(GetCurrentProcessId()));
-        else RemovePropW(window, L"Preview.InstantResident");
+        if (enabled) SetPropW(window, L"FlashPeek.InstantResident", ULongToHandle(GetCurrentProcessId()));
+        else RemovePropW(window, L"FlashPeek.InstantResident");
         SetEvent(dispatch);
         SetEvent(hostWake);
-        const auto launcher = folder + L"Preview.exe";
+        const auto launcher = folder + L"FlashPeek.exe";
         auto command = L"\"" + launcher + L"\" --internal-resident";
         STARTUPINFOW startup{sizeof(STARTUPINFOW)};
         PROCESS_INFORMATION helper{};
@@ -406,7 +406,7 @@ struct Tray {
             else self->balloon(self->label(L"无法保存常驻设置。", L"Could not save the resident setting."));
         } else if (message == duplicateNotice) {
             if (!self->added) self->addIcon();
-            self->balloon(self->label(L"Preview 空格预览已在后台运行", L"Preview’s Space shortcut is already running."));
+            self->balloon(self->label(L"FlashPeek 空格预览已在后台运行", L"FlashPeek’s Space shortcut is already running."));
         } else if (message == trayCallback) {
             const UINT event = self->version4 ? LOWORD(lParam) : static_cast<UINT>(lParam);
             if (event == WM_RBUTTONDOWN || event == WM_RBUTTONUP) {
@@ -448,7 +448,7 @@ struct Tray {
     void initialize() {
         wchar_t local[MAX_PATH];
         if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, local))) {
-            const auto data = std::wstring(local) + L"\\Preview\\";
+            const auto data = std::wstring(local) + L"\\FlashPeek\\";
             statePath = data + L"update-state.json";
             preferencesPath = data + L"preferences.json";
         }
@@ -459,7 +459,7 @@ struct Tray {
         wc.hInstance = module;
         wc.lpszClassName = trayClass;
         taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
-        if (RegisterClassW(&wc)) window = CreateWindowExW(WS_EX_TOOLWINDOW, trayClass, L"Preview", WS_POPUP,
+        if (RegisterClassW(&wc)) window = CreateWindowExW(WS_EX_TOOLWINDOW, trayClass, L"FlashPeek", WS_POPUP,
             0, 0, 1, 1, nullptr, nullptr, module, this);
         if (window) {
             syncResident(preferences::enabled(preferencesPath, preferences::Setting::Resident));
@@ -496,7 +496,7 @@ struct Broker {
         if (InitializeProcThreadAttributeList(attributes, 1, 0, &bytes)) {
             if (UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
                 inherited, sizeof(inherited), nullptr, nullptr)) {
-                const auto worker = folder + L"PreviewRequestHost.exe";
+                const auto worker = folder + L"FlashPeekRequestHost.exe";
                 auto handleText = [](HANDLE handle) { return std::to_wstring(reinterpret_cast<UINT_PTR>(handle)); };
                 auto args = L"\"" + worker + L"\" " + handleText(map) + L" " + handleText(wake) + L" " + handleText(stop) + L" " + handleText(owner.value);
                 STARTUPINFOEXW startup{};
@@ -580,7 +580,7 @@ DWORD WINAPI brokerThread(void* pointer) {
 
 int listen(const std::wstring& executable) {
     auto folder = executable.substr(0, executable.rfind(L'\\') + 1);
-    if (!exists(folder + L"Preview.exe") || !exists(folder + L"PreviewRequestHost.exe")) return 2;
+    if (!exists(folder + L"FlashPeek.exe") || !exists(folder + L"FlashPeekRequestHost.exe")) return 2;
     Handle mutex(CreateMutexW(nullptr, FALSE, instance));
     const DWORD mutexResult = GetLastError();
     if (!mutex.value) return 1;

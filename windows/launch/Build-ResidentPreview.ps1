@@ -1,4 +1,4 @@
-# Build a portable Preview package with its source-built NSH release host.
+# Build a portable FlashPeek package with its source-built NSH release host.
 # Keep the SDK, Cargo artifacts and the actual package separate from any installation.
 param(
     [Parameter(Mandatory)][string]$OutputDir,
@@ -32,7 +32,7 @@ $null = New-Item -ItemType Directory -Path "$sdk/bin","$sdk/runtime/windows" -Fo
 try {
     Copy-Item -LiteralPath $NshExe -Destination "$sdk/bin/nsh.exe"
     Copy-Item -LiteralPath "$installedSdk/LICENSE-APACHE" -Destination $sdk
-    Copy-Item -LiteralPath "$cargoTarget/release/preview-resident-runner.exe" -Destination "$sdk/runtime/windows/nsh-windows-app.exe"
+    Copy-Item -LiteralPath "$cargoTarget/release/flashpeek-resident-runner.exe" -Destination "$sdk/runtime/windows/nsh-windows-app.exe"
     & "$repo/scripts/Build-Preview.ps1" -NshExe "$sdk/bin/nsh.exe" -OutputDir $out
 } finally {
     # Only unlink files this invocation created in the fresh SDK layout.

@@ -14,7 +14,7 @@ impl Drop for OrdinaryMarker {
 pub fn run(slot: &str) -> Option<ExitCode> {
     if !matches!(slot, "a" | "b") || std::env::args_os().len() != 1 ||
         std::env::var_os("NSH_APP_DIR").is_some() ||
-        std::env::var("PREVIEW_RESIDENT").as_deref() != Ok("renew") { return None; }
+        std::env::var("FLASHPEEK_RESIDENT").as_deref() != Ok("renew") { return None; }
     let dir: PathBuf = std::env::current_exe().ok()?.parent()?.join("nsh");
     let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("app.json")).ok()?).ok()?;
     let id = manifest["id"].as_str()?;

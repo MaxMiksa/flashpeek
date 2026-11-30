@@ -81,7 +81,7 @@ internal sealed partial class PreviewRequest
     internal bool IsPinned()
     {
         return Has("pinned") && IsLiveRunnerMarker(directory, "pinned",
-            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Preview.Runner.exe"));
+            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FlashPeek.Runner.exe"));
     }
 
     private static bool IsLiveRunnerMarker(string folder, string name, string executable)

@@ -10,7 +10,7 @@ using Microsoft.Win32.SafeHandles;
 
 internal sealed class PreviewCli
 {
-    private const string RunnerChannel = "nsh.app.dev.preview.windows.v2";
+    private const string RunnerChannel = "nsh.app.dev.flashpeek.windows.v2";
     internal string Target, Language, Command;
     internal bool ReadOnly, Wait, Neighbors, NewWindow;
 
@@ -60,7 +60,7 @@ internal sealed class PreviewCli
                     SetPath(options, arg); break;
             }
         }
-        if (options.Target == null) throw new ArgumentException("Specify a local file or folder. See preview --help.");
+        if (options.Target == null) throw new ArgumentException("Specify a local file or folder. See flashpeek --help.");
         if (options.Neighbors && (options.ReadOnly || options.Wait || options.NewWindow || options.Language != null))
             throw new ArgumentException("Use --neighbors with a path only.");
         return options;
@@ -106,9 +106,9 @@ internal sealed class PreviewCli
             switch (options.Command)
             {
                 case "help":
-                    Console.WriteLine("Usage: preview <file-or-folder> [--read-only] [--wait] [--new-window] [--lang zh|en]\n" +
-                        "       preview --close | --help | --version\n" +
-                        "       preview --neighbors <file-or-folder>  List adjacent previewable items as JSON\n" +
+                    Console.WriteLine("Usage: flashpeek <file-or-folder> [--read-only] [--wait] [--new-window] [--lang zh|en]\n" +
+                        "       flashpeek --close | --help | --version\n" +
+                        "       flashpeek --neighbors <file-or-folder>  List adjacent previewable items as JSON\n" +
                         "  --read-only   Preview without writing to the file\n" +
                         "  --wait        Wait until this preview closes\n" +
                         "  --new-window  Open an independent comparison preview\n" +
@@ -117,7 +117,7 @@ internal sealed class PreviewCli
                         "  -h, --help    Show this help\n" +
                         "  -v, --version Print the version");
                     return 0;
-                case "version": Console.WriteLine(PreviewBuild.Version); return 0;
+                case "version": Console.WriteLine("FlashPeek " + PreviewBuild.Version); return 0;
                 case "close": ClosePreview(); return 0;
             }
             options.Target = LocalPath(options.Target);
@@ -132,7 +132,7 @@ internal sealed class PreviewCli
         catch (Exception error)
         {
             if (!Expected(error)) throw;
-            Console.Error.WriteLine("preview: " + error.Message);
+            Console.Error.WriteLine("flashpeek: " + error.Message);
             return error is ArgumentException ? 2 : 1;
         }
     }
@@ -143,7 +143,7 @@ internal sealed class PreviewCli
         // inherits *all* inheritable handles, not just the three GetStdHandle values.
         string command = "--cli-worker --path \"" + Target + (Target.EndsWith("\\", StringComparison.Ordinal) ? "\\" : "") + "\"" + (ReadOnly ? " --read-only" : "") +
             (Language == null ? "" : " --lang " + Language) + (Wait ? " --wait" : "") +
-            (NewWindow || Environment.GetEnvironmentVariable("PREVIEW_CLI_NEW_WINDOW") == "1" ? " --new-window" : "");
+            (NewWindow || Environment.GetEnvironmentVariable("FLASHPEEK_CLI_NEW_WINDOW") == "1" ? " --new-window" : "");
         using (var replies = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable))
         using (var process = SpawnWorker(command, replies.ClientSafePipeHandle))
         using (var reader = new StreamReader(replies, Encoding.UTF8))
@@ -278,8 +278,8 @@ internal sealed class PreviewCli
     private int Show(Action opened)
     {
         string folder = AppDomain.CurrentDomain.BaseDirectory;
-        string viewer = Path.Combine(folder, "Preview.exe");
-        string worker = Path.Combine(folder, "PreviewMedia.exe");
+        string viewer = Path.Combine(folder, "FlashPeek.exe");
+        string worker = Path.Combine(folder, "FlashPeekMedia.exe");
         string root = PreviewRequest.EnsureRoot(cli: true);
         Process early = null;
         PreviewRequest request = null;
@@ -319,7 +319,7 @@ internal sealed class PreviewCli
                         {
                             if (wait.ProcessExit != null) wait.ProcessExit.WaitOne(wait.Remaining(clock.ElapsedMilliseconds));
                             else Thread.Sleep(wait.Remaining(clock.ElapsedMilliseconds));
-                            if (!wait.Exited(clock.ElapsedMilliseconds)) throw new IOException("Preview did not restart in time.");
+                            if (!wait.Exited(clock.ElapsedMilliseconds)) throw new IOException("FlashPeek did not restart in time.");
                         }
                         request.ResetRecycleLaunch();
                         retried = true;
@@ -334,7 +334,7 @@ internal sealed class PreviewCli
                         fallback = true;
                         continue;
                     }
-                    throw new IOException("Preview could not display the request.");
+                    throw new IOException("FlashPeek could not display the request.");
                 }
             }
         }
@@ -389,7 +389,7 @@ internal sealed class PreviewCli
                     {
                         ready = true;
                         IntPtr window;
-                        string executable = Path.Combine(Path.GetDirectoryName(viewer), "Preview.Runner.exe");
+                        string executable = Path.Combine(Path.GetDirectoryName(viewer), "FlashPeek.Runner.exe");
                         uint isolated = request.IsolatedPid();
                         runner = isolated != 0 ? PreviewRequest.OpenRunner(executable, isolated) : FindRunner(executable, out window);
                         opened();
@@ -401,7 +401,7 @@ internal sealed class PreviewCli
                         request.CheckContentActions(() => !runner.HasExited, new WaitHandle[] { changed });
                     }
                     else if (launch.HasExited && launch.ExitCode != 0 || clock.ElapsedMilliseconds >= 10000)
-                        throw new IOException("Preview did not open the file.");
+                        throw new IOException("FlashPeek did not open the file.");
                     changed.WaitOne(1000);
                 }
             }
@@ -422,7 +422,7 @@ internal sealed class PreviewCli
     private static void ClosePreview()
     {
         IntPtr window;
-        string runnerPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Preview.Runner.exe");
+        string runnerPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FlashPeek.Runner.exe");
         using (var runner = FindRunner(runnerPath, out window))
             if (runner != null && !PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero)) // WM_CLOSE, not terminate
                 throw new Win32Exception();
@@ -441,7 +441,7 @@ internal sealed class PreviewCli
             try
             {
                 process = Process.GetProcessById(pid);
-                if (!String.Equals(process.ProcessName, "Preview.Runner", StringComparison.OrdinalIgnoreCase) ||
+                if (!String.Equals(process.ProcessName, "FlashPeek.Runner", StringComparison.OrdinalIgnoreCase) ||
                     (executable != null && !String.Equals(process.MainModule.FileName, executable, StringComparison.OrdinalIgnoreCase))) continue;
                 window = candidate;
                 var found = process;

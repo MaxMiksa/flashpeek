@@ -5,7 +5,7 @@
 
 namespace preview_launch {
 constexpr std::wstring_view newWindowFlag = L"--new-window";
-constexpr wchar_t cliNewWindowEnv[] = L"PREVIEW_CLI_NEW_WINDOW";
+constexpr wchar_t cliNewWindowEnv[] = L"FLASHPEEK_CLI_NEW_WINDOW";
 
 struct Arguments {
     std::vector<std::wstring_view> values;

@@ -2,18 +2,18 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/icons/preview-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/icons/preview-light.svg">
-    <img src="assets/icons/preview-light.svg" alt="Preview Logo" width="64" height="64">
+    <img src="assets/icons/preview-light.svg" alt="FlashPeek Logo" width="64" height="64">
   </picture>
 </p>
 
-<h1 align="center">Preview</h1>
+<h1 align="center">FlashPeek</h1>
 
 <p align="center">
-  <strong>极速、零依赖、可直接编辑的 Windows 文件与文件夹预览工具。</strong>
+  <strong>极速、零依赖、支持原地编辑的 Windows 文件与文件夹预览工具。</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/MaxMiksa/preview/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/MaxMiksa/preview?label=Release&amp;color=2563eb&amp;logo=github&amp;logoColor=white" /></a>
+  <a href="https://github.com/MaxMiksa/flashpeek/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/MaxMiksa/flashpeek?label=Release&amp;color=2563eb&amp;logo=github&amp;logoColor=white" /></a>
   <img alt="Platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0ea5e9" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-MIT-10b981" /></a>
   &nbsp;
@@ -21,11 +21,11 @@
 </p>
 
 <p align="center">
-  在资源管理器或桌面选中文件/文件夹按 <strong>Space</strong> 即可预览，也支持终端命令行 <code>preview &lt;路径&gt;</code>，或通过标准<a href="docs/host-protocol.md">宿主协议</a>接入任意外部应用。
+  在资源管理器或桌面选中文件/文件夹按 <strong>Space</strong> 即可预览，也支持终端命令行 <code>flashpeek &lt;路径&gt;</code>，或通过标准<a href="docs/host-protocol.md">宿主协议</a>接入任意外部应用。
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/hero-markdown.png" alt="Preview 渲染 Markdown 表格、Mermaid 流程图与数学公式" width="780" />
+  <img src="assets/screenshots/hero-markdown.png" alt="FlashPeek 渲染 Markdown 表格、Mermaid 流程图与数学公式" width="780" />
 </p>
 
 ---
@@ -34,27 +34,27 @@
 
 - **极速且轻量** — 默认「极速常驻」模式下约 38 ms 瞬间弹出；也可在系统托盘一键切换「低内存模式」（空闲 ≤ 10 MB，关闭即释放全部预览进程）。
 - **全格式零依赖** — 内置 Markdown（支持离线数学公式与 Mermaid）、代码、Office、PDF、图片、音视频、文件夹与压缩包预览，无需安装 Office/WPS 或任何第三方插件。
-- **预览即编辑，安全保存** — 按 `Ctrl+E` 或点击正文即可直接修改；文档/配置支持语法校验自动保存，代码文件支持 `Ctrl+S` 手动保存，并内置外部修改冲突保护。
-- **多入口体验一致** — 资源管理器/桌面（`Space`）、命令行 CLI（`preview`）与外部[宿主协议](docs/host-protocol.md)共享同一套预览、编辑与安全规则。
+- **看完就地改，安全保存** — 按 `Ctrl+E` 或点击正文即可直接修改，不必另开编辑器；文档/配置支持语法校验自动保存，代码文件支持 `Ctrl+S` 手动保存，并内置外部修改冲突保护。
+- **多入口体验一致** — 资源管理器/桌面（`Space`）、命令行 CLI（`flashpeek`）与外部[宿主协议](docs/host-protocol.md)共享同一套预览、编辑与安全规则。
 
 ---
 
 ## 快速开始
 
-前往 [**GitHub Releases**](https://github.com/MaxMiksa/preview/releases/latest) 下载最新版本：
+前往 [**GitHub Releases**](https://github.com/MaxMiksa/flashpeek/releases/latest) 下载最新版本：
 
 | 版本 | 适用场景 | 说明 |
 | :--- | :--- | :--- |
-| **安装包 (`Preview-Setup.exe`)** | 日常 Windows 使用 *（推荐）* | 支持开机自启、自动将 `preview` 加入 `PATH`、后台更新检查 |
-| **便携版 (`Preview.zip`)** | 免安装 / U 盘 / 手动管理 | 解压即用，更新需手动替换目录 |
+| **安装包 (`FlashPeek-Setup.exe`)** | 日常 Windows 使用 *（推荐）* | 支持开机自启、自动将 `flashpeek` 加入 `PATH`、后台更新检查 |
+| **便携版 (`FlashPeek.zip`)** | 免安装 / U 盘 / 手动管理 | 解压即用，更新需手动替换目录 |
 
 ### 三步上手
 
-1. 运行 `PreviewHotkey.exe` 开启全局 **Space** 预览（系统托盘会出现轻量图标）。
+1. 运行 `FlashPeekHotkey.exe` 开启全局 **Space** 预览（系统托盘会出现轻量图标）。
 2. 在文件资源管理器或桌面选中任意本地文件或文件夹，按下 **`Space`**。
 3. 按 **`Esc`**（或非编辑状态下再按 **`Space`**）关闭；按 **`←` / `→`** 切换同目录相邻文件；按 **`Ctrl+E`** 切换 Markdown 编辑模式。
 
-> 如果其他预览工具同样占用了单独的 **Space** 键，请先退出该工具或修改其快捷键。Preview 不会替换系统自带的预览窗格，且不会在文件对话框、搜索框或重命名输入框中误触发。
+> 如果其他预览工具同样占用了单独的 **Space** 键，请先退出该工具或修改其快捷键。FlashPeek 不会替换系统自带的预览窗格，且不会在文件对话框、搜索框或重命名输入框中误触发。
 
 <details>
 <summary>常用快捷键、托盘选项与更新说明</summary>
@@ -71,8 +71,8 @@
 | `Ctrl+Shift+H` | 固定或自动隐藏顶部栏 |
 | `Ctrl+C` | 复制当前图片或视频当前帧（PDF 页面文本复制为 `Ctrl+Shift+C`） |
 
-- **托盘菜单**：可切换极速常驻 / 低内存模式、开机自启、字体预览开关、检查更新（安装版）或退出；也支持在 PowerShell 中执行 `PreviewHotkey.exe --enable | --disable | --status | --stop`。
-- **更新方式**：安装版支持后台检测更新，并通过 `PreviewUpdater.exe --check` / `--update` 校验 SHA-256 后自动升级；便携版先执行 `PreviewHotkey.exe --stop` 再覆盖文件夹即可。
+- **托盘菜单**：可切换极速常驻 / 低内存模式、开机自启、字体预览开关、检查更新（安装版）或退出；也支持在 PowerShell 中执行 `FlashPeekHotkey.exe --enable | --disable | --status | --stop`。
+- **更新方式**：安装版支持后台检测更新，并通过 `FlashPeekUpdater.exe --check` / `--update` 校验 SHA-256 后自动升级；便携版先执行 `FlashPeekHotkey.exe --stop` 再覆盖文件夹即可。
 
 </details>
 
@@ -89,7 +89,7 @@
 | **音频与视频** | 本地播放 MP3、WAV、M4A、FLAC、OGG、AAC、WMA 与 MP4、M4V、MOV、WebM、MKV，支持逐帧步进（`,` / `.`）、复制当前帧、进度条与音量调节 |
 | **文件夹与压缩包（只读）** | 文件夹广度优先分页概览；原生浏览 `.zip`（兼容 Windows OEM/GBK 与 UTF-8 文件名）、`.rar`、`.7z`、`.tar`/`.gz`/`.bz2`/`.xz` 目录，并支持免解压直接预览单个内部文件与一层嵌套压缩包 |
 
-遇到不支持、仅云端占位、被占用或超出体积限制的文件时，Preview 会展示简洁的状态卡片说明原因，并提供一键 **打开** 与 **定位** 操作。
+遇到不支持、仅云端占位、被占用或超出体积限制的文件时，FlashPeek 会展示简洁的状态卡片说明原因，并提供一键 **打开** 与 **定位** 操作。
 
 <p align="center">
   <img src="assets/screenshots/preview-office.png" alt="零依赖多工作表 Excel 预览" width="760" />
@@ -103,7 +103,7 @@
 
 ## 预览即编辑与安全保护
 
-所有入口均支持直接编辑 160 KiB 以内的可写 UTF-8 文本文件（除非传入 `--read-only`）。若编辑期间文件在磁盘上被外部修改，Preview 会保留你的草稿并提示复制或重新加载，绝不静默覆盖。
+所有入口均支持直接编辑 160 KiB 以内的可写 UTF-8 文本文件（除非传入 `--read-only`）。若编辑期间文件在磁盘上被外部修改，FlashPeek 会保留你的草稿并提示复制或重新加载，绝不静默覆盖。
 
 - **自动保存** — Markdown、纯文本、笔记、CSV/TSV 及结构化配置文件（`.json`、`.yaml`、`.toml`、`.ini` 等）；配置文件语法有误时不会写入磁盘。
 - **仅 `Ctrl+S` 保存** — 常见源码文件（`.ts`、`.js`、`.py`、`.rs`、`.go`、`.cs`、`.cpp`、`.ps1` 等）；关闭窗口绝不会替你自动保存未提交的草稿。
@@ -133,11 +133,11 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/charts/benchmark-comparison-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/charts/benchmark-comparison-light.svg">
-    <img src="assets/charts/benchmark-comparison-light.svg" alt="Windows 11 性能对比：Preview vs QuickLook vs PowerToys Peek vs WinQuickLook" width="100%">
+    <img src="assets/charts/benchmark-comparison-light.svg" alt="Windows 11 性能对比：FlashPeek vs QuickLook vs PowerToys Peek vs WinQuickLook" width="100%">
   </picture>
 </p>
 
-| 指标 / 能力 | Preview | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
+| 指标 / 能力 | FlashPeek | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
 | :--- | :--- | :--- | :--- | :--- |
 | **空闲内存** | **78 MB** *（低内存模式：**9.5 MB**）* | 115.9 MB | 104.7 MB（+ 宿主） | 129.8 MB |
 | **小文本打开** | **38 ms** | 475 ms | 876 ms | —* |
@@ -154,19 +154,19 @@
 
 ## 命令行与外部应用集成
 
-将 Preview 目录加入 `PATH` 后，可在 PowerShell、CMD、脚本或 AI 助手中直接调用：
+将 FlashPeek 目录加入 `PATH` 后，可在 PowerShell、CMD、脚本或 AI 助手中直接调用：
 
 ```powershell
-preview README.md                  # 预览文件（支持类型可直接编辑）
-preview .\docs --read-only         # 强制只读预览
-preview .\report.pdf --wait        # 等待预览窗口关闭后返回
-preview .\a.png --new-window       # 在新窗口打开以便并排对比
-preview --close                    # 关闭当前活动预览窗口
+flashpeek README.md                  # 预览文件（支持类型可直接编辑）
+flashpeek .\docs --read-only         # 强制只读预览
+flashpeek .\report.pdf --wait        # 等待预览窗口关闭后返回
+flashpeek .\a.png --new-window       # 在新窗口打开以便并排对比
+flashpeek --close                    # 关闭当前活动预览窗口
 ```
 
 常用参数：`--read-only` · `--new-window` · `--wait` · `--lang <zh|en>` · `--close` · `--help` · `--version`
 
-任何第三方桌面应用均可通过 CLI 或标准 [**宿主协议**](docs/host-protocol.md) 直接接入 Preview，无需运行 `PreviewHotkey.exe`。
+任何第三方桌面应用均可通过 CLI 或标准 [**宿主协议**](docs/host-protocol.md) 直接接入 FlashPeek，无需运行 `FlashPeekHotkey.exe`。
 
 ---
 
@@ -174,7 +174,7 @@ preview --close                    # 关闭当前活动预览窗口
 
 本地构建仅需 [NSH 0.7.2 (Windows x64)](https://github.com/longbridge/nsh/releases/tag/v0.7.2) 与 Visual Studio C++ x64 生成工具（标准构建无需本地 Rust 环境）。完整构建、测试与数据集生成步骤见 [**docs/development.md**](docs/development.md)。
 
-Preview 源码采用 [MIT 协议](LICENSE)开源。发行包中附带 NSH 预构建运行器（Apache-2.0）与[内置配置解析器](docs/CONFIG-PARSER-LICENSES.txt)的开源许可声明。
+FlashPeek 源码采用 [MIT 协议](LICENSE)开源。发行包中附带 NSH 预构建运行器（Apache-2.0）与[内置配置解析器](docs/CONFIG-PARSER-LICENSES.txt)的开源许可声明。
 
 <!-- Global view counter -->
 <img src="https://komarev.com/ghpvc/?username=MaxMiksa&color=ffa657&style=flat-square&label=VIEWS" width="1" height="1" alt="" />

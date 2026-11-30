@@ -119,9 +119,13 @@ def compare(base):
               "## 4K：观察到什么，不能推出什么", "",
               "测量对象是进程私有提交（不是 GPU 专用显存）。以下三列为**各组进程自身**的私有峰值，不能相加当作整树同时峰值。", "",
               "| 项目（私有 MB） | Step 1 | Step 2 | Step 3 |", "| --- | ---: | ---: | ---: |"]
-    for process in ("preview.exe", "previewmedia.exe", "preview.runner.exe"):
-        vals = [[Decimal(r["component_peaks_bytes"][process][0])/1000000 for r in g[VIDEO]
-                 if process in r.get("component_peaks_bytes", {})] for g in groups]
+    # Read both new samples and the pre-rename process keys in historical runs.
+    for process in ("flashpeek.exe", "flashpeekmedia.exe", "flashpeek.runner.exe"):
+        legacy = process.replace("flashpeek", "preview", 1)
+        def peak(row):
+            components = row.get("component_peaks_bytes", {})
+            return components.get(process, components.get(legacy))
+        vals = [[Decimal(p[0])/1000000 for r in g[VIDEO] if (p := peak(r)) is not None] for g in groups]
         lines.append("| " + " | ".join([process, *(cell(s) for s in vals)]) + " |")
     lines += ["", "Step 1/2 的五轮均已并行建窗；Step 2 由启动器另起同名观察器，通知缓冲为 16 KiB。"
               "五轮中该组由最多 1 个变为最多 2 个；Step 2 整组私有峰值也不到 3.3 MB，不能解释整树中位数 +19.3 MB。"
@@ -186,7 +190,7 @@ def compare_four(base):
     steps = (*STEPS, STEP4)
     runs = [read_run(base / step) for step in steps]
     core = ((SLIDES, "staged_at_ms"), (SLIDES, "client_pixels_ms"), (WARM, "client_pixels_ms"), *CORE)
-    lines = ["# Preview 加载架构 · 四步横比", "",
+    lines = ["# FlashPeek 加载架构 · 四步横比", "",
              "供产品验收使用。同机同素材，隔离桌面、热文件缓存、固定随机顺序；每步 10 个场景各 5 次。",
              "时间为 ms，内存为十进制 MB。每格为中位数 / 最大值（有效样本数 / 5）；不补零，也不剔除慢样本。", ""]
     for i, (records, order, _) in enumerate(runs, 1):

@@ -13,7 +13,7 @@ $work = Join-Path ($base + '\') ('preview-cross-media-test-' + [guid]::NewGuid()
 $null = New-Item -ItemType Directory -Path $work
 try {
     if (!$MediaWorker) {
-        $MediaWorker = Join-Path $work 'PreviewMedia.exe'
+        $MediaWorker = Join-Path $work 'FlashPeekMedia.exe'
         & (Join-Path $PSScriptRoot 'Build-PreviewMedia.ps1') -OutputFile $MediaWorker
     }
     $worker = (Get-Item -LiteralPath $MediaWorker).FullName

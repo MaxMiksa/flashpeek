@@ -7,7 +7,7 @@ using System.Text;
 
 internal static class InstallerCleanup
 {
-    private const string Prefix = "Preview-Setup-";
+    private const string Prefix = "FlashPeek-Setup-";
 
     internal static void Sweep(string temp, DateTime now)
     {
@@ -39,19 +39,19 @@ internal static class InstallerCleanup
         catch (UnauthorizedAccessException) { }
     }
 
-    // A short-lived, detached inbox worker can wait for Setup without locking PreviewUpdater.exe.
+    // A short-lived, detached inbox worker can wait for Setup without locking FlashPeekUpdater.exe.
     // Pass values as data, never as PowerShell source. Startup sweep covers a failed handoff or logoff.
     internal static void AfterSetup(int processId, string package, string hotkey)
     {
         const string command = @"
-$setup = Get-Process -Id ([int]$env:PREVIEW_SETUP_PID) -ErrorAction SilentlyContinue
+$setup = Get-Process -Id ([int]$env:FLASHPEEK_SETUP_PID) -ErrorAction SilentlyContinue
 if ($setup -and !$setup.WaitForExit(3600000)) { exit }
 for ($attempt = 0; $attempt -lt 20; $attempt++) {
-    try { [IO.File]::Delete($env:PREVIEW_SETUP_PACKAGE); break } catch { Start-Sleep -Milliseconds 500 }
+    try { [IO.File]::Delete($env:FLASHPEEK_SETUP_PACKAGE); break } catch { Start-Sleep -Milliseconds 500 }
 }
-if ($env:PREVIEW_SETUP_RESTART_LISTENER -and [IO.File]::Exists($env:PREVIEW_SETUP_RESTART_LISTENER)) {
-    & $env:PREVIEW_SETUP_RESTART_LISTENER --status
-    if ($LASTEXITCODE -ne 0) { Start-Process -FilePath $env:PREVIEW_SETUP_RESTART_LISTENER }
+if ($env:FLASHPEEK_SETUP_RESTART_LISTENER -and [IO.File]::Exists($env:FLASHPEEK_SETUP_RESTART_LISTENER)) {
+    & $env:FLASHPEEK_SETUP_RESTART_LISTENER --status
+    if ($LASTEXITCODE -ne 0) { Start-Process -FilePath $env:FLASHPEEK_SETUP_RESTART_LISTENER }
 }";
         try
         {
@@ -59,9 +59,9 @@ if ($env:PREVIEW_SETUP_RESTART_LISTENER -and [IO.File]::Exists($env:PREVIEW_SETU
                 "-NoLogo -NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(command))) {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory
             };
-            start.EnvironmentVariables["PREVIEW_SETUP_PID"] = processId.ToString(CultureInfo.InvariantCulture);
-            start.EnvironmentVariables["PREVIEW_SETUP_PACKAGE"] = package;
-            start.EnvironmentVariables["PREVIEW_SETUP_RESTART_LISTENER"] = hotkey ?? "";
+            start.EnvironmentVariables["FLASHPEEK_SETUP_PID"] = processId.ToString(CultureInfo.InvariantCulture);
+            start.EnvironmentVariables["FLASHPEEK_SETUP_PACKAGE"] = package;
+            start.EnvironmentVariables["FLASHPEEK_SETUP_RESTART_LISTENER"] = hotkey ?? "";
             using (Process.Start(start)) { }
         }
         catch (Win32Exception) { }

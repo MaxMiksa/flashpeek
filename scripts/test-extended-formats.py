@@ -383,7 +383,7 @@ if __name__ == "__main__":
     build = Path(__file__).resolve().with_name("Build-PreviewMedia.ps1")
     with tempfile.TemporaryDirectory(prefix="preview-extended-") as directory:
         root = Path(directory).resolve()
-        worker = args.exe or root / "PreviewMedia.exe"
+        worker = args.exe or root / "FlashPeekMedia.exe"
         if args.exe is None:
             subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(build),
                             "-OutputFile", str(worker)], check=True)

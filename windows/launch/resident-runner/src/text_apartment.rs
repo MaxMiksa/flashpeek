@@ -43,8 +43,8 @@ unsafe extern "system" fn first_show(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
 pub struct TextApartment(Option<windows::Win32::Foundation::HMODULE>);
 impl TextApartment {
     pub fn resident() -> Option<Self> {
-        if !matches!(std::env::var("PREVIEW_RESIDENT").as_deref(), Ok("prewarm" | "renew" | "1")) ||
-            std::env::var_os("PREVIEW_LAUNCH").is_none() { return None; }
+        if !matches!(std::env::var("FLASHPEEK_RESIDENT").as_deref(), Ok("prewarm" | "renew" | "1")) ||
+            std::env::var_os("FLASHPEEK_LAUNCH").is_none() { return None; }
         unsafe {
             OleInitialize(None).ok()?;
             // Map only the system editor library; do not create an input context while hidden.

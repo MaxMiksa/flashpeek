@@ -10,7 +10,7 @@ const readOnlyReasons = {
   "requested-read-only": ["Opened in read-only mode.", "以只读模式打开。"],
   "unsupported-extension": ["This file type can be previewed, but not edited.", "此文件类型仅支持预览，不可编辑。"],
   "file-read-only": ["The file is marked read-only.", "文件具有只读属性。"],
-  "write-unavailable": ["Preview doesn’t have permission to write this file.", "Preview 没有此文件的写入权限。"],
+  "write-unavailable": ["FlashPeek doesn’t have permission to write this file.", "FlashPeek 没有此文件的写入权限。"],
   "snapshot-changed": ["The file changed while opening. Reopen it to edit the latest version.", "文件在打开时已变更，请重新打开后再编辑。"],
   unknown: ["This file is available as a read-only preview.", "此文件仅支持只读预览。"],
 } as const;
@@ -43,7 +43,7 @@ export function isNotice(value: unknown): value is Notice {
 }
 
 const reasons = {
-  unsupported: ["Preview doesn’t support this file type.", "暂不支持预览此文件类型。"],
+  unsupported: ["FlashPeek doesn’t support this file type.", "暂不支持预览此文件类型。"],
   limit: ["This file exceeds the preview limits.", "此文件超出预览限制。"],
   failed: ["This file couldn’t be previewed.", "无法预览此文件。"],
   "too-large": ["This file is too large to preview.", "文件太大，无法预览。"],
@@ -51,7 +51,7 @@ const reasons = {
   "invalid-text": ["This file isn’t valid UTF-8 text.", "此文件不是有效的 UTF-8 文本。"],
   "invalid-image": ["This image couldn’t be decoded.", "无法解码此图片。"],
   "raw-preview-unavailable": ["A preview of this RAW image isn’t available.", "无法预览此 RAW 图像。"],
-  "font-preview-disabled": ["Font previews are off by default to keep Preview responsive. To enable them, right-click the Preview tray icon.", "为保持响应速度，字体预览默认关闭。可右键单击 Preview 托盘图标开启。"],
+  "font-preview-disabled": ["Font previews are off by default to keep FlashPeek responsive. To enable them, right-click the FlashPeek tray icon.", "为保持响应速度，字体预览默认关闭。可右键单击 FlashPeek 托盘图标开启。"],
   "image-codec-unavailable": ["Windows lacks a decoder for this image.", "Windows 缺少此图片所需的解码器。"],
   "invalid-pdf": ["The first page of this PDF couldn’t be displayed.", "无法显示此 PDF 的第一页。"],
   "media-failed": ["This media couldn’t be played or previewed.", "无法播放或预览此媒体。"],
@@ -68,7 +68,7 @@ const reasons = {
   "office-limit": ["This Office document exceeds the safe preview limit.", "此 Office 文档超出安全预览上限。"],
   timeout: ["Preparing this preview took too long.", "准备预览超时。"],
   "cloud-only": ["Download this cloud file before previewing it.", "请先将此云端文件下载到本机。"],
-  "file-unavailable": ["Preview couldn’t safely read this file.", "无法安全读取此文件。"],
+  "file-unavailable": ["FlashPeek couldn’t safely read this file.", "无法安全读取此文件。"],
 } as const;
 
 export function noticeReason(notice: Notice, zh: boolean) {

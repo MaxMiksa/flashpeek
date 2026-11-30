@@ -22,8 +22,8 @@ TRAY_ICONS = (
     (102, "preview-tray.ico", (0x1C, 0x27, 0x4C)),
     (103, "preview-tray-dark.ico", (0xDC, 0xE4, 0xF7)),
 )
-NATIVE = ("Preview.exe", "PreviewHotkey.exe", "PreviewMedia.exe")
-MANAGED = ("PreviewRequestHost.exe", "PreviewUpdater.exe")
+NATIVE = ("FlashPeek.exe", "FlashPeekHotkey.exe", "FlashPeekMedia.exe")
+MANAGED = ("FlashPeekRequestHost.exe", "FlashPeekUpdater.exe")
 
 
 def require(condition, message):
@@ -159,7 +159,7 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     assets = root / "assets" / "icons"
-    product = args.output / "Preview"
+    product = args.output / "FlashPeek"
     icons = {name: (assets / name).read_bytes()
              for name in ("preview.ico", "preview-light.ico", "preview-dark.ico")}
     require(icons["preview.ico"] == icons["preview-light.ico"], "Default ICO differs from the light ICO")
@@ -189,11 +189,11 @@ def main():
             if size in app_alphas:
                 require(alpha == app_alphas[size], f"{label}: differs from the PNG silhouette")
             require(alpha == tray_alphas.setdefault(size, alpha), f"{label}: tray silhouettes differ by theme")
-        require(frame_groups(product / "PreviewHotkey.exe", group_id) == [tray],
-                f"PreviewHotkey.exe: embedded icon {group_id} differs from {filename}")
+        require(frame_groups(product / "FlashPeekHotkey.exe", group_id) == [tray],
+                f"FlashPeekHotkey.exe: embedded icon {group_id} differs from {filename}")
         print(f"{filename}: four transparent DIB frames and embedded resource {group_id} verified")
 
-    runner = "Preview.Runner.exe"
+    runner = "FlashPeek.Runner.exe"
     runner_icon = (product / "nsh" / "icon.ico").read_bytes()
     for exe in (*NATIVE, *MANAGED, runner):
         actual = frame_groups(product / exe, IDI_APP_ICON if exe in NATIVE else None)
@@ -201,25 +201,25 @@ def main():
         require(expected in actual, f"{exe}: embedded icon differs from the package icon")
         print(f"{exe}: verified {len(expected)} embedded frames")
 
-    with ZipFile(args.output / "Preview.zip") as archive:
-        entries = [name for name in archive.namelist() if Path(name).name == "Preview.exe"]
-        require(len(entries) == 1, "ZIP has no unique Preview.exe")
-        prefix = entries[0][:-len("Preview.exe")]
+    with ZipFile(args.output / "FlashPeek.zip") as archive:
+        entries = [name for name in archive.namelist() if Path(name).name == "FlashPeek.exe"]
+        require(len(entries) == 1, "ZIP has no unique FlashPeek.exe")
+        prefix = entries[0][:-len("FlashPeek.exe")]
         for filename, ico in icons.items():
             require((product / filename).read_bytes() == ico, f"{filename}: unpacked portable icon differs")
             member = prefix + filename
             require(archive.namelist().count(member) == 1 and archive.read(member) == ico,
                     f"{filename}: ZIP icon missing, duplicated, or different")
-    iss = (args.output / "Preview.iss").read_text(encoding="utf-8-sig")
+    iss = (args.output / "FlashPeek.iss").read_text(encoding="utf-8-sig")
     sections = dict(re.findall(r"^\[(\w+)\]\n(.*?)(?=^\[|\Z)", iss, re.M | re.S))
-    for line in (r"SetupIconFile=Preview\preview.ico", r"UninstallDisplayIcon={app}\preview.ico"):
-        require(line in sections["Setup"].splitlines(), f"Preview.iss: missing {line}")
+    for line in (r"SetupIconFile=FlashPeek\preview.ico", r"UninstallDisplayIcon={app}\preview.ico"):
+        require(line in sections["Setup"].splitlines(), f"FlashPeek.iss: missing {line}")
     require(r'IconFilename: "{app}\preview.ico"' in sections["Icons"], "Start shortcut uses a different icon")
     files = sections["Files"]
-    require(r'Source: "Preview\*"; DestDir: "{app}"; Excludes: "install-manifest.json,\preview.ico"' in files,
+    require(r'Source: "FlashPeek\*"; DestDir: "{app}"; Excludes: "install-manifest.json,\preview.ico"' in files,
             "Installer must distribute both theme ICOs without copying the portable default")
     for theme, check in (("light", "not UseDarkIcon"), ("dark", "UseDarkIcon")):
-        entry = (fr'Source: "Preview\preview-{theme}.ico"; DestDir: "{{app}}"; '
+        entry = (fr'Source: "FlashPeek\preview-{theme}.ico"; DestDir: "{{app}}"; '
                  f'DestName: "preview.ico"; Flags: ignoreversion; Check: {check}')
         require(entry in files.splitlines(), f"Installer does not select the {theme} ICO")
     code = " ".join(sections["Code"].split())
@@ -233,7 +233,7 @@ def main():
             and "function UseDarkIcon(): Boolean; begin Result := DarkIcon; end;" in code,
             "Installer file selection does not use the detected theme")
     print("Portable directory, ZIP, and installer theme selection verified")
-    setup = args.output / "Preview-Setup.exe"
+    setup = args.output / "FlashPeek-Setup.exe"
     if setup.is_file():
         require(frames in frame_groups(setup), f"{setup.name}: embedded icon differs from the package icon")
         print(f"{setup.name}: verified {len(frames)} embedded frames")

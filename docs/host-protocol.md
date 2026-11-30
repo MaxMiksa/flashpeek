@@ -1,10 +1,10 @@
 # Host protocol v1
 
-Preview is a separate process. The host selects and validates original files or folders and handles requests to open, locate, or save them. Preview receives only bounded staging copies; it does not need permission to read or write the host's workspace or to execute files.
+FlashPeek is a separate process. The host selects and validates original files or folders and handles requests to open, locate, or save them. FlashPeek receives only bounded staging copies; it does not need permission to read or write the host's workspace or to execute files.
 
 ## Deliver a preview
 
-Create a random UUID directory under `%APPDATA%\dev.preview.windows\requests`. Write a UTF-8 JSON file named `request.previewreq` there. Complete all writes before launching `Preview.exe` in response to the user's gesture, passing the request's absolute path as its only argument. Use this entry point, not its internal runner: it hands keyboard focus to the preview and stops trying if the user switches windows. The same command forwards a second request to a running instance. All request paths and marker files are local.
+Create a random UUID directory under `%APPDATA%\dev.flashpeek.windows\requests`. Write a UTF-8 JSON file named `request.previewreq` there. Complete all writes before launching `FlashPeek.exe` in response to the user's gesture, passing the request's absolute path as its only argument. Use this entry point, not its internal runner: it hands keyboard focus to the preview and stops trying if the user switches windows. The same command forwards a second request to a running instance. All request paths and marker files are local.
 
 Common fields: `name` (display name, at most 255 characters), `size` (original byte count), `openable` (show Open rather than Locate), and `zh` (use Simplified Chinese instead of English for labels). Send exactly one content form:
 
@@ -20,7 +20,7 @@ Do not put original file paths or executable commands in the request. Reusing a 
 
 ### Optional parallel media preparation
 
-For the complete package that ships `PreviewRequestHost.exe`, a host can start the viewer while decoding a large image or video asset. In the UUID directory, create an empty `preparing` marker, then a zero-byte `request.previewreq`, and launch normally. Keep the window hidden until the complete request is available. Once the asset is staged and the selection has been reauthorized, write the final JSON to `request.tmp` and atomically replace `request.previewreq` in the same directory. If preparation fails while the request is still current, publish a final `notice` payload via the same atomic replace. On cancellation, write a `cancelled` marker beside `request.previewreq` before cleaning up so the waiting viewer exits immediately.
+For the complete package that ships `FlashPeekRequestHost.exe`, a host can start the viewer while decoding a large image or video asset. In the UUID directory, create an empty `preparing` marker, then a zero-byte `request.previewreq`, and launch normally. Keep the window hidden until the complete request is available. Once the asset is staged and the selection has been reauthorized, write the final JSON to `request.tmp` and atomically replace `request.previewreq` in the same directory. If preparation fails while the request is still current, publish a final `notice` payload via the same atomic replace. On cancellation, write a `cancelled` marker beside `request.previewreq` before cleaning up so the waiting viewer exits immediately.
 
 ## Handle replies
 
@@ -59,7 +59,7 @@ Hosts that support text extraction for text-based PDFs (no OCR for image-only/sc
 
 ## Optional keyboard fallback
 
-If the host still receives `Esc` or a second `Space` on the same selection while Preview is visible, it can launch `Preview.exe` with `--dismiss-preview=<absolute request path>` (plus `--space` as a second argument for Space, which leaves the preview open while editing). Send this only for the current request whose `ready` marker contains `dismiss-v1`.
+If the host still receives `Esc` or a second `Space` on the same selection while FlashPeek is visible, it can launch `FlashPeek.exe` with `--dismiss-preview=<absolute request path>` (plus `--space` as a second argument for Space, which leaves the preview open while editing). Send this only for the current request whose `ready` marker contains `dismiss-v1`.
 
 ## Optional text write-back
 

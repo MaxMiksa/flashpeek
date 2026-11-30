@@ -1,4 +1,4 @@
-"""Build and run the fixed Preview loading evaluation. Usage: --output-dir NEW_DIR."""
+"""Build and run the fixed FlashPeek loading evaluation. Usage: --output-dir NEW_DIR."""
 import argparse
 from collections import Counter, defaultdict
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
@@ -19,7 +19,7 @@ import psutil
 from loading_desktop import on_private_desktop
 from loading_parts_audit import audit_folder, valid_offer
 from loading_scenarios import WIDE, PDF, HEAVY, LIGHT, PDF_ACTIONS, audit_office_ui, make_fixtures, pdf_scenario, pixel_probes, recovery_scenario
-from run import (HERE, POLL, TRAY, WARM_REOPEN_S, WARM_WINDOW_S, Metadata, Preview, burst, command, measure,
+from run import (HERE, POLL, TRAY, WARM_REOPEN_S, WARM_WINDOW_S, Metadata, FlashPeek, burst, command, measure,
                  median, pipe, private_desktop, processes, set_dpi, warm_reopen, windows_info)
 
 
@@ -46,7 +46,7 @@ def installed_trays():
         if name == TRAY:
             try:
                 p = psutil.Process(pid)
-                if Path(p.exe()).resolve() == Path(r"D:\Apps\Preview\PreviewHotkey.exe"):
+                if Path(p.exe()).resolve() == Path(r"D:\Apps\FlashPeek\FlashPeekHotkey.exe"):
                     result.append(dict(pid=pid, created=p.create_time()))
             except psutil.Error:
                 continue
@@ -88,7 +88,7 @@ def verification_issue(row):
 
 
 def run_cases(out, work, head, product_dirty):
-    package = work / "bench" / "isolated" / "Preview"
+    package = work / "bench" / "isolated" / "FlashPeek"
     root = work / "bench" / "fixtures"
     app_id = json.loads((package / "nsh/app.json").read_text(encoding="utf-8-sig"))["id"]
     files = (*CORE, *SWITCH, HEAVY, PDF)
@@ -105,9 +105,9 @@ def run_cases(out, work, head, product_dirty):
         automation = Desktop(backend="uia")
         initial = list(processes())
         meta = Metadata(stack.enter_context(pipe("pwsh", ["-NoProfile", "-File", HERE / "Observe-ProcessTitle.ps1"])))
-        exe = package / "Preview.exe"
-        driver = stack.enter_context(pipe(work / "bench" / "PreviewBenchmark.exe", [exe, root, "--loading-eval"]))
-        app = Preview(exe, driver, initial, meta.proc.pid, whole_tree=True)
+        exe = package / "FlashPeek.exe"
+        driver = stack.enter_context(pipe(work / "bench" / "FlashPeekBenchmark.exe", [exe, root, "--loading-eval"]))
+        app = FlashPeek(exe, driver, initial, meta.proc.pid, whole_tree=True)
         jsonl(data, dict(type="run", benchmark="loading-eval-v1", preview_commit=head, working_tree_build=product_dirty,
                          trials=TRIALS, seed=SEED, session_parts_requested=True, folder_audit_after_all_timers=True,
                          time=time.strftime("%FT%T%z"), os=windows_info(), cpu=os.environ.get("PROCESSOR_IDENTIFIER"),
@@ -146,7 +146,7 @@ def run_cases(out, work, head, product_dirty):
                     except Exception as exc:
                         traceback.print_exc()
                         row = dict(status="harness-error", failure_stage="harness", failure_reason=str(exc))
-                    row.update(type="trial", lane=lane, fixture=name, trial=trial, app="Preview")
+                    row.update(type="trial", lane=lane, fixture=name, trial=trial, app="FlashPeek")
                     try:
                         app.reset()
                     finally:
@@ -235,7 +235,7 @@ def report(out):
     rerun_commands = [r"python .\scripts\benchmark\run_loading_eval.py --output-dir '" +
                       str(out.with_name(name)).replace("'", "''") + "'" for name in followup_dirs]
     lines = [
-        "# Preview 加载评估 · 固定基线口径", "",
+        "# FlashPeek 加载评估 · 固定基线口径", "",
         f"构建：`{header['preview_commit']}`。Windows {header['os']['DisplayVersion']} "
         f"`{header['os']['CurrentBuild']}.{header['os']['UBR']}`；{header['time']}；专用独立桌面；素材卷 `{header['fixture_drive']}`。", "",
         f"产品工作树有未提交变更：`{header.get('working_tree_build', False)}`。", "",
@@ -352,16 +352,16 @@ def main(out):
                  "-OutputDir", work / "package"], out / "build.log")
         checked([*ps, HERE / "Prepare.ps1", "-Workspace", work / "bench", "-Python", sys.executable], out / "prepare.log")
         checked([*ps, HERE / "Prepare-Isolated.ps1", "-Workspace", work / "bench",
-                 "-PackageDir", work / "package/Preview"], out / "isolation.log")
+                 "-PackageDir", work / "package/FlashPeek"], out / "isolation.log")
         make_fixtures(work / "bench" / "fixtures")
         env = os.environ.copy()
-        os.environ.pop("PREVIEW_WARM_STANDBY_MS", None)  # Use production default, not a caller tuning override.
+        os.environ.pop("FLASHPEEK_WARM_STANDBY_MS", None)  # Use production default, not a caller tuning override.
         try:
             worker = [sys.executable, Path(__file__).resolve(), "--output-dir", out, "--worker", work, "--head", head]
             code = on_private_desktop(worker + (["--product-dirty"] if product_dirty else []), REPO)
         finally:
-            if "PREVIEW_WARM_STANDBY_MS" in env:
-                os.environ["PREVIEW_WARM_STANDBY_MS"] = env["PREVIEW_WARM_STANDBY_MS"]
+            if "FLASHPEEK_WARM_STANDBY_MS" in env:
+                os.environ["FLASHPEEK_WARM_STANDBY_MS"] = env["FLASHPEEK_WARM_STANDBY_MS"]
         if (out / "baseline.jsonl").is_file() and (out / "baseline.jsonl").stat().st_size:
             report(out)
             # The generator is trusted repository code, never a script from a

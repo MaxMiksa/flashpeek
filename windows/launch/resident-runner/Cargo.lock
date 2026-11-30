@@ -2064,7 +2064,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "preview-resident-runner"
+name = "flashpeek-resident-runner"
 version = "0.1.0"
 dependencies = [
  "nsh-base",

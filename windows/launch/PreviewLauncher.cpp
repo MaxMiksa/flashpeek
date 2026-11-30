@@ -15,8 +15,8 @@
 
 namespace {
 constexpr std::wstring_view dismissFlag = L"--dismiss-preview=";
-constexpr wchar_t runnerChannel[] = L"nsh.app.dev.preview.windows.v2";
-constexpr wchar_t warmStandbyEnv[] = L"PREVIEW_WARM_STANDBY_MS";
+constexpr wchar_t runnerChannel[] = L"nsh.app.dev.flashpeek.windows.v2";
+constexpr wchar_t warmStandbyEnv[] = L"FLASHPEEK_WARM_STANDBY_MS";
 
 DWORD standbyMs(std::wstring_view value) {
     constexpr DWORD defaultMs = 2500, maxMs = 5000;
@@ -228,7 +228,7 @@ std::wstring knownFolder(REFKNOWNFOLDERID id) {
 }
 
 int cli(const std::wstring& installed, const preview_launch::Arguments& args) {
-    const auto host = installed + L"PreviewRequestHost.exe";
+    const auto host = installed + L"FlashPeekRequestHost.exe";
     std::wstring command = quoteArgument(host) + L" --cli";
     for (const auto arg : args.values) command += L" " + quoteArgument(arg);
     // The broker still stages the file and handles edits. Its child launcher
@@ -252,7 +252,7 @@ int cli(const std::wstring& installed, const preview_launch::Arguments& args) {
     PROCESS_INFORMATION child{};
     if (!CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE,
         EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr, nullptr, &startup.StartupInfo, &child)) {
-        streams.report("preview: could not start PreviewRequestHost.exe\r\n");
+        streams.report("flashpeek: could not start FlashPeekRequestHost.exe\r\n");
         return 1;
     }
     for (auto* stream : {&out, &err}) { CloseHandle(stream->value); stream->value = nullptr; }
@@ -320,7 +320,7 @@ DWORD readRunnerMarker(const std::wstring& marker, FILETIME created = {}, FILETI
 // The channel is shared by comparison windows. Certify only a receiver whose
 // exact process was created by this launcher with the ordinary bundle. HWND
 // properties disappear with their window (no stale PID files after a crash).
-constexpr wchar_t primaryProperty[] = L"Preview.Launcher.OrdinaryReceiver.v1";
+constexpr wchar_t primaryProperty[] = L"FlashPeek.Launcher.OrdinaryReceiver.v1";
 
 bool primaryReceiver(HWND receiver, DWORD pid) {
     DWORD owner = 0;
@@ -564,12 +564,12 @@ bool deliverVisible(Watch& watch, DWORD pid, const std::wstring& root, const std
 
 #ifndef PREVIEW_LAUNCHER_TEST
 bool residentListener(const std::wstring& installed) {
-    const auto exe = installed + L"PreviewHotkey.exe";
-    for (const auto name : {L"Preview.Hotkey.Tray", L"Preview.Hotkey.Tray.Test"}) {
+    const auto exe = installed + L"FlashPeekHotkey.exe";
+    for (const auto name : {L"FlashPeek.Hotkey.Tray", L"FlashPeek.Hotkey.Tray.Test"}) {
         const auto window = FindWindowW(name, nullptr);
         DWORD pid = 0;
         if (window && GetWindowThreadProcessId(window, &pid) &&
-            GetPropW(window, L"Preview.InstantResident") == ULongToHandle(pid) && isRunner(pid, exe)) return true;
+            GetPropW(window, L"FlashPeek.InstantResident") == ULongToHandle(pid) && isRunner(pid, exe)) return true;
     }
     return false;
 }
@@ -585,7 +585,7 @@ void armDeferredHints(const std::wstring& runner, HWND receiver, LPWCH environme
         GetPropW(receiver, deferredObserver) != ULongToHandle(pid)) return;
     Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
     if (!process.value || !isRunner(pid, runner) || !RemovePropW(receiver, deferredObserver)) return;
-    const auto launcher = runner.substr(0, runner.rfind(L'\\') + 1) + L"Preview.exe";
+    const auto launcher = runner.substr(0, runner.rfind(L'\\') + 1) + L"FlashPeek.exe";
     if (!startChangeHints(launcher, process.value, pid, environment) && primaryReceiver(receiver, pid))
         SetPropW(receiver, deferredObserver, ULongToHandle(pid));
 }
@@ -646,7 +646,7 @@ bool running(const std::wstring& runner) {
     entry.dwSize = sizeof(entry);
     if (!Process32FirstW(processes.value, &entry)) return false;
     do {
-        if (!_wcsicmp(entry.szExeFile, L"Preview.Runner.exe") && isRunner(entry.th32ProcessID, runner))
+        if (!_wcsicmp(entry.szExeFile, L"FlashPeek.Runner.exe") && isRunner(entry.th32ProcessID, runner))
             return true;
     } while (Process32NextW(processes.value, &entry));
     return false;
@@ -773,25 +773,25 @@ int launch(int count, wchar_t** args) try {
         const auto birth = _wcstoui64(args[3], &endBirth, 10);
         if (!pid || *endPid || !birth || *endBirth) return 2;
         if (std::wstring_view(args[1]) == L"--internal-request-hints")
-            return observeRequestChanges(installed + L"Preview.Runner.exe", pid, birth);
-        const auto data=knownFolder(FOLDERID_RoamingAppData), app=data+L"\\dev.preview.windows",root=app+L"\\requests";
+            return observeRequestChanges(installed + L"FlashPeek.Runner.exe", pid, birth);
+        const auto data=knownFolder(FOLDERID_RoamingAppData), app=data+L"\\dev.flashpeek.windows",root=app+L"\\requests";
         Handle old(OpenProcess(PROCESS_QUERY_INFORMATION|SYNCHRONIZE,FALSE,pid));
-        return old.value && processBirth(old.value)==birth && isRunner(pid,installed+L"Preview.Runner.exe") &&
+        return old.value && processBirth(old.value)==birth && isRunner(pid,installed+L"FlashPeek.Runner.exe") &&
             !data.empty() && plainDirectory(app) && plainDirectory(root) && replaceIdle(installed,root,data,old.value,pid) ? 0 : 1;
     }
     preview_launch::Arguments arguments;
     if (!preview_launch::parseArguments(count, args, arguments)) {
-        CliStreams().report("preview: --new-window must accompany a single preview request\r\n");
+        CliStreams().report("flashpeek: --new-window must accompany a single preview request\r\n");
         return 2;
     }
     const auto& values = arguments.values;
     const bool sync = count == 2 && values.size() == 1 && values[0] == L"--internal-resident";
     if (!sync && (values.empty() || !protocolArgument(values[0]))) return cli(installed, arguments);
     const auto data = knownFolder(FOLDERID_RoamingAppData);
-    const auto app = data + L"\\dev.preview.windows";
+    const auto app = data + L"\\dev.flashpeek.windows";
     const auto root = app + L"\\requests";
     Request request{};
-    const auto runner = installed + L"Preview.Runner.exe";
+    const auto runner = installed + L"FlashPeek.Runner.exe";
     const bool resident = residentListener(installed);
     // Mode changes and requests share the routing lease, never each other's
     // lock. A replacement cannot commit across startup, forwarding or pin routing.
@@ -870,7 +870,7 @@ int launch(int count, wchar_t** args) try {
         const auto bundle = installed + L"nsh-independent";
         if (!plainDirectory(bundle) || !exists(bundle + L"\\app.json") || !exists(bundle + L"\\bundle.nshc") ||
             !SetEnvironmentVariableW(L"NSH_APP_DIR", bundle.c_str())) {
-            CliStreams().report("preview: independent runner bundle is unavailable\r\n");
+            CliStreams().report("flashpeek: independent runner bundle is unavailable\r\n");
             return 1;
         }
     }
@@ -883,7 +883,7 @@ int launch(int count, wchar_t** args) try {
     const auto standbyValue = std::to_wstring(independent ? 0 : ms);
     if (!SetEnvironmentVariableW(warmStandbyEnv, standbyValue.c_str())) return 1;
     const auto display = handoff ? monitorHint(source) : L"";
-    SetEnvironmentVariableW(L"PREVIEW_LAUNCH_MONITOR", display.empty() ? nullptr : display.c_str());
+    SetEnvironmentVariableW(L"FLASHPEEK_LAUNCH_MONITOR", display.empty() ? nullptr : display.c_str());
     auto command = quoteArgument(runner);
     if (!sync && !independent) command += L" " + quoteArgument((request.dismiss ? std::wstring(dismissFlag) : L"") + request.path) +
         (request.space ? L" --space" : L"");
@@ -897,7 +897,7 @@ int launch(int count, wchar_t** args) try {
     Handle pid(request.dismiss || (!independent && running(runner)) ? INVALID_HANDLE_VALUE :
         CreateFileW(pidFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
             FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
-    SetEnvironmentVariableW(L"PREVIEW_LAUNCH", pid.value != INVALID_HANDLE_VALUE ? launch.c_str() : nullptr);
+    SetEnvironmentVariableW(L"FLASHPEEK_LAUNCH", pid.value != INVALID_HANDLE_VALUE ? launch.c_str() : nullptr);
     const auto deadline = GetTickCount64() + 3600;
     // The native observer must resolve the *same* Windows known folder as
     // this launcher. NSH's child-only USERPROFILE override below would expand
@@ -906,7 +906,7 @@ int launch(int count, wchar_t** args) try {
     // NSH 0.7.2 uses USERPROFILE for dataDir on Windows, but tries HOME first
     // for filesystem grants. Keep the Roaming protocol and Local settings separate.
     const auto local = knownFolder(FOLDERID_LocalAppData);
-    if (!SetEnvironmentVariableW(L"PREVIEW_RESIDENT", resident && !independent ? (sync ? L"prewarm" : L"1") : nullptr)) return 1;
+    if (!SetEnvironmentVariableW(L"FLASHPEEK_RESIDENT", resident && !independent ? (sync ? L"prewarm" : L"1") : nullptr)) return 1;
     if (local.empty() || !SetEnvironmentVariableW(L"HOME", local.c_str()) ||
         !SetEnvironmentVariableW(L"USERPROFILE", data.c_str())) return 1;
     if (!CreateProcessW(runner.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr,

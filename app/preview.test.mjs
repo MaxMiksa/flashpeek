@@ -47,14 +47,16 @@ test("in-place file revisions commit the new content size at current zoom around
   assert.match(app,/if \(frame\) win.setBounds\(frame\)/);
 });
 
-test("the packaged runner has a distinct NSH channel and retains the public host data root", async () => {
+test("the packaged runner and native hosts agree on the FlashPeek identity", async () => {
   const read = path => readFile(new URL(path, import.meta.url), "utf8");
   const [manifest, launcher, cli] = await Promise.all([read("./nsh.json"),
     read("../windows/launch/PreviewLauncher.cpp"), read("../windows/PreviewCli.cs")]);
-  const {id, singleInstance, dataDir} = JSON.parse(manifest);
-  assert.equal(id, "dev.preview.windows.v2");
+  const {name, window, id, singleInstance, dataDir} = JSON.parse(manifest);
+  assert.equal(name, "FlashPeek");
+  assert.equal(window.title, name);
+  assert.equal(id, "dev.flashpeek.windows.v2");
   assert.equal(singleInstance, true);
-  assert.equal(dataDir, "${homeDir}/dev.preview.windows");
+  assert.equal(dataDir, "${homeDir}/dev.flashpeek.windows");
   const property = `"nsh.app.${id}"`;
   assert.ok(launcher.includes(property) && cli.includes(property), "native hosts must recognize the same channel as NSH");
 });

@@ -22,6 +22,8 @@ internal static class UpdaterTests
             return PreviewUpdater.Run(arguments, root, appData, localState, temp, now, output, errors);
         };
 
+        Require(invoke(new string[0]) == 2 && errors.ToString().StartsWith("FlashPeekUpdater: Usage: FlashPeekUpdater "),
+            "branded updater usage and error prefix");
         Require(invoke(new[] { "--check", "--manifest", "bad://invalid" }) == 0 && Portable(output), "portable check guard");
         Require(invoke(new[] { "--update", "--manifest", "bad://invalid" }) == 0 && Portable(output), "portable update guard");
         Require(invoke(new[] { "--check-background" }) == 0 && !Directory.Exists(appData) &&
@@ -45,15 +47,15 @@ internal static class UpdaterTests
         const string hash = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
         Json(feed, new { version = "1.1.0", installerUrl = "fixture.exe", sha256 = hash, notes = "offline test" });
         File.WriteAllText(installer, "abc");
-        string orphan = Path.Combine(temp, "Preview-Setup-" + Guid.NewGuid().ToString("N") + ".exe");
-        string active = Path.Combine(temp, "Preview-Setup-" + Guid.NewGuid().ToString("N") + ".exe");
-        string unrelated = Path.Combine(temp, "Preview-Setup-unrelated.exe");
+        string orphan = Path.Combine(temp, "FlashPeek-Setup-" + Guid.NewGuid().ToString("N") + ".exe");
+        string active = Path.Combine(temp, "FlashPeek-Setup-" + Guid.NewGuid().ToString("N") + ".exe");
+        string unrelated = Path.Combine(temp, "FlashPeek-Setup-unrelated.exe");
         foreach (var file in new[] { orphan, active, unrelated }) File.WriteAllText(file, "fixture");
         File.SetLastWriteTimeUtc(orphan, now.AddDays(-1));
         File.SetLastWriteTimeUtc(active, now);
         File.SetLastWriteTimeUtc(unrelated, now.AddDays(-1));
         Require(invoke(new[] { "--check-background" }) == 0 && output.ToString() == "" && errors.ToString() == "", "quiet background check");
-        Require(!File.Exists(orphan) && File.Exists(active) && File.Exists(unrelated), "startup sweep removes only abandoned Preview packages");
+        Require(!File.Exists(orphan) && File.Exists(active) && File.Exists(unrelated), "startup sweep removes only abandoned FlashPeek packages");
         File.Delete(active);
         File.Delete(unrelated);
         var state = new JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string, string>>(File.ReadAllText(pending));

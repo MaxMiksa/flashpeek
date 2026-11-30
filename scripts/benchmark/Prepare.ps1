@@ -16,7 +16,7 @@ $version = (Get-Content -Raw -LiteralPath (Join-Path $repo 'app/nsh.json') | Con
 if ($version -cnotmatch '^[0-9A-Za-z.+-]+$') { throw 'Invalid package version.' }
 'internal static class PreviewBuild { internal const string Version = "' + $version + '"; }' |
     Set-Content -LiteralPath $versionDeclaration -Encoding Ascii
-& $csc /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /main:PreviewBenchmark "/out:$destination\PreviewBenchmark.exe" $sources $versionDeclaration (Join-Path $PSScriptRoot 'PreviewBenchmark.cs')
-if ($LASTEXITCODE) { throw 'Preview benchmark host compilation failed.' }
+& $csc /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /main:PreviewBenchmark "/out:$destination\FlashPeekBenchmark.exe" $sources $versionDeclaration (Join-Path $PSScriptRoot 'PreviewBenchmark.cs')
+if ($LASTEXITCODE) { throw 'FlashPeek benchmark host compilation failed.' }
 & $Python (Join-Path $PSScriptRoot 'fixtures.py') (Join-Path $destination 'fixtures') --ffmpeg $Ffmpeg
 if ($LASTEXITCODE) { throw 'Fixture generation failed.' }

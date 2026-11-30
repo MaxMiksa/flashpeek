@@ -13,7 +13,7 @@ fn main() -> std::process::ExitCode {
     nsh_core::image::loader::loader().set_encoded_limit(ENCODED);
     nsh_platform_windows::set_ui_sets(vec![nsh_base::registry()]);
     let _text = text_apartment::TextApartment::resident();
-    if let Ok(slot) = std::env::var("PREVIEW_RESERVE_SLOT") {
+    if let Ok(slot) = std::env::var("FLASHPEEK_RESERVE_SLOT") {
         return shadow::run(&slot).unwrap_or(std::process::ExitCode::FAILURE);
     }
     nsh_windows_app::main()

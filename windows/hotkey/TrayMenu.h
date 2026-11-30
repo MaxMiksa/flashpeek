@@ -324,7 +324,7 @@ public:
         MONITORINFO monitor{sizeof(monitor)};
         if (!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor)) return 0;
         const auto screen = rect(monitor.rcMonitor);
-        constexpr auto className = L"Preview.Hotkey.Menu";
+        constexpr auto className = L"FlashPeek.Hotkey.Menu";
         const auto module = GetModuleHandleW(nullptr);
         WNDCLASSW wc{};
         wc.style = CS_DROPSHADOW;
@@ -333,7 +333,7 @@ public:
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
         wc.lpszClassName = className;
         if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 0;
-        window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, className, L"Preview", WS_POPUP | WS_THICKFRAME,
+        window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, className, L"FlashPeek", WS_POPUP | WS_THICKFRAME,
             screen.left + screen.width() / 2, screen.top + screen.height() / 2, 1, 1, owner, nullptr, module, this);
         if (!window) return 0;
         dpi = windowDpi(window);

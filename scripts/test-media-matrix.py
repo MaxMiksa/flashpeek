@@ -1,6 +1,6 @@
 """Windows CLI regression; requires Pillow and FFmpeg/ffprobe on PATH.
 
-Usage: python scripts/test-media-matrix.py PreviewMedia.exe --baseline old/PreviewMedia.exe
+Usage: python scripts/test-media-matrix.py FlashPeekMedia.exe --baseline old/FlashPeekMedia.exe
 """
 
 import argparse

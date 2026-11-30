@@ -23,16 +23,16 @@ bool parse(const wchar_t* line, bool expected, bool newWindow = false,
 bool arguments() {
     const auto path = L"D:\\My Files\\a.txt";
     const auto request = L"D:\\requests\\request.previewreq";
-    return parse(LR"(Preview.exe "D:\My Files\a.txt")", true, false, {path}) &&
-        parse(LR"(Preview.exe --new-window "D:\My Files\a.txt" --read-only)", true, true, {path, L"--read-only"}) &&
-        parse(LR"(Preview.exe "D:\My Files\a.txt" --new-window)", true, true, {path}) &&
-        parse(LR"(Preview.exe --new-window D:\requests\request.previewreq)", true, true, {request}) &&
-        parse(LR"(Preview.exe D:\requests\request.previewreq --new-window)", true, true, {request}) &&
-        parse(LR"(Preview.exe --new-window -- --new-window)", true, true, {L"--", L"--new-window"}) &&
-        parse(LR"(Preview.exe --lang --new-window a.txt)", true, false, {L"--lang", L"--new-window", L"a.txt"}) &&
-        parse(LR"(Preview.exe --new-window --new-window a.txt)", false) &&
-        parse(LR"(Preview.exe --new-window --close)", false) &&
-        parse(LR"(Preview.exe --new-window)", false);
+    return parse(LR"(FlashPeek.exe "D:\My Files\a.txt")", true, false, {path}) &&
+        parse(LR"(FlashPeek.exe --new-window "D:\My Files\a.txt" --read-only)", true, true, {path, L"--read-only"}) &&
+        parse(LR"(FlashPeek.exe "D:\My Files\a.txt" --new-window)", true, true, {path}) &&
+        parse(LR"(FlashPeek.exe --new-window D:\requests\request.previewreq)", true, true, {request}) &&
+        parse(LR"(FlashPeek.exe D:\requests\request.previewreq --new-window)", true, true, {request}) &&
+        parse(LR"(FlashPeek.exe --new-window -- --new-window)", true, true, {L"--", L"--new-window"}) &&
+        parse(LR"(FlashPeek.exe --lang --new-window a.txt)", true, false, {L"--lang", L"--new-window", L"a.txt"}) &&
+        parse(LR"(FlashPeek.exe --new-window --new-window a.txt)", false) &&
+        parse(LR"(FlashPeek.exe --new-window --close)", false) &&
+        parse(LR"(FlashPeek.exe --new-window)", false);
 }
 
 bool write(const std::wstring& path, std::string_view bytes) {

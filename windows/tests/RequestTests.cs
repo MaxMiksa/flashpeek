@@ -891,7 +891,7 @@ internal static partial class RequestTests
             pe.BaseStream.Position = pe.ReadInt32();
             Require(pe.ReadUInt32() == 0x4550, "valid media PE signature");
             pe.BaseStream.Position += 20 + 68;
-            Require(pe.ReadUInt16() == 2, "PreviewMedia uses IMAGE_SUBSYSTEM_WINDOWS_GUI");
+            Require(pe.ReadUInt16() == 2, "FlashPeekMedia uses IMAGE_SUBSYSTEM_WINDOWS_GUI");
         }
         using (var process = Process.Start(new ProcessStartInfo(typeof(RequestTests).Assembly.Location,
             "--media-pipes \"" + worker + "\" \"" + png + "\"")
@@ -934,7 +934,7 @@ internal static partial class RequestTests
             using (var process = StartMediaWithPipes(worker, "png \"" + png + ".missing\" \"" + output + "\""))
             {
                 string error = process.StandardError.ReadToEnd();
-                Require(process.WaitForExit(3000) && process.ExitCode == 1 && error.StartsWith("Preview media error ") &&
+                Require(process.WaitForExit(3000) && process.ExitCode == 1 && error.StartsWith("FlashPeekMedia error ") &&
                     process.StandardOutput.ReadToEnd() == "", "redirected diagnostic stderr");
             }
             if (File.Exists(Path.Combine(Environment.SystemDirectory, "archiveint.dll")))
@@ -958,9 +958,9 @@ internal static partial class RequestTests
                     Require(process.WaitForExit(3000) && process.ExitCode == 0 && expected.SequenceEqual(stdout.ToArray()) &&
                         process.StandardError.ReadToEnd() == "", "redirected binary stdout is byte-exact");
                 }
-                Console.WriteLine("PreviewMedia: Windows GUI; no console/conhost; JSON and binary stdout, stderr verified.");
+                Console.WriteLine("FlashPeekMedia: Windows GUI; no console/conhost; JSON and binary stdout, stderr verified.");
             }
-            else Console.WriteLine("PreviewMedia: Windows GUI; redirected JSON stdout and stderr verified (archive API unavailable).");
+            else Console.WriteLine("FlashPeekMedia: Windows GUI; redirected JSON stdout and stderr verified (archive API unavailable).");
         }
         finally { File.Delete(output); File.Delete(gzip); }
     }
@@ -1322,7 +1322,7 @@ internal static partial class RequestTests
         string roaming = Path.Combine(fixtures, "appdata");
         string cli = PreviewRequest.EnsureRoot(cli: true, roaming: roaming);
         string windows = PreviewRequest.EnsureRoot(roaming: roaming);
-        string requests = Path.Combine(roaming, "dev.preview.windows", "requests");
+        string requests = Path.Combine(roaming, "dev.flashpeek.windows", "requests");
         Require(cli == Path.Combine(requests, "cli", "v2", "sessions") && windows == Path.Combine(requests, "windows", "v2", "sessions"),
             "CLI and Explorer have separate versioned staging roots");
         string before = File.ReadAllText(original);

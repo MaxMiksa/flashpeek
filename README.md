@@ -2,18 +2,18 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/icons/preview-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/icons/preview-light.svg">
-    <img src="assets/icons/preview-light.svg" alt="Preview Logo" width="64" height="64">
+    <img src="assets/icons/preview-light.svg" alt="FlashPeek Logo" width="64" height="64">
   </picture>
 </p>
 
-<h1 align="center">Preview</h1>
+<h1 align="center">FlashPeek</h1>
 
 <p align="center">
-  <strong>Fast, zero-dependency, editable file &amp; folder preview for Windows.</strong>
+  <strong>A fast, zero-dependency file previewer for Windows with in-place editing.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/MaxMiksa/preview/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/MaxMiksa/preview?label=Release&amp;color=2563eb&amp;logo=github&amp;logoColor=white" /></a>
+  <a href="https://github.com/MaxMiksa/flashpeek/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/MaxMiksa/flashpeek?label=Release&amp;color=2563eb&amp;logo=github&amp;logoColor=white" /></a>
   <img alt="Platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0ea5e9" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-MIT-10b981" /></a>
   &nbsp;
@@ -21,40 +21,40 @@
 </p>
 
 <p align="center">
-  Select any file or folder in File Explorer or on the desktop and press <strong>Space</strong>, run <code>preview &lt;path&gt;</code> from your terminal, or integrate any app via the standard <a href="docs/host-protocol.md">host protocol</a>.
+  Select any file or folder in File Explorer or on the desktop and press <strong>Space</strong>, run <code>flashpeek &lt;path&gt;</code> from your terminal, or integrate any app via the standard <a href="docs/host-protocol.md">host protocol</a>.
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/hero-markdown.png" alt="Preview rendering Markdown with tables, Mermaid flowchart, and LaTeX math" width="780" />
+  <img src="assets/screenshots/hero-markdown.png" alt="FlashPeek rendering Markdown with tables, Mermaid flowchart, and LaTeX math" width="780" />
 </p>
 
 ---
 
-## Why Preview
+## Why FlashPeek
 
 - **Instant & lightweight** — Opens in ~38 ms in default *Instant resident* mode, or switch to *Low-memory* mode (≤ 10 MB idle, 0 viewer processes on close) with one click in the tray.
 - **Zero-dependency formats** — Built-in rendering for Markdown (with offline math & Mermaid), code, Office documents, PDF, images, audio/video, folders, and archives — no Office, WPS, or plugin packs required.
-- **Edit in place, safely** — Press `Ctrl+E` or click editable text to make quick changes with syntax-checked autosave, `Ctrl+S` manual save for code, and on-disk conflict protection.
-- **Consistent everywhere** — File Explorer (`Space`), CLI (`preview`), and external apps via the [host protocol](docs/host-protocol.md) share the exact same viewer, rules, and interactions.
+- **Edit in place, safely** — Press `Ctrl+E` or click editable text to make quick changes without launching a separate editor, with syntax-checked autosave, `Ctrl+S` manual save for code, and on-disk conflict protection.
+- **Consistent everywhere** — File Explorer (`Space`), CLI (`flashpeek`), and external apps via the [host protocol](docs/host-protocol.md) share the exact same viewer, rules, and interactions.
 
 ---
 
 ## Quick Start
 
-Download the latest build from [**GitHub Releases**](https://github.com/MaxMiksa/preview/releases/latest):
+Download the latest build from [**GitHub Releases**](https://github.com/MaxMiksa/flashpeek/releases/latest):
 
 | Package | Best for | Notes |
 | :--- | :--- | :--- |
-| **Installer (`Preview-Setup.exe`)** | Daily Windows use *(Recommended)* | Optional sign-in startup, `PATH` integration for CLI, and background update checks |
-| **Portable (`Preview.zip`)** | Zero-install / USB / manual control | Extract anywhere and run directly; manual updates |
+| **Installer (`FlashPeek-Setup.exe`)** | Daily Windows use *(Recommended)* | Optional sign-in startup, `PATH` integration for CLI, and background update checks |
+| **Portable (`FlashPeek.zip`)** | Zero-install / USB / manual control | Extract anywhere and run directly; manual updates |
 
 ### Basic workflow
 
-1. Launch `PreviewHotkey.exe` to enable global **Space** preview (a lightweight tray icon appears).
+1. Launch `FlashPeekHotkey.exe` to enable global **Space** preview (a lightweight tray icon appears).
 2. Select a local file or folder in File Explorer or on the desktop and press **`Space`**.
 3. Press **`Esc`** (or **`Space`** when not editing) to close, **`←` / `→`** to step through neighboring files, or **`Ctrl+E`** to edit Markdown.
 
-> If another previewer also binds plain **Space**, exit it or change its shortcut first. Preview never replaces the built-in Explorer preview pane and ignores file dialogs, search boxes, and rename fields.
+> If another previewer also binds plain **Space**, exit it or change its shortcut first. FlashPeek never replaces the built-in Explorer preview pane and ignores file dialogs, search boxes, and rename fields.
 
 <details>
 <summary>Keyboard shortcuts, tray options &amp; updates</summary>
@@ -71,8 +71,8 @@ Download the latest build from [**GitHub Releases**](https://github.com/MaxMiksa
 | `Ctrl+Shift+H` | Pin or auto-hide the top bar |
 | `Ctrl+C` | Copy current image or video frame (`Ctrl+Shift+C` for PDF page text) |
 
-- **Tray menu**: Toggle *Instant resident* vs. *Low-memory* mode, sign-in startup, opt-in font preview, update checks (installed builds), or exit. You can also control it from PowerShell via `PreviewHotkey.exe --enable | --disable | --status | --stop`.
-- **Updates**: Installed builds check in the background and verify SHA-256 via `PreviewUpdater.exe --check` / `--update`. Portable builds update by stopping `PreviewHotkey.exe --stop` and replacing the folder.
+- **Tray menu**: Toggle *Instant resident* vs. *Low-memory* mode, sign-in startup, opt-in font preview, update checks (installed builds), or exit. You can also control it from PowerShell via `FlashPeekHotkey.exe --enable | --disable | --status | --stop`.
+- **Updates**: Installed builds check in the background and verify SHA-256 via `FlashPeekUpdater.exe --check` / `--update`. Portable builds update by stopping `FlashPeekHotkey.exe --stop` and replacing the folder.
 
 </details>
 
@@ -103,7 +103,7 @@ Unsupported, cloud-only, locked, or oversized files show a clean status card exp
 
 ## Inline Editing & Safety
 
-Editable UTF-8 files up to 160 KiB can be edited directly across all entry points (unless `--read-only` is passed). If a file changes on disk while you edit, Preview protects your draft and lets you copy or reload instead of overwriting.
+Editable UTF-8 files up to 160 KiB can be edited directly across all entry points (unless `--read-only` is passed). If a file changes on disk while you edit, FlashPeek protects your draft and lets you copy or reload instead of overwriting.
 
 - **Autosave** — Markdown, plain text, notes, CSV/TSV, and structured configs (`.json`, `.yaml`, `.toml`, `.ini`, etc.). Invalid config syntax is never written to disk.
 - **`Ctrl+S` manual save** — Common source code files (`.ts`, `.js`, `.py`, `.rs`, `.go`, `.cs`, `.cpp`, `.ps1`, etc.). Closing never saves an uncommitted draft automatically.
@@ -133,11 +133,11 @@ Measured on the same Windows 11 machine against QuickLook 4.5.0, PowerToys Peek 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/charts/benchmark-comparison-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/charts/benchmark-comparison-light.svg">
-    <img src="assets/charts/benchmark-comparison-light.svg" alt="Windows 11 benchmark comparison: Preview vs QuickLook vs PowerToys Peek vs WinQuickLook" width="100%">
+    <img src="assets/charts/benchmark-comparison-light.svg" alt="Windows 11 benchmark comparison: FlashPeek vs QuickLook vs PowerToys Peek vs WinQuickLook" width="100%">
   </picture>
 </p>
 
-| Metric / Capability | Preview | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
+| Metric / Capability | FlashPeek | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Idle memory** | **78 MB** *(Low-mem: **9.5 MB**)* | 115.9 MB | 104.7 MB (+ host) | 129.8 MB |
 | **Small text open** | **38 ms** | 475 ms | 876 ms | —* |
@@ -154,19 +154,19 @@ Measured on the same Windows 11 machine against QuickLook 4.5.0, PowerToys Peek 
 
 ## CLI & External App Integration
 
-With the Preview folder on your `PATH`, invoke `preview` from PowerShell, Command Prompt, scripts, or AI assistants:
+With the FlashPeek folder on your `PATH`, invoke `flashpeek` from PowerShell, Command Prompt, scripts, or AI assistants:
 
 ```powershell
-preview README.md                  # Preview (editable if supported)
-preview .\docs --read-only         # Force read-only preview
-preview .\report.pdf --wait        # Wait until the preview window closes
-preview .\a.png --new-window       # Open side-by-side in a new window
-preview --close                    # Dismiss the active preview window
+flashpeek README.md                  # Preview (editable if supported)
+flashpeek .\docs --read-only         # Force read-only preview
+flashpeek .\report.pdf --wait        # Wait until the preview window closes
+flashpeek .\a.png --new-window       # Open side-by-side in a new window
+flashpeek --close                    # Dismiss the active preview window
 ```
 
 Options: `--read-only` · `--new-window` · `--wait` · `--lang <zh|en>` · `--close` · `--help` · `--version`
 
-Any third-party desktop application can integrate with Preview using either the CLI or the standard [**Host Protocol**](docs/host-protocol.md), without requiring `PreviewHotkey.exe`.
+Any third-party desktop application can integrate with FlashPeek using either the CLI or the standard [**Host Protocol**](docs/host-protocol.md), without requiring `FlashPeekHotkey.exe`.
 
 ---
 
@@ -174,7 +174,7 @@ Any third-party desktop application can integrate with Preview using either the 
 
 Building from source requires [NSH 0.7.2 for Windows x64](https://github.com/longbridge/nsh/releases/tag/v0.7.2) and Visual Studio C++ x64 Build Tools (no local Rust toolchain required for standard builds). See [**docs/development.md**](docs/development.md) for build, test, and dataset generation instructions.
 
-Preview is released under the [MIT License](LICENSE). Distributions include notices for NSH's prebuilt runner (Apache-2.0) and [bundled configuration parsers](docs/CONFIG-PARSER-LICENSES.txt).
+FlashPeek is released under the [MIT License](LICENSE). Distributions include notices for NSH's prebuilt runner (Apache-2.0) and [bundled configuration parsers](docs/CONFIG-PARSER-LICENSES.txt).
 
 <!-- Global view counter -->
 <img src="https://komarev.com/ghpvc/?username=MaxMiksa&color=ffa657&style=flat-square&label=VIEWS" width="1" height="1" alt="" />

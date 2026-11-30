@@ -64,8 +64,8 @@ internal unsafe sealed class PreviewRequestHost
         signals = new WaitHandle[] { stop, wake };
         pageSignals = new WaitHandle[] { wake };
         string folder = AppDomain.CurrentDomain.BaseDirectory;
-        viewer = Path.Combine(folder, "Preview.exe");
-        mediaWorker = Path.Combine(folder, "PreviewMedia.exe");
+        viewer = Path.Combine(folder, "FlashPeek.exe");
+        mediaWorker = Path.Combine(folder, "FlashPeekMedia.exe");
     }
 
     [STAThread]
@@ -99,7 +99,7 @@ internal unsafe sealed class PreviewRequestHost
                     if (parent.WaitOne(0))
                     {
                         // A crashed tray cannot send its final idle-policy notification.
-                        string entry = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Preview.exe");
+                        string entry = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FlashPeek.exe");
                         using (Process.Start(new ProcessStartInfo(entry, "--internal-resident") {
                             UseShellExecute = false, CreateNoWindow = true })) { }
                     }
@@ -471,7 +471,7 @@ internal unsafe sealed class PreviewRequestHost
         uint pid = terminal ? 0 : request.IsolatedPid();
         bool exited = false;
         if (pid != 0)
-            using (var runner = PreviewRequest.OpenRunner(Path.Combine(Path.GetDirectoryName(viewer), "Preview.Runner.exe"), pid))
+            using (var runner = PreviewRequest.OpenRunner(Path.Combine(Path.GetDirectoryName(viewer), "FlashPeek.Runner.exe"), pid))
                 exited = runner == null;
         if (terminal || exited)
         {

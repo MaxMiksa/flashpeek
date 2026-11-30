@@ -40,7 +40,7 @@ def make_fixtures(root):
         pages.append(image)
     fixed = time.gmtime(0)
     pages[0].save(root / PDF, save_all=True, append_images=pages[1:], resolution=120,
-                  quality=90, title="Preview benchmark 24 pages", creationDate=fixed, modDate=fixed)
+                  quality=90, title="FlashPeek benchmark 24 pages", creationDate=fixed, modDate=fixed)
 
 
 def page_pixel(hwnd, page, rail=False):
@@ -102,7 +102,7 @@ def audit_office_ui(app, meta, root, desktop):
         try:
             limit = time.monotonic() + 5
             while time.monotonic() < limit:
-                pids = [p.pid for p, kind in app.discover()[0] if kind == "preview.runner.exe"]
+                pids = [p.pid for p, kind in app.discover()[0] if kind == "flashpeek.runner.exe"]
                 hwnd = viewer_window(pids, name)
                 if hwnd and pdf_action(desktop, hwnd, controls):
                     break

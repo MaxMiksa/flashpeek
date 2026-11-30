@@ -58,7 +58,7 @@ void stagePlayback(const wchar_t* source, const wchar_t* output) {
     workers = {}
     for label, impl in ((f"baseline-{ref[:8]}", baseline), ("production", release)):
         (media / "stage-implementation.inl").write_bytes(impl)
-        exe = directory / label / "Preview.Media.exe"
+        exe = directory / label / "FlashPeekMedia.exe"
         exe.parent.mkdir()
         subprocess.run(["pwsh", "-NoProfile", "-File", directory / "scripts/Build-PreviewMedia.ps1",
                         "-OutputFile", exe], creationflags=subprocess.CREATE_NO_WINDOW, check=True)

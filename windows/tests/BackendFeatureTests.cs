@@ -650,7 +650,7 @@ internal static partial class RequestTests
             }
         }
         string roaming = Path.Combine(fixture, "routing-appdata");
-        string fakeRunner = Path.Combine(dir, "Preview.Runner.exe");
+        string fakeRunner = Path.Combine(dir, "FlashPeek.Runner.exe");
         File.Copy(typeof(RequestTests).Assembly.Location, fakeRunner);
         using (var fake = Process.Start(new ProcessStartInfo(fakeRunner, "--wait") {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true

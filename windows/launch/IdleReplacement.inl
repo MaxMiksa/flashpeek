@@ -1,7 +1,7 @@
 // Shared by simultaneous deliveries. Only the (short, non-blocking) publication
 // of two HWND properties takes a writer lease, never process startup or IPC.
-constexpr wchar_t idleEpoch[] = L"Preview.Launcher.LastDispatch.v3";
-constexpr wchar_t deferredObserver[] = L"Preview.Launcher.DeferredHints.v1";
+constexpr wchar_t idleEpoch[] = L"FlashPeek.Launcher.LastDispatch.v3";
+constexpr wchar_t deferredObserver[] = L"FlashPeek.Launcher.DeferredHints.v1";
 struct RouteLease {
     Handle file;
     explicit RouteLease(const std::wstring& root, bool writer, bool valid=true) : file(!valid ? INVALID_HANDLE_VALUE : CreateFileW((root+L"\\route.lease").c_str(),
@@ -60,7 +60,7 @@ HWND hiddenSlot(const std::wstring& channel,DWORD pid){
 
 bool replaceIdle(const std::wstring& installed,const std::wstring& root,const std::wstring& data,
                  HANDLE old,DWORD pid){
-    const auto runner=installed+L"Preview.Runner.exe";
+    const auto runner=installed+L"FlashPeek.Runner.exe";
     const HWND original=findReceiver(runner,pid);
     FILETIME epoch{};
     if(!residentListener(installed) || !idleCandidate(runner,root,old,pid,original,&epoch) ||
@@ -76,8 +76,8 @@ bool replaceIdle(const std::wstring& installed,const std::wstring& root,const st
     if(identity.value==INVALID_HANDLE_VALUE)return false;
     const auto local=knownFolder(FOLDERID_LocalAppData);
     if(local.empty() || !SetEnvironmentVariableW(L"HOME",local.c_str()) || !SetEnvironmentVariableW(L"USERPROFILE",data.c_str()) ||
-        !SetEnvironmentVariableW(L"PREVIEW_LAUNCH",token.c_str()) || !SetEnvironmentVariableW(L"PREVIEW_RESIDENT",L"renew") ||
-        !SetEnvironmentVariableW(L"PREVIEW_RESERVE_SLOT",slot)) return false;
+        !SetEnvironmentVariableW(L"FLASHPEEK_LAUNCH",token.c_str()) || !SetEnvironmentVariableW(L"FLASHPEEK_RESIDENT",L"renew") ||
+        !SetEnvironmentVariableW(L"FLASHPEEK_RESERVE_SLOT",slot)) return false;
     auto command=quoteArgument(runner); STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION child{};
     if(!CreateProcessW(runner.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED|CREATE_NO_WINDOW,
                        nullptr,installed.c_str(),&si,&child))return false;

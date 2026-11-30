@@ -16,9 +16,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Preview.ps1 
 
 This uses the official prebuilt Windows runtime and the Windows .NET Framework C# compiler bundled with the OS — no local Rust compilation or third-party runtime is required. The build produces:
 
-- `Preview.zip` (portable archive)
-- `Preview/` (unpacked application folder)
-- `Preview.iss` (and `Preview-Setup.exe` when Inno Setup `ISCC.exe` is installed)
+- `FlashPeek.zip` (portable archive)
+- `FlashPeek/` (unpacked application folder)
+- `FlashPeek.iss` (and `FlashPeek-Setup.exe` when Inno Setup `ISCC.exe` is installed)
 
 ### Optional: custom-cache resident runner
 

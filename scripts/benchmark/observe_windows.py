@@ -174,7 +174,7 @@ def video_color(window, pids):
     return [pixel & 255, (pixel >> 8) & 255, (pixel >> 16) & 255], None
 
 
-# Default render endpoint -> audio session enumerator -> exact Preview PID -> peak.
+# Default render endpoint -> audio session enumerator -> exact FlashPeek PID -> peak.
 # Slots are from mmdeviceapi.h, audiopolicy.h and endpointvolume.h, including IUnknown.
 ole = c.OleDLL("ole32")
 ole.CoUninitialize.restype = None

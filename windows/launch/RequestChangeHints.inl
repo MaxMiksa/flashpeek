@@ -78,7 +78,7 @@ int observeFileNames(const std::wstring& root, HANDLE stop, Wake wake, HANDLE ar
 int observeRequestChanges(const std::wstring& runner, DWORD pid, unsigned long long birth) {
     Handle process(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION, FALSE, pid));
     if (!process.value || !birth || processBirth(process.value) != birth || !isRunner(pid, runner)) return 1;
-    const auto data = knownFolder(FOLDERID_RoamingAppData), app = data + L"\\dev.preview.windows", root = app + L"\\requests";
+    const auto data = knownFolder(FOLDERID_RoamingAppData), app = data + L"\\dev.flashpeek.windows", root = app + L"\\requests";
     if (data.empty() || !plainDirectory(app) || !plainDirectory(root)) return 1;
     auto hint = instancePacket(L"--preview-files-changed", false);
     FILETIME attempted{};
@@ -90,7 +90,7 @@ int observeRequestChanges(const std::wstring& runner, DWORD pid, unsigned long l
         if (residentListener(installed) && idleCandidate(runner,root,process.value,pid,findReceiver(runner,pid),&stamp) &&
             CompareFileTime(&attempted,&stamp)!=0) {
             attempted=stamp;
-            startChangeHints(installed+L"Preview.exe",process.value,pid,nullptr,true);
+            startChangeHints(installed+L"FlashPeek.exe",process.value,pid,nullptr,true);
         }
     });
 }
