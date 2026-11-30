@@ -86,7 +86,8 @@ internal sealed partial class PreviewRequest : IDisposable
         Func<bool> current = null, Action<PreviewRequest> begin = null, Func<bool> publish = null,
         PreviewImages cache = null, WaitHandle[] cancellationSignals = null,
         bool readOnly = false, string language = null, bool strictAccess = false, bool cliActions = false,
-        string preferencesPath = null, string archiveName = null, bool sessionParts = false)
+        string preferencesPath = null, string archiveName = null, bool sessionParts = false,
+        ShellPreviewSelection explorerSelection = null, bool switchingSelection = false)
     {
         current = current ?? (() => true);
         if (!current() || !IsLocalPath(source)) return null;
@@ -98,9 +99,12 @@ internal sealed partial class PreviewRequest : IDisposable
         catch (IOException) { if (strictAccess) throw; inaccessible = true; }
         catch (UnauthorizedAccessException) { if (strictAccess) throw; inaccessible = true; }
         bool folder = (initial & FileAttributes.Directory) != 0;
+        if (explorerSelection != null && (folder || archiveName != null || explorerSelection.Count < 2 ||
+            explorerSelection.IndexOf(source) < 0)) return null;
         if (folder && source.Length > 3) source = source.TrimEnd('\\');
         root = root ?? EnsureRoot();
         var request = NewRequest(root, source, Metadata(source, language));
+        request.ExplorerSelection = explorerSelection;
         if (archiveName == null)
         {
             request.metadata["fileActionHost"] = FileActionHost;
@@ -266,6 +270,7 @@ internal sealed partial class PreviewRequest : IDisposable
                     failure == "font-preview-disabled" || failure == "raw-preview-unavailable"
                     ? "unsupported" : failure == "too-large" || failure == "too-many-pixels" || failure == "cloud-only" ||
                     failure.EndsWith("-limit", StringComparison.Ordinal) ? "limit" : "failed";
+                if (switchingSelection && failureKind == "failed") return null;
                 if (!folder && (long)request.metadata["size"] == 0)
                 {
                     // For notices without a validated handle (including cloud
@@ -509,6 +514,7 @@ internal sealed partial class PreviewRequest : IDisposable
     internal PreviewRequest ImageFailure(Func<bool> current)
     {
         var request = NewRequest(Path.GetDirectoryName(directory), Original, metadata);
+        request.ExplorerSelection = ExplorerSelection;
         request.openDefault = openDefault;
         request.readOnlyRequested = readOnlyRequested;
         request.offerParts = offerParts;

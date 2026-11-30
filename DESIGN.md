@@ -10,10 +10,13 @@ Use neutral grayscale surfaces with dark text in light mode and light text in da
 
 When a Markdown outline is available, its toggle sits beside the file size in the top bar and follows the bar’s visibility. The outline opens with all branches expanded. Thin tree connectors show which headings belong to each parent and end at its last direct child. The chevron folds only that branch, keeping the document still; the title still jumps to the heading. Hiding the outline does not reset its branches while the same preview is open.
 
+For a multi-selection in Explorer, the top bar offers Previous and Next and shows the current position. Arrows wrap in Explorer order, starting at the focused selected item. Where the preview uses arrows for its own content, use Alt+Left/Right or the buttons. Editing retains its keyboard shortcuts; an unsaved draft blocks switching.
+
 ## Motion
 
 - Top overlay: translate vertically, with a short ease-out on reveal and a quicker ease-in on hide. The slide reverses from its current position; the hidden bar does not take input. Its blur and metadata are mounted only while shown or exiting; the effect samples the existing scene, without a separate image decode. A pinned bar needs no pointer tracking.
 - Controls: small hover and pressed color washes, with no movement. The tooltip, Markdown mode icon and pin state update immediately. Focus is indicated by an outline, not by motion.
+- Explorer selection: the two navigation buttons reuse the same washes and focus ring. Position changes with the new preview; a rejected switch keeps the previous position and uses immediate feedback, without a transition.
 - Outline branches: the chevron changes direction and the affected rows and connectors update together, without a height tween that would move the click target or animate the rest of a dense list. Clicking a title retains the existing document scroll; with reduced motion it jumps directly. The containing rail keeps its existing window resize behavior.
 - File replacement and window sizing happen together, without a loading or resize tween. Markdown preview/editor swaps carry over the visible passage without animating through the document; save feedback is immediate. Dragging and resizing are native. No continuous motion or sound.
 - Reduced motion: no slide or fade. The overlay and the controls stay in exactly the same places.

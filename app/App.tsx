@@ -27,7 +27,8 @@ import { createWarmStandby, standbyMilliseconds, warmMarker } from "./warm-stand
 import { chrome, motion, shortcuts, space, type } from "./ui/preview-theme";
 import { markdownStyles, palette } from "./ui/preview-colors";
 import { canReloadDraft, configExtension, hasUnsavedDraft, isNewVersion, launchMonitor,
-  delimitedRevision, navigationKeys, type parseDelimited, replacementReply, type Direction, type Navigable } from "./preview-interaction";
+  delimitedRevision, matchesExplorerReplacement, navigationKeys, type parseDelimited, replacementReply,
+  type Direction, type Navigable } from "./preview-interaction";
 import { canParseMarkdownForSearch, markdownOptions } from "./markdown-preview-plan";
 import { placeMarkdownEditor, type MarkdownPositionReader } from "./markdown-reading-position";
 import manifest from "./nsh.json";
@@ -630,9 +631,9 @@ function App() {
       else if (result.action === "close") await hide(edit.item.locatable ? "locate" : "closed");
     } finally { if (draft === edit) dismissing.set(false); }
   }
-  function navigate(direction: Direction) {
+  function navigate(direction: Direction, fromButton = false) {
     const from = item();
-    if (!from?.navigable?.[direction] || dismissing() || editing() || searchInputFocused()) return;
+    if (!from?.navigable?.[direction] || dismissing() || (!fromButton && (editing() || searchInputFocused()))) return;
     if (hasUnsavedDraft(draft)) {
       showFeedback(from.zh ? "请先保存修改，再切换文件" : "Save your changes before switching files");
       return;
@@ -660,7 +661,7 @@ function App() {
       else if (current()) {
         const request = requestPath(join(dirname(dirname(from.request)), reply.request, "request.previewreq"));
         if (!request || request === from.request) throw Error("Invalid replacement");
-        await load(request, ticket, {from, allowed, reload});
+        await load(request, ticket, {from, allowed, reload, direction:reload ? undefined : change.direction});
       }
     } catch { result = "failed"; }
     finally { replacing = false; }
@@ -894,7 +895,8 @@ function App() {
     }
   }
   async function load(request: string, ticket: number,
-      handoff?: {from:Item; allowed:() => boolean; reload:boolean}, monitor?:string, wake?:Promise<void>): Promise<void> {
+      handoff?: {from:Item; allowed:() => boolean; reload:boolean; direction?:Direction},
+      monitor?:string, wake?:Promise<void>): Promise<void> {
     const stale = () => {
       if (ticket === serial && !recycle && (!handoff || item() === handoff.from)) return false;
       if (handoff) void mark(request, "blocked");
@@ -917,6 +919,8 @@ function App() {
       payload = "";
       const next = await previewPayload(value, request, handoff?.from.request, false, () => ticket === serial && !recycle);
       if (stale()) return;
+      if (handoff && !matchesExplorerReplacement(handoff.from.explorerSelection, next.explorerSelection, handoff.direction))
+        throw Error("Invalid Explorer replacement");
       const sep = next.body !== undefined && !next.textPaging ? delimiter(next) : undefined;
       const markdown = isMarkdown(next) && next.visualSource?.kind !== "svg" && !next.textPaging && !sep;
       const [settings] = await Promise.all([preferences, prepareVisuals(next, markdown, !!sep)]);
@@ -1250,6 +1254,7 @@ function App() {
           openable={f.openable} locatable={f.locatable} folder={f.overview?.kind === "folder"} visible={chromeVisible()}
           autoHide={autoHide()} switchable={switchable()} source={sourceMode()}
           outline={outline && !sourceMode() && !formattedSearch() ? outline() : null}
+          explorerSelection={f.explorerSelection} onNavigate={direction => { if (item() === f) navigate(direction, true); }}
           sourceLabel={svgMode || sep ? (f.zh ? "源码" : "Source") : undefined}
           pinned={pinned()} update={update()} onUpdate={() => void offerUpdate().catch(() => {})}
           onActionFocus={actionFocused.set} onPin={togglePin} onLocate={locateFile}

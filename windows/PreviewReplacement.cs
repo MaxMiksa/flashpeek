@@ -12,6 +12,7 @@ internal sealed partial class PreviewRequest
     private PreviewRequest replacement;
     private Stopwatch replacementAge;
     internal bool AwaitingReplacement { get { return replacement != null; } }
+    internal ShellPreviewSelection ExplorerSelection { get; private set; }
 
     internal PreviewRequest TakeRecyclingReplacement(Func<bool> current)
     {
@@ -24,10 +25,13 @@ internal sealed partial class PreviewRequest
 
     private void AddReplacementCapabilities(Dictionary<string, object> data, bool folder)
     {
-        // These flags advertise the command, not a directory snapshot. The
-        // broker resolves the requested direction (or returns unavailable)
-        // only on navigation. No enumeration or prefetch competes with paint.
-        if (!folder || Path.GetDirectoryName(Original) != null)
+        if (ExplorerSelection != null)
+        {
+            data["explorerSelection"] = new { position = ExplorerSelection.IndexOf(Original) + 1, count = ExplorerSelection.Count };
+            data["navigable"] = new { previous = true, next = true };
+        }
+        // Legacy navigation still enumerates only on demand.
+        else if (!folder || Path.GetDirectoryName(Original) != null)
             data["navigable"] = new { previous = true, next = true };
         if (edit != null) data["reloadable"] = true;
     }
@@ -91,9 +95,15 @@ internal sealed partial class PreviewRequest
             else if (!reload && command.Count == 2 && command.TryGetValue("direction", out direction) &&
                 (Object.Equals(direction, "previous") || Object.Equals(direction, "next")))
             {
-                var adjacent = FindAdjacent(staging);
-                status = adjacent == null ? "failed" : "unavailable";
-                if (adjacent != null) target = Object.Equals(direction, "previous") ? adjacent.previous : adjacent.next;
+                bool previous = Object.Equals(direction, "previous");
+                if (ExplorerSelection != null)
+                    target = ExplorerSelection.Adjacent(ExplorerSelection.IndexOf(Original), previous);
+                else
+                {
+                    var adjacent = FindAdjacent(staging);
+                    status = adjacent == null ? "failed" : "unavailable";
+                    if (adjacent != null) target = previous ? adjacent.previous : adjacent.next;
+                }
             }
 
             PreviewRequest candidate = null;
@@ -108,7 +118,8 @@ internal sealed partial class PreviewRequest
                             candidate = Stage(target, Path.GetDirectoryName(directory), worker, current: staging,
                                 cache: cache, cancellationSignals: cancellationSignals, readOnly: readOnlyRequested,
                                 strictAccess: strictAccessRequested, cliActions: cliActionsRequested,
-                                language: (bool)metadata["zh"] ? "zh" : "en", sessionParts: offerParts);
+                                language: (bool)metadata["zh"] ? "zh" : "en", sessionParts: offerParts,
+                                explorerSelection: ExplorerSelection, switchingSelection: !reload && ExplorerSelection != null);
                     }
                     catch (IOException) { }
                     catch (UnauthorizedAccessException) { }

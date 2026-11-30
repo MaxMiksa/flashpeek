@@ -22,6 +22,7 @@ internal static partial class RequestTests
             CheckSaveMailbox(fixture, root);
             CheckTopLevel(fixture, root);
             CheckSessionReplacement(fixture, root, worker);
+            CheckExplorerSelection(fixture, root, worker);
             CheckArchiveEntries(fixture, root, worker);
             CheckCurrentPdfPage(fixture, root, worker);
             CheckTextChunks(fixture, root);
@@ -389,7 +390,9 @@ internal static partial class RequestTests
         {
             using (var start = PreviewRequest.Stage(first, root, readOnly: cli, language: "zh", cliActions: cli))
             {
-                var flags = (Dictionary<string, object>)ReadSessionFile(start, "request.previewreq")["navigable"];
+                var opening = ReadSessionFile(start, "request.previewreq");
+                Require(!opening.ContainsKey("explorerSelection"), "single-file and CLI requests do not advertise Explorer selection");
+                var flags = (Dictionary<string, object>)opening["navigable"];
                 Require((bool)flags["previous"] && (bool)flags["next"], "navigation is advertised without a first-screen directory scan");
                 WriteSessionFile(start, "ready", "");
                 Require(OfferReplacement(start, worker, "navigate", "{\"revision\":1,\"direction\":\"previous\"}", "unavailable") == null,
@@ -440,6 +443,62 @@ internal static partial class RequestTests
                 }
             }
             File.WriteAllText(third, "item11.txt");
+        }
+    }
+
+    private static void CheckExplorerSelection(string fixture, string root, string worker)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(fixture, "selected-files")).FullName;
+        string a = Path.Combine(folder, "item1.txt"), b = Path.Combine(folder, "item2.txt"),
+            c = Path.Combine(folder, "item3.txt"), unrelated = Path.Combine(folder, "item4.txt");
+        foreach (string path in new[] { a, b, c, unrelated }) File.WriteAllText(path, Path.GetFileName(path));
+        var paths = new[] { c, b, a };
+        var selected = ShellPreviewSelection.Create(paths, b);
+        Require(selected != null && selected.Current == b && selected.IndexOf(b) == 1 &&
+            selected.SameAs(ShellPreviewSelection.Create(paths, b)), "the selected focused item is the start, not the first row");
+        Require(!selected.SameAs(ShellPreviewSelection.Create(paths, a)) &&
+            !selected.SameAs(ShellPreviewSelection.Create(new[] { a, b, c }, b)) &&
+            !selected.SameAs(ShellPreviewSelection.Create(new[] { c, b, unrelated }, b)),
+            "a change in focus, order, or membership invalidates the captured selection");
+        Require(ShellPreviewSelection.Create(paths, unrelated).Current == c &&
+            ShellPreviewSelection.Create(new[] { a, a }, a) == null &&
+            ShellPreviewSelection.Create(new[] { a, @"\\server\share\b.txt" }, a) == null &&
+            ShellPreviewSelection.Create(new string[ShellPreviewSelection.Limit + 1], null) == null,
+            "unselected focus falls back to the first row; duplicates, nonlocal paths and oversized selections are rejected");
+
+        paths[0] = unrelated; // Subsequent mutations cannot change the captured order.
+        Require(PreviewRequest.Stage(unrelated, root, explorerSelection: selected) == null,
+            "unselected paths cannot be staged for the selection");
+        using (var start = PreviewRequest.Stage(selected.Current, root, explorerSelection: selected))
+        {
+            var payload = ReadSessionFile(start, "request.previewreq");
+            var position = (Dictionary<string, object>)payload["explorerSelection"];
+            Require(Directory.GetDirectories(root).Count(dir => File.Exists(Path.Combine(dir, "request.previewreq"))) == 1 &&
+                (int)position["position"] == 2 &&
+                (int)position["count"] == 3 && !position.ContainsKey("paths"), "only the focused file is staged; no source paths are sent");
+            WriteSessionFile(start, "ready", "");
+            const string next = "{\"revision\":1,\"direction\":\"next\"}";
+            const string previous = "{\"revision\":1,\"direction\":\"previous\"}";
+            using (var last = AcceptReplacement(start, worker, OfferReplacement(start, worker, "navigate", next, "ok")))
+            {
+                Require(last.Original == a, "next follows the captured order, not natural sort");
+                using (var first = AcceptReplacement(last, worker, OfferReplacement(last, worker, "navigate", next, "ok")))
+                {
+                    Require(first.Original == c && first.ExplorerSelection == selected, "next wraps only within the snapshot");
+                    var incoming = OfferReplacement(first, worker, "navigate", previous, "ok");
+                    string rejected = Path.Combine(root, incoming);
+                    File.WriteAllText(Path.Combine(rejected, "blocked"), "");
+                    Require(first.CheckReplacement(worker, () => {}, () => true) == null && !Directory.Exists(rejected) &&
+                        first.Original == c && File.Exists(first.RequestPath), "a draft veto leaves the old preview and removes the candidate");
+                    File.Delete(a);
+                    OfferReplacement(first, worker, "navigate", "{\"revision\":2,\"direction\":\"previous\"}", "failed");
+                    Require(!first.AwaitingReplacement && File.Exists(first.RequestPath), "a vanished selection does not advance the preview");
+                    File.WriteAllText(a, "restored");
+                    using (var back = AcceptReplacement(first, worker, OfferReplacement(first, worker, "navigate",
+                        "{\"revision\":3,\"direction\":\"previous\"}", "ok")))
+                        Require(back.Original == a, "previous wraps and can retry after failure");
+                }
+            }
         }
     }
 

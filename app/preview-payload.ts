@@ -3,7 +3,7 @@ import { dirname, join } from "path";
 import { isFontSpecimen, isOfficeMarkdown, isOverview, isPlayback, isRaster, isTextPaging, isVisualSource,
   stagedTextLimit as textLimit, validFolderPages, validOfficeFields, whole, type FolderPages, type FontSpecimen,
   type OfficeImage, type OfficeSheet, type OfficeSlide, type Overview, type Playback, type TextPaging, type VisualSource } from "./preview-content";
-import { isNavigable, type Navigable } from "./preview-interaction";
+import { explorerSelectionFrom, isNavigable, type ExplorerSelection, type Navigable } from "./preview-interaction";
 import { isNotice, readOnlyFrom, type Notice, type ReadOnlyReason } from "./preview-notice";
 import { optionalStat } from "./request-files";
 import { partOffer, type PartOffer } from "./session-parts";
@@ -25,7 +25,7 @@ export type Item = {
   editable?: boolean; saveMode?: "manual"; notice?: Notice; noticeDetail?: string;
   readOnlyReason?: ReadOnlyReason; encoding?: string; visualSource?: VisualSource; locatable?: boolean;
   fileActionHost?: number;
-  navigable?: Navigable; reloadable?: true; supersedes?: string;
+  navigable?: Navigable; explorerSelection?: ExplorerSelection; reloadable?: true; supersedes?: string;
   textPaging?: TextPaging; videoFrame?: true; font?: FontSpecimen;
   officeImages?: OfficeImage[]; officeSheets?: OfficeSheet[]; officeSlides?: OfficeSlide[];
   svgPreview?: ReturnType<typeof inertSvg>;
@@ -92,11 +92,13 @@ export async function previewPayload(value: unknown, request: string, supersedes
       directory ? "office" : data.overview?.kind === "folder" ? "folder" : data.page !== undefined ? "pdf" : undefined);
   if (has("playbackPending") && (data.playbackPending !== true || !data.media || sessionParts?.kind !== "media" ||
       (data.media.kind === "video" && data.media.cover !== true))) throw Error("Invalid pending playback");
+  const explorerSelection = explorerSelectionFrom(data.explorerSelection, request, nested);
   const next: Item = { ...data, request, readOnlyReason, saveMode: manual ? "manual" : undefined,
     sessionParts, officeParts: sessionParts?.kind === "office" ? directory : undefined,
     zh:data.zh === true, openable:!nested && data.openable === true,
     // Omission keeps the legacy Open/Locate action (and its "open" reply).
-    locatable:nested ? false : data.locatable, navigable:nested ? undefined : data.navigable,
+    locatable:nested ? false : data.locatable, explorerSelection,
+    navigable:explorerSelection ? {previous:true,next:true} : nested ? undefined : data.navigable,
     reloadable:!nested && data.reloadable === true ? true : undefined, supersedes,
     svgPreview:svg?.inertSvg(data.body!),
     editable: canEdit && (manual || data.editable === true) };

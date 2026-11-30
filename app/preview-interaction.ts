@@ -4,6 +4,29 @@ type Monitor = {bounds: Bounds; visibleBounds: Bounds; scaleFactor: number};
 
 export type Direction = "previous" | "next";
 export type Navigable = Record<Direction, boolean>;
+export type ExplorerSelection = {position:number; count:number};
+
+export function isExplorerSelection(value: unknown): value is ExplorerSelection {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const {position, count} = value as ExplorerSelection;
+  return Object.keys(value).length === 2 && Number.isInteger(count) && count >= 2 && count <= 4096 &&
+    Number.isInteger(position) && position >= 1 && position <= count;
+}
+
+export function matchesExplorerReplacement(from: ExplorerSelection | undefined, next: ExplorerSelection | undefined,
+    direction?: Direction) {
+  if (!from || !next) return from === next;
+  const step = direction === "next" ? 1 : direction === "previous" ? -1 : 0;
+  return next.count === from.count && next.position === (from.position - 1 + step + from.count) % from.count + 1;
+}
+
+// The field is private to the bundled Explorer broker, never a host/CLI capability.
+export function explorerSelectionFrom(value: unknown, request: string, nested: boolean) {
+  if (value === undefined || nested || !/(?:^|\/)requests\/windows\/(?:v2\/(?:sessions\/)?)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/request\.previewreq$/
+    .test(request.replace(/\\/g, "/"))) return undefined;
+  if (!isExplorerSelection(value)) throw Error("Invalid Explorer selection");
+  return value;
+}
 
 export function isNavigable(value: unknown): value is Navigable {
   const flags = value as Partial<Navigable> | null;
