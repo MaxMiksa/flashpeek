@@ -32,11 +32,12 @@ import { placeMarkdownEditor, type MarkdownPositionReader } from "./markdown-rea
 import manifest from "./nsh.json";
 
 type DismissAction = "closed" | "open" | "locate";
-type SaveStatus = "editable" | "dirty" | "saving" | "saved" | "conflict" | "limit" | "invalid" | "error";
+type SaveResult = "saved" | "conflict" | "limit" | "invalid" | "error";
+type SaveStatus = "editable" | "dirty" | "saving" | SaveResult;
 type Draft = {
   item: Item; value: string; saved: string; revision: number; status: SaveStatus;
-  timer?: ReturnType<typeof setTimeout>; pending?: Promise<boolean>;
-  queuedSave?: {body:string; task:Promise<boolean>};
+  timer?: ReturnType<typeof setTimeout>; pending?: Promise<SaveResult>;
+  queuedSave?: {body:string; task:Promise<SaveResult>};
 };
 type Replacement = {from:Item; direction:Direction} | {from:Item; edit:Draft; value:string};
 const saveDelay = 450;
@@ -698,7 +699,7 @@ function App() {
       setStatus(edit, value === edit.saved ? "saved" : edit.item.saveMode === "manual" ? "dirty" : "saving");
     if (!edit.pending && !dismissing()) schedule(edit);
   }
-  async function send(edit: Draft, body: string): Promise<SaveStatus> {
+  async function send(edit: Draft, body: string): Promise<SaveResult> {
     const revision = ++edit.revision;
     const dir = dirname(edit.item.request), result = join(dir, "save-result.json");
     const tmp = join(dir, "save.tmp");
@@ -722,33 +723,33 @@ function App() {
       return "error";
     } finally { changes.close(); }
   }
-  function saveExplicit(edit: Draft): Promise<boolean> {
+  function saveExplicit(edit: Draft): Promise<SaveResult> {
     if (!edit.pending || edit.item.saveMode !== "manual") return save(edit);
     if (edit.queuedSave) {
       edit.queuedSave.body = edit.value;
       return edit.queuedSave.task;
     }
-    // Forward one explicit snapshot after the preceding write succeeds. Edits
-    // made after the last Ctrl+S must stay unsaved in manual mode.
-    const queued: NonNullable<Draft["queuedSave"]> = {body:edit.value, task:edit.pending.then(saved => {
+    // Forward the latest explicit snapshot after success or a definite rejection.
+    // A conflict or an unknown write outcome still requires a fresh user action.
+    const queued: NonNullable<Draft["queuedSave"]> = {body:edit.value, task:edit.pending.then(result => {
       edit.queuedSave = undefined;
-      return saved && draft === edit ? save(edit, queued.body) : false;
+      return draft !== edit ? "error" : result === "conflict" || result === "error" ? result : save(edit, queued.body);
     })};
     edit.queuedSave = queued;
     return queued.task;
   }
-  function save(edit: Draft, body = edit.value): Promise<boolean> {
+  function save(edit: Draft, body = edit.value): Promise<SaveResult> {
     clearTimeout(edit.timer);
     if (edit.pending) return edit.pending;
-    if (body === edit.saved) return Promise.resolve(true);
-    if (edit.status === "conflict") return Promise.resolve(false);
+    if (body === edit.saved) return Promise.resolve("saved");
+    if (edit.status === "conflict") return Promise.resolve("conflict");
     if (body.length > textLimit) {
       setStatus(edit, "limit");
-      return Promise.resolve(false);
+      return Promise.resolve("limit");
     }
     const ext = configExtension(edit.item.name, edit.item.ext);
     setStatus(edit, "saving");
-    const submit = async (): Promise<SaveStatus> => {
+    const submit = async (): Promise<SaveResult> => {
       if (ext === "json") {
         try { JSON.parse(body); } catch { return "invalid"; }
       } else if (ext) {
@@ -757,7 +758,7 @@ function App() {
       }
       return draft === edit ? send(edit, body) : "error";
     };
-    const task = submit().catch((): SaveStatus => "error").then(status => {
+    const task = submit().catch((): SaveResult => "error").then(status => {
       edit.pending = undefined;
       if (status === "saved") edit.saved = body;
       if (draft === edit && !sourceMode() && edit.value === edit.saved) sourceEditorMounted.set(false);
@@ -765,7 +766,7 @@ function App() {
       setStatus(edit, status === "conflict" || !newer ? status : edit.value === edit.saved
         ? "saved" : edit.item.saveMode === "manual" ? "dirty" : "saving");
       if (!dismissing() && draft === edit && newer) schedule(edit);
-      return status === "saved";
+      return status;
     });
     edit.pending = task;
     return task;
@@ -781,7 +782,7 @@ function App() {
         const pending = edit.queuedSave?.task ?? edit.pending;
         if (pending) await pending;
         while (edit.value !== edit.saved) {
-          if (!manual && (await save(edit) || edit.value === edit.saved)) continue;
+          if (!manual && (await save(edit) === "saved" || edit.value === edit.saved)) continue;
           const zh = edit.item.zh;
           const result = await AlertDialog.show({
             title: zh ? "关闭并丢弃未保存的修改？" : "Discard unsaved changes?",

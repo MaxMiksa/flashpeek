@@ -11,14 +11,14 @@ function section(first, last) {
   assert.ok(start >= 0 && end > start);
   return source.slice(start, end);
 }
-const start = new Function("return " + stripTypeScriptTypes(`function start(saveMode) {
+const start = new Function("return " + stripTypeScriptTypes(`function start(saveMode,extension,initial = "first") {
   const active = {saveMode,name:"example.ts",ext:"ts"};
-  const edit = {item:active,value:"first",saved:"original",status:"dirty"};
+  const edit = {item:active,value:initial,saved:"original",status:"dirty"};
   const textLimit = 160 * 1024, saveDelay = 450;
   let draft = edit, closing = false, editorBookmark, nextTimer;
   const opened = [], sent = [], hidden = [];
   const dismissing = Object.assign(() => closing, {set(value) { closing = value; }});
-  const item = () => active, sourceMode = () => true, configExtension = () => undefined;
+  const item = () => active, sourceMode = () => true, configExtension = () => extension;
   const setStatus = (edit,status) => { edit.status = status; };
   const hide = async action => { hidden.push(action); };
   const AlertDialog = {show:async options => { opened.push(options); return {action:"keep"}; }};
@@ -43,14 +43,28 @@ test("Ctrl+S preserves the latest explicitly requested manual snapshot, not late
   h.change("not requested");
   assert.deepEqual(h.sent.map(call => call.body),["first"]);
   h.sent[0].resolve("saved");
-  assert.equal(await first,true);
+  assert.equal(await first,"saved");
   assert.deepEqual(h.sent.map(call => call.body),["first","third"]);
   h.sent[1].resolve("saved");
-  assert.equal(await second,true);
+  assert.equal(await second,"saved");
   assert.equal(h.edit.saved,"third");
   assert.equal(h.edit.value,"not requested");
   assert.equal(h.edit.status,"dirty");
   assert.equal(h.timer(),undefined);
+});
+
+test("manual Ctrl+S honors a valid snapshot queued during a definitely rejected save", async () => {
+  const h = start("manual","json","{");
+  const rejected = h.press();
+  h.change('{"corrected":true}');
+  const corrected = h.press();
+  h.change('{"notRequested":true}');
+  assert.equal(await rejected,"invalid");
+  assert.deepEqual(h.sent.map(call => call.body),['{"corrected":true}']);
+  h.sent[0].resolve("saved");
+  assert.equal(await corrected,"saved");
+  assert.equal(h.edit.saved,'{"corrected":true}');
+  assert.equal(h.edit.status,"dirty");
 });
 
 test("queued manual save does not report success after an error, conflict, or draft replacement", async () => {
@@ -61,7 +75,7 @@ test("queued manual save does not report success after an error, conflict, or dr
     const second = h.press();
     if (replacement) h.switchDraft();
     h.sent[0].resolve(outcome);
-    assert.deepEqual(await Promise.all([first,second]),[replacement,false]);
+    assert.deepEqual(await Promise.all([first,second]),[outcome,replacement ? "error" : outcome]);
     assert.deepEqual(h.sent.map(call => call.body),["first"]);
     if (outcome === "conflict") assert.equal(h.edit.status,"conflict");
   }
@@ -80,7 +94,7 @@ test("closing waits for an accepted follow-up save and keeps the draft if the wr
     assert.deepEqual(h.opened,[]);
     assert.deepEqual(h.hidden,[]);
     h.sent[1].resolve(outcome);
-    assert.equal(await second,outcome === "saved");
+    assert.equal(await second,outcome);
     await closing;
     assert.equal(h.opened.length,outcome === "saved" ? 0 : 1);
     assert.deepEqual(h.hidden,outcome === "saved" ? ["closed"] : []);
@@ -93,11 +107,11 @@ test("automatic saves still use the debounce after the active write", async () =
   h.change("second");
   assert.equal(h.press(),first);
   h.sent[0].resolve("saved");
-  assert.equal(await first,true);
+  assert.equal(await first,"saved");
   assert.deepEqual(h.sent.map(call => call.body),["first"]);
   assert.equal(typeof h.timer(),"function");
   h.timer()();
   assert.deepEqual(h.sent.map(call => call.body),["first","second"]);
   h.sent[1].resolve("saved");
-  assert.equal(await h.edit.pending,true);
+  assert.equal(await h.edit.pending,"saved");
 });
