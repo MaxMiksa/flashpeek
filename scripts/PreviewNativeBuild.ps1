@@ -5,8 +5,7 @@ function Build-PreviewNative {
         [Parameter(Mandatory)][string]$Subsystem,
         [Parameter(Mandatory)][string[]]$Libraries,
         [string]$Manifest,
-        [switch]$AppIcon,
-        [string]$IconResource = 'PreviewIcon.rc'
+        [switch]$AppIcon
     )
     $vsWhere = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (!(Test-Path -LiteralPath $vsWhere -PathType Leaf)) { throw 'Install the Visual Studio C++ Build Tools and Windows SDK.' }
@@ -38,7 +37,7 @@ function Build-PreviewNative {
         if ($Manifest) { $env:Path = "$sdk\bin\$sdkVersion\x64;$nativeOldPath" }
         if ($AppIcon) {
             $iconDir = Join-Path $PSScriptRoot '..\assets\icons'
-            $iconRc = Join-Path $PSScriptRoot "..\windows\$IconResource"
+            $iconRc = Join-Path $PSScriptRoot '..\windows\PreviewIcon.rc'
             & (Join-Path $sdk "bin\$sdkVersion\x64\rc.exe") /nologo /i $iconDir /i (Split-Path $iconRc) /fo PreviewIcon.res $iconRc
             if ($LASTEXITCODE -ne 0) { throw "$OutputFile icon resource compilation failed." }
             $sourcePaths += 'PreviewIcon.res'

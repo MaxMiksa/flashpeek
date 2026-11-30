@@ -17,3 +17,7 @@ When a Markdown outline is available, its toggle sits beside the file size in th
 - Outline branches: the chevron changes direction and the affected rows and connectors update together, without a height tween that would move the click target or animate the rest of a dense list. Clicking a title retains the existing document scroll; with reduced motion it jumps directly. The containing rail keeps its existing window resize behavior.
 - File replacement and window sizing happen together, without a loading or resize tween. Markdown preview/editor swaps carry over the visible passage without animating through the document; save feedback is immediate. Dragging and resizing are native. No continuous motion or sound.
 - Reduced motion: no slide or fade. The overlay and the controls stay in exactly the same places.
+
+## Windows app icon
+
+Use the Eye Scan glyph on its opaque blue badge for Windows app identity: the same icon must stay legible on both light and dark surfaces, including pinned shortcuts that cannot follow app theme changes. Build the shell and tray sizes from [the same SVG](assets/icons/preview.svg). This does not change theme-aware controls or tray menus.

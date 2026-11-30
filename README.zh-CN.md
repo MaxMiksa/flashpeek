@@ -1,9 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/icons/preview-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/icons/preview-light.svg">
-    <img src="assets/icons/preview-light.svg" alt="FlashPeek Logo" width="64" height="64">
-  </picture>
+  <img src="assets/icons/preview.svg" alt="FlashPeek Logo" width="64" height="64">
 </p>
 
 <h1 align="center">FlashPeek</h1>

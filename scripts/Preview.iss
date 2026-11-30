@@ -19,10 +19,12 @@ Name: addtopath; Description: "Add FlashPeek to my PATH (enables the flashpeek c
 Name: hotkey; Description: "Enable the Space shortcut and start it when I sign in"; Flags: unchecked
 
 [Files]
-Source: "FlashPeek\*"; DestDir: "{app}"; Excludes: "install-manifest.json,\preview.ico"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "FlashPeek\preview-light.ico"; DestDir: "{app}"; DestName: "preview.ico"; Flags: ignoreversion; Check: not UseDarkIcon
-Source: "FlashPeek\preview-dark.ico"; DestDir: "{app}"; DestName: "preview.ico"; Flags: ignoreversion; Check: UseDarkIcon
+Source: "FlashPeek\*"; DestDir: "{app}"; Excludes: "install-manifest.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "installer-input\install-manifest.json"; DestDir: "{app}"; Flags: ignoreversion
+
+[InstallDelete]
+Type: files; Name: "{app}\preview-light.ico"
+Type: files; Name: "{app}\preview-dark.ico"
 
 [Icons]
 Name: "{userprograms}\FlashPeek"; Filename: "{app}\FlashPeek.exe"; WorkingDir: "{app}"; IconFilename: "{app}\preview.ico"
@@ -38,26 +40,6 @@ const
   PathOwner = 'AddedToPath';
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   HotkeyName = 'FlashPeekHotkey';
-  ThemeKey = 'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize';
-
-var
-  DarkIcon: Boolean;
-
-function IsSystemDarkTheme(): Boolean;
-var
-  Light: Cardinal;
-begin
-  Result := False;
-  if RegQueryDWordValue(HKCU, ThemeKey, 'SystemUsesLightTheme', Light) then
-    Result := Light = 0
-  else if RegQueryDWordValue(HKCU, ThemeKey, 'AppsUseLightTheme', Light) then
-    Result := Light = 0;
-end;
-
-function UseDarkIcon(): Boolean;
-begin
-  Result := DarkIcon;
-end;
 
 function SamePath(A, B: String): Boolean;
 begin
@@ -145,9 +127,7 @@ begin
   if WizardIsTaskSelected('addtopath') and ((Pos(';', Target) <> 0) or (Pos('%', Target) <> 0)) then
     Result := 'To add FlashPeek to PATH, choose a folder without semicolons or percent signs.'
   else if not StopHotkey() then
-    Result := 'FlashPeek could not stop its keyboard listener. Close FlashPeek and try again.'
-  else
-    DarkIcon := IsSystemDarkTheme();
+    Result := 'FlashPeek could not stop its keyboard listener. Close FlashPeek and try again.';
 end;
 
 procedure CurStepChanged(Step: TSetupStep);

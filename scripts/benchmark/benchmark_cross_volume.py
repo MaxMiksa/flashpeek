@@ -33,7 +33,7 @@ def build_pair(directory, revision):
                                    revision + "^{commit}"], cwd=repo, text=True).strip()
     baseline = subprocess.check_output(["git", "show", ref + ":windows/media/MediaProtection.cpp"], cwd=repo)
     for name in ("scripts/Build-PreviewMedia.ps1", "scripts/PreviewNativeBuild.ps1",
-                 "assets/icons/preview.ico", "windows/PreviewIcon.rc"):
+                 "assets/icons/preview.ico", "windows/PreviewIcon.h", "windows/PreviewIcon.rc"):
         (directory / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(repo / name, directory / name)
     media = directory / "windows/media"

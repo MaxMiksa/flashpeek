@@ -20,7 +20,6 @@ if (Test-Path -LiteralPath $nshOutput) { throw 'Choose a new output directory.' 
 $nshSource = Join-Path $PSScriptRoot '..\app'
 $previewIconDir = Join-Path $PSScriptRoot '..\assets\icons'
 $previewIcon = (Get-Item -LiteralPath (Join-Path $previewIconDir 'preview.ico')).FullName
-$previewIconFiles = 'preview.ico','preview-light.ico','preview-dark.ico'
 $previewVersion = (Get-Content -Raw -LiteralPath (Join-Path $nshSource 'nsh.json') | ConvertFrom-Json).version
 if ($previewVersion -cnotmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z') { throw 'app/nsh.json must contain a semantic version.' }
 $previewFeed = $null
@@ -61,7 +60,7 @@ try {
     $independentConfig.singleInstance = $false
     [IO.File]::WriteAllText($independentManifest, ($independentConfig | ConvertTo-Json -Depth 32 -Compress))
     Build-PreviewNative -OutputFile $previewEntry -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
-    Build-PreviewNative -OutputFile (Join-Path $nshProduct 'FlashPeekHotkey.exe') -AppIcon -IconResource 'hotkey\PreviewTray.rc' -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey\PreviewHotkey.manifest'
+    Build-PreviewNative -OutputFile (Join-Path $nshProduct 'FlashPeekHotkey.exe') -AppIcon -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey\PreviewHotkey.manifest'
     $previewHost = Join-Path $nshProduct 'FlashPeekRequestHost.exe'
     $previewVersionSource = Join-Path $nshOutput 'PreviewBuild.g.cs'
     try {
@@ -78,7 +77,7 @@ try {
     Copy-Item -LiteralPath $nshLicense -Destination (Join-Path $nshProduct 'NSH-LICENSE-APACHE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $nshProduct 'LICENSE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../docs/CONFIG-PARSER-LICENSES.txt') -Destination $nshProduct
-    foreach ($previewAsset in ($previewIconFiles + 'ICON-LICENSE.txt')) {
+    foreach ($previewAsset in 'preview.ico','ICON-LICENSE.txt') {
         Copy-Item -LiteralPath (Join-Path $previewIconDir $previewAsset) -Destination $nshProduct
     }
     'FlashPeek bundles the prebuilt Windows runner from NSH v0.7.2 (Longbridge, Apache-2.0). Source: https://github.com/longbridge/nsh/tree/v0.7.2' |
@@ -98,7 +97,7 @@ try {
             $independentEntry = $independentFile.FullName.Substring($nshProduct.Length + 1).Replace('\','/')
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,$independentFile.FullName,$nshPrefix+$independentEntry) | Out-Null
         }
-        foreach ($previewFile in ($previewIconFiles + 'NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','ICON-LICENSE.txt','FlashPeekHotkey.exe','FlashPeekRequestHost.exe','FlashPeekMedia.exe','FlashPeekUpdater.exe')) {
+        foreach ($previewFile in 'preview.ico','NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','ICON-LICENSE.txt','FlashPeekHotkey.exe','FlashPeekRequestHost.exe','FlashPeekMedia.exe','FlashPeekUpdater.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $previewFile),$nshPrefix+$previewFile) | Out-Null
         }
     } finally { $nshZip.Dispose() }
