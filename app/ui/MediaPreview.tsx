@@ -13,14 +13,15 @@ import { requestPlaybackSource } from "./media-playback-part";
 import { visualCompensation, type VisualZoom } from "../preview-zoom";
 import { noticeReason } from "../preview-notice";
 import { ChromeTextButton, ChromeButton, Icon, PreviewStatus } from "./PreviewChrome";
-import { chrome, palette, radius, space, type } from "./preview-theme";
+import { chrome, radius, space, type } from "./preview-theme";
+import { palette } from "./preview-colors";
 
 function PlayerSlider(props: {label: string; value: number; max: number; step: number; disabled: boolean;
   onChange: (value: number) => void; onEnd?: (value: number) => void}) {
   return <Slider accessibilityLabel={props.label} value={props.value} min={0} max={props.max} step={props.step}
     disabled={props.disabled} class="justify-center px-1.5" style={{height:26}} disabledStyle={{opacity:0.45}}
-    trackStyle={{height:24,justifyContent:"center"}} indicatorStyle={{height:4,backgroundColor:palette.line,borderRadius:radius.control}}
-    rangeStyle={{backgroundColor:palette.link,borderRadius:radius.control}}
+    trackStyle={{height:24,justifyContent:"center"}} indicatorStyle={{height:4,backgroundColor:palette.inputEdge,borderRadius:radius.control}}
+    rangeStyle={{backgroundColor:palette.progress,borderRadius:radius.control}}
     thumbClass="focus-visible:ring-2" thumbStyle={{width:12,height:12,borderRadius:radius.control,backgroundColor:palette.fg}}
     onChange={({value}) => { if (typeof value === "number") props.onChange(value); }}
     onChangeEnd={({value}) => { if (typeof value === "number") props.onEnd?.(value); }}/>;

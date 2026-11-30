@@ -5,7 +5,8 @@
   "version": "0.2.0",
   "entry": "App.tsx",
   "icon": "../assets/icons/preview-256.png",
-  "appearance": "dark",
+  "appearance": "system",
+  "theme": "preview-theme.json",
   "singleInstance": true,
   "fileTypes": [{"name":"FlashPeek request","extensions":["previewreq"]}],
   "window": {

@@ -19,14 +19,15 @@ import { ChromeButton } from "./ui/PreviewChrome";
 import type { OutlineAction } from "./ui/PreviewChrome";
 import { PreviewGrid } from "./ui/PreviewGrid";
 import { MarkdownOutline } from "./ui/MarkdownOutline";
-import { chrome, palette, radius, space, type } from "./ui/preview-theme";
+import { chrome, radius, space, type } from "./ui/preview-theme";
+import { palette } from "./ui/preview-colors";
 
 const stack = {flexDirection:"column",width:"100%"} as const;
 const viewport = { ...stack,flex:1,minHeight:0 };
 const readingInset = space.xl;
 const outlineJumpQuietMs = 160;
 const column = { width: "100%" } as const;
-const plainViewport = { ...column, minWidth: 0, height: 200, backgroundColor: palette.codeBlock };
+const plainViewport = { ...column, minWidth: 0, height: 200 };
 const officeOptions = { ...markdownOptions, links: false, math: false };
 
 function LazyMermaid(props:Parameters<typeof import("./ui/MermaidPreview").MermaidPreview>[0]) {
@@ -59,7 +60,7 @@ function PlainBlock(props: { readText: () => string; onFailure: () => void; scal
       });
     });
   }
-  return <View style={{...plainViewport,height:plainViewport.height * props.scale}} onLayout={load}>
+  return <View style={{...plainViewport,height:plainViewport.height * props.scale,backgroundColor:palette.codeBlock}} onLayout={load}>
     {() => text() === undefined ? null :
       <Editor value={text()} fontSize={13 * props.scale} lineHeight={20 * props.scale} style={{ ...viewport, backgroundColor: palette.codeBlock }}
         readOnly highlighting={false} lineNumbers={false} folding={false} indentGuides={false}
@@ -535,8 +536,9 @@ function SlidesPreview(props:PreviewProps & {slides:OfficeSlide[]}) {
         selected={selected() === slide().index} onPress={() => selected.set(slide().index)}
         style={{...stack,minHeight:n(86),justifyContent:"center",padding:n(space.sm),gap:n(space.xs),
           borderBottomWidth:1,borderColor:palette.line,backgroundColor:selected() === slide().index ? palette.selected : palette.canvas}}
-        hoverStyle={{backgroundColor:palette.hover}} focusVisibleStyle={{backgroundColor:palette.hover}}>
-        <Text style={{color:palette.fg,fontSize:n(type.chrome),fontWeight:"600",numberOfLines:2}}>
+        hoverStyle={{backgroundColor:selected() === slide().index ? palette.selected : palette.hover}}
+        focusVisibleStyle={{outlineWidth:2,outlineStyle:"solid",outlineColor:palette.focus,outlineOffset:-2}}>
+        <Text style={{color:palette.fg,fontSize:n(type.chrome),fontWeight:selected() === slide().index ? "600" : "400",numberOfLines:2}}>
           {slide().index} · {slide().title}
         </Text>
         {slide().snippet !== slide().title ? <Text style={{color:palette.secondary,fontSize:n(type.small),numberOfLines:2}}>

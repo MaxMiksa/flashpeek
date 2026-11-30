@@ -3,7 +3,8 @@ import type { ListRef } from "nsh";
 import { Button } from "nsh/base";
 import { outlineFollowPosition, outlineIndexAt, visibleOutlineRows, type OutlineRow } from "../markdown-outline-tree";
 import { markdownOutlineGeometry } from "../preview-layout";
-import { chrome, motion, outline, palette, radius, type } from "./preview-theme";
+import { chrome, motion, outline, radius, type } from "./preview-theme";
+import { palette } from "./preview-colors";
 
 const rowHeight = chrome.control;
 const middle = rowHeight / 2;
@@ -12,8 +13,8 @@ const guideX = (depth: number) => depth * indent + disclosureWidth / 2;
 const guideWidth = outline.guideWidth;
 const nodeSlot = {width:disclosureWidth,flexShrink:0,alignItems:"center",justifyContent:"center"} as const;
 const headingColor = (depth: number) => depth === 0 ? palette.fg : depth === 1 ? palette.secondary : palette.muted;
-const pressed = {backgroundColor:palette.pressed};
-const focus = {outlineColor:palette.focus,outlineStyle:"solid",outlineWidth:2,outlineOffset:-2} as const;
+const pressed = () => ({backgroundColor:palette.pressed});
+const focus = () => ({outlineColor:palette.focus,outlineStyle:"solid",outlineWidth:2,outlineOffset:-2} as const);
 const fade = () => ({transitionProperty:"background-color",
   transitionDuration:reduceMotion() ? 0 : motion.hide,transitionTimingFunction:motion.easeOut});
 
@@ -35,7 +36,7 @@ function ancestors(row: OutlineRow): OutlineRow[] {
 function GuideLine(props: { branch: OutlineRow; hovered?: OutlineRow; top: number }) {
   const active = () => props.branch === props.hovered || props.branch === props.hovered?.parent;
   return <View style={{position:"absolute",left:guideX(props.branch.depth) - guideWidth / 2,
-    top:props.top,bottom:0,width:guideWidth,backgroundColor:active() ? palette.outlineGuideActive : palette.outlineGuide,
+    top:props.top,bottom:0,width:guideWidth,backgroundColor:active() ? palette.outlineGuideActive : palette.line,
     ...fade()}}/>;
 }
 
@@ -107,13 +108,13 @@ export function MarkdownOutline(props: { tree: readonly OutlineRow[]; activeSect
             <BranchGuides row={row()} expanded={expanded()} hovered={hoveredRow()}/>
             <If when={row().hasChildren} else={<View style={nodeSlot}><OutlineDot depth={row().depth} active={active()}/></View>}>
               <Button accessibilityLabel={disclosureLabel()} onPress={() => toggle(row().section)}
-                style={{...nodeSlot,borderRadius:radius.control}} activeStyle={pressed} focusVisibleStyle={focus}>
+                style={{...nodeSlot,borderRadius:radius.control}} activeStyle={pressed()} focusVisibleStyle={focus()}>
                 <OutlineDot depth={row().depth} halo={folded()} active={active()}/>
               </Button>
             </If>
             <Button accessibilityLabel={row().label} selected={active()} onPress={() => props.onJump(row().section)}
               style={{flex:1,minWidth:0,paddingLeft:0,paddingRight:labelRight,justifyContent:"center",borderRadius:radius.control}}
-              activeStyle={pressed} focusVisibleStyle={focus}>
+              activeStyle={pressed()} focusVisibleStyle={focus()}>
               <Text style={{color:active() ? palette.fg : headingColor(row().depth),fontWeight:active() ? "600" : "400",
                 fontSize:type.chrome,numberOfLines:1}}>{row().label}</Text>
             </Button>

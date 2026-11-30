@@ -33,8 +33,8 @@ constexpr COLORREF colorRef(Color c) { return RGB((c >> 16) & 255, (c >> 8) & 25
 struct Palette { Color background, border, hover, pressed, text, muted, divider, active, check; bool dark; };
 inline Palette systemPalette() {
     return shell_icon::systemTheme() == shell_icon::Theme::Light ?
-        Palette{0xf9f9fb, 0xdcdde2, 0xeceef2, 0xe2e4ea, 0x1a1b1e, 0x868890, 0xe5e6eb, 0x1b8a6b, 0x1a1b1e, false} :
-        Palette{0x202124, 0x383a3f, 0x32343a, 0x3e4148, 0xf3f4f6, 0x8e9198, 0x32343a, 0x5fd3b3, 0xf3f4f6, true};
+        Palette{0xf9f9fb, 0xdcdde2, 0xeceef2, 0xe2e4ea, 0x1a1b1e, 0x868890, 0xe5e6eb, 0x16549e, 0x1a1b1e, false} :
+        Palette{0x202124, 0x383a3f, 0x32343a, 0x3e4148, 0xf3f4f6, 0x8e9198, 0x32343a, 0x8fbbff, 0xf3f4f6, true};
 }
 
 class Popup {

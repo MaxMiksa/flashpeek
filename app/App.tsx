@@ -24,7 +24,8 @@ import type { SearchNavigation } from "./ui/SearchBar";
 import { ImagePreview, MarkdownPreview, MediaPreview, OverviewPreview, PdfPreview, PreviewGrid, prepareVisuals } from "./preview-features";
 import { readPreferences, writePreferences, type OverviewSort, type PreviewPreferences } from "./preview-preferences";
 import { createWarmStandby, standbyMilliseconds, warmMarker } from "./warm-standby";
-import { chrome, markdownStyles, motion, palette, shortcuts, space, type } from "./ui/preview-theme";
+import { chrome, motion, shortcuts, space, type } from "./ui/preview-theme";
+import { markdownStyles, palette } from "./ui/preview-colors";
 import { canReloadDraft, configExtension, hasUnsavedDraft, isNewVersion, launchMonitor,
   delimitedRevision, navigationKeys, type parseDelimited, replacementReply, type Direction, type Navigable } from "./preview-interaction";
 import { canParseMarkdownForSearch, markdownOptions } from "./markdown-preview-plan";
@@ -1317,7 +1318,7 @@ function App() {
           f.image ? imageView() : <>
           {() => !sourceMode() && markdown ? <View accessibilityElementsHidden={formattedSearch()}
             style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex"}}>
-            <MarkdownPreview keyboard={() => ext === "pptx" && !searchOpen()} onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles}
+            <MarkdownPreview keyboard={() => ext === "pptx" && !searchOpen()} onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles()}
               onOutline={outline?.set}
               readingPosition={f.editable ? {line:markdownLine,register:(reader:MarkdownPositionReader) => {
                 if (item() === f) readMarkdownLine = reader;

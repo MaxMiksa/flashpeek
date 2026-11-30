@@ -36,6 +36,16 @@ To generate the local git-ignored `test-data/` suite with small/medium/large sam
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Generate-TestDataset.ps1 -Clean
 ```
 
+## Appearance verification
+
+Headless tests cover both starting appearances and switching an already-open preview without losing an edit. They do not test Windows message delivery, real pixels, or the tray.
+
+For a visual check of the packaged build on Windows:
+
+1. Open a Markdown preview and switch the default app mode in **Settings → Personalization → Colors**. Verify the same window updates in both directions, including the title controls, links, editor selection, search, and keyboard focus. Repeat while the preview is hidden in the tray, then reopen it. Check the standard package and, if shipped, the optional resident runner after its handoff.
+2. Spot-check a PDF, an Office file, a transparent image, and a video in each mode. The controls and surrounding matte should switch; the document, picture and video pixels should not. Check the auto-hidden title bar over both bright and dark content.
+3. In Windows' **Custom** color mode, choose opposite app and Windows modes. The preview should match the app mode, and the tray icon and freshly opened tray menu should match the Windows mode.
+
 ## Related docs
 
 - [Host Protocol](host-protocol.md)
