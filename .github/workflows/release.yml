@@ -1,0 +1,169 @@
+name: FlashPeek Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flashpeek-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NSH_VERSION: '0.7.2'
+
+jobs:
+  preview-checks:
+    name: Linux preview regression tests
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require a version tag
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo 'Run this workflow on a version tag: gh workflow run release.yml --ref vX.Y.Z' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Run preview logic tests
+        run: node --test app/*.test.mjs
+      - name: Download and verify the pinned Linux NSH SDK
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/nsh-linux-x86_64.tar.gz"
+          curl --fail --location --retry 3 --max-time 180 \
+            "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/nsh-linux-x86_64.tar.gz" \
+            --output "$archive"
+          echo "cb087e1e6afeb4ce4c2e70d8f803ccffe376b0a73d48605e492ec50fbbd45bec  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          test -x "$RUNNER_TEMP/nsh/bin/nsh"
+      - name: Exercise preview UI in the headless NSH runner
+        working-directory: app
+        run: '"$RUNNER_TEMP/nsh/bin/nsh" test .'
+
+  windows-package:
+    name: Windows native tests and release packages
+    needs: preview-checks
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Download and verify the pinned Windows NSH SDK
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
+          $uri = "https://github.com/longbridge/nsh/releases/download/v$env:NSH_VERSION/nsh-windows-x86_64.zip"
+          Invoke-WebRequest -Uri $uri -OutFile $archive -MaximumRetryCount 3 -TimeoutSec 180
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ine 'f22684757c75e744a3ede334ee0f3c395970f81e975349f33295d61734b7d640') {
+            throw 'NSH Windows SDK checksum mismatch.'
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'nsh-sdk'
+          Expand-Archive -LiteralPath $archive -DestinationPath $root
+          $binary = @(Get-ChildItem $root -Recurse -File -Filter 'nsh.exe' | Where-Object { $_.Directory.Name -eq 'bin' })
+          if ($binary.Count -ne 1) { throw 'Expected exactly one NSH SDK bin/nsh.exe.' }
+          "NSH_EXE=$($binary[0].FullName)" >> $env:GITHUB_ENV
+      - name: Run type checking and Windows native tests
+        env:
+          # Match CI: both the direct worker and COM must confirm if WIC WebP is absent.
+          FLASHPEEK_CI_ALLOW_MISSING_WEBP: "1"
+        shell: powershell
+        run: .\scripts\Test-Preview.ps1 -NshExe "$env:NSH_EXE"
+      - name: Build the portable ZIP and Inno Setup installer
+        shell: powershell
+        run: .\scripts\Build-Preview.ps1 -NshExe "$env:NSH_EXE" -OutputDir .\dist
+      - name: Validate the packaged launcher and installer inputs
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\scripts\Test-PreviewCliPipes.ps1 -PackageDir .\dist\FlashPeek
+          python .\scripts\test-installer-payload.py .\dist
+          if ($LASTEXITCODE -ne 0) { throw 'Installer input validation failed.' }
+      - name: Write release checksums
+        shell: pwsh
+        working-directory: dist
+        run: |
+          if (!(Test-Path -LiteralPath 'FlashPeek-Setup.exe' -PathType Leaf)) {
+            throw 'FlashPeek-Setup.exe is missing. Verify Inno Setup 6 (ISCC.exe) is available.'
+          }
+          $checksums = foreach ($file in 'FlashPeek.zip', 'FlashPeek-Setup.exe') {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+            "$hash  $file"
+          }
+          ($checksums -join "`n") + "`n" | Set-Content -LiteralPath SHA256SUMS.txt -Encoding ascii -NoNewline
+      - name: Upload verified release assets
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: FlashPeek-Windows-x64
+          path: |
+            dist/FlashPeek.zip
+            dist/FlashPeek-Setup.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 5
+          compression-level: 0
+
+  draft-release:
+    name: Upload assets to a GitHub Release draft
+    needs: windows-package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release assets
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: FlashPeek-Windows-x64
+          path: release-assets
+      - name: Verify release checksums
+        working-directory: release-assets
+        shell: bash
+        run: sha256sum --check --strict SHA256SUMS.txt
+      - name: Create or refresh the Release draft
+        working-directory: release-assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Refuse to attach binaries if the tag was moved or deleted during the run.
+          refs=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_REF" "$GITHUB_REF^{}")
+          if ! awk -v sha="$GITHUB_SHA" '$1 == sha { found = 1 } END { exit !found }' <<< "$refs"; then
+            echo "Release tag no longer matches this run: $GITHUB_REF" >&2
+            exit 1
+          fi
+
+          state=$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' |
+            jq -sr --arg tag "$GITHUB_REF_NAME" '
+              [.[][] | select(.tag_name == $tag) | .draft] |
+              if length == 0 then "missing"
+              elif length == 1 then .[0]
+              else error("Multiple releases match this tag") end')
+          assets=(FlashPeek.zip FlashPeek-Setup.exe SHA256SUMS.txt)
+          case "$state" in
+            missing)
+              gh release create --draft=true --verify-tag --generate-notes -- "$GITHUB_REF_NAME" "${assets[@]}"
+              ;;
+            true)
+              gh release upload --clobber -- "$GITHUB_REF_NAME" "${assets[@]}"
+              ;;
+            *)
+              echo "Refusing to modify an already published release: $GITHUB_REF_NAME" >&2
+              exit 1
+              ;;
+          esac
