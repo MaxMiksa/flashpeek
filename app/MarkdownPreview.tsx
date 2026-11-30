@@ -14,6 +14,7 @@ import { documentExceedsViewports, embeddedGridHeight } from "./preview-layout";
 import { worksheetPreview, type ColumnWindow, type Worksheet } from "./worksheet-preview";
 import { runnerBudget } from "./load-budget";
 import { ChromeButton } from "./ui/PreviewChrome";
+import type { OutlineAction } from "./ui/PreviewChrome";
 import { PreviewGrid } from "./ui/PreviewGrid";
 import { chrome, palette, radius, space, type } from "./ui/preview-theme";
 
@@ -66,6 +67,7 @@ type PreviewProps = { keyboard?:()=>boolean; headerInset?:number; railWidth?:num
   openingSize: Bounds["size"]; scale:number; request:string;
   officeImages?:OfficeImage[]; officeSheets?:OfficeSheet[]; officeSlides?:OfficeSlide[];
   officeParts?:OfficeDirectory; onOfficeBody?:(body:string) => void;
+  onOutline?: (action:OutlineAction | null) => void;
   onReady: (plain: boolean) => void; onActionFocus: (focused: boolean) => void };
 
 export function MarkdownPreview(props: PreviewProps) {
@@ -123,6 +125,12 @@ function ReadingPreview(props: PreviewProps) {
   const open = signal(false);
   const toggle = (value:boolean) => { open.set(value); props.onSidebar?.(value ? 196 : 0); };
   cleanup(() => { if (open()) props.onSidebar?.(0); });
+  const onOutline = props.onOutline;
+  if (onOutline) effect(() => {
+    if (mode() !== "formatted" || !outline().length) return;
+    onOutline({isOpen:open,toggle:() => toggle(!open())});
+    return () => onOutline(null);
+  });
   let plainBlocks: Parameters<typeof plainBlockText>[0] = [];
   let tables: TextViewTable[] = [];
   let list: ListRef | undefined;
@@ -260,7 +268,7 @@ function ReadingPreview(props: PreviewProps) {
             styles={styles()} renderCustom={renderCustom} renderImage={images ? renderImage : undefined}/>
         </View>}
       </List>
-      <If when={outline().length > 0}>
+      <If when={!onOutline && outline().length > 0}>
         <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
           style={{position:"absolute",zIndex:1,top:props.headerInset ?? chrome.height,left:space.xs}}>
           <ChromeButton icon="outline" label={props.zh ? "大纲" : "Outline"} selected={open()} onPress={() => toggle(!open())}/>

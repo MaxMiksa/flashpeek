@@ -8,6 +8,8 @@ The default view has no title row in the layout. Direct actions and the system c
 
 Use near-black surfaces, readable cool neutrals, and a restrained warning color. File actions use small outline glyphs, square hit areas, and visible keyboard focus. The system owns window snapping, borders, and the close button. The expanded title area is draggable; the same content-aware sizing applies regardless of entry point.
 
+When a Markdown outline is available, its toggle sits beside the file size in the top bar. It follows the bar’s visibility; the outline pane and document keep their existing layout.
+
 ## Motion
 
 - Top overlay: translate vertically, with a short ease-out on reveal and a quicker ease-in on hide. The slide reverses from its current position; the hidden bar does not take input. Its blur and metadata are mounted only while shown or exiting; the effect samples the existing scene, without a separate image decode. A pinned bar needs no pointer tracking.

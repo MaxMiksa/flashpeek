@@ -1,4 +1,4 @@
-import { Image, Text, View, effect, reduceMotion, signal, untracked } from "nsh";
+import { Image, Text, View, effect, reduceMotion, signal, untracked, windowSize } from "nsh";
 import { Button, Toggle, ToggleGroup, Tooltip } from "nsh/base";
 import type { OverviewSort } from "../preview-preferences";
 import { chrome, motion, palette, radius, shortcuts, space, type } from "./preview-theme";
@@ -106,10 +106,13 @@ export function OverviewSortControl(props:{sort:OverviewSort | null; zh:boolean;
   </ToggleGroup>;
 }
 
+export type OutlineAction = { isOpen: () => boolean; toggle: () => void };
+
 export function PreviewChrome(props: {
   name: string; size: string; zh: boolean; image: boolean; openable: boolean; folder?: boolean; locatable?: boolean;
   visible: boolean;
   autoHide: boolean; switchable: boolean; source: boolean; sourceLabel?: string; pinned:boolean; update:string;
+  outline?: OutlineAction | null;
   onActionFocus: (focused: boolean) => void;
   onToggleAutoHide: () => void; onFileAction: () => void; onToggleSource: () => void; onClose: () => void;
   onPin:() => void; onLocate:() => void; onUpdate:() => void;
@@ -124,6 +127,8 @@ export function PreviewChrome(props: {
   const right = space.sm;
   const actionSpace = () => (3 + Number(legacyAction()) + Number(Boolean(props.locatable && props.openable)) +
     Number(props.switchable) + Number(Boolean(props.update))) * (chrome.control + space.xs);
+  const titleWidth = () => windowSize().width - right - actionSpace();
+  const compactTitle = () => Boolean(props.outline) && titleWidth() < 4 * chrome.control;
   const barMounted = signal(false);
   effect(() => {
     if (props.visible) {
@@ -157,10 +162,19 @@ export function PreviewChrome(props: {
           borderBottomWidth:1,borderColor:palette.glassEdge}}/>
         <View desktop={{windowDrag:props.visible}}
           style={{position:"absolute",top:0,bottom:0,left:0,right:right + actionSpace(),
-            flexDirection:"row",alignItems:"center",paddingLeft:space.lg,gap:space.md}}>
+            flexDirection:"row",alignItems:"center",paddingLeft:compactTitle() ? space.xs : space.lg,
+            gap:compactTitle() ? Math.max(0, Math.min(space.xs, (titleWidth() - chrome.control - space.xs) / 2)) : space.md}}>
           <Text style={{fontSize:type.chrome,fontWeight:"600",color:palette.fg,flexShrink:1,minWidth:0,
             numberOfLines:1,textOverflow:"ellipsis-middle"}}>{props.name}</Text>
-          <Text style={{fontSize:type.small,color:palette.secondary,flexShrink:0,numberOfLines:1}}>{props.size}</Text>
+          <Text style={{fontSize:type.small,color:palette.secondary,flexShrink:compactTitle() ? 1 : 0,
+            minWidth:compactTitle() ? 0 : undefined,numberOfLines:1}}>{props.size}</Text>
+          <If when={props.outline}>{outline =>
+            <View desktop={{windowDrag:false}} style={{flexShrink:0}}
+              onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}>
+              <ChromeButton icon="outline" label={props.zh ? "大纲" : "Outline"}
+                selected={outline().isOpen()} onPress={() => outline().toggle()}/>
+            </View>
+          }</If>
         </View>
       </If>
     </View>

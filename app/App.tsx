@@ -18,6 +18,7 @@ import { interpolatePreviewFrame, nextZoom, physicalZoomKey, previewFrame as cen
 import { noticeReason, readOnlyLabel } from "./preview-notice";
 import { boundedJson, notifyRequestChange, optionalStat, publishReady, requestCancelled, requestChanges, requestOperation, saveReply, waitForRequest, writePinned } from "./request-files";
 import { ChromeTextButton, PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
+import type { OutlineAction } from "./ui/PreviewChrome";
 import { SearchBar } from "./ui/SearchBar";
 import type { SearchNavigation } from "./ui/SearchBar";
 import { ImagePreview, MarkdownPreview, MediaPreview, OverviewPreview, PdfPreview, PreviewGrid, prepareVisuals } from "./preview-features";
@@ -1089,6 +1090,7 @@ function App() {
       const sep = f.body !== undefined && !f.textPaging ? delimiter(f) : undefined;
       const svgMode = f.visualSource?.kind === "svg";
       const markdown = !svgMode && !sep && !f.textPaging && isMarkdown(f);
+      const outline = markdown && !isOfficeMarkdown(f) ? signal<OutlineAction | null>(null) : undefined;
       const svg = f.svgPreview;
       const parsedTable = tableRevision;
       const grid = () => parsedTable?.(viewBody());
@@ -1178,6 +1180,7 @@ function App() {
           image={Boolean(f.image || svgMode && !sourceMode() || f.media?.kind === "video")}
           openable={f.openable} locatable={f.locatable} folder={f.overview?.kind === "folder"} visible={chromeVisible()}
           autoHide={autoHide()} switchable={switchable()} source={sourceMode()}
+          outline={outline && !sourceMode() && !formattedSearch() ? outline() : null}
           sourceLabel={svgMode || sep ? (f.zh ? "源码" : "Source") : undefined}
           pinned={pinned()} update={update()} onUpdate={() => void offerUpdate().catch(() => {})}
           onActionFocus={actionFocused.set} onPin={togglePin} onLocate={locateFile}
@@ -1247,6 +1250,7 @@ function App() {
           {() => !sourceMode() && markdown ? <View accessibilityElementsHidden={formattedSearch()}
             style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex"}}>
             <MarkdownPreview keyboard={() => ext === "pptx" && !searchOpen()} onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles}
+              onOutline={outline?.set}
               office={isOfficeMarkdown(f)} workbook={isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name)}
               worksheets={isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name) ? workbookIndex(f) : undefined}
               officeParts={f.officeParts} onOfficeBody={officeSearchBody?.set}
