@@ -33,13 +33,12 @@ def verify(output):
     product = output / "FlashPeek"
     files = {p.relative_to(product).as_posix() for p in product.rglob("*") if p.is_file()}
     required = {"FlashPeek.exe", "FlashPeek.Runner.exe", "FlashPeekRequestHost.exe", "FlashPeekUpdater.exe",
-                "FlashPeekHotkey.exe", "FlashPeekFocus.exe", "FlashPeekMedia.exe", "preview.ico",
+                "FlashPeekHotkey.exe", "FlashPeekFocus.exe", "FlashPeekMedia.exe", "preview.ico", "preview-light.ico", "preview-dark.ico",
                 "LICENSE.txt", "NSH-LICENSE-APACHE.txt", "THIRD-PARTY-NOTICE.txt", "CONFIG-PARSER-LICENSES.txt",
                 "ICON-LICENSE.txt"}
     for bundle in ("nsh", "nsh-independent"):
         required.update(f"{bundle}/{name}" for name in ("app.json", "bundle.nshc", "capabilities.json", "icon.ico"))
     require(required <= files, f"Missing mandatory installer inputs: {sorted(required - files)}")
-    require(not {"preview-light.ico", "preview-dark.ico"} & files, "Legacy theme icons in the payload.")
     require(not any(Path(s).name.lower() == "install-manifest.json" for s in files),
             "Installed marker mixed into portable payload.")
     with ZipFile(output / "FlashPeek.zip") as archive:
@@ -52,7 +51,7 @@ def verify(output):
     require(marker.get("mode") == "installed" and marker.get("version") == version
             and marker.get("channel") and marker.get("feedUrl", "").startswith("https://"),
             "Invalid installed update manifest.")
-    print(f"Verified installer input coverage: {len(files)} portable files, one shared app icon, "
+    print(f"Verified installer input coverage: {len(files)} portable files, shared app icon and both theme variants, "
           "one installed-only manifest. Installer execution not tested.")
 
 

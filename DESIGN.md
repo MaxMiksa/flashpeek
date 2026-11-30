@@ -20,4 +20,4 @@ When a Markdown outline is available, its toggle sits beside the file size in th
 
 ## Windows app icon
 
-Use the Eye Scan glyph on its opaque blue badge for Windows app identity: the same icon must stay legible on both light and dark surfaces, including pinned shortcuts that cannot follow app theme changes. Build the shell and tray sizes from [the same SVG](assets/icons/preview.svg). This does not change theme-aware controls or tray menus.
+Keep the original transparent Eye Scan glyph. The Windows system theme (not the app theme) chooses the ink: dark on light, light on dark. The tray and FlashPeek shortcuts read the same active icon file; pin the FlashPeek shortcut rather than the executable to keep the themed icon. A running tray refreshes the shared icon on theme changes; without it, setup and the next app launch synchronize it. Embedded executable icons are a fixed fallback.

@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include "../ProcessArguments.h"
+#include "../ShellIconTheme.h"
 #include "ForegroundActivation.h"
 #include "LaunchArguments.h"
 
@@ -848,6 +849,8 @@ int launch(int count, wchar_t** args) try {
     if (!length || length >= executable.size()) return 1;
     executable.resize(length);
     const auto installed = executable.substr(0, executable.rfind(L'\\') + 1);
+    if (count == 2 && std::wstring_view(args[1]) == L"--sync-shell-icon")
+        return shell_icon::synchronize(installed, shell_icon::systemTheme()) == shell_icon::Sync::Unavailable ? 1 : 0;
     if (count == 4 && (std::wstring_view(args[1]) == L"--internal-request-hints" ||
                        std::wstring_view(args[1]) == L"--internal-idle-replace")) {
         wchar_t *endPid{}, *endBirth{};
@@ -868,7 +871,11 @@ int launch(int count, wchar_t** args) try {
     }
     const auto& values = arguments.values;
     const bool sync = count == 2 && values.size() == 1 && values[0] == L"--internal-resident";
-    if (!sync && (values.empty() || !protocolArgument(values[0]))) return cli(installed, arguments);
+    if (!sync && (values.empty() || !protocolArgument(values[0]))) {
+        // A shortcut still follows the selected mode when the optional tray is off.
+        if (values.empty()) shell_icon::synchronize(installed, shell_icon::systemTheme());
+        return cli(installed, arguments);
+    }
     const auto data = knownFolder(FOLDERID_RoamingAppData);
     const auto app = data + L"\\dev.flashpeek.windows";
     const auto root = app + L"\\requests";
@@ -902,6 +909,8 @@ int launch(int count, wchar_t** args) try {
         values[0], values.size() > 1 ? values[1] : L"", static_cast<int>(values.size()), request));
     if (!valid || (request.dismiss && arguments.newWindow) ||
         !plainDirectory(app) || !plainDirectory(root) || (!sync && !launchable(root, request.path))) return 2;
+    if (!sync && !request.dismiss && !request.space && !resident)
+        shell_icon::synchronize(installed, shell_icon::systemTheme());
     auto folder = request.path.substr(0, request.path.rfind(L'\\') + 1);
     const auto isolated = folder + L"isolated";
     if (request.dismiss && exists(isolated)) {

@@ -22,10 +22,6 @@ Name: hotkey; Description: "Enable the Space shortcut and start it when I sign i
 Source: "FlashPeek\*"; DestDir: "{app}"; Excludes: "install-manifest.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "installer-input\install-manifest.json"; DestDir: "{app}"; Flags: ignoreversion
 
-[InstallDelete]
-Type: files; Name: "{app}\preview-light.ico"
-Type: files; Name: "{app}\preview-dark.ico"
-
 [Icons]
 Name: "{userprograms}\FlashPeek"; Filename: "{app}\FlashPeek.exe"; WorkingDir: "{app}"; IconFilename: "{app}\preview.ico"
 
@@ -131,8 +127,13 @@ begin
 end;
 
 procedure CurStepChanged(Step: TSetupStep);
+var
+  Code: Integer;
 begin
   if Step = ssPostInstall then begin
+    if not Exec(ExpandConstant('{app}\FlashPeek.exe'), '--sync-shell-icon', '', SW_HIDE,
+                ewWaitUntilTerminated, Code) or (Code <> 0) then
+      Log('FlashPeek could not set the shared shell icon; the packaged fallback remains.');
     UpdatePath(WizardIsTaskSelected('addtopath'));
     UpdateHotkey(WizardIsTaskSelected('hotkey'));
   end;

@@ -18,8 +18,10 @@ GROUP_ENTRY = struct.Struct("<BBBBHHIH")
 DIB_HEADER = struct.Struct("<IiiHHIIiiII")
 SMALL_SIZES = {16, 20, 24, 32}
 SIZES = SMALL_SIZES | {48, 64, 128, 256}
-BADGE = (0x4C, 0x67, 0xB8)
-GLYPH = (0xF5, 0xF7, 0xFF)
+THEMES = {
+    "light": ((0x1C, 0x27, 0x4C), (0xF3,) * 3),
+    "dark": ((0xDC, 0xE4, 0xF7), (0x20,) * 3),
+}
 NATIVE = ("FlashPeek.exe", "FlashPeekHotkey.exe", "FlashPeekMedia.exe")
 MANAGED = ("FlashPeekRequestHost.exe", "FlashPeekUpdater.exe")
 
@@ -81,18 +83,17 @@ def contrast(a, b):
     return (light + 0.05) / (dark + 0.05)
 
 
-def verify_badge(image, label):
+def verify_glyph(image, rgb, label):
     w, h = image.size
-    corners = ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1))
-    require(all(image.getpixel(point)[3] == 0 for point in corners), f"{label}: corners are not transparent")
-    require((*BADGE, 255) in {color for _, color in image.getcolors(w * h)},
-            f"{label}: missing opaque badge behind the glyph")
-    inner = image.crop((w // 4, h // 4, 3 * w // 4, 3 * h // 4))
-    ink = {color for _, color in inner.getcolors(w * h)}
-    require(any(a == 255 and contrast((r, g, b), BADGE) >= 3
-                for r, g, b, a in ink), f"{label}: eye is missing or too faint")
+    alpha = image.getchannel("A")
+    clear = ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1))
+    require(all(alpha.getpixel(point) == 0 for point in clear), f"{label}: glyph must have no backdrop")
     if w == 256:
-        require((*GLYPH, 255) in ink, f"{label}: unexpected eye color")
+        require(alpha.getpixel((w // 2, h // 8)) == 0, f"{label}: expected space between scan corners")
+    ink = {color for _, color in image.getcolors(w * h) if color[3]}
+    require((*rgb, 255) in ink and all(color[:3] == rgb for color in ink),
+            f"{label}: missing eye or has an unexpected color")
+    return alpha.tobytes()
 
 
 def frame_groups(exe, group_id=None):
@@ -158,19 +159,25 @@ def main():
     root = Path(__file__).resolve().parents[1]
     assets = root / "assets" / "icons"
     product = args.output / "FlashPeek"
-    ico = (assets / "preview.ico").read_bytes()
-    frames = frames_from_ico(ico)
-    require(set(frames) == {(size, size) for size in SIZES}, "preview.ico: unexpected icon dimensions")
+    icons = {f"preview-{theme}.ico": (assets / f"preview-{theme}.ico").read_bytes() for theme in THEMES}
+    icons["preview.ico"] = (assets / "preview.ico").read_bytes()
+    require(icons["preview.ico"] == icons["preview-dark.ico"], "Fallback must match the dark Windows theme")
+    frames = frames_from_ico(icons["preview.ico"])
     require(frames[256, 256] == (assets / "preview-256.png").read_bytes(),
             "preview.ico: 256px frame differs from the runner's source PNG")
-    for background in ((0x20,) * 3, (0xF3,) * 3):
-        ratio = contrast(BADGE, background)
-        require(ratio >= 3, f"Badge contrast on {background} is only {ratio:.2f}:1")
-        print(f"Badge contrast on {background}: {ratio:.2f}:1")
-    for size, data in frames.items():
-        label = f"preview.ico {size[0]}px"
-        read = read_dib_frame if size[0] in SMALL_SIZES else read_png_frame
-        verify_badge(read(data, size, label), label)
+    alphas = {}
+    for theme, (ink, background) in THEMES.items():
+        name = f"preview-{theme}.ico"
+        themed_frames = frames_from_ico(icons[name])
+        require(set(themed_frames) == {(size, size) for size in SIZES}, f"{name}: unexpected dimensions")
+        ratio = contrast(ink, background)
+        require(ratio >= 3, f"{name}: contrast is only {ratio:.2f}:1")
+        for size, data in themed_frames.items():
+            label = f"{name} {size[0]}px"
+            read = read_dib_frame if size[0] in SMALL_SIZES else read_png_frame
+            alpha = verify_glyph(read(data, size, label), ink, label)
+            require(alpha == alphas.setdefault(size, alpha), f"{label}: changed silhouette across themes")
+        print(f"{name}: transparent Eye Scan, {ratio:.2f}:1 on its matching background")
 
     runner = "FlashPeek.Runner.exe"
     runner_icon = (product / "nsh" / "icon.ico").read_bytes()
@@ -190,15 +197,17 @@ def main():
         entries = [name for name in archive.namelist() if Path(name).name == "FlashPeek.exe"]
         require(len(entries) == 1, "ZIP has no unique FlashPeek.exe")
         prefix = entries[0][:-len("FlashPeek.exe")]
-        require((product / "preview.ico").read_bytes() == ico, "Unpacked portable icon differs")
-        member = prefix + "preview.ico"
-        require(archive.namelist().count(member) == 1 and archive.read(member) == ico,
-                "ZIP icon missing, duplicated, or different")
+        for name, ico in icons.items():
+            require((product / name).read_bytes() == ico, f"{name}: unpacked portable icon differs")
+            member = prefix + name
+            require(archive.namelist().count(member) == 1 and archive.read(member) == ico,
+                    f"{name}: ZIP icon missing, duplicated, or different")
     iss = (args.output / "FlashPeek.iss").read_text(encoding="utf-8-sig")
     sections = dict(re.findall(r"^\[(\w+)\]\n(.*?)(?=^\[|\Z)", iss, re.M | re.S))
     for line in (r"SetupIconFile=FlashPeek\preview.ico", r"UninstallDisplayIcon={app}\preview.ico"):
         require(line in sections["Setup"].splitlines(), f"FlashPeek.iss: missing {line}")
     require(r'IconFilename: "{app}\preview.ico"' in sections["Icons"], "Start shortcut uses a different icon")
+    require("'--sync-shell-icon'" in sections["Code"], "Setup does not synchronize the active icon")
     print("Portable directory, ZIP, and installer icon references verified")
     setup = args.output / "FlashPeek-Setup.exe"
     if setup.is_file():

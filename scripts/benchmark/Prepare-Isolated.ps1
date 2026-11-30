@@ -17,7 +17,7 @@ foreach ($dir in 'nsh','nsh-independent') {
 # listener singleton/stop names differ. Never replace the real user's tray.
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 foreach ($dir in 'windows','scripts') { New-Item -ItemType Directory -Path (Join-Path $destination $dir) | Out-Null }
-foreach ($entry in 'launch','hotkey','ProcessArguments.h','PreviewIcon.h','PreviewIcon.rc') {
+foreach ($entry in 'launch','hotkey','ProcessArguments.h','PreviewIcon.h','PreviewIcon.rc','ShellIconTheme.h') {
     Copy-Item -LiteralPath (Join-Path $repo "windows/$entry") -Recurse -Destination (Join-Path $destination 'windows')
 }
 Copy-Item -LiteralPath (Join-Path $repo 'assets') -Recurse -Destination $destination
@@ -30,5 +30,5 @@ if ($old -ceq $new) { throw 'Missing launcher channel.' }
 $cpp = Join-Path $destination 'windows/hotkey/PreviewHotkey.cpp'
 [IO.File]::WriteAllText($cpp, "#define PREVIEW_TEST_LISTENER 1`r`n" + [IO.File]::ReadAllText($cpp))
 . (Join-Path $destination 'scripts/PreviewNativeBuild.ps1')
-Build-PreviewNative -OutputFile "$package/FlashPeek.exe" -AppIcon -Sources 'launch/PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch/PreviewLauncher.manifest'
+Build-PreviewNative -OutputFile "$package/FlashPeek.exe" -AppIcon -Sources 'launch/PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','advapi32.lib','ole32.lib','uuid.lib') -Manifest 'launch/PreviewLauncher.manifest'
 Build-PreviewNative -OutputFile "$package/FlashPeekHotkey.exe" -AppIcon -Sources 'hotkey/PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey/PreviewHotkey.manifest'

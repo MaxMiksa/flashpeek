@@ -28,7 +28,7 @@ function Invoke-PreviewNativeTests {
     & $nativeOptions
     if ($LASTEXITCODE -ne 0) { throw 'NativeOptionsTests failed.' }
     if ($BuildExecutables) {
-        Build-PreviewNative -OutputFile (Join-Path $testRoot 'FlashPeek.exe') -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
+        Build-PreviewNative -OutputFile (Join-Path $testRoot 'FlashPeek.exe') -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','advapi32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
         Build-PreviewNative -OutputFile (Join-Path $testRoot 'FlashPeekHotkey.exe') -AppIcon -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey\PreviewHotkey.manifest'
     }
 }

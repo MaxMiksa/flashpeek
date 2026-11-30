@@ -7,6 +7,7 @@
 #include <cwchar>
 #include <string>
 #include "../PreviewIcon.h"
+#include "../ShellIconTheme.h"
 #include "GestureDispatch.h"
 #include "Preferences.h"
 #include "TrayMenu.h"
@@ -24,7 +25,7 @@ constexpr wchar_t trayClass[] = L"FlashPeek.Hotkey.Tray";
 #endif
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runName[] = L"FlashPeekHotkey";
-constexpr UINT trayCallback = WM_APP + 1, duplicateNotice = WM_APP + 2, iconDpiChanged = WM_APP + 3;
+constexpr UINT trayCallback = WM_APP + 1, duplicateNotice = WM_APP + 2, iconAppearanceChanged = WM_APP + 3;
 
 struct Handle {
     HANDLE value{};
@@ -167,6 +168,7 @@ struct Tray {
     HWND window{};
     HICON icon{};
     UINT taskbarCreated{}, iconDpi{};
+    shell_icon::Theme iconTheme = shell_icon::Theme::Dark;
     DWORD rightButtonTime{};
     bool added{}, version4{}, installed{}, sawRightButton{};
     tray_menu::Popup* activeMenu{};
@@ -202,7 +204,7 @@ struct Tray {
         return added && SUCCEEDED(Shell_NotifyIconGetRect(&id, &rect));
     }
 
-    void syncIconDpi() {
+    void syncIcon(bool initialize = false) {
         RECT bounds{};
         const auto monitor = iconRect(bounds) ? MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST) :
             MonitorFromWindow(FindWindowW(L"Shell_TrayWnd", nullptr), MONITOR_DEFAULTTOPRIMARY);
@@ -212,12 +214,17 @@ struct Tray {
                 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
         const UINT dpi = tray_menu::windowDpi(window);
-        if (icon && dpi == iconDpi) return;
+        const auto theme = shell_icon::systemTheme();
+        const bool needsSync = initialize || !icon || theme != iconTheme;
+        const auto status = needsSync ? shell_icon::synchronize(folder, theme) : shell_icon::Sync::Unchanged;
+        if (icon && dpi == iconDpi && !initialize && (!needsSync || status == shell_icon::Sync::Unavailable)) return;
         static const auto metrics = tray_menu::entryPoint<decltype(&GetSystemMetricsForDpi)>(
             GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi");
         const int width = metrics ? metrics(SM_CXSMICON, dpi) : GetSystemMetrics(SM_CXSMICON);
         const int height = metrics ? metrics(SM_CYSMICON, dpi) : GetSystemMetrics(SM_CYSMICON);
-        auto next = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON),
+        const auto active = folder + shell_icon::activeName;
+        auto next = static_cast<HICON>(LoadImageW(nullptr, active.c_str(), IMAGE_ICON, width, height, LR_LOADFROMFILE));
+        if (!next) next = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON),
             IMAGE_ICON, width, height, 0));
         if (!next) next = CopyIcon(LoadIcon(nullptr, IDI_APPLICATION));
         if (!next) return;
@@ -230,10 +237,11 @@ struct Tray {
         if (icon) DestroyIcon(icon);
         icon = next;
         iconDpi = dpi;
+        if (status != shell_icon::Sync::Unavailable) iconTheme = theme;
     }
 
     void addIcon() {
-        syncIconDpi();
+        syncIcon(true);
         auto info = iconData();
         info.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP;
         info.hIcon = icon;
@@ -244,7 +252,7 @@ struct Tray {
             info.uVersion = NOTIFYICON_VERSION_4;
             version4 = !!Shell_NotifyIconW(NIM_SETVERSION, &info);
             KillTimer(window, IconRetry);
-            syncIconDpi();
+            syncIcon();
         } else SetTimer(window, IconRetry, 5000, nullptr);
     }
 
@@ -424,13 +432,15 @@ struct Tray {
                 }
                 self->menu(point, !mouse && !missing);
             } else if (event == NIN_POPUPOPEN) {
-                self->syncIconDpi();
+                self->syncIcon();
             }
         } else if (message == WM_CANCELMODE && self->activeMenu) self->activeMenu->cancel();
-        else if (message == WM_DPICHANGED || message == WM_DISPLAYCHANGE) {
-            PostMessageW(window, iconDpiChanged, 0, 0);
-        } else if (message == iconDpiChanged) {
-            self->syncIconDpi();
+        else if (message == WM_DPICHANGED || message == WM_DISPLAYCHANGE || message == WM_THEMECHANGED ||
+            (message == WM_SETTINGCHANGE && (!lParam ||
+                wcscmp(reinterpret_cast<const wchar_t*>(lParam), L"ImmersiveColorSet") == 0))) {
+            PostMessageW(window, iconAppearanceChanged, 0, 0);
+        } else if (message == iconAppearanceChanged) {
+            self->syncIcon();
         } else if (message == WM_CLOSE) SetEvent(self->stop);
         else return DefWindowProcW(window, message, wParam, lParam);
         return 0;
