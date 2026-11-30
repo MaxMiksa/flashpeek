@@ -130,7 +130,7 @@ test("closing hides and drops the active document before publishing its terminal
 
 test("small worksheet fits with chrome and rails widen around the existing center", async () => {
   const {registerHooks} = await import("node:module");
-  const hooks = registerHooks({resolve:(s,c,next) => next(s === "./markdown-table" ? s + ".ts" : s,c)});
+  const hooks = registerHooks({resolve:(s,c,next) => next(["./markdown-table", "./ui/preview-theme"].includes(s) ? s + ".ts" : s,c)});
   const {previewWindowSize,sidebarSize} = await import("./preview-layout.ts");
   hooks.deregister();
   const {gridPanel} = await import("./worksheet-preview.ts");

@@ -6,7 +6,10 @@ import { test } from "node:test";
 const planUrl = new URL("./markdown-preview-plan.ts", import.meta.url);
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    const local = context.parentURL === planUrl.href && ["./load-budget", "./markdown-table"].includes(specifier);
+    const local = context.parentURL === planUrl.href
+      ? ["./load-budget", "./markdown-table", "./preview-layout"].includes(specifier)
+      : context.parentURL === new URL("./preview-layout.ts", import.meta.url).href &&
+        ["./markdown-table", "./ui/preview-theme"].includes(specifier);
     return nextResolve(local ? specifier + ".ts" : specifier, context);
   },
 });

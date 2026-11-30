@@ -1,6 +1,7 @@
 import type { MarkdownOptions, TextViewBlock, TextViewDocument, TextViewFootnote, TextViewInline, TextViewTable } from "nsh/base";
 import { skipHighlighting } from "./load-budget";
 import { markdownTableColumns, markdownTableRowColumns } from "./markdown-table";
+import { markdownBlockGap, markdownHeadingGap } from "./preview-layout";
 
 export const markdownOptions = { html: false, images: false };
 const virtualizeAfter = 96;
@@ -96,15 +97,11 @@ function replaceLongCode(block: TextViewBlock, longCode: Set<CodeBlock>,
 
 // Match TextView 0.7.2's block gap and extra space above headings.
 function sectionInset(previous: Entry | undefined, first: Entry) {
-  const gap = 11.25;
   if (!previous) return 0;
-  if ("note" in first) return "note" in previous ? 4 : gap;
-  if (first.block.type !== "heading") return gap;
-  const sizes = [27, 20, 17, 15, 15, 15];
-  const spacing = [1.1, 1.6, 1.4, 1.4, 1.4, 1.4];
-  const index = first.block.level - 1;
+  if ("note" in first) return "note" in previous ? 4 : markdownBlockGap;
+  if (first.block.type !== "heading") return markdownBlockGap;
   const afterHeading = "block" in previous && previous.block.type === "heading";
-  return Math.max(gap, sizes[index] * (afterHeading ? 0.6 : spacing[index]));
+  return markdownHeadingGap(first.block.level, afterHeading);
 }
 
 function sectionDocument(entries: Entry[]): TextViewDocument {

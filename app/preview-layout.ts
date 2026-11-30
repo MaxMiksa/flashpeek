@@ -1,4 +1,5 @@
 import { markdownTableColumns } from "./markdown-table";
+import { chrome, space } from "./ui/preview-theme";
 
 type Size = { width: number; height: number };
 type Document = { body: string; markdown: boolean; lineNumbers: boolean; footer?: number };
@@ -6,12 +7,21 @@ type Document = { body: string; markdown: boolean; lineNumbers: boolean; footer?
 export const minWindow: Size = { width: 280, height: 200 };
 const minimumDocument: Size = { width: 400, height: 220 };
 const fallbackScreen: Size = { width: 1280, height: 800 };
-const headingSizes = [32, 24, 19, 16, 15, 15];
-const headingRows = [40, 32, 26, 24, 23, 23];
+const headingSizes = [32, 24, 19, 16, 15, 14];
+const headingRows = [40, 32, 26, 24, 22, 21];
+const defaultHeadingSizes = [27, 20, 17, 15, 15, 15];
+const defaultHeadingSpace = [1.1, 1.6, 1.4, 1.4, 1.4, 1.4];
 const proseRow = 24;
 const sourceRow = 20;
-const gap = 12;
 const layoutBudget = 320;
+// TextView's spacing is based on its default 15pt body, not our heading font overrides.
+export const markdownBlockGap = 11.25;
+const listItemGap = 3.75;
+const listIndent = 21;
+export function markdownHeadingGap(level: number, afterHeading: boolean) {
+  return Math.max(markdownBlockGap, defaultHeadingSizes[level - 1] *
+    (afterHeading ? 0.6 : defaultHeadingSpace[level - 1]));
+}
 export function windowCap(work:Size):Size {
   return {width:Math.max(1,Math.floor(work.width * 3 / 4)),height:Math.max(1,Math.floor(work.height * 3 / 4))};
 }
@@ -57,14 +67,16 @@ function documentMetrics(doc: Document, cap: Size) {
   let preferred = minWidth;
   let start = 0, blankRows = 0;
   let paragraph = 0, paragraphLines = 0, possibleTableHeader = "";
-  let hardBreak = false;
+  let hardBreak = false, hasHeading = false, afterHeading = false, listMarker = "";
   let fence = "", firstCodeRow = false, tableRows = 0, tableWidth = 0;
   function flushTable() {
     if (!tableRows) return;
-    add(tableWidth, embeddedGridHeight(tableRows - 1), gap, 0, false, 0, true);
+    add(tableWidth, embeddedGridHeight(tableRows - 1), markdownBlockGap, 0, false, 0, true);
     tableRows = tableWidth = 0;
   }
   function add(width: number, row: number, spacing = 0, extraWidth = 0, prose = false, padding = 0, noWrap = false) {
+    afterHeading = false;
+    listMarker = "";
     const gutters = insets + extraWidth;
     preferred = Math.max(preferred, Math.min(prose ? readingWidth : cap.width, Math.ceil(width + gutters)));
     measured++;
@@ -76,8 +88,12 @@ function documentMetrics(doc: Document, cap: Size) {
         last.spacing === before && last.noWrap === noWrap) last.repeat++;
     else blocks.push({width,extraWidth:gutters,row,spacing:before,noWrap,repeat:1});
   }
+  function addHeading(width:number, level:number) {
+    add(width, headingRows[level - 1], markdownHeadingGap(level, afterHeading));
+    hasHeading = afterHeading = true;
+  }
   function flushParagraph() {
-    if (paragraphLines) add(paragraph, proseRow, gap, 0, true);
+    if (paragraphLines) add(paragraph, proseRow, markdownBlockGap, 0, true);
     resetParagraph();
   }
   function resetParagraph() {
@@ -109,7 +125,7 @@ function documentMetrics(doc: Document, cap: Size) {
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if (marker && (!fence || (fence[0] === marker[0] && marker.length >= fence.length &&
         line.trimStart().length === marker.length))) {
-      if (fence && firstCodeRow) add(0, sourceRow, gap, 24, false, 20);
+      if (fence && firstCodeRow) add(0, sourceRow, markdownBlockGap, 24, false, 20);
       flushParagraph();
       fence = fence ? "" : marker;
       firstCodeRow = Boolean(fence);
@@ -117,7 +133,7 @@ function documentMetrics(doc: Document, cap: Size) {
       continue;
     }
     if (fence) {
-      add(estimatedWidth(line, 13, true, extent), sourceRow, firstCodeRow ? gap : 0, 24, false, firstCodeRow ? 20 : 0);
+      add(estimatedWidth(line, 13, true, extent), sourceRow, firstCodeRow ? markdownBlockGap : 0, 24, false, firstCodeRow ? 20 : 0);
       firstCodeRow = false;
       continue;
     }
@@ -144,7 +160,7 @@ function documentMetrics(doc: Document, cap: Size) {
     const underline = paragraphLines ? /^ {0,3}(=+|-+)$/.exec(line) : null;
     if (underline) {
       const level = underline[1][0] === "=" ? 0 : 1;
-      add(paragraph * headingSizes[level] / 15, headingRows[level], gap + 4);
+      addHeading(paragraph * headingSizes[level] / 15, level + 1);
       resetParagraph();
       continue;
     }
@@ -156,14 +172,19 @@ function documentMetrics(doc: Document, cap: Size) {
       continue;
     }
     flushTable();
+    const prefix = !heading && /^(\s*)(>|[-+*](?=[ \t])|\d{1,9}[.)](?=[ \t]))[ \t]*/.exec(line);
     if (heading) {
       flushParagraph();
       const level = heading[1].length - 1;
-      add(estimatedWidth(line.slice(heading[0].length), headingSizes[level], false, extent),
-        headingRows[level], gap + 4);
-    } else if (/^\s*(?:>\s?|[-+*]\s+|\d{1,9}[.)]\s+)/.test(line)) {
+      addHeading(estimatedWidth(line.slice(heading[0].length), headingSizes[level], false, extent), level + 1);
+    } else if (prefix) {
       flushParagraph();
-      add(estimatedWidth(line, 15, false, extent), proseRow, 3, 8, true);
+      const marker = prefix[2].at(-1)!;
+      const key = prefix[1] + marker;
+      const indent = listIndent + Math.floor(prefix[1].length / 2) * listIndent;
+      add(estimatedWidth(line.slice(prefix[0].length), 15, false, extent), proseRow,
+        key === listMarker ? listItemGap : markdownBlockGap, indent, true);
+      listMarker = key;
     } else {
       if (paragraph < extent) {
         const join = paragraphLines ? 4 : 0;
@@ -179,7 +200,9 @@ function documentMetrics(doc: Document, cap: Size) {
   flushParagraph();
 
   function heightAt(width: number) {
-    let height = (doc.markdown ? 96 : 68) + (doc.footer ?? 0);
+    let height = (doc.markdown
+      ? chrome.height + space.sm + space.reading + (hasHeading ? chrome.control : 0)
+      : 68) + (doc.footer ?? 0);
     for (const block of blocks) {
       const usable = Math.max(1, width - block.extraWidth);
       // Tables scroll sideways; a wide row doesn't add wrapped lines.
@@ -187,7 +210,7 @@ function documentMetrics(doc: Document, cap: Size) {
         ? 1 : Math.ceil(block.width / (usable * (doc.markdown ? 0.93 : 1)));
       height += (block.spacing + block.row * rows) * block.repeat;
     }
-    return height;
+    return Math.ceil(height);
   }
   return { preferred, sampled, heightAt };
 }

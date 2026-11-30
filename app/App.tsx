@@ -117,7 +117,7 @@ function openingContent(f:Item, headerPinned:boolean, table?:ReturnType<typeof p
     if (grid) return {panel:gridPanel(grid.headers.length,grid.rowCount,
       new Map(f.officeSheets?.[0]?.columns.map(c => [c.index,c.widthChars])),true)};
   }
-  return {body:f.body ?? "",markdown:isMarkdown(f),lineNumbers:editorHasLineNumbers(extension(f))};
+  return {body:f.body ?? "",markdown:!f.textPaging && isMarkdown(f),lineNumbers:editorHasLineNumbers(extension(f))};
 }
 
 function isMarkdown(f: Item) {

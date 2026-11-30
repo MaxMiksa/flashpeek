@@ -16,8 +16,8 @@ import { interpolatePreviewFrame, previewFrame } from "./preview-zoom.ts";
 const layoutUrl = new URL("./preview-layout.ts", import.meta.url);
 const layoutHooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    return nextResolve(context.parentURL === layoutUrl.href && specifier === "./markdown-table"
-      ? "./markdown-table.ts" : specifier, context);
+    return nextResolve(context.parentURL === layoutUrl.href && ["./markdown-table", "./ui/preview-theme"].includes(specifier)
+      ? specifier + ".ts" : specifier, context);
   },
 });
 const { documentExceedsTwoViewports, previewWindowSize } = await import(layoutUrl.href);
@@ -77,6 +77,26 @@ test("opening width trades near-cap wrapping for height without stretching short
   assert.deepEqual(previewWindowSize({panel:{width:800,height:800}},work,{width:900,height:600}),{width:675,height:450});
 });
 
+test("opening Markdown leaves room for the outline, list starts, and heading gaps", () => {
+  const body = "# Index\n\nShort introduction.\n- First\n- Second\n- Third\n- Fourth\n\n" +
+    "## Details\n- Alpha\n- Beta\n- Last line";
+  const markdown = {body,markdown:true,lineNumbers:false};
+  assert.deepEqual(previewWindowSize(markdown,{width:1920,height:1080}),{width:400,height:475});
+  assert.deepEqual(previewWindowSize(markdown,{width:1920,height:540}),{width:400,height:405});
+});
+
+test("source previews keep internal blank lines and size for wrapping with or without a gutter", () => {
+  const work = {width:1280,height:800};
+  const body = Array.from({length:10}, (_, i) => "Record " + i).join("\n\n");
+  for (const lineNumbers of [false,true]) {
+    const text = {body,markdown:false,lineNumbers};
+    assert.deepEqual(previewWindowSize(text,work),{width:400,height:448});
+    assert.deepEqual(previewWindowSize({...text,body:body.replaceAll("\n","\r\n") + "\r\n"},work),
+      {width:400,height:448});
+    assert.equal(previewWindowSize({...text,body:("字".repeat(180) + "\n").repeat(30)},work).height,600);
+  }
+});
+
 test("the outline threshold measures wrapped content at the opening width, strictly above two heights", () => {
   const doc = body => ({body,markdown:true,lineNumbers:false});
   const viewport = {width:650,height:300};
@@ -90,7 +110,7 @@ test("the outline threshold measures wrapped content at the opening width, stric
 
 test("tall embedded tables occupy at most 11 rows in the outline height estimate", () => {
   const doc = body => ({body, markdown:true, lineNumbers:false});
-  const viewport = {width:650, height:300};
+  const viewport = {width:650, height:320};
   const wrap = table => "# Report\n\n" + table + "\n## Summary\n\nA short paragraph.";
   for (const [header, row] of [
     ["| A | B |\n| --- | --- |", "| Data | Value |"],
