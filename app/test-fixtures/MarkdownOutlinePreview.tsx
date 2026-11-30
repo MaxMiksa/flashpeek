@@ -19,9 +19,9 @@ mount(() => {
   currentWindow().show();
   if (host.params.scrollSpy) {
     const railWidth = signal(0);
-    const body = Array.from({length:20},(_,index) =>
+    const body = Array.from({length:host.params.compactSpy ? 6 : 20},(_,index) =>
       `${index ? "###" : "#"} ${index ? `Section ${index}` : "Beginning: a chapter with a deliberately very long heading"}\n\n` +
-      Array.from({length:6},(_,paragraph) => `Passage ${index}.${paragraph}. A short line of body text.\n\n`).join("")).join("");
+      Array.from({length:host.params.shortSpy ? 1 : 6},(_,paragraph) => `Passage ${index}.${paragraph}. A short line of body text.\n\n`).join("")).join("");
     return <MarkdownPreview request="test.previewreq" body={body} styles={{}} zh={false} scale={1}
       railWidth={railWidth()} onSidebar={railWidth.set} openingSize={{width:650,height:380}}
       onReady={() => {}} onActionFocus={() => {}}/>;

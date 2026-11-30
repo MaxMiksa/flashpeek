@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
-import { activeMarkdownSection, buildMarkdownOutline, continuingGuideDepths, outlineFollowPosition,
+import { activeMarkdownSection, buildMarkdownOutline, continuingGuideDepths, markdownAtMeasuredEnd, markdownReadingEdge, outlineFollowPosition,
   outlineIndexAt, visibleOutlineRows } from "./markdown-outline-tree.ts";
 
 const layoutUrl = new URL("./preview-layout.ts", import.meta.url);
@@ -53,6 +53,36 @@ test("reading edge follows measured sections and waits until the heading's inset
   assert.equal(pick(1,12,56),1);
   assert.equal(pick(1,12,57),3);
   assert.equal(pick(5,22,30),6);
+});
+
+test("reading line is inside the unobscured viewport and adapts to height and chrome", () => {
+  assert.equal(markdownReadingEdge(44,444),144);
+  assert.equal(markdownReadingEdge(44,244),94);
+  assert.equal(markdownReadingEdge(0,400),100);
+  assert.equal(markdownReadingEdge(44,0),44);
+  assert.equal(markdownReadingEdge(44,30),44);
+});
+
+test("heading switches at the reading line in both scroll directions", () => {
+  const outline = [0,1,2].map(section => ({section,level:1,label:String(section)}));
+  const heights = [500,40,300];
+  const pick = (offset) => activeMarkdownSection(outline,{index:0,offset},100,3,i => heights[i],i => i ? 10 : 0);
+  // Next heading appears below the top while the previous section is still visible.
+  assert.equal(pick(409),0);
+  assert.equal(pick(410),1);
+  assert.equal(pick(449),1);
+  assert.equal(pick(450),2);
+  assert.equal(pick(449),1); // scrolling back up immediately restores the previous title
+  assert.equal(pick(409),0);
+});
+
+test("the measured end must meet the viewport edge after actual scroll movement", () => {
+  assert.equal(markdownAtMeasuredEnd({index:3,offset:20},82,380,380),true);
+  assert.equal(markdownAtMeasuredEnd({index:3,offset:20},82,381,380),true);
+  assert.equal(markdownAtMeasuredEnd({index:3,offset:20},82,382,380),false);
+  assert.equal(markdownAtMeasuredEnd({index:3,offset:20},82,377,380),false);
+  assert.equal(markdownAtMeasuredEnd({index:0,offset:-82},82,380,380),false);
+  assert.equal(markdownAtMeasuredEnd({index:0,offset:-70},82,380,380),true);
 });
 
 test("follow selects the closest visible ancestor and only scrolls a clipped row", () => {

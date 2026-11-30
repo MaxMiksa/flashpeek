@@ -1,5 +1,7 @@
 import { expect, open, test } from "nsh/test";
 
+const hasVisibleFill = (color:string | null | undefined) => !!color && !color.endsWith("00");
+
 test("Markdown outline folds nested branches independently of document jumps", async () => {
   const app = await open("./test-fixtures/MarkdownOutlinePreview.tsx",{platform:"windows",width:650,height:380});
   await app.waitFor("Writing PR descriptions");
@@ -27,6 +29,8 @@ test("the reading position selects and reveals outline rows, including a folded 
   const rail = "label:Markdown outline";
   const selected = (label:string) => app.accessibility(`label:${label}`)?.selected === true;
   await app.waitUntil(() => selected(root));
+  // The current section has a neutral, persistent row background as well as bold text.
+  expect(hasVisibleFill(app.viewStyle("id:markdown-outline-row-0")?.backgroundColor)).toBe(true);
   expect(app.layout(rail)!.width).toBeGreaterThan(196);
   expect(app.layout(rail)!.width).toBeLessThanOrEqual(650 * 0.4);
   await app.press("label:Section 8");
@@ -41,4 +45,65 @@ test("the reading position selects and reveals outline rows, including a folded 
   await app.scroll(rail,-320);
   await app.press(`Collapse ${root}`);
   await app.waitUntil(() => selected(root));
+});
+
+test("scrolling selects the next visible heading before the previous section leaves the screen", async () => {
+  const app = await open("./test-fixtures/MarkdownOutlinePreview.tsx",{
+    platform:"windows",width:650,height:380,reducedMotion:true,host:{params:{scrollSpy:true,shortSpy:true}},
+  });
+  const selected = (label:string) => app.accessibility(`label:${label}`)?.selected === true;
+  await app.waitFor("label:Section 8");
+  await app.press("label:Section 8");
+  await app.wait(250);
+  expect(selected("Section 8")).toBe(true);
+  for (let n = 0; n < 80 && !selected("Section 9"); n++) {
+    await app.scroll("id:markdown-reading",10);
+    await app.wait(30);
+  }
+  expect(selected("Section 9")).toBe(true);
+  expect(hasVisibleFill(app.viewStyle("id:markdown-outline-row-9")?.backgroundColor)).toBe(true);
+  expect(hasVisibleFill(app.viewStyle("id:markdown-outline-row-8")?.backgroundColor)).toBe(false);
+
+  const old = app.layout("id:markdown-section-9")!;
+  const next = app.layout("id:markdown-section-10")!;
+  const viewport = app.layout("id:markdown-reading")!;
+  // Both sections overlap the screen when selection changes, unlike waiting
+  // for the previous one to scroll completely out of view.
+  expect(old.y + old.height).toBeGreaterThan(viewport.y + 70);
+  expect(next.y).toBeGreaterThan(viewport.y + 70);
+  await app.scroll("id:markdown-reading",-40);
+  await app.waitUntil(() => selected("Section 8"));
+  expect(hasVisibleFill(app.viewStyle("id:markdown-outline-row-8")?.backgroundColor)).toBe(true);
+  expect(hasVisibleFill(app.viewStyle("id:markdown-outline-row-9")?.backgroundColor)).toBe(false);
+});
+
+test("the final short section follows the scroll clamp and releases when scrolling back", async () => {
+  const app = await open("./test-fixtures/MarkdownOutlinePreview.tsx",{
+    platform:"windows",width:650,height:380,reducedMotion:true,host:{params:{scrollSpy:true,shortSpy:true}},
+  });
+  const selected = (label:string) => app.accessibility(`label:${label}`)?.selected === true;
+  await app.waitFor("label:Section 8");
+  for (let n = 0; n < 30 && !selected("Section 19"); n++) {
+    await app.scroll("id:markdown-reading",80);
+    await app.wait(30);
+  }
+  expect(selected("Section 19")).toBe(true);
+  const final = app.layout("id:markdown-section-19")!;
+  const viewport = app.layout("id:markdown-reading")!;
+  const end = app.layout("id:markdown-reading-end")!;
+  expect(final.y).toBeGreaterThan(viewport.y + 140);
+  expect(final.y + final.height).toBeLessThanOrEqual(viewport.y + viewport.height);
+  expect(Math.abs(end.y + end.height - viewport.y - viewport.height)).toBeLessThanOrEqual(1);
+  await app.scroll("id:markdown-reading",-60);
+  await app.waitUntil(() => ["Section 15","Section 16","Section 17","Section 18"].some(selected));
+  expect(selected("Section 19")).toBe(false);
+});
+
+test("an outline in a document that fits never mistakes its initial position for the end", async () => {
+  const app = await open("./test-fixtures/MarkdownOutlinePreview.tsx",{
+    platform:"windows",width:650,height:850,reducedMotion:true,host:{params:{scrollSpy:true,shortSpy:true,compactSpy:true}},
+  });
+  await app.waitFor("label:Section 5");
+  await app.wait(100);
+  expect(app.accessibility("label:Section 5")?.selected).not.toBe(true);
 });

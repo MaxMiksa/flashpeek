@@ -100,9 +100,10 @@ export function MarkdownOutline(props: { tree: readonly OutlineRow[]; activeSect
           const disclosureLabel = () => expanded() ? (props.zh ? `收起 ${row().label}` : `Collapse ${row().label}`) :
             (props.zh ? `展开 ${row().label}` : `Expand ${row().label}`);
           const hover = () => hoveredRow.set(row());
-          return <View onMouseEnter={hover} onMouseMove={hover}
+          return <View testID={`markdown-outline-row-${row().section}`} onMouseEnter={hover} onMouseMove={hover}
             onMouseLeave={() => { if (hoveredRow() === row()) clearHover(); }}
-            style={{height:rowHeight,flexDirection:"row",paddingLeft:row().depth * indent}}>
+            style={{height:rowHeight,flexDirection:"row",paddingLeft:row().depth * indent,
+              borderRadius:radius.control,backgroundColor:active() ? palette.hover : palette.transparent,...fade()}}>
             <BranchGuides row={row()} expanded={expanded()} hovered={hoveredRow()}/>
             <If when={row().hasChildren} else={<View style={nodeSlot}><OutlineDot depth={row().depth} active={active()}/></View>}>
               <Button accessibilityLabel={disclosureLabel()} onPress={() => toggle(row().section)}
