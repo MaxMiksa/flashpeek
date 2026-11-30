@@ -512,7 +512,11 @@ internal static partial class RequestTests
                 using (var request = PreviewRequest.Stage(path, root, worker))
                 {
                     var data = ReadRequest(root);
-                    Require((string)data["archiveFormat"] == suffix.Split('.').Last() && (bool)data["archiveEntry"], "read-only archive format " + suffix);
+                    object format, entry, notice;
+                    data.TryGetValue("notice", out notice);
+                    Require(data.TryGetValue("archiveFormat", out format) && (string)format == suffix.Split('.').Last() &&
+                        data.TryGetValue("archiveEntry", out entry) && Object.Equals(entry, true),
+                        "read-only archive format " + suffix + "; notice=" + new JavaScriptSerializer().Serialize(notice) + "; fields=" + String.Join(",", data.Keys));
                     var reply = ExtractEntry(request, 1, 0);
                     Require((string)reply["status"] == "ok" &&
                         File.ReadAllText(Path.Combine(Path.GetDirectoryName(request.RequestPath), (string)reply["asset"])) == "tar member",

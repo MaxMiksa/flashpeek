@@ -5,6 +5,7 @@ function Build-PreviewNative {
         [Parameter(Mandatory)][string]$Subsystem,
         [Parameter(Mandatory)][string[]]$Libraries,
         [string]$Manifest,
+        [ValidateSet("c++17","c++20")][string]$CppStandard = "c++17",
         [switch]$AppIcon
     )
     $vsWhere = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -42,7 +43,7 @@ function Build-PreviewNative {
             if ($LASTEXITCODE -ne 0) { throw "$OutputFile icon resource compilation failed." }
             $sourcePaths += 'PreviewIcon.res'
         }
-        $nativeArgs = @('/nologo','/std:c++17','/utf-8','/O2','/MT','/EHsc','/W4','/WX') + $includes +
+        $nativeArgs = @('/nologo',"/std:$CppStandard",'/utf-8','/O2','/MT','/EHsc','/W4','/WX') + $includes +
             @("/Fe$output") + $sourcePaths + $linkArgs
         & $cl @nativeArgs
         if ($LASTEXITCODE -ne 0) { throw "$OutputFile compilation failed." }
