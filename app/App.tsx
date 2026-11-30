@@ -13,7 +13,8 @@ import { previewPayload, type Item } from "./preview-payload";
 import { activateSessionParts } from "./session-parts";
 import { gridPanel, workbookIndex } from "./worksheet-preview";
 import { fontFooterHeight, minWindow, previewWindowSize, sidebarSize, windowCap } from "./preview-layout";
-import { interpolatePreviewFrame, nextZoom, physicalZoomKey, previewFrame as centeredFrame, unscaledVisual } from "./preview-zoom";
+import { interpolatePreviewFrame, nextZoom, physicalZoomKey, previewFrame as centeredFrame, previewResizeAnchor,
+  unscaledVisual, type OpeningPlacement } from "./preview-zoom";
 import { noticeReason, readOnlyLabel } from "./preview-notice";
 import { boundedJson, notifyRequestChange, optionalStat, publishReady, requestCancelled, requestChanges, requestOperation, saveReply, waitForRequest, writePinned } from "./request-files";
 import { ChromeTextButton, PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
@@ -214,6 +215,7 @@ function App() {
   let openingSize = minWindow;
   let rootBase = minWindow, sidebar = 0, railBase:typeof minWindow | undefined;
   const railWidth = signal(0), nestedArrowKeys = signal(false);
+  let openingPlacement: OpeningPlacement | undefined;
   let windowBase = minWindow;
   let tableRevision: ReturnType<typeof delimitedRevision> | undefined;
   let serial = 0, lastRequest = "", timer: ReturnType<typeof setTimeout>;
@@ -260,18 +262,20 @@ function App() {
   function setZoom(direction:-1 | 0 | 1) {
     if (!item() || dismissing()) return;
     const percent = nextZoom(zoom(), direction), factor = percent / 100;
-    const state = win.state();
-    const work = state?.display?.visibleBounds;
-    if (percent !== zoom() && state && work) {
+    const anchor = previewResizeAnchor(openingPlacement,win.state());
+    if (percent !== zoom() && anchor) {
+      const {frame:current,work} = anchor;
+      openingPlacement = undefined;
       cancelAnimationFrame(resizeFrame);
       const target = sidebarSize({width:windowBase.width * factor,height:windowBase.height * factor},sidebar * factor,work.size);
-      const frame = previewFrame(target,state.bounds,work,minWindow,1);
+      const frame = previewFrame(target,current,work,minWindow,1);
       railBase = undefined;
       railWidth.set(sidebar);
       win.set({minSize:{width:Math.min(work.size.width, minWindow.width),height:Math.min(work.size.height,minWindow.height)}});
       win.setBounds(frame);
+      resizeFrame = undefined;
       updateVisualZoom({...frame.size,width:Math.max(1,frame.size.width - sidebar * factor)},factor);
-    } else if (!work) updateVisualZoom(windowBase,factor);
+    } else if (!anchor) updateVisualZoom(windowBase,factor);
     zoom.set(percent);
     showFeedback(`${percent}%`);
   }
@@ -282,15 +286,17 @@ function App() {
     if (!force && sidebar === width) return;
     const wasClosed = !sidebar;
     sidebar = width;
-    const state = win.state(), work = state?.display?.visibleBounds;
-    if (!state || !work) { railWidth.set(width); return; }
+    const anchor = previewResizeAnchor(openingPlacement,win.state());
+    openingPlacement = undefined;
+    if (!anchor) { railWidth.set(width); return; }
+    const {frame:current,work} = anchor;
     const factor = scale();
     if (force) railBase = undefined;
-    else if (wasClosed && resizeFrame === undefined) railBase = state.bounds.size;
+    else if (wasClosed && resizeFrame === undefined) railBase = current.size;
     const base = railBase ?? {width:windowBase.width * factor,height:windowBase.height * factor};
     const size = sidebarSize(base,width * factor,work.size);
     const from = railWidth();
-    resizeTo(previewFrame(size,state.bounds,work,minWindow,1),state.bounds,
+    resizeTo(previewFrame(size,current,work,minWindow,1),current,
       t => railWidth.set(from + (width - from) * t));
   }
   function resizeTo(target:ReturnType<typeof previewFrame>, from?:ReturnType<typeof previewFrame>, animate?:(progress:number) => void) {
@@ -452,6 +458,7 @@ function App() {
     tableRevision = undefined;
     paintedRequest = "";
     awaitingPresentation = undefined;
+    openingPlacement = undefined;
     needsKeyTarget = false;
     batch(() => {
       resetChrome();
@@ -940,6 +947,7 @@ function App() {
       if (old) positionWindow();
       firstWindow = false;
       needsKeyTarget = true;
+        openingPlacement = frame && work ? {frame,work,previous:state?.bounds} : undefined;
       win.set({title: next.name + " — FlashPeek"});
       if (!handoff && !deferShow) win.show();
       requestAnimationFrame(() => {

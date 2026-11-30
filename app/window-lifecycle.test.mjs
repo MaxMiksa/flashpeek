@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { readPreferences, writePreferences } from "./preview-preferences.ts";
+import { interpolatePreviewFrame, previewFrame, previewResizeAnchor } from "./preview-zoom.ts";
 import { createWarmStandby, standbyMilliseconds, warmMarker } from "./warm-standby.ts";
 
 const source = file => readFile(new URL(file, import.meta.url), "utf8");
@@ -128,13 +129,33 @@ test("closing hides and drops the active document before publishing its terminal
   assert.match(app,/await Promise\.all\(\[waitForRequest\([^.]*?\), wake\]\);[\s\S]*?if \(stale\(\)\) return;[\s\S]*?await readFile\(request/);
 });
 
+test("the first rail animates from the opening frame, not a stale hidden frame", () => {
+  const work = {origin:{x:-1920,y:0},size:{width:1920,height:1000}};
+  const otherWork = {origin:{x:0,y:0},size:{width:1920,height:1000}};
+  const minimum = {width:280,height:200};
+  const previous = previewFrame(minimum,undefined,otherWork,minimum,1);
+  const frame = previewFrame({width:900,height:750},undefined,work,minimum,1);
+  const opening = {frame,work,previous};
+  const anchor = previewResizeAnchor(opening,{bounds:structuredClone(previous),display:{visibleBounds:otherWork}});
+  assert.deepEqual(anchor.frame,frame);
+  assert.deepEqual(anchor.work,work);
+  const target = previewFrame({width:anchor.frame.size.width + 196,height:anchor.frame.size.height},
+    anchor.frame,anchor.work,minimum,1);
+  assert.deepEqual(interpolatePreviewFrame(anchor.frame,target,0),frame);
+  assert.equal(target.size.height,frame.size.height);
+  assert.equal(target.origin.x,frame.origin.x - 98);
+  assert.deepEqual(previewResizeAnchor(opening,null),opening);
+
+  const moved = {origin:{x:-1700,y:120},size:{width:820,height:690}};
+  assert.deepEqual(previewResizeAnchor(opening,{bounds:moved,display:{visibleBounds:work}}),{frame:moved,work});
+});
+
 test("small worksheet fits with chrome and rails widen around the existing center", async () => {
   const {registerHooks} = await import("node:module");
   const hooks = registerHooks({resolve:(s,c,next) => next(["./markdown-table", "./ui/preview-theme"].includes(s) ? s + ".ts" : s,c)});
   const {previewWindowSize,sidebarSize} = await import("./preview-layout.ts");
   hooks.deregister();
   const {gridPanel} = await import("./worksheet-preview.ts");
-  const {previewFrame} = await import("./preview-zoom.ts");
   const work = {size:{width:1600,height:1000},origin:{x:0,y:0}};
   const panel = gridPanel(5,17,new Map(),true);
   assert.ok(panel.width >= 4 * 136 + 52 + 24 + 2 && panel.height >= 18 * 30 + 44 + 80);

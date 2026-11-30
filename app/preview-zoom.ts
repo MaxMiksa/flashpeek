@@ -1,5 +1,6 @@
 type Size = {width:number; height:number};
 type Rect = {origin:{x:number; y:number}; size:Size};
+export type OpeningPlacement = {frame:Rect; work:Rect; previous?:Rect};
 export type VisualZoom = {factor:number; delta:Size};
 export const unscaledVisual:VisualZoom = {factor:1,delta:{width:0,height:0}};
 
@@ -25,6 +26,20 @@ export function previewFrame(base:Size, current:Rect | undefined, work:Rect, min
   // For an in-place handoff, keep the current center. A newly revealed
   // window starts from the center of the chosen monitor's work area.
   return zoomBounds(base, current ?? work, work, minimum, scale);
+}
+
+export function previewResizeAnchor(
+  opening:OpeningPlacement | undefined,
+  state:{bounds:Rect; display:{visibleBounds:Rect} | null} | null,
+) {
+  const work = state?.display?.visibleBounds, previous = opening?.previous;
+  // On Windows the first outline/rail can open before NSH publishes the
+  // new bounds. Its animation must not write the old hidden frame back.
+  if (opening && (!work || !previous || (
+    state.bounds.origin.x === previous.origin.x && state.bounds.origin.y === previous.origin.y &&
+    state.bounds.size.width === previous.size.width && state.bounds.size.height === previous.size.height
+  ))) return opening;
+  return state && work ? {frame:state.bounds,work} : undefined;
 }
 
 export function interpolatePreviewFrame(from:Rect, to:Rect, progress:number): Rect {
