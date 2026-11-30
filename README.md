@@ -31,7 +31,7 @@
 
 ## Why FlashPeek
 
-- **Instant & lightweight** — Opens in ~38 ms in default *Instant resident* mode, or switch to *Low-memory* mode (≤ 10 MB idle, 0 viewer processes on close) with one click in the tray.
+- **Instant & lightweight** — Opens in ~38 ms in default *Instant resident* mode. Choose *Low-memory* (≤ 10 MB idle after standby) or opt into *Smart mode*, which prewarms when File Explorer comes to the foreground.
 - **Zero-dependency formats** — Built-in rendering for Markdown (with offline math & Mermaid), code, Office documents, PDF, images, audio/video, folders, and archives — no Office, WPS, or plugin packs required.
 - **Edit in place, safely** — Press `Ctrl+E` or click editable text to make quick changes without launching a separate editor, with syntax-checked autosave, `Ctrl+S` manual save for code, and on-disk conflict protection.
 - **Consistent everywhere** — File Explorer (`Space`), CLI (`flashpeek`), and external apps via the [host protocol](docs/host-protocol.md) share the exact same viewer, rules, and interactions.
@@ -70,7 +70,7 @@ Download the latest build from [**GitHub Releases**](https://github.com/MaxMiksa
 | `Ctrl+Shift+H` | Pin or auto-hide the top bar |
 | `Ctrl+C` | Copy current image or video frame (`Ctrl+Shift+C` for PDF page text) |
 
-- **Tray menu**: Toggle *Instant resident* vs. *Low-memory* mode, sign-in startup, opt-in font preview, update checks (installed builds), or exit. You can also control it from PowerShell via `FlashPeekHotkey.exe --enable | --disable | --status | --stop`.
+- **Tray menu**: Choose *Instant resident*, *Low-memory*, or *Smart mode*. Smart switches back to Low-memory after File Explorer leaves the foreground for 5 seconds; this never closes an open preview. The tray also manages sign-in startup, opt-in font preview, and updates (installed builds). Use `FlashPeekHotkey.exe --enable | --disable | --status | --stop` to control the listener from PowerShell.
 - **Updates**: Installed builds check in the background and verify SHA-256 via `FlashPeekUpdater.exe --check` / `--update`. Portable builds update by stopping `FlashPeekHotkey.exe --stop` and replacing the folder.
 
 </details>

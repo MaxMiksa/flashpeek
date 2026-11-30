@@ -65,6 +65,21 @@ bool settings() {
         preferences::toggle(path, preferences::Setting::Font) && preferences::enabled(path, preferences::Setting::Font) &&
         same(missingKey.substr(0, missingKey.size() - 2) + ",\"enableFontPreview\":true }") &&
         write(path, invalid) && !preferences::enabled(path, preferences::Setting::Font) && !preferences::toggle(path, preferences::Setting::Font) && same(invalid);
+    using residency::Mode;
+    const std::string smartSeed = "\xef\xbb\xbf { \"instantResident\":false, \"other\":9007199254740993, \"enableFontPreview\":true }\r\n";
+    const auto withMode = [&](std::string_view mode) {
+        auto updated = smartSeed;
+        updated.insert(updated.rfind("true") + 4, ",\"residencyMode\":\"" + std::string(mode) + "\"");
+        return updated;
+    };
+    ok = ok && write(path, "{}") && preferences::mode(path) == Mode::Instant &&
+        write(path, smartSeed) && preferences::mode(path) == Mode::LowMemory &&
+        preferences::setMode(path, Mode::Smart) && same(withMode("smart")) && preferences::mode(path) == Mode::Smart &&
+        preferences::setMode(path, Mode::Instant) && same(withMode("instant")) && preferences::mode(path) == Mode::Instant &&
+        preferences::setMode(path, Mode::LowMemory) && same(withMode("low-memory")) && preferences::mode(path) == Mode::LowMemory &&
+        write(path, withMode("future")) && preferences::mode(path) == Mode::LowMemory &&
+        write(path, invalid) && preferences::mode(path) == Mode::LowMemory &&
+        !preferences::setMode(path, Mode::Smart) && same(invalid);
     const bool cleaned = DeleteFileW(path.c_str()) && RemoveDirectoryW(dir);
     return ok && cleaned;
 }
