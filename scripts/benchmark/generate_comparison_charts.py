@@ -5,21 +5,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = ROOT / "assets" / "charts"
 
-LATENCY_ROWS = [
-    ("Small text", 293, 475, 876),
-    ("32 MiB log", 293, 880, 849),
-    ("12 MP PNG", 268, 453, 850),
-    ("PDF page 1", 292, 648, 853),
-    ("4K video", 290, 546, 876),
+# Exact same 5 scenarios in the exact same order on both panels (all 4 tools 5/5).
+SCENARIOS = [
+    # (label, Preview, QuickLook 4.5.0, PowerToys Peek 0.97.2, WinQuickLook 3.11.11)
+    ("1,400-line TS", (295, 471, 851, 88), (92, 428, 572, 212)),
+    ("Long Markdown", (268, 496, 853, 85), (79, 690, 413, 415)),
+    ("32 MiB log", (293, 880, 849, 564), (88, 504, 848, 497)),
+    ("12 MP PNG", (268, 453, 850, 132), (102, 517, 308, 477)),
+    ("4K video", (290, 546, 876, 113), (115, 1202, 516, 686)),
 ]
 
-MEMORY_ROWS = [
-    ("Idle resident", 9.4, 115.9, 104.7),
-    ("Small text", 84, 435, 467),
-    ("32 MiB log", 88, 504, 848),
-    ("PDF page 1", 102, 505, 508),
-    ("4K video", 115, 1202, 516),
-]
+LATENCY_ROWS = [(label, *lat) for label, lat, _ in SCENARIOS]
+MEMORY_ROWS = [(label, *mem) for label, _, mem in SCENARIOS]
 
 THEMES = {
     "light": {
@@ -33,6 +30,7 @@ THEMES = {
         "preview_text": "#1D4ED8",
         "quicklook": "#94A3B8",
         "peek": "#CBD5E1",
+        "winquicklook": "#B0BAC5",
         "comp_text": "#57606A",
     },
     "dark": {
@@ -46,6 +44,7 @@ THEMES = {
         "preview_text": "#93C5FD",
         "quicklook": "#6E7681",
         "peek": "#484F58",
+        "winquicklook": "#58616B",
         "comp_text": "#9DA7B3",
     },
 }
@@ -61,23 +60,24 @@ def render_panel(
     t: dict[str, str],
     title: str,
     unit: str,
-    rows: list[tuple[str, float, float, float]],
+    rows: list[tuple[str, float, float, float, float]],
     max_val: float,
     ticks: list[int],
     panel_x: int,
     panel_w: int,
 ) -> str:
-    label_x = panel_x + 96
-    plot_x = panel_x + 106
-    plot_w = panel_w - 166
+    label_x = panel_x + 104
+    plot_x = panel_x + 114
+    plot_w = panel_w - 172
     top_y = 104
-    row_h = 52
-    bar_h = 10
-    bar_gap = 4
-    plot_h = len(rows) * row_h - 8
+    row_h = 62
+    bar_heights = (11, 8, 8, 8)
+    bar_gap = 3
+    group_h = sum(bar_heights) + bar_gap * (len(bar_heights) - 1)
+    plot_h = len(rows) * row_h - 10
 
     parts = [
-        f'<rect x="{panel_x}" y="68" width="{panel_w}" height="324" rx="10" '
+        f'<rect x="{panel_x}" y="68" width="{panel_w}" height="364" rx="10" '
         f'fill="{t["panel_bg"]}" stroke="{t["border"]}" stroke-width="1"/>',
         f'<text x="{panel_x + 16}" y="92" font-size="13" font-weight="600" '
         f'fill="{t["text"]}">{title} <tspan font-weight="400" fill="{t["muted"]}">({unit}, lower is better)</tspan></text>',
@@ -94,27 +94,31 @@ def render_panel(
             f'font-size="10.5" fill="{t["muted"]}">{tick:,}</text>'
         )
 
-    series_colors = [t["preview"], t["quicklook"], t["peek"]]
-    for idx, (label, v_prev, v_ql, v_peek) in enumerate(rows):
+    series_colors = [t["preview"], t["quicklook"], t["peek"], t["winquicklook"]]
+    for idx, (label, v_prev, v_ql, v_peek, v_wql) in enumerate(rows):
         gy = top_y + 8 + idx * row_h
-        mid_y = gy + (3 * bar_h + 2 * bar_gap) / 2 + 4
+        mid_y = gy + group_h / 2 + 4
         parts.append(
             f'<text x="{label_x}" y="{mid_y:.1f}" text-anchor="end" '
             f'font-size="12" font-weight="500" fill="{t["text"]}">{label}</text>'
         )
-        for s_idx, val in enumerate((v_prev, v_ql, v_peek)):
-            by = gy + s_idx * (bar_h + bar_gap)
+        cy = gy
+        for s_idx, val in enumerate((v_prev, v_ql, v_peek, v_wql)):
+            bh = bar_heights[s_idx]
             bw = max(3.0, (val / max_val) * plot_w)
             fill = series_colors[s_idx]
-            txt_fill = t["preview_text"] if s_idx == 0 else t["comp_text"]
-            weight = "600" if s_idx == 0 else "400"
+            is_preview = s_idx == 0
+            txt_fill = t["preview_text"] if is_preview else t["comp_text"]
+            weight = "800" if is_preview else "400"
+            fsize = "11" if is_preview else "10"
             parts.append(
-                f'<rect x="{plot_x}" y="{by}" width="{bw:.1f}" height="{bar_h}" rx="3" fill="{fill}"/>'
+                f'<rect x="{plot_x}" y="{cy}" width="{bw:.1f}" height="{bh}" rx="3" fill="{fill}"/>'
             )
             parts.append(
-                f'<text x="{plot_x + bw + 6:.1f}" y="{by + 8.5:.1f}" font-size="10.5" '
+                f'<text x="{plot_x + bw + 6:.1f}" y="{cy + bh - 1.5:.1f}" font-size="{fsize}" '
                 f'font-weight="{weight}" fill="{txt_fill}">{fmt_val(val)}</text>'
             )
+            cy += bh + bar_gap
 
     return "\n  ".join(parts)
 
@@ -128,23 +132,25 @@ def render_svg(theme_name: str) -> str:
         t, "Memory Usage", "MB", MEMORY_ROWS, 1300, [0, 300, 600, 900, 1200], 498, 466
     )
 
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 426" width="980" height="426" role="img" aria-label="Preview vs QuickLook vs PowerToys Peek benchmark comparison">
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 478" width="980" height="478" role="img" aria-label="Preview vs QuickLook vs PowerToys Peek vs WinQuickLook benchmark comparison">
   <style>
     text {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-variant-numeric: tabular-nums; }}
   </style>
-  <rect x="0.5" y="0.5" width="979" height="425" rx="12" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>
+  <rect x="0.5" y="0.5" width="979" height="477" rx="12" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>
 
   <!-- Header & Legend -->
   <text x="20" y="34" font-size="15.5" font-weight="700" fill="{t["text"]}">Windows 11 Benchmark Comparison</text>
-  <text x="20" y="52" font-size="11.5" fill="{t["muted"]}">Same-machine medians · Lower is better</text>
+  <text x="20" y="52" font-size="11.5" fill="{t["muted"]}">Same-machine medians · Same scenario order · Lower is better</text>
 
-  <g transform="translate(560, 24)">
-    <rect x="0" y="0" width="12" height="12" rx="3" fill="{t["preview"]}"/>
-    <text x="18" y="10" font-size="12" font-weight="600" fill="{t["text"]}">Preview v0.2.0</text>
-    <rect x="122" y="0" width="12" height="12" rx="3" fill="{t["quicklook"]}"/>
-    <text x="140" y="10" font-size="12" fill="{t["muted"]}">QuickLook 4.5.0</text>
-    <rect x="256" y="0" width="12" height="12" rx="3" fill="{t["peek"]}"/>
-    <text x="274" y="10" font-size="12" fill="{t["muted"]}">PowerToys Peek 0.97.2</text>
+  <g transform="translate(418, 23)">
+    <rect x="0" y="0" width="13" height="13" rx="3" fill="{t["preview"]}"/>
+    <text x="19" y="11" font-size="12.5" font-weight="800" fill="{t["preview_text"]}">Preview v0.2.0</text>
+    <rect x="128" y="1" width="11" height="11" rx="2.5" fill="{t["quicklook"]}"/>
+    <text x="145" y="10.5" font-size="11.5" fill="{t["muted"]}">QuickLook 4.5.0</text>
+    <rect x="252" y="1" width="11" height="11" rx="2.5" fill="{t["peek"]}"/>
+    <text x="269" y="10.5" font-size="11.5" fill="{t["muted"]}">PowerToys Peek 0.97.2</text>
+    <rect x="412" y="1" width="11" height="11" rx="2.5" fill="{t["winquicklook"]}"/>
+    <text x="429" y="10.5" font-size="11.5" fill="{t["muted"]}">WinQuickLook 3.11.11</text>
   </g>
 
   <!-- Left Panel: Latency -->
@@ -153,8 +159,9 @@ def render_svg(theme_name: str) -> str:
   <!-- Right Panel: Memory -->
   {right}
 
-  <!-- Footnote -->
-  <text x="20" y="412" font-size="11" fill="{t["muted"]}">Preview warm reopen: 34.7 ms (title) / 45.7 ms (first frame) · Closes to 0 viewer processes (152 ms after heavy media; ~2.6 s after light text)</text>
+  <!-- Footnotes -->
+  <text x="20" y="452" font-size="11" fill="{t["muted"]}">Idle resident (WS / private): <tspan font-weight="800" fill="{t["preview_text"]}">Preview 9.4 / 1.6 MB</tspan> · QuickLook 115.9 / 85.5 MB · Peek 104.7 / 78.4 MB · WinQuickLook 129.8 / 97.0 MB</text>
+  <text x="20" y="468" font-size="10.5" fill="{t["muted"]}">Note: <tspan font-weight="700" fill="{t["text"]}">Preview</tspan> warm reopen is 34.7 ms (title) / 45.7 ms (first frame). WinQuickLook measured via Explorer hotkey (title match; raw Markdown source; 0/5 on TXT/JPEG/PDF/PPTX).</text>
 </svg>
 '''
 

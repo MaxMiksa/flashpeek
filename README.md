@@ -109,7 +109,7 @@ WinQuickLook's TXT, JPEG, PDF, and PPTX failures on this machine came from a fil
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/charts/benchmark-comparison-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/charts/benchmark-comparison-light.svg">
-    <img src="assets/charts/benchmark-comparison-light.svg" alt="Windows 11 benchmark comparison: Preview vs QuickLook vs PowerToys Peek" width="100%">
+    <img src="assets/charts/benchmark-comparison-light.svg" alt="Windows 11 benchmark comparison: Preview vs QuickLook vs PowerToys Peek vs WinQuickLook" width="100%">
   </picture>
 </p>
 
