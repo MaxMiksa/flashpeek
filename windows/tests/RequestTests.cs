@@ -73,7 +73,7 @@ internal static partial class RequestTests
         try { Run(args); }
         catch (Exception error)
         {
-            Console.Error.WriteLine(error.GetType().Name + ": " + error.Message);
+            Console.Error.WriteLine(error);
             Environment.ExitCode = 1;
         }
     }
