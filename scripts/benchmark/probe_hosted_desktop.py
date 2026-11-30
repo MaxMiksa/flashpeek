@@ -10,11 +10,10 @@ import time
 
 from PIL import Image, ImageDraw, ImageGrab
 import psutil
-import win32con
 import win32gui
 import win32process
 
-from explorer_hotkey import explorer, key, select
+from explorer_hotkey import explorer, select
 from observe_windows import api, session, set_dpi, user
 
 COLORS = [((245, 37, 177), (37, 231, 126)), ((44, 89, 246), (247, 135, 31))]
@@ -108,12 +107,17 @@ def product_probe(root, package, report):
             if tray.poll() is not None:
                 raise RuntimeError(f"Preview listener exited: {tray.returncode}")
             report["idle"] = memory(package_processes(package))
+            launcher = package / "FlashPeek.exe"
+            report["entry"] = "production-cli"
+            report["observed_titles"] = []
             for i in range(6):
                 which = i % 2
                 fixture = sources / f"flashpeek-probe-{which}.png"
-                select(window, fixture)
-                start = key(win32con.VK_SPACE, {window.HWND})
-                report["space_sent"] += 1
+                if i == 0:
+                    select(window, fixture)
+                start = time.perf_counter()
+                launch = subprocess.Popen([str(launcher), str(fixture)], cwd=package)
+                report["launch_count"] += 1
                 peak = {"private_bytes": 0, "working_set_bytes": 0}
                 def content():
                     owned = package_processes(package)
@@ -122,23 +126,25 @@ def product_probe(root, package, report):
                             peak[k] = max(peak[k], n)
                     found = []
                     def visit(hwnd, _):
-                        if (win32gui.IsWindowVisible(hwnd) and
-                                win32process.GetWindowThreadProcessId(hwnd)[1] in owned and
-                                fixture.name.casefold() in win32gui.GetWindowText(hwnd).casefold()):
-                            found.append(hwnd)
+                        if win32gui.IsWindowVisible(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1] in owned:
+                            title = win32gui.GetWindowText(hwnd)
+                            if title not in report["observed_titles"]:
+                                report["observed_titles"].append(title)
+                            if fixture.name.casefold() in title.casefold():
+                                found.append(hwnd)
                     win32gui.EnumWindows(visit, None)
                     for hwnd in found:
                         if match_screen(hwnd, COLORS[which], root / f"frame-{i}.png"):
                             return hwnd
                 hwnd = wait_for(content)
+                code = launch.wait(timeout=5)
                 if not hwnd:
-                    raise RuntimeError(f"Could not capture known pixels from preview {i+1}")
+                    raise RuntimeError(f"Could not capture known pixels from preview {i+1}; launcher exit {code}")
                 ms = (time.perf_counter() - start) * 1000
-                closed = key(win32con.VK_ESCAPE, {hwnd, window.HWND})
+                closed = time.perf_counter()
+                subprocess.run([str(launcher), "--close"], cwd=package, timeout=5, check=True)
                 if not wait_for(lambda: not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd), 3):
-                    raise RuntimeError("Escape did not close the preview")
-                if not wait_for(lambda: win32gui.GetForegroundWindow() == window.HWND, 3):
-                    raise RuntimeError("Explorer did not regain foreground")
+                    raise RuntimeError("CLI close did not dismiss the preview")
                 time.sleep(max(0, closed + .3 - time.perf_counter()))
                 report["trials"].append(dict(fixture=fixture.name, pixels_verified_ms=round(ms, 1),
                                              sampled_peak=peak, after_300ms=memory(package_processes(package))))
@@ -170,7 +176,7 @@ def main():
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
                 f.write(f"eligible={str(eligible).lower()}\n")
         return
-    report.update(explorer=False, space_sent=0, trials=[])
+    report.update(explorer=False, launch_count=0, trials=[])
     try:
         if not eligible:
             raise RuntimeError("Input desktop is not usable")
