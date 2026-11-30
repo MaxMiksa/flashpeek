@@ -19,6 +19,7 @@ internal static partial class RequestTests
         try
         {
             CheckTextAndActions(fixture, root);
+            CheckSaveMailbox(fixture, root);
             CheckTopLevel(fixture, root);
             CheckSessionReplacement(fixture, root, worker);
             CheckArchiveEntries(fixture, root, worker);
@@ -31,6 +32,45 @@ internal static partial class RequestTests
             Console.WriteLine("Backend product regressions passed.");
         }
         finally { Directory.Delete(fixture, true); }
+    }
+
+    private static void CheckSaveMailbox(string fixture, string root)
+    {
+        string source = Path.Combine(fixture, "mailbox.txt");
+        File.WriteAllText(source, "original");
+        string directory;
+        using (var request = PreviewRequest.Stage(source, root))
+        {
+            directory = Path.GetDirectoryName(request.RequestPath);
+            string mailbox = Path.Combine(directory, "save.json"), staging = Path.Combine(directory, "save.tmp");
+            const string first = "{\"revision\":1,\"body\":\"first\"}", retry = "{\"revision\":2,\"body\":\"retry\"}";
+            File.WriteAllText(mailbox, first);
+            string claimed = PreviewRequest.ClaimSaveCommand(mailbox);
+            Require(claimed == Path.Combine(directory, "save.work") && !File.Exists(mailbox), "claim retires only the current mailbox entry");
+            using (var reader = new StreamReader(File.Open(claimed, FileMode.Open, FileAccess.Read, FileShare.Read)))
+            {
+                File.WriteAllText(staging, retry);
+                File.Move(staging, mailbox);
+                Require(reader.ReadToEnd() == first, "a newer save uses a different path from the command being read");
+            }
+            File.Delete(claimed);
+            Require(File.ReadAllText(mailbox) == retry, "cleaning the old command does not remove the retry");
+
+            request.CheckSave();
+            var reply = ReadSessionFile(request, "save-result.json");
+            Require((int)reply["revision"] == 2 && (string)reply["status"] == "saved" &&
+                File.ReadAllText(source) == "retry" && !File.Exists(claimed) && !File.Exists(mailbox),
+                "the surviving retry is applied and acknowledged independently");
+
+            File.WriteAllText(mailbox, "invalid JSON");
+            request.CheckSave();
+            Require(!File.Exists(claimed) && !File.Exists(mailbox) && File.ReadAllText(source) == "retry",
+                "invalid payloads are discarded without writing the source");
+            Require(Save(request, 3, "after invalid") == "saved", "invalid payload does not wedge the save mailbox");
+
+            File.WriteAllText(claimed, first);
+        }
+        Require(!Directory.Exists(directory), "abandoned claims are cleared with the session");
     }
 
     private static void CheckTextAndActions(string fixture, string root)
