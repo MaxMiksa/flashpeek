@@ -116,6 +116,18 @@ struct Handle {
 };
 
 #ifndef PREVIEW_LAUNCHER_TEST
+struct PolicySyncLease {
+    Handle mutex;
+    bool acquired{};
+    explicit PolicySyncLease(bool sync) : mutex(sync ? CreateMutexW(nullptr, FALSE, L"Local\\FlashPeek.ResidencySync") : nullptr) {
+        if (!sync) { acquired = true; return; }
+        if (!mutex.value) return;
+        const auto result = WaitForSingleObject(mutex.value, 15000);
+        acquired = result == WAIT_OBJECT_0 || result == WAIT_ABANDONED;
+    }
+    ~PolicySyncLease() { if (mutex.value && acquired) ReleaseMutex(mutex.value); }
+};
+
 bool redirected(HANDLE handle) {
     DWORD mode = 0;
     return handle && handle != INVALID_HANDLE_VALUE && GetFileType(handle) != FILE_TYPE_UNKNOWN &&
@@ -881,12 +893,17 @@ int launch(int count, wchar_t** args) try {
     const auto root = app + L"\\requests";
     Request request{};
     const auto runner = installed + L"FlashPeek.Runner.exe";
-    const bool resident = residentListener(installed);
+    // A foreground change can supersede a mode helper still warming the runner.
+    // Serialize only policy helpers (including listener shutdown/crash cleanup),
+    // then sample the current property. File delivery never waits for this lock.
+    const PolicySyncLease policySync(sync);
+    if (!policySync.acquired) return 1;
     // Mode changes and requests share the routing lease, never each other's
     // lock. A replacement cannot commit across startup, forwarding or pin routing.
     const bool validRoot = !data.empty() && plainDirectory(app) && plainDirectory(root);
     RouteLease dispatch(root,false,validRoot);
     if (validRoot && !dispatch) return 1; // Never bypass a concurrent publication.
+    const bool resident = residentListener(installed);
     if (dispatch) {
         if (const auto receiver=findReceiver(runner))
             SetPropW(receiver,idleEpoch,ULongToHandle(GetCurrentProcessId()));

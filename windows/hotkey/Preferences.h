@@ -3,9 +3,10 @@
 #include <windows.h>
 #include <string>
 #include <string_view>
+#include "SmartResidency.h"
 
 namespace preferences {
-enum class Setting { Font, Resident };
+enum class Setting { Font, Resident, ResidencyMode };
 constexpr DWORD maxBytes = 16 * 1024;
 
 // Validate the object and locate the one value we own. Keep all other bytes
@@ -119,7 +120,8 @@ public:
     bool enabled{}, hasMembers{};
 
     Document(std::string_view input, Setting setting) : text(input),
-        key(setting == Setting::Resident ? "instantResident" : "enableFontPreview"), enabled(setting == Setting::Resident) {}
+        key(setting == Setting::ResidencyMode ? "residencyMode" :
+            setting == Setting::Resident ? "instantResident" : "enableFontPreview"), enabled(setting == Setting::Resident) {}
     bool read() {
         if (text.empty() || text.size() > maxBytes ||
             !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0)) return false;
@@ -129,9 +131,12 @@ public:
         space();
         return pos == text.size();
     }
-    void toggle(std::string& bytes) const {
-        if (begin != text.npos) bytes.replace(begin, length, enabled ? "false" : "true");
-        else bytes.insert(insert, std::string(hasMembers ? ",\"" : "\"") + std::string(key) + (enabled ? "\":false" : "\":true"));
+    std::string_view member() const {
+        return begin == text.npos ? std::string_view{} : text.substr(begin, length);
+    }
+    void assign(std::string& bytes, std::string_view json) const {
+        if (begin != text.npos) bytes.replace(begin, length, json);
+        else bytes.insert(insert, std::string(hasMembers ? ",\"" : "\"") + std::string(key) + "\":" + std::string(json));
     }
 };
 
@@ -165,7 +170,20 @@ inline bool enabled(const std::wstring& path, Setting setting) {
     return document.read() && document.enabled;
 }
 
-inline bool toggle(const std::wstring& path, Setting setting) {
+inline residency::Mode mode(const std::wstring& path) {
+    using residency::Mode;
+    std::string bytes;
+    if (!load(path, bytes)) return Mode::LowMemory;
+    Document current(bytes, Setting::ResidencyMode);
+    if (!current.read()) return Mode::LowMemory;
+    if (current.member() == "\"smart\"") return Mode::Smart;
+    if (current.member() == "\"instant\"") return Mode::Instant;
+    if (current.member() == "\"low-memory\"") return Mode::LowMemory;
+    Document legacy(bytes, Setting::Resident);
+    return legacy.read() && legacy.enabled ? Mode::Instant : Mode::LowMemory;
+}
+
+inline bool update(const std::wstring& path, Setting setting, std::string_view json = {}) {
     const auto slash = path.find_last_of(L'\\');
     if (slash == path.npos) return false;
     const auto folder = path.substr(0, slash);
@@ -182,7 +200,8 @@ inline bool toggle(const std::wstring& path, Setting setting) {
     if (!load(path, bytes)) return false;
     Document document(bytes, setting);
     if (!document.read()) return false;
-    document.toggle(bytes);
+    if (json.empty()) json = document.enabled ? "false" : "true";
+    document.assign(bytes, json);
     if (bytes.size() > maxBytes) return false;
 
     // Exclusive creation in the same directory, then one atomic replacement.
@@ -198,5 +217,13 @@ inline bool toggle(const std::wstring& path, Setting setting) {
     if (written && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
     DeleteFileW(temporary.c_str());
     return false;
+}
+
+inline bool toggle(const std::wstring& path, Setting setting) { return update(path, setting); }
+
+inline bool setMode(const std::wstring& path, residency::Mode mode) {
+    using residency::Mode;
+    return update(path, Setting::ResidencyMode,
+        mode == Mode::Smart ? "\"smart\"" : mode == Mode::Instant ? "\"instant\"" : "\"low-memory\"");
 }
 }

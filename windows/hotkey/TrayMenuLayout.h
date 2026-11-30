@@ -52,5 +52,5 @@ struct Row {
     constexpr bool selectable() const { return command != 0 && enabled; }
     constexpr int height() const { return !text ? 9 : command ? 32 : 30; }
 };
-using Rows = std::array<Row, 8>;
+using Rows = std::array<Row, 10>;
 }
