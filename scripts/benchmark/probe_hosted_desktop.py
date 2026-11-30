@@ -4,12 +4,15 @@ import ctypes as c
 from ctypes import wintypes as w
 import json
 import os
+import secrets
 from pathlib import Path
 import subprocess
 import time
 
 from PIL import Image, ImageDraw, ImageGrab
 import psutil
+import win32api
+import win32con
 import win32gui
 import win32process
 
@@ -85,7 +88,20 @@ def match_screen(hwnd, colors, target):
     return False
 
 
-def product_probe(root, package, report):
+def send_space(hwnd, tag):
+    if win32gui.GetForegroundWindow() != hwnd:
+        raise RuntimeError("Explorer lost foreground; no input sent")
+    if any(win32api.GetAsyncKeyState(k) < 0 for k in (
+            win32con.VK_CONTROL, win32con.VK_SHIFT, win32con.VK_MENU,
+            win32con.VK_LWIN, win32con.VK_RWIN)):
+        raise RuntimeError("A modifier is held; no input sent")
+    start = time.perf_counter()
+    win32api.keybd_event(win32con.VK_SPACE, 0x39, 0, tag)
+    win32api.keybd_event(win32con.VK_SPACE, 0x39, win32con.KEYEVENTF_KEYUP, tag)
+    return start
+
+
+def product_probe(root, package, report, release_guard):
     set_dpi(-4)
     sources = root / "fixtures"
     sources.mkdir()
@@ -96,73 +112,91 @@ def product_probe(root, package, report):
     if any(p.info["name"] and p.info["name"].casefold() == "flashpeekhotkey.exe"
            for p in psutil.process_iter(["name"])):
         raise RuntimeError("Existing FlashPeek listener; refusing to interfere")
+
+    def windows(fixture, owned):
+        found = []
+        def visit(hwnd, _):
+            if win32gui.IsWindowVisible(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1] in owned:
+                title = win32gui.GetWindowText(hwnd)
+                if title not in report["observed_titles"]:
+                    report["observed_titles"].append(title)
+                if fixture.name.casefold() in title.casefold():
+                    found.append(hwnd)
+        win32gui.EnumWindows(visit, None)
+        return found
+
     path = package / "FlashPeekHotkey.exe"
-    tray = subprocess.Popen([str(path)], cwd=package)
-    try:
-        with explorer(sources) as window:
-            if not wait_for(lambda: win32gui.GetForegroundWindow() == window.HWND, 12):
-                raise RuntimeError("Fixture Explorer window never became foreground")
-            report["explorer"] = True
-            time.sleep(2)
-            if tray.poll() is not None:
-                raise RuntimeError(f"Preview listener exited: {tray.returncode}")
+    launcher = package / "FlashPeek.exe"
+    with explorer(sources) as window:
+        if not wait_for(lambda: win32gui.GetForegroundWindow() == window.HWND, 12):
+            raise RuntimeError("Fixture Explorer window never became foreground")
+        report["explorer"] = True
+        tag = secrets.randbelow(0x3ffffffe) + 1
+        env = dict(os.environ, FLASHPEEK_BENCH_KEY_TAG=f"{tag:x}",
+                   FLASHPEEK_BENCH_EXPLORER_HWND=f"{window.HWND:x}")
+        tray = subprocess.Popen([str(path)], cwd=package, env=env)
+        try:
+            def command(*args):
+                return subprocess.run([str(path), *args], cwd=package, timeout=5).returncode
+            if not wait_for(lambda: tray.poll() is None and command("--status") == 0):
+                raise RuntimeError("Preview listener failed to report ready")
+            time.sleep(1)
             report["idle"] = memory(package_processes(package))
-            launcher = package / "FlashPeek.exe"
-            report["entry"] = "production-cli"
-            report["observed_titles"] = []
+            first = sources / "flashpeek-probe-0.png"
+            select(window, first)
+            # Shipping binary must ignore even the tag configured in its environment.
+            # The isolated listener must ignore a different tag.
+            send_space(window.HWND, tag if release_guard else tag + 1)
+            if wait_for(lambda: windows(first, package_processes(package)), 2.5):
+                raise RuntimeError("A Space event that must be ignored opened a preview")
+            report["guard_verified"] = True
+            if release_guard:
+                return
+
             for i in range(6):
                 which = i % 2
                 fixture = sources / f"flashpeek-probe-{which}.png"
-                if i == 0:
-                    select(window, fixture)
-                start = time.perf_counter()
-                launch = subprocess.Popen([str(launcher), str(fixture)], cwd=package)
-                report["launch_count"] += 1
+                select(window, fixture)
+                start = send_space(window.HWND, tag)
+                report["space_sent"] += 1
                 peak = {"private_bytes": 0, "working_set_bytes": 0}
                 def content():
                     owned = package_processes(package)
                     for k, n in memory(owned).items():
                         if k in peak:
                             peak[k] = max(peak[k], n)
-                    found = []
-                    def visit(hwnd, _):
-                        if win32gui.IsWindowVisible(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1] in owned:
-                            title = win32gui.GetWindowText(hwnd)
-                            if title not in report["observed_titles"]:
-                                report["observed_titles"].append(title)
-                            if fixture.name.casefold() in title.casefold():
-                                found.append(hwnd)
-                    win32gui.EnumWindows(visit, None)
-                    for hwnd in found:
+                    for hwnd in windows(fixture, owned):
                         if match_screen(hwnd, COLORS[which], root / f"frame-{i}.png"):
                             return hwnd
                 hwnd = wait_for(content)
-                code = launch.wait(timeout=5)
                 if not hwnd:
-                    raise RuntimeError(f"Could not capture known pixels from preview {i+1}; launcher exit {code}")
+                    raise RuntimeError(f"Could not verify pixels after test Space {i+1}")
                 ms = (time.perf_counter() - start) * 1000
                 closed = time.perf_counter()
                 subprocess.run([str(launcher), "--close"], cwd=package, timeout=5, check=True)
                 if not wait_for(lambda: not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd), 3):
                     raise RuntimeError("CLI close did not dismiss the preview")
+                if not wait_for(lambda: win32gui.GetForegroundWindow() == window.HWND, 2):
+                    win32gui.SetForegroundWindow(window.HWND)
                 time.sleep(max(0, closed + .3 - time.perf_counter()))
                 report["trials"].append(dict(fixture=fixture.name, pixels_verified_ms=round(ms, 1),
                                              sampled_peak=peak, after_300ms=memory(package_processes(package))))
-    finally:
-        if tray.poll() is None:
-            try:
-                subprocess.run([str(path), "--stop"], cwd=package, timeout=5, check=True)
-                tray.wait(timeout=5)
-            finally:
-                if tray.poll() is None:
-                    tray.terminate()
+        finally:
+            if tray.poll() is None:
+                try:
+                    command("--stop")
                     tray.wait(timeout=5)
+                finally:
+                    if tray.poll() is None:
+                        tray.terminate()
+                        tray.wait(timeout=5)
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--root", required=True, type=Path)
     p.add_argument("--package", type=lambda s: Path(s).resolve())
+    p.add_argument("--release-guard", action="store_true")
     a = p.parse_args()
     a.root.mkdir(exist_ok=True, parents=True)
     report = desktop_identity()
@@ -176,17 +210,20 @@ def main():
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
                 f.write(f"eligible={str(eligible).lower()}\n")
         return
-    report.update(explorer=False, launch_count=0, trials=[])
+    report.update(explorer=False, space_sent=0, trials=[], observed_titles=[],
+                  entry="shipping-negative" if a.release_guard else "test-only-explorer-space")
     try:
         if not eligible:
             raise RuntimeError("Input desktop is not usable")
-        product_probe(a.root, a.package, report)
+        product_probe(a.root, a.package, report, a.release_guard)
         report["status"] = "tested"
     except Exception as e:
         report.update(status="blocked", error=repr(e))
     finally:
         (a.root / "probe.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(json.dumps(report))
+    if report["status"] != "tested":
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

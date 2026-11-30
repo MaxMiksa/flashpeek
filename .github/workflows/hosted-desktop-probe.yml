@@ -42,10 +42,18 @@ jobs:
         if: steps.preflight.outputs.eligible == 'true'
         shell: powershell
         run: .\scripts\Build-Preview.ps1 -NshExe "$env:NSH_EXE" -OutputDir .\dist
-      - name: Open through production CLI and check fixture pixels
+      - name: Verify release guard and test tagged Space
         if: steps.preflight.outputs.eligible == 'true'
         shell: pwsh
-        run: python scripts/benchmark/probe_hosted_desktop.py --root "$env:RUNNER_TEMP/flashpeek-desktop-probe" --package dist/FlashPeek
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'flashpeek-desktop-probe'
+          $ws = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'flashpeek-test-package')).FullName
+          python scripts/benchmark/probe_hosted_desktop.py --root "$root/release" --package dist/FlashPeek --release-guard
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\scripts\benchmark\Prepare-Isolated.ps1 -PackageDir .\dist\FlashPeek -Workspace $ws -EnableBenchmarkSpace
+          python scripts/benchmark/probe_hosted_desktop.py --root "$root/test-space" --package "$ws/isolated/FlashPeek"
+          exit $LASTEXITCODE
       - name: Upload probe evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f

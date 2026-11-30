@@ -5,6 +5,12 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <cwchar>
+#if defined(PREVIEW_TEST_INJECT_SPACE)
+#ifndef PREVIEW_TEST_LISTENER
+#error Benchmark Space requires the isolated test listener.
+#endif
+#include <cstdlib>
+#endif
 #include <string>
 #include "../PreviewIcon.h"
 #include "../ShellIconTheme.h"
@@ -91,11 +97,38 @@ void CALLBACK focusChanged(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD)
     if (InterlockedCompareExchange(&state->watchFocus, 0, 0)) SetEvent(hostWake);
 }
 
+#ifdef PREVIEW_TEST_INJECT_SPACE
+ULONG_PTR benchmarkSetting(const wchar_t* name) {
+    wchar_t value[17]{};
+    const DWORD size = GetEnvironmentVariableW(name, value, ARRAYSIZE(value));
+    if (!size || size >= ARRAYSIZE(value)) return 0;
+    for (DWORD i = 0; i < size; ++i) {
+        const wchar_t ch = value[i];
+        if (!((ch >= L'0' && ch <= L'9') || (ch >= L'a' && ch <= L'f'))) return 0;
+    }
+    return static_cast<ULONG_PTR>(std::wcstoull(value, nullptr, 16));
+}
+
+bool benchmarkSpace(const KBDLLHOOKSTRUCT& input) {
+    // This is test routing, not authentication. The runner owns the window,
+    // synthetic fixtures and separate listener; none of this exists in release builds.
+    static const auto marker = benchmarkSetting(L"FLASHPEEK_BENCH_KEY_TAG");
+    static const auto root = reinterpret_cast<HWND>(benchmarkSetting(L"FLASHPEEK_BENCH_EXPLORER_HWND"));
+    return marker && root && input.vkCode == VK_SPACE && input.dwExtraInfo == marker &&
+        !(input.flags & LLKHF_LOWER_IL_INJECTED) && GetForegroundWindow() == root &&
+        (named(root, L"CabinetWClass") || named(root, L"ExploreWClass"));
+}
+#endif
+
 LRESULT CALLBACK keyboard(int code, WPARAM kind, LPARAM data) {
     if (code == HC_ACTION) {
         const auto& input = *reinterpret_cast<KBDLLHOOKSTRUCT*>(data);
         int key = static_cast<int>(input.vkCode);
-        if (!(input.flags & LLKHF_INJECTED) && (key == VK_SPACE || key == VK_ESCAPE)) {
+        if ((!(input.flags & LLKHF_INJECTED)
+#ifdef PREVIEW_TEST_INJECT_SPACE
+            || benchmarkSpace(input)
+#endif
+            ) && (key == VK_SPACE || key == VK_ESCAPE)) {
             if (kind == WM_KEYDOWN || kind == WM_SYSKEYDOWN) {
                 if (gesture.down(key, [&] {
                     if ((input.flags & LLKHF_ALTDOWN) || hasModifiers() || !capture(captured) ||
