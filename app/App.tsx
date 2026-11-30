@@ -736,7 +736,7 @@ function App() {
       if (pid && item() === f && await optionalStat(offer)) {
         if (item() !== f) return;
         await writeFile(join(folder, "focus-ready"), pid);
-        // The launcher gives the still-hidden window focus, then shows it.
+        // The launcher shows the prepared window, then hands off focus.
         // A cancelled/old launcher can never leave a rendered preview hidden.
         const deadline = Date.now() + 240;
         while (item() === f && !win.state()?.visible && Date.now() < deadline &&

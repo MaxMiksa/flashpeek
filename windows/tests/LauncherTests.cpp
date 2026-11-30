@@ -257,16 +257,18 @@ bool foregroundActivation() {
         preview_launch::ForegroundIntent intent;
         HWND active, target, other;
         std::string calls;
-        bool pinned{}, canActivate{}, hasKeys{}, visible{true}, prepared{}, activateWhileHidden{};
+        bool pinned{}, canActivate{}, hasKeys{}, shown{true}, prepared{}, cannotShow{};
         bool switchOnRaise{}, switchOnActivation{}, correctFlags{true};
-        bool allowed() const { return (visible || prepared) && intent.permits(active, target); }
+        bool allowed() const { return (shown || prepared) && intent.permits(active, target); }
+        bool visible() const { return shown; }
         bool topmost() const { return pinned; }
         bool position(HWND after, UINT flags) {
             const auto expected = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
                 (after == HWND_NOTOPMOST ? 0 : SWP_SHOWWINDOW);
             correctFlags &= flags == static_cast<UINT>(expected);
             calls += after == HWND_TOPMOST ? 'T' : after == HWND_NOTOPMOST ? 'N' : after == HWND_TOP ? 'S' : '?';
-            if (flags & SWP_SHOWWINDOW) visible = true;
+            if ((flags & SWP_SHOWWINDOW) && cannotShow) return false;
+            if (flags & SWP_SHOWWINDOW) shown = true;
             if (after == HWND_TOPMOST && switchOnRaise) switchAway();
             return true;
         }
@@ -274,7 +276,11 @@ bool foregroundActivation() {
         bool activate() {
             calls += 'F';
             if (switchOnActivation) switchAway();
-            else if (canActivate && (visible || activateWhileHidden)) enter();
+            else if (!shown) {
+                enter(); // A transient foreground event from a hidden window.
+                active = intent.source;
+                intent.observe(active, false);
+            } else if (canActivate) enter();
             return foreground();
         }
         void activateFromSource() { calls += 'A'; }
@@ -286,10 +292,10 @@ bool foregroundActivation() {
     const auto fresh = [&] { return Window{{source}, source, target, other, {}}; };
     using preview_launch::raiseReadyWindow;
     auto cold = fresh();
-    cold.visible = false;
+    cold.shown = false;
     raiseReadyWindow(cold);
     if (!cold.calls.empty()) return false;
-    cold.visible = cold.canActivate = cold.hasKeys = true;
+    cold.shown = cold.canActivate = cold.hasKeys = true;
     raiseReadyWindow(cold);
     if (!cold.correctFlags || cold.calls != "TFN") return false;
 
@@ -325,28 +331,17 @@ bool foregroundActivation() {
     raiseReadyWindow(switched);
     if (switched.calls != "TFN") return false;
 
-    using preview_launch::revealReadyWindow;
     auto firstShow = fresh();
-    firstShow.visible = false;
+    firstShow.shown = false;
     firstShow.prepared = firstShow.canActivate = true;
-    revealReadyWindow(firstShow);
-    if (!firstShow.correctFlags || !firstShow.foreground() || firstShow.calls != "FATFKN") return false;
-    auto earlyFocus = fresh();
-    earlyFocus.visible = false;
-    earlyFocus.prepared = earlyFocus.canActivate = earlyFocus.activateWhileHidden = earlyFocus.hasKeys = true;
-    revealReadyWindow(earlyFocus);
-    if (!earlyFocus.correctFlags || !earlyFocus.visible || earlyFocus.calls != "FS") return false;
-    auto deniedShow = fresh();
-    deniedShow.visible = false;
-    deniedShow.prepared = true;
-    revealReadyWindow(deniedShow);
-    if (!deniedShow.correctFlags || !deniedShow.visible || deniedShow.calls != "FATFAN") return false;
-    auto switchedBeforeShow = fresh();
-    switchedBeforeShow.visible = false;
-    switchedBeforeShow.prepared = true;
-    switchedBeforeShow.canActivate = switchedBeforeShow.switchOnActivation = true;
-    revealReadyWindow(switchedBeforeShow);
-    return !switchedBeforeShow.visible && switchedBeforeShow.calls == "F";
+    raiseReadyWindow(firstShow);
+    if (!firstShow.correctFlags || !firstShow.visible() || !firstShow.foreground() ||
+        firstShow.intent.abandoned || firstShow.calls != "TFKN") return false;
+    auto failedShow = fresh();
+    failedShow.shown = false;
+    failedShow.prepared = failedShow.cannotShow = true;
+    raiseReadyWindow(failedShow);
+    return !failedShow.visible() && !failedShow.intent.abandoned && failedShow.calls == "T";
 }
 
 static bool observerInheritsNativeEnvironment() {

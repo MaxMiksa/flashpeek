@@ -503,7 +503,7 @@ struct ActivationWatch {
     }
     bool forwarded() const { return child && !exact && WaitForSingleObject(child, 0) == WAIT_OBJECT_0; }
     bool candidate(HWND window) const {
-        if (window == presenting) return true; // Selected and validated before activating it while hidden.
+        if (window == presenting) return true; // Selected and validated for this handoff.
         if (!IsWindowVisible(window)) return false;
         DWORD pid = 0, reusedPid = 0;
         GetWindowThreadProcessId(window, &pid);
@@ -723,8 +723,9 @@ struct ReadyWindow {
     }
     bool allowed() {
         return watch.permits(window) && !terminal(folder, alreadyRecycling) &&
-            (preparingToShow || IsWindowVisible(window)) && !IsIconic(window) && !IsHungAppWindow(window) && stillOurs();
+            (preparingToShow || visible()) && !IsIconic(window) && !IsHungAppWindow(window) && stillOurs();
     }
+    bool visible() const { return IsWindowVisible(window) != FALSE; }
     bool topmost() const { return (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }
     bool position(HWND after, UINT flags) const {
         return stillOurs(after == HWND_NOTOPMOST) && SetWindowPos(window, after, 0, 0, 0, 0, flags);
@@ -772,12 +773,12 @@ void activate(ActivationWatch& watch, const std::wstring& folder, bool alreadyRe
     watch.offer.value = INVALID_HANDLE_VALUE;
     Change changes(folder);
     const auto deadline = GetTickCount64() + 10000; // Match the broker's presentation budget.
-    bool revealAttempted = false;
+    bool revealed = false;
     for (;;) {
         watch.refresh();
         if (watch.intent.abandoned || terminal(folder, alreadyRecycling)) return;
         const bool presented = exists(folder + L"presented");
-        if (presented && revealAttempted) return;
+        if (presented && revealed) return;
         const DWORD preparedPid = offer.value == INVALID_HANDLE_VALUE ? 0 : readRunnerMarker(folder + L"focus-ready");
         if (!presented && preparedPid) {
             if (const auto window = watch.readyWindow(true)) {
@@ -787,12 +788,12 @@ void activate(ActivationWatch& watch, const std::wstring& folder, bool alreadyRe
                     if (ready.allowed()) {
                         watch.presenting = window;
                         watch.grant(owner, window);
-                        preview_launch::revealReadyWindow(ready);
+                        preview_launch::raiseReadyWindow(ready);
                         CloseHandle(offer.value);
                         offer.value = INVALID_HANDLE_VALUE;
                         // The app still acknowledges the visible window. Cold
                         // launches use that marker to certify the receiver.
-                        revealAttempted = IsWindowVisible(window);
+                        revealed = ready.visible();
                         continue;
                     }
                     if (watch.intent.abandoned) return;

@@ -28,29 +28,17 @@ void focusReadyWindow(Window& window) {
     if (window.allowed() && window.foreground() && !window.hasKeyboardFocus()) window.focusActiveWindow();
 }
 
-// Raise independently of focus permission. Keep the temporary level until
-// after activation, then unwind it even if the user switches or hides the window.
+// Make the window visible before touching focus. Activating it while hidden
+// can briefly enter the viewer and bounce back to the source, which looks
+// just like the user leaving the preview to the foreground watcher.
 template <class Window>
 void raiseReadyWindow(Window& window) {
     if (!window.allowed()) return;
     const bool topmost = window.topmost();
     constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     const bool raised = window.position(HWND_TOPMOST, flags | SWP_SHOWWINDOW);
-    focusReadyWindow(window);
+    if (window.visible()) focusReadyWindow(window);
+    // Unwind our temporary level even if the user switches or hides the window.
     if (raised && !topmost) window.position(HWND_NOTOPMOST, flags);
-}
-
-// Prefer handing off input before showing. If Windows won't activate a hidden
-// viewer, raise it without activation and retry once it's visible.
-template <class Window>
-void revealReadyWindow(Window& window) {
-    focusReadyWindow(window);
-    if (!window.allowed()) return;
-    if (window.foreground() &&
-        window.position(HWND_TOP, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE)) {
-        focusReadyWindow(window);
-        return;
-    }
-    raiseReadyWindow(window);
 }
 }
