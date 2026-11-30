@@ -1,0 +1,93 @@
+name: FlashPeek Benchmark
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Previous version (tag, branch, or commit SHA)
+        required: true
+        type: string
+      candidate:
+        description: New version (tag, branch, or commit SHA); blank = this workflow's commit
+        required: false
+        type: string
+      trials:
+        description: Paired attempts per fixture (20–40)
+        default: 20
+        type: number
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flashpeek-hosted-benchmark
+  cancel-in-progress: false
+
+jobs:
+  backend:
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ci/manual-benchmark')
+    name: Paired Windows backend benchmark
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve versions and build both backends
+        shell: pwsh
+        env:
+          BENCH_BASELINE: ${{ inputs.baseline || 'v0.2.0' }}
+          BENCH_CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-Commit([string]$ref) {
+            if ($ref -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$') { throw "Use a tag, branch or commit SHA." }
+            foreach ($name in @("refs/tags/$ref", "refs/remotes/origin/$ref", $ref)) {
+              $sha = git rev-parse --verify --quiet --end-of-options "$name^{commit}"
+              if ($LASTEXITCODE -eq 0 -and $sha -cmatch '^[0-9a-f]{40}$') { return $sha }
+            }
+            throw "Requested version could not be resolved: $ref"
+          }
+          $a = Get-Commit $env:BENCH_BASELINE
+          $ref = if ($env:BENCH_CANDIDATE) { $env:BENCH_CANDIDATE } else { $env:GITHUB_SHA }
+          $b = Get-Commit $ref
+          if ($a -eq $b) { throw 'Baseline and candidate must differ.' }
+          foreach ($side in 'baseline','candidate') {
+            $sha = if ($side -eq 'baseline') { $a } else { $b }
+            $src = Join-Path $env:RUNNER_TEMP "bench-$side-src"
+            git worktree add --quiet --detach $src $sha
+            if ($LASTEXITCODE -ne 0) { throw "Checkout failed: $side" }
+            & .\scripts\benchmark\Build-HostedBackend.ps1 -SourceDir $src -OutputDir (Join-Path $env:RUNNER_TEMP "bench-$side")
+          }
+          "BENCH_BASE_SHA=$a" >> $env:GITHUB_ENV
+          "BENCH_CANDIDATE_SHA=$b" >> $env:GITHUB_ENV
+      - name: Prepare fixture tools
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --version=8.0.1 --yes --no-progress --source=https://community.chocolatey.org/api/v2/
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          ffmpeg -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run paired comparison
+        shell: pwsh
+        env:
+          BENCH_TRIALS: ${{ inputs.trials || 20 }}
+        run: |
+          if ($env:BENCH_TRIALS -notmatch '^(2[0-9]|3[0-9]|40)$') { throw 'Select 20–40 trials.' }
+          python -m pip install --disable-pip-version-check -r scripts/benchmark/requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/benchmark/hosted_backend.py --baseline "$env:RUNNER_TEMP/bench-baseline" --candidate "$env:RUNNER_TEMP/bench-candidate" --baseline-sha "$env:BENCH_BASE_SHA" --candidate-sha "$env:BENCH_CANDIDATE_SHA" --trials "$env:BENCH_TRIALS" --output "$env:RUNNER_TEMP/flashpeek-benchmark-report"
+          exit $LASTEXITCODE
+      - name: Upload comparison and raw samples
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: FlashPeek-Benchmark
+          path: ${{ runner.temp }}/flashpeek-benchmark-report
+          if-no-files-found: warn
+          retention-days: 90
