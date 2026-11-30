@@ -2,19 +2,29 @@ import { computed, effect, List, reduceMotion, signal, Text, untracked, View } f
 import { Button } from "nsh/base";
 import { buildMarkdownOutline, visibleOutlineRows, type OutlineRow } from "../markdown-outline-tree";
 import type { OutlineEntry } from "../markdown-preview-plan";
-import { Icon } from "./PreviewChrome";
-import { chrome, motion, palette, radius, space, type } from "./preview-theme";
+import { chrome, motion, outline, palette, radius, space, type } from "./preview-theme";
 
 const rowHeight = chrome.control;
 const middle = rowHeight / 2;
 const disclosureWidth = space.lg + space.xs;
 const indent = space.md;
 const guideX = (depth: number) => depth * indent + disclosureWidth / 2;
-const guideWidth = 1;
+const guideWidth = outline.guideWidth;
+const nodeSlot = {width:disclosureWidth,flexShrink:0,alignItems:"center",justifyContent:"center"} as const;
+const headingColor = (depth: number) => depth === 0 ? palette.fg : depth === 1 ? palette.secondary : palette.muted;
 const pressed = {backgroundColor:palette.pressed};
 const focus = {outlineColor:palette.focus,outlineStyle:"solid",outlineWidth:2,outlineOffset:-2} as const;
-const transition = (property: "background-color" | "opacity") => ({transitionProperty:property,
+const fade = () => ({transitionProperty:"background-color",
   transitionDuration:reduceMotion() ? 0 : motion.hide,transitionTimingFunction:motion.easeOut});
+
+function OutlineDot(props: { depth: number; halo?: boolean }) {
+  return <View accessibilityElementsHidden style={{width:outline.halo,height:outline.halo,borderRadius:outline.halo / 2,
+    alignItems:"center",justifyContent:"center",pointerEvents:"none",
+    backgroundColor:props.halo ? palette.outlineHalo : palette.transparent,...fade()}}>
+    <View style={{width:outline.dot,height:outline.dot,borderRadius:outline.dot / 2,
+      backgroundColor:headingColor(props.depth)}}/>
+  </View>;
+}
 
 function ancestors(row: OutlineRow): OutlineRow[] {
   const branches: OutlineRow[] = [];
@@ -26,7 +36,7 @@ function GuideLine(props: { branch: OutlineRow; hovered?: OutlineRow; top: numbe
   const active = () => props.branch === props.hovered || props.branch === props.hovered?.parent;
   return <View style={{position:"absolute",left:guideX(props.branch.depth) - guideWidth / 2,
     top:props.top,bottom:0,width:guideWidth,backgroundColor:active() ? palette.outlineGuideActive : palette.outlineGuide,
-    ...transition("background-color")}}/>;
+    ...fade()}}/>;
 }
 
 function BranchGuides(props: { row: OutlineRow; expanded: boolean; hovered?: OutlineRow }) {
@@ -35,7 +45,7 @@ function BranchGuides(props: { row: OutlineRow; expanded: boolean; hovered?: Out
       {branch => <GuideLine branch={branch()} hovered={props.hovered} top={0}/>}
     </Each>
     <If when={props.expanded}>
-      <GuideLine branch={props.row} hovered={props.hovered} top={middle + space.sm}/>
+      <GuideLine branch={props.row} hovered={props.hovered} top={middle + outline.dot / 2 + outline.guideGap}/>
     </If>
   </View>;
 }
@@ -69,7 +79,8 @@ export function MarkdownOutline(props: { entries: OutlineEntry[]; open: boolean;
         onMouseLeave={clearHover} onScroll={clearHover}
         style={{flex:1,marginTop:chrome.control,overflow:"hidden"}} contentStyle={{padding:space.xs}}>
         {row => {
-          const expanded = () => row().hasChildren && !collapsed().has(row().section);
+          const folded = () => row().hasChildren && collapsed().has(row().section);
+          const expanded = () => row().hasChildren && !folded();
           const disclosureLabel = () => expanded() ? (props.zh ? `收起 ${row().label}` : `Collapse ${row().label}`) :
             (props.zh ? `展开 ${row().label}` : `Expand ${row().label}`);
           const hover = () => hoveredRow.set(row());
@@ -77,20 +88,20 @@ export function MarkdownOutline(props: { entries: OutlineEntry[]; open: boolean;
             onMouseLeave={() => { if (hoveredRow() === row()) clearHover(); }}
             style={{height:rowHeight,flexDirection:"row",paddingLeft:row().depth * indent}}>
             <View accessibilityElementsHidden style={{position:"absolute",top:0,left:0,right:0,bottom:0,
-              pointerEvents:"none",borderRadius:radius.control,backgroundColor:palette.hover,
-              opacity:hoveredRow() === row() ? 0.5 : 0,...transition("opacity")}}/>
+              pointerEvents:"none",borderRadius:radius.control,
+              backgroundColor:hoveredRow() === row() ? palette.outlineHover : palette.transparent,...fade()}}/>
             <BranchGuides row={row()} expanded={expanded()} hovered={hoveredRow()}/>
-            <If when={row().hasChildren} else={<View style={{width:disclosureWidth,flexShrink:0}}/>}>
+            <If when={row().hasChildren} else={<View style={nodeSlot}><OutlineDot depth={row().depth}/></View>}>
               <Button accessibilityLabel={disclosureLabel()} onPress={() => toggle(row().section)}
-                style={{width:disclosureWidth,flexShrink:0,alignItems:"center",justifyContent:"center",borderRadius:radius.control}}
-                activeStyle={pressed} focusVisibleStyle={focus}>
-                <Icon name={expanded() ? "disclosureDown" : "next"} size={12}/>
+                style={{...nodeSlot,borderRadius:radius.control,backgroundColor:palette.transparent,...fade()}}
+                hoverStyle={{backgroundColor:palette.outlineHover}} activeStyle={pressed} focusVisibleStyle={focus}>
+                <OutlineDot depth={row().depth} halo={folded()}/>
               </Button>
             </If>
             <Button accessibilityLabel={row().label} onPress={() => props.onJump(row().section)}
               style={{flex:1,minWidth:0,paddingLeft:0,paddingRight:space.xs,justifyContent:"center",borderRadius:radius.control}}
               activeStyle={pressed} focusVisibleStyle={focus}>
-              <Text style={{color:row().depth === 0 ? palette.fg : row().depth === 1 ? palette.secondary : palette.muted,
+              <Text style={{color:headingColor(row().depth),
                 fontSize:type.chrome,numberOfLines:1}}>{row().label}</Text>
             </Button>
           </View>;
