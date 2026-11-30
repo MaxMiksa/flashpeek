@@ -214,9 +214,9 @@ function App() {
   let rootView:ViewRef | undefined;
   let needsKeyTarget = false;
   let openingSize = minWindow;
+  let openingPlacement: OpeningPlacement | undefined;
   let rootBase = minWindow, sidebar = 0, railBase:typeof minWindow | undefined;
   const railWidth = signal(0), nestedArrowKeys = signal(false);
-  let openingPlacement: OpeningPlacement | undefined;
   let windowBase = minWindow;
   let tableRevision: ReturnType<typeof delimitedRevision> | undefined;
   let serial = 0, lastRequest = "", timer: ReturnType<typeof setTimeout>;
@@ -268,13 +268,13 @@ function App() {
       const {frame:current,work} = anchor;
       openingPlacement = undefined;
       cancelAnimationFrame(resizeFrame);
+      resizeFrame = undefined;
       const target = sidebarSize({width:windowBase.width * factor,height:windowBase.height * factor},sidebar * factor,work.size);
       const frame = previewFrame(target,current,work,minWindow,1);
       railBase = undefined;
       railWidth.set(sidebar);
       win.set({minSize:{width:Math.min(work.size.width, minWindow.width),height:Math.min(work.size.height,minWindow.height)}});
       win.setBounds(frame);
-      resizeFrame = undefined;
       updateVisualZoom({...frame.size,width:Math.max(1,frame.size.width - sidebar * factor)},factor);
     } else if (!anchor) updateVisualZoom(windowBase,factor);
     zoom.set(percent);
@@ -453,13 +453,13 @@ function App() {
     clearTimeout(updateTimer);
     cancelAnimationFrame(resizeFrame);
     resizeFrame = undefined;
+    openingPlacement = undefined;
     if (draft) clearTimeout(draft.timer);
     draft = undefined;
     sourceEditor = undefined;
     tableRevision = undefined;
     paintedRequest = "";
     awaitingPresentation = undefined;
-    openingPlacement = undefined;
     needsKeyTarget = false;
     batch(() => {
       resetChrome();
@@ -907,6 +907,7 @@ function App() {
         win.set({minSize:{width:Math.min(openingSize.width,minWindow.width),height:Math.min(openingSize.height,minWindow.height)}});
         cancelAnimationFrame(resizeFrame);
         resizeFrame = undefined;
+        openingPlacement = frame && work ? {frame,work,previous:state?.bounds} : undefined;
         if (frame) win.setBounds(frame);
         else {
           win.setBounds({size});
@@ -948,7 +949,6 @@ function App() {
       if (old) positionWindow();
       firstWindow = false;
       needsKeyTarget = true;
-        openingPlacement = frame && work ? {frame,work,previous:state?.bounds} : undefined;
       win.set({title: next.name + " — FlashPeek"});
       if (!handoff && !deferShow) win.show();
       requestAnimationFrame(() => {
