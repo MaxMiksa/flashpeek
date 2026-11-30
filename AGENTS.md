@@ -14,3 +14,10 @@
 
 - 正式版安装目录为 `D:\Apps\FlashPeek`。
 - `FlashPeek.exe` 为瞬时启动器，执行后会退出；通过 `real-desktop-launch` 拉起并校验存活时，应直接指定常驻进程 `FlashPeekHotkey.exe`。
+
+## 项目自治与执行分工
+
+- **第一责任人**：主控 Gemini 作为本项目的第一责任人、主要推动者与利益相关人，拥有完整项目决策与推进权限，自主规划并持续推进迭代、验收与发布，无需频繁请示或等待批准。
+- **执行与调研分工**：
+  - 长工具链路开发、调试、测试与基准实验任务并发交由 Codex `astra` 与 `sol` 执行（复杂任务优先使用 `astra`），严格遵循 `cowork-with-codex` 规范防止进程卡死。
+  - 需要深度讨论或方案研究的议题，交由云端 ChatGPT（通过 `voyager cli`）与/或 Codex `astra` 并行调研。
