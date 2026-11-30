@@ -16,7 +16,7 @@ import win32con
 import win32gui
 import win32process
 
-from explorer_hotkey import explorer, select
+from explorer_hotkey import explorer, key, select
 from observe_windows import api, session, set_dpi, user
 
 COLORS = [((245, 37, 177), (37, 231, 126)), ((44, 89, 246), (247, 135, 31))]
@@ -126,7 +126,6 @@ def product_probe(root, package, report, release_guard):
         return found
 
     path = package / "FlashPeekHotkey.exe"
-    launcher = package / "FlashPeek.exe"
     with explorer(sources) as window:
         if not wait_for(lambda: win32gui.GetForegroundWindow() == window.HWND, 12):
             raise RuntimeError("Fixture Explorer window never became foreground")
@@ -172,15 +171,26 @@ def product_probe(root, package, report, release_guard):
                 if not hwnd:
                     raise RuntimeError(f"Could not verify pixels after test Space {i+1}")
                 ms = (time.perf_counter() - start) * 1000
+                row = dict(fixture=fixture.name, pixels_verified_ms=round(ms, 1), sampled_peak=peak)
+                report["trials"].append(row)
+                def hidden():
+                    return not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd)
                 closed = time.perf_counter()
-                subprocess.run([str(launcher), "--close"], cwd=package, timeout=5, check=True)
-                if not wait_for(lambda: not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd), 3):
-                    raise RuntimeError("CLI close did not dismiss the preview")
+                if win32gui.GetForegroundWindow() == hwnd:
+                    key(win32con.VK_ESCAPE, {hwnd})
+                    row["close_method"] = "viewer-escape"
+                if not row.get("close_method") or not wait_for(hidden, 1.5):
+                    if win32process.GetWindowThreadProcessId(hwnd)[1] not in package_processes(package):
+                        raise RuntimeError("Refusing to close a non-test window")
+                    closed = time.perf_counter()
+                    win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+                    row["close_method"] = "test-window-close"
+                if not wait_for(hidden, 3):
+                    raise RuntimeError("Test viewer did not close")
+                time.sleep(max(0, closed + .3 - time.perf_counter()))
+                row["after_300ms"] = memory(package_processes(package))
                 if not wait_for(lambda: win32gui.GetForegroundWindow() == window.HWND, 2):
                     win32gui.SetForegroundWindow(window.HWND)
-                time.sleep(max(0, closed + .3 - time.perf_counter()))
-                report["trials"].append(dict(fixture=fixture.name, pixels_verified_ms=round(ms, 1),
-                                             sampled_peak=peak, after_300ms=memory(package_processes(package))))
         finally:
             if tray.poll() is None:
                 try:
