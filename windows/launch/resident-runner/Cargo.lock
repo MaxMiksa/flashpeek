@@ -2069,8 +2069,11 @@ version = "0.1.0"
 dependencies = [
  "nsh-base",
  "nsh-core",
+ "nsh-engine",
  "nsh-platform-windows",
  "nsh-windows-app",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]
@@ -3990,4 +3993,3 @@ checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
 dependencies = [
  "zune-core",
 ]
-

@@ -146,3 +146,11 @@ test("small worksheet fits with chrome and rails widen around the existing cente
   assert.deepEqual(previewWindowSize({panel:{width:9999,height:9999}},work.size),{width:1200,height:750});
   assert.equal(sidebarSize(panel,9999,work.size).width,1200);
 });
+
+test("idle handoff never authorizes closing an open, dirty or newly requested document", async () => {
+  const app = await source("./App.tsx");
+  const guard = app.slice(app.indexOf('if (arg === "--preview-retire-idle")'),app.indexOf('if (arg === "--preview-resident"'));
+  assert.match(guard,/resident && !item\(\) && !draft && !reading && !queued && !recycle/);
+  assert.match(guard,/standby\.cancel\(\)\.then\([\s\S]*?ticket === serial && !item\(\) && !reading && !queued && !draft\) Application\.quit\(\)/);
+  assert.doesNotMatch(guard,/hide\(|releaseContent\(/);
+});

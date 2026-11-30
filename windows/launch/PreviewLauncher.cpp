@@ -4,6 +4,8 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include <psapi.h>
+#include <functional>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -458,6 +460,10 @@ bool sendInstance(HWND window, std::string& packet) {
         SMTO_ABORTIFHUNG | SMTO_BLOCK, 1500, &result) && result == 1;
 }
 
+#ifndef PREVIEW_LAUNCHER_TEST
+bool residentListener(const std::wstring& installed);
+#endif
+#include "IdleReplacement.inl"
 #include "RequestChangeHints.inl"
 
 #ifndef PREVIEW_LAUNCHER_TEST
@@ -572,8 +578,6 @@ std::wstring monitorHint(HWND source);
 
 // No file protocol can be waiting on an unused prewarm. Arm its observer
 // on the first real dispatch instead of keeping another executable idle.
-constexpr wchar_t deferredObserver[] = L"Preview.Launcher.DeferredHints.v1";
-
 void armDeferredHints(const std::wstring& runner, HWND receiver, LPWCH environment = nullptr) {
     if (!receiver) return;
     DWORD pid = 0;
@@ -762,12 +766,18 @@ int launch(int count, wchar_t** args) try {
     if (!length || length >= executable.size()) return 1;
     executable.resize(length);
     const auto installed = executable.substr(0, executable.rfind(L'\\') + 1);
-    if (count == 4 && std::wstring_view(args[1]) == L"--internal-request-hints") {
+    if (count == 4 && (std::wstring_view(args[1]) == L"--internal-request-hints" ||
+                       std::wstring_view(args[1]) == L"--internal-idle-replace")) {
         wchar_t *endPid{}, *endBirth{};
         const auto pid = wcstoul(args[2], &endPid, 10);
         const auto birth = _wcstoui64(args[3], &endBirth, 10);
         if (!pid || *endPid || !birth || *endBirth) return 2;
-        return observeRequestChanges(installed + L"Preview.Runner.exe", pid, birth);
+        if (std::wstring_view(args[1]) == L"--internal-request-hints")
+            return observeRequestChanges(installed + L"Preview.Runner.exe", pid, birth);
+        const auto data=knownFolder(FOLDERID_RoamingAppData), app=data+L"\\dev.preview.windows",root=app+L"\\requests";
+        Handle old(OpenProcess(PROCESS_QUERY_INFORMATION|SYNCHRONIZE,FALSE,pid));
+        return old.value && processBirth(old.value)==birth && isRunner(pid,installed+L"Preview.Runner.exe") &&
+            !data.empty() && plainDirectory(app) && plainDirectory(root) && replaceIdle(installed,root,data,old.value,pid) ? 0 : 1;
     }
     preview_launch::Arguments arguments;
     if (!preview_launch::parseArguments(count, args, arguments)) {
@@ -783,6 +793,15 @@ int launch(int count, wchar_t** args) try {
     Request request{};
     const auto runner = installed + L"Preview.Runner.exe";
     const bool resident = residentListener(installed);
+    // Mode changes and requests share the routing lease, never each other's
+    // lock. A replacement cannot commit across startup, forwarding or pin routing.
+    const bool validRoot = !data.empty() && plainDirectory(app) && plainDirectory(root);
+    RouteLease dispatch(root,false,validRoot);
+    if (validRoot && !dispatch) return 1; // Never bypass a concurrent publication.
+    if (dispatch) {
+        if (const auto receiver=findReceiver(runner))
+            SetPropW(receiver,idleEpoch,ULongToHandle(GetCurrentProcessId()));
+    }
     if (sync) {
         // Never forward a prewarm launch into a live window. A mode hint changes
         // only its next idle policy; it cannot show, replace or dismiss content.

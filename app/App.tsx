@@ -164,6 +164,10 @@ function saveLabel(status: SaveStatus, zh: boolean, manual: boolean) {
 function App() {
   const win = currentWindow();
   const item = signal<Item | null>(null);
+  const primingShell = signal(process.env.PREVIEW_RESIDENT === "renew");
+  // Only a render model, never an active item or a filesystem request. Prepare
+  // the real text layout and toolbar glyphs on the hidden successor.
+  const emptyShell: Item = {request:"",name:"",size:0,openable:false,locatable:false,zh:false,body:""};
   const saveStatus = signal<SaveStatus>("editable");
   const pinned = signal(false);
   const zoom = signal(100), visualZoom = signal(unscaledVisual);
@@ -877,6 +881,7 @@ function App() {
       if (!old) positionWindow();
       activateSessionParts(request,next.sessionParts);
       batch(() => {
+        primingShell.set(false);
         resetChrome();
         if (settings.revision === preferenceRevision) {
           if (settings.value) {
@@ -928,6 +933,16 @@ function App() {
   Application.on("secondInstance", ({ args }) => {
     const arg = args[0];
     if (arg === "--preview-files-changed") { notifyRequestChange(); return; }
+    if (arg === "--preview-retire-idle") {
+      // A native handoff never authorizes dismissal of a live document.
+      if (resident && !item() && !draft && !reading && !queued && !recycle) {
+        const ticket = serial;
+        void standby.cancel().then(() => {
+          if (ticket === serial && !item() && !reading && !queued && !draft) Application.quit();
+        });
+      }
+      return;
+    }
     if (arg === "--preview-resident" || arg === "--preview-release") {
       const next = standbyMs > 0 && arg === "--preview-resident";
       if (next === resident) return;
@@ -1009,10 +1024,17 @@ function App() {
       [key, () => { if (key.startsWith("alt+") || !editorFocused()) navigate(direction); }])),
       {when:"notEditing", repeat:true});
   });
-  if (!reading && process.env.PREVIEW_RESIDENT === "prewarm") {
+  if (!reading && (process.env.PREVIEW_RESIDENT === "prewarm" || primingShell())) {
     // NSH's implicit content window is separate from its hidden IPC host.
     win.hide();
-    void standby.enter(() => serial === 0 && !item(), false, resident);
+    const ready = () => { void standby.enter(() => serial === 0 && !item(), false, resident); };
+    if (primingShell()) {
+      // A real hidden resize initializes the native text surface and its swap
+      // chain (WM_SIZE); mounting an editor alone does not allocate that surface.
+      win.setBounds({size:previewWindowSize({body:"",markdown:false,lineNumbers:false})});
+      requestAnimationFrame(() => requestAnimationFrame(ready));
+    }
+    else ready();
   }
   else if (!reading) arm();
 
@@ -1025,7 +1047,7 @@ function App() {
     onLayout={({bounds}) => { viewportHeight = bounds.size.height; }}
     onMouseMove={autoHide() ? trackPointer : undefined} onMouseLeave={autoHide() ? leaveTop : undefined}>
     {() => {
-      const f = item();
+      const f = item() ?? (primingShell() ? emptyShell : null);
       if (!f) return null;
       const headerInset = () => autoHide() && !searchOpen() ? chrome.height : 0;
       const sidebarChanged = (width:number) => { if (item() === f) setSidebar(width); };
@@ -1215,7 +1237,7 @@ function App() {
           {() => (ordinaryEditor() || sourceEditorMounted()) && f.body !== undefined ?
             <View accessibilityElementsHidden={!textMode()}
               style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:textMode() ? "flex" : "none",paddingTop:searchOpen() || f.textPaging ? space.xs : headerInset() + space.xs}}>
-            {textEditor()}
+            {primingShell() && f === emptyShell ? <Text style={{fontSize:13}}>Aa · 文件预览</Text> : textEditor()}
           </View> : null}
           {() => formattedSearch() ? textEditor(true) : null}
         </>}

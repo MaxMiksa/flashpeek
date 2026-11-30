@@ -10,3 +10,6 @@ nsh-base = { version = "=0.7.2", default-features = false }
 nsh-platform-windows = { version = "=0.7.2", default-features = false }
 nsh-windows-app = { version = "=0.7.2", default-features = false, features = ["js","editor","highlight","math","svg","media"] }
 
+windows = { version = "=0.62.2", features = ["Win32_System_Ole", "Win32_System_Com", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_System_Threading", "Win32_System_LibraryLoader"] }
+nsh-engine = { version = "=0.7.2", default-features = false }
+serde_json = "1"

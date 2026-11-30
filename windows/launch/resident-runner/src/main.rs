@@ -2,6 +2,9 @@
 // apply to reusable cache entries, not to the file size or a live view's lease.
 #![windows_subsystem = "windows"]
 
+mod shadow;
+mod text_apartment;
+
 const DECODED: usize = 4 << 20;
 const ENCODED: usize = 2 << 20;
 
@@ -9,6 +12,10 @@ fn main() -> std::process::ExitCode {
     nsh_core::image::budget().set_limit(DECODED);
     nsh_core::image::loader::loader().set_encoded_limit(ENCODED);
     nsh_platform_windows::set_ui_sets(vec![nsh_base::registry()]);
+    let _text = text_apartment::TextApartment::resident();
+    if let Ok(slot) = std::env::var("PREVIEW_RESERVE_SLOT") {
+        return shadow::run(&slot).unwrap_or(std::process::ExitCode::FAILURE);
+    }
     nsh_windows_app::main()
 }
 

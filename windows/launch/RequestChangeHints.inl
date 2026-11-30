@@ -15,10 +15,10 @@ struct ObserverEnvironment {
     ObserverEnvironment& operator=(const ObserverEnvironment&) = delete;
 };
 
-bool startChangeHints(const std::wstring& launcher, HANDLE process, DWORD pid, LPWCH environment) {
+bool startChangeHints(const std::wstring& launcher, HANDLE process, DWORD pid, LPWCH environment, bool replacement=false) {
     const auto birth = processBirth(process);
     if (!birth || GetProcessId(process) != pid) return false;
-    auto command = quoteArgument(launcher) + L" --internal-request-hints " +
+    auto command = quoteArgument(launcher) + (replacement ? L" --internal-idle-replace " : L" --internal-request-hints ") +
         std::to_wstring(pid) + L" " + std::to_wstring(birth);
     STARTUPINFOW si{}; si.cb = sizeof(si);
     PROCESS_INFORMATION observer{};
@@ -32,7 +32,8 @@ bool startChangeHints(const std::wstring& launcher, HANDLE process, DWORD pid, L
 }
 
 template<class Wake>
-int observeFileNames(const std::wstring& root, HANDLE stop, Wake wake, HANDLE armed = nullptr) {
+int observeFileNames(const std::wstring& root, HANDLE stop, Wake wake, HANDLE armed = nullptr,
+                     std::function<void()> idle = {}) {
     Handle dir(CreateFileW(root.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
@@ -46,7 +47,12 @@ int observeFileNames(const std::wstring& root, HANDLE stop, Wake wake, HANDLE ar
                 FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE, nullptr, &io, nullptr)) break;
         if (armed) { SetEvent(armed); armed = nullptr; }
         DWORD bytes = 0;
-        if (WaitForMultipleObjects(2, signals, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) {
+        auto signal = WaitForMultipleObjects(2, signals, FALSE, idle ? 2100 : INFINITE);
+        if (signal == WAIT_TIMEOUT) {
+            idle(); // Keep this OVERLAPPED read armed; never miss a result during the idle check.
+            signal = WaitForMultipleObjects(2, signals, FALSE, INFINITE);
+        }
+        if (signal != WAIT_OBJECT_0 + 1) {
             CancelIoEx(dir.value, &io);
             GetOverlappedResult(dir.value, &io, &bytes, TRUE);
             break;
@@ -70,13 +76,22 @@ int observeFileNames(const std::wstring& root, HANDLE stop, Wake wake, HANDLE ar
 
 #ifndef PREVIEW_LAUNCHER_TEST
 int observeRequestChanges(const std::wstring& runner, DWORD pid, unsigned long long birth) {
-    Handle process(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    Handle process(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION, FALSE, pid));
     if (!process.value || !birth || processBirth(process.value) != birth || !isRunner(pid, runner)) return 1;
     const auto data = knownFolder(FOLDERID_RoamingAppData), app = data + L"\\dev.preview.windows", root = app + L"\\requests";
     if (data.empty() || !plainDirectory(app) || !plainDirectory(root)) return 1;
     auto hint = instancePacket(L"--preview-files-changed", false);
+    FILETIME attempted{};
+    const auto installed=runner.substr(0,runner.rfind(L'\\')+1);
     return observeFileNames(root, process.value, [&] {
         if (const auto window = findReceiver(runner, pid)) sendInstance(window, hint);
+    }, nullptr, [&] {
+        FILETIME stamp{};
+        if (residentListener(installed) && idleCandidate(runner,root,process.value,pid,findReceiver(runner,pid),&stamp) &&
+            CompareFileTime(&attempted,&stamp)!=0) {
+            attempted=stamp;
+            startChangeHints(installed+L"Preview.exe",process.value,pid,nullptr,true);
+        }
     });
 }
 #endif

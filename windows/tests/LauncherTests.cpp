@@ -183,6 +183,12 @@ bool visibleRouting(const std::wstring& id) {
         !DeleteFileW(name) || !CreateDirectoryW(name, nullptr)) return false;
     const auto root = std::wstring(name), dir = root + L"\\" + id, folder = dir + L"\\";
     const auto path = folder + L"request.previewreq";
+    {
+        RouteLease explorer(root,false), cli(root,false), interrupted(root,true);
+        if (!explorer || !cli || interrupted) return false;
+    }
+    { RouteLease exclusive(root,true); if (!exclusive) return false; }
+    if (!DeleteFileW((root + L"\\route.lease").c_str())) return false;
     // Exercise the real overlapped watcher on a private temporary tree. A
     // partial write must not wake the reader, but its atomic publication must.
     struct HintTest {
