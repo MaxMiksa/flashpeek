@@ -25,10 +25,13 @@ class HostedBenchmarkTests(unittest.TestCase):
         self.assertIn("timeout", lines[-1])
 
     def test_fallback_and_shape(self):
-        self.assertEqual(outcome({"notice": {"code": "unsupported"}}, None), "expected-fallback")
+        self.assertEqual(outcome({"notice": {"code": "unsupported"}}, None), "expected-fallback:unsupported")
         self.assertEqual(outcome({"body": "content", "notice": {"code": "unsupported"}}, None), "unexpected-response")
         self.assertEqual(outcome({"media": {"width": 3840, "height": 2160}}, "media"), "media:3840x2160")
         self.assertNotEqual(outcome({"notice": {"code": "codec"}}, "image"), "image")
+        self.assertEqual(outcome({"poster": True, "notice": {"code": "media-failed"}}, "image"),
+                         "missing:image:media-failed")
+        self.assertEqual(outcome({"image": "preview.jpg", "poster": True}, "image"), "image-poster")
 
 
 if __name__ == "__main__":

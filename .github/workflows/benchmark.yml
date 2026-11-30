@@ -1,8 +1,6 @@
 name: FlashPeek Benchmark
 
 on:
-  pull_request:
-    branches: [main]
   workflow_dispatch:
     inputs:
       baseline:
@@ -27,7 +25,6 @@ concurrency:
 
 jobs:
   backend:
-    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ci/manual-benchmark')
     name: Paired Windows backend benchmark
     runs-on: windows-2025
     timeout-minutes: 45
@@ -39,7 +36,7 @@ jobs:
       - name: Resolve versions and build both backends
         shell: pwsh
         env:
-          BENCH_BASELINE: ${{ inputs.baseline || 'v0.2.0' }}
+          BENCH_BASELINE: ${{ inputs.baseline }}
           BENCH_CANDIDATE: ${{ inputs.candidate }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -76,7 +73,7 @@ jobs:
       - name: Run paired comparison
         shell: pwsh
         env:
-          BENCH_TRIALS: ${{ inputs.trials || 20 }}
+          BENCH_TRIALS: ${{ inputs.trials }}
         run: |
           if ($env:BENCH_TRIALS -notmatch '^(2[0-9]|3[0-9]|40)$') { throw 'Select 20–40 trials.' }
           python -m pip install --disable-pip-version-check -r scripts/benchmark/requirements.txt

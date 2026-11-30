@@ -44,23 +44,24 @@ def outcome(data, key):
         return "invalid-response"
     notice = data.get("notice")
     code = str(notice.get("code", "")) if isinstance(notice, dict) else ""
+    if not code.replace("-", "").isalnum() or not code.isascii():
+        code = ""
     if key is None:
-        return "expected-fallback" if code and not any(data.get(k) for k in CONTENT) else "unexpected-response"
+        return "expected-fallback:" + code if code and not any(data.get(k) for k in CONTENT) else "unexpected-response"
     # An overview can be staged without a body in newer builds.
     if key == "body" and data.get("overview"):
         return "overview"
     if not data.get(key):
-        if key == "image" and data.get("poster"):
-            return "poster"
         return "missing:" + key + (":" + code if code else "")
     media = data.get("media")
     shape = media if key == "media" and isinstance(media, dict) else data
     dims = [shape.get(k) for k in ("width", "height")]
-    return key + (":" + "x".join(map(str, dims)) if all(isinstance(n, int) for n in dims) else "")
+    presentation = "image-poster" if key == "image" and data.get("poster") else key
+    return presentation + (":" + "x".join(map(str, dims)) if all(isinstance(n, int) for n in dims) else "")
 
 
 def case_ok(state):
-    return state.split(":", 1)[0] in {*CONTENT, "expected-fallback", "overview"}
+    return state.split(":", 1)[0] in {*CONTENT, "image-poster", "expected-fallback", "overview"}
 
 
 def run_case(build, fixture, staging, key):
