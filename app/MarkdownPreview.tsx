@@ -166,7 +166,10 @@ function ReadingPreview(props: PreviewProps) {
   let restoredAt: { index:number; offset:number } | null = null;
   const rowHeights = new WeakMap<Section,number>();
   const headerInset = () => props.headerInset ?? chrome.height;
-  const listPaddingTop = () => headerInset() + (outline().length ? chrome.control : 0) + zoom(space.sm);
+  // Only the inline fallback needs an extra row. The main preview's toggle lives in PreviewChrome.
+  const inlineOutline = () => !onOutline && outline().length > 0;
+  const readerTop = () => headerInset() + (inlineOutline() ? chrome.control : 0);
+  const listPaddingTop = () => readerTop() + zoom(space.sm);
   const listPaddingBottom = () => zoom(space.reading);
   const estimatedRowHeight = () => zoom(readingPosition ? 54 : sectionSize * 24);
   let spyFrame: number | undefined;
@@ -430,7 +433,7 @@ function ReadingPreview(props: PreviewProps) {
     return <View style={{...viewport,flexDirection:"row"}} selectable onLayout={reported === undefined ? ready : undefined}>
       <If when={outline().length > 0}>
         <MarkdownOutline tree={outlineTree()} activeSection={activeSection()} zh={props.zh} onActionFocus={props.onActionFocus}
-          open={open()} width={zoom(props.railWidth ?? (open() ? outlineWidth() : 0))} top={headerInset()}
+          open={open()} width={zoom(props.railWidth ?? (open() ? outlineWidth() : 0))} top={readerTop()}
           onJump={jumpToSection}/>
       </If>
       <List ref={ref => { list = ref; }} testID="markdown-reading" each={sections()} estimatedItemSize={estimatedRowHeight()}
@@ -448,9 +451,9 @@ function ReadingPreview(props: PreviewProps) {
             styles={styles()} renderCustom={renderCustom} renderImage={images ? renderImage : undefined}/>
         </View>}
       </List>
-      <If when={!onOutline && outline().length > 0}>
+      <If when={inlineOutline()}>
         <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
-          style={{position:"absolute",zIndex:1,top:props.headerInset ?? chrome.height,left:space.xs}}>
+          style={{position:"absolute",zIndex:1,top:headerInset(),left:space.xs}}>
           <ChromeButton icon="outline" label={props.zh ? "大纲" : "Outline"} selected={open()} onPress={() => toggle(!open())}/>
         </View>
       </If>

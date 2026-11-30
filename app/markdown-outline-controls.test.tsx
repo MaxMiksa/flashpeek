@@ -1,6 +1,22 @@
 import { expect, open, test } from "nsh/test";
+import { space } from "./ui/preview-theme";
 
 const hasVisibleFill = (color:string | null | undefined) => !!color && !color.endsWith("00");
+
+test("a chrome-owned outline toggle leaves only compact insets above the rail and document", async () => {
+  const app = await open("./test-fixtures/MarkdownOutlinePreview.tsx",{
+    platform:"windows",width:650,height:380,reducedMotion:true,host:{params:{scrollSpy:true,chromeOutline:true}},
+  });
+  const section = "id:markdown-section-0", row = "id:markdown-outline-row-0";
+  await app.waitFor(row);
+  const chrome = app.layout("id:preview-chrome")!;
+  const top = chrome.y + chrome.height;
+  expect(app.layout(row)!.y - top).toBe(space.xs);
+  expect(app.layout(section)!.y - top).toBe(space.sm);
+  await app.press("label:Outline");
+  await app.waitUntil(() => !app.shows(row));
+  expect(app.layout(section)!.y - top).toBe(space.sm);
+});
 
 test("Markdown outline folds nested branches independently of document jumps", async () => {
   const app = await open("./test-fixtures/MarkdownOutlinePreview.tsx",{platform:"windows",width:650,height:380});
