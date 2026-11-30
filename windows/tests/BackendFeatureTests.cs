@@ -94,8 +94,10 @@ internal static partial class RequestTests
         }
     }
 
-    private static bool AllowMissingHostedWebpCodec() =>
-        Environment.GetEnvironmentVariable("FLASHPEEK_CI_ALLOW_MISSING_WEBP") == "1";
+    private static bool AllowMissingHostedWebpCodec()
+    {
+        return Environment.GetEnvironmentVariable("FLASHPEEK_CI_ALLOW_MISSING_WEBP") == "1";
+    }
 
     private static string DiagnoseWebpCodec(string fixture, string source, string worker, string mode, out bool classMissing)
     {
