@@ -1,0 +1,90 @@
+name: FlashPeek CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flashpeek-ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NSH_VERSION: '0.7.2'
+
+jobs:
+  preview-checks:
+    name: Preview logic and headless UI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Run preview logic tests
+        run: node --test app/*.test.mjs
+      - name: Download and verify the pinned Linux NSH SDK
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/nsh-linux-x86_64.tar.gz"
+          curl --fail --location --retry 3 --max-time 180 \
+            "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/nsh-linux-x86_64.tar.gz" \
+            --output "$archive"
+          echo "cb087e1e6afeb4ce4c2e70d8f803ccffe376b0a73d48605e492ec50fbbd45bec  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          test -x "$RUNNER_TEMP/nsh/bin/nsh"
+      - name: Exercise preview UI in the headless NSH runner
+        working-directory: app
+        run: '"$RUNNER_TEMP/nsh/bin/nsh" test .'
+
+  windows-package:
+    name: Windows native tests and portable package
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Download and verify the pinned Windows NSH SDK
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
+          $uri = "https://github.com/longbridge/nsh/releases/download/v$env:NSH_VERSION/nsh-windows-x86_64.zip"
+          Invoke-WebRequest -Uri $uri -OutFile $archive -MaximumRetryCount 3 -TimeoutSec 180
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ine 'f22684757c75e744a3ede334ee0f3c395970f81e975349f33295d61734b7d640') {
+            throw 'NSH Windows SDK checksum mismatch.'
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'nsh-sdk'
+          Expand-Archive -LiteralPath $archive -DestinationPath $root
+          $binary = @(Get-ChildItem $root -Recurse -File -Filter 'nsh.exe' | Where-Object { $_.Directory.Name -eq 'bin' })
+          if ($binary.Count -ne 1) { throw 'Expected exactly one NSH SDK bin/nsh.exe.' }
+          "NSH_EXE=$($binary[0].FullName)" >> $env:GITHUB_ENV
+      - name: Run type checking and Windows native tests
+        shell: powershell
+        run: .\scripts\Test-Preview.ps1 -NshExe "$env:NSH_EXE"
+      - name: Build the portable distribution
+        shell: powershell
+        run: .\scripts\Build-Preview.ps1 -NshExe "$env:NSH_EXE" -OutputDir .\dist
+      - name: Validate the packaged launcher and installer inputs
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\scripts\Test-PreviewCliPipes.ps1 -PackageDir .\dist\FlashPeek
+          python .\scripts\test-installer-payload.py .\dist
+          if ($LASTEXITCODE -ne 0) { throw 'Installer input validation failed.' }
+      - name: Upload the portable build for manual testing
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: FlashPeek-Windows-x64
+          path: dist/FlashPeek.zip
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0
