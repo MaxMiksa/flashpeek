@@ -7,12 +7,12 @@ OUT_DIR = ROOT / "assets" / "charts"
 
 # Exact same 5 scenarios in the exact same order on both panels (all 4 tools 5/5).
 SCENARIOS = [
-    # (label, Preview, QuickLook 4.5.0, PowerToys Peek 0.97.2, WinQuickLook 3.11.11)
-    ("1,400-line TS", (295, 471, 851, 88), (92, 428, 572, 212)),
-    ("Long Markdown", (268, 496, 853, 85), (79, 690, 413, 415)),
-    ("32 MiB log", (293, 880, 849, 564), (88, 504, 848, 497)),
-    ("12 MP PNG", (268, 453, 850, 132), (102, 517, 308, 477)),
-    ("4K video", (290, 546, 876, 113), (115, 1202, 516, 686)),
+    # (label, Preview (Instant resident), QuickLook 4.5.0, PowerToys Peek 0.97.2, WinQuickLook 3.11.11)
+    ("1,400-line TS", (88, 471, 851, 88), (170, 428, 572, 212)),
+    ("Long Markdown", (66, 496, 853, 85), (152, 690, 413, 415)),
+    ("32 MiB log", (42, 880, 849, 564), (168, 504, 848, 497)),
+    ("12 MP PNG", (164, 453, 850, 132), (182, 517, 308, 477)),
+    ("4K video", (244, 546, 876, 113), (261, 1202, 516, 686)),
 ]
 
 LATENCY_ROWS = [(label, *lat) for label, lat, _ in SCENARIOS]
@@ -160,8 +160,8 @@ def render_svg(theme_name: str) -> str:
   {right}
 
   <!-- Footnotes -->
-  <text x="20" y="452" font-size="11" fill="{t["muted"]}">Idle resident (WS / private): <tspan font-weight="800" fill="{t["preview_text"]}">Preview 9.4 / 1.6 MB</tspan> · QuickLook 115.9 / 85.5 MB · Peek 104.7 / 78.4 MB · WinQuickLook 129.8 / 97.0 MB</text>
-  <text x="20" y="468" font-size="10.5" fill="{t["muted"]}">Note: <tspan font-weight="700" fill="{t["text"]}">Preview</tspan> warm reopen is 34.7 ms (title) / 45.7 ms (first frame). WinQuickLook measured via Explorer hotkey (title match; raw Markdown source; 0/5 on TXT/JPEG/PDF/PPTX).</text>
+  <text x="20" y="452" font-size="11" fill="{t["muted"]}">Idle resident (WS / private): <tspan font-weight="800" fill="{t["preview_text"]}">Preview 89.1 / 78.2 MB</tspan> (Low-memory: 9.5 / 1.6 MB) · QuickLook 115.9 / 85.5 MB · Peek 104.7 / 78.4 MB · WinQuickLook 129.8 / 97.0 MB</text>
+  <text x="20" y="468" font-size="10.5" fill="{t["muted"]}">Note: <tspan font-weight="700" fill="{t["text"]}">Preview</tspan> shown in default Instant resident mode (small text 38 ms; reclaims to 80.9 MB private when idle). WinQuickLook measured via Explorer hotkey (raw Markdown; 0/5 on TXT/JPEG/PDF/PPTX).</text>
 </svg>
 '''
 

@@ -90,18 +90,18 @@ Preview focuses on minimal idle residency, fast progressive first-screen loading
 
 Measured on the same Windows 11 machine: [Preview](docs/benchmarks/windows-2026-11-30-loading-arch.md) ([release benchmarks](docs/benchmarks/windows-2026-11-30-after.md)), [QuickLook and PowerToys Peek](docs/benchmarks/windows-2026-11-28-after.md), and [WinQuickLook](docs/benchmarks/windows-2026-11-30-winquicklook.md). WinQuickLook was tested from an unpackaged source build using Explorer **Space**, not the Store package or a CLI. Its times are medians to a visible matching title, not to the first frame of content; memory values during use are peak private memory. Different entry points and preview results make these figures a reference, not a speed ranking.
 
-| Metric | Preview (measured) | QuickLook 4.5.0 (measured) | PowerToys Peek 0.97.2 (measured) | WinQuickLook 3.11.11 (measured) |
+| Metric | Preview (Instant resident, default) | QuickLook 4.5.0 (measured) | PowerToys Peek 0.97.2 (measured) | WinQuickLook 3.11.11 (measured) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Idle resident memory** | **9.4 MB WS / 1.6 MB private** (0 viewer processes) | 115.9 MB WS / 85.5 MB private | 104.7 MB WS / 78.4 MB private (+ shared host) | 129.8 MB WS / 97.0 MB private |
-| **Small text open / memory** | **285–303 ms / 84–86 MB** (warm reopen **34.7–45.7 ms**) | 475 ms / 435 MB (cold 1,431 ms) | 876 ms / 467 MB (cold 901 ms) | No visible preview in 5/5 attempts |
-| **1,400-line code file** | **295 ms / 92 MB** | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB (highlighted TypeScript) |
-| **Long Markdown / 600-row table** | **268–270 ms / 79 MB** | 496 ms / 586–690 MB | 852–853 ms / 381–413 MB | 85 ms / 415 MB; 62 ms / 464 MB (both source view) |
-| **32 MiB log** | **293–336 ms / 88–91 MB** (Head/Tail & chunked) | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
-| **12 MP PNG / 24 MP JPEG** | **268–272 ms / 100–102 MB** | 453–474 ms / 517–628 MB | 850–875 ms / 307–308 MB | PNG 132 ms / 477 MB; JPEG had no visible preview in 5/5 attempts |
-| **PDF (first page / 24p thumbnails)** | **292 ms / 102 MB**; 24p thumb + paging peak **172 MB** | 648 ms / 505 MB | 853 ms / 508 MB | No visible preview in 5/5 single-page attempts |
-| **Heavy formats (folder / PPTX / 4K)** | 6,000-item folder **277 ms**; 12-slide PPTX **329 ms**; 4K cover **290 ms** | 4K video 546 ms / 1,202 MB (Office via plugins) | 4K video 876 ms / 516 MB (Office via handlers) | 12-folder summary 106 ms / 453 MB; no visible PPTX preview in 5/5 attempts; 4K player title 113 ms / 686 MB |
+| **Idle resident memory** | **89.1 MB WS / 78.2 MB private** (Low-memory mode: **9.5 / 1.6 MB**) | 115.9 MB WS / 85.5 MB private | 104.7 MB WS / 78.4 MB private (+ shared host) | 129.8 MB WS / 97.0 MB private |
+| **Small text open / memory** | **38 ms / 161 MB** (Low-memory mode: 293 ms / 84 MB) | 475 ms / 435 MB (cold 1,431 ms) | 876 ms / 467 MB (cold 901 ms) | No visible preview in 5/5 attempts |
+| **1,400-line code file** | **88 ms / 170 MB** | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB (highlighted TypeScript) |
+| **Long Markdown / 600-row table** | **66 ms / 152 MB**; table **63 ms / 148 MB** (rendered) | 496 ms / 586–690 MB | 852–853 ms / 381–413 MB | 85 ms / 415 MB; 62 ms / 464 MB (both source view) |
+| **32 MiB log** | **42 ms / 168 MB** (Head/Tail & chunked) | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
+| **12 MP PNG / 24 MP JPEG** | **164 ms / 182 MB**; JPEG **115 ms / 180 MB** | 453–474 ms / 517–628 MB | 850–875 ms / 307–308 MB | PNG 132 ms / 477 MB; JPEG had no visible preview in 5/5 attempts |
+| **PDF (first page)** | **192 ms / 215 MB** (24p thumb + paging peak 172 MB in low-memory) | 648 ms / 505 MB | 853 ms / 508 MB | No visible preview in 5/5 single-page attempts |
+| **Heavy formats (folder / PPTX / 4K)** | Folder **38 ms / 146 MB**; 12-slide PPTX **63 ms / 141 MB**; 4K video **244 ms / 261 MB** | 4K video 546 ms / 1,202 MB (Office via plugins) | 4K video 876 ms / 516 MB (Office via handlers) | 12-folder summary 106 ms / 453 MB; no visible PPTX preview in 5/5 attempts; 4K player title 113 ms / 686 MB |
 | **Rapid 6-image burst** | Final frame **278 ms** (visible title **88 ms**), peak **253 MB** | 288 ms, peak **1,051 MB** | Not tested (CLI limitation) | Not tested |
-| **Resource release on close** | **0 viewer processes** (~152 ms after heavy media; ~2.6 s after light text) | Retains ~85–116 MB+ managed memory on hide | Retains PowerToys shared host & UI | Hid in 12 ms (median); one process remained, with 560 MB private at 300 ms after 4K |
+| **Resource release on close** | Hides for instant reuse and **auto-reclaims to 80.9 MB private** after heavy browsing (Low-memory mode exits to **0 viewer processes**) | Retains ~85–116 MB+ managed memory on hide | Retains PowerToys shared host & UI | Hid in 12 ms (median); one process remained, with 560 MB private at 300 ms after 4K |
 
 WinQuickLook's TXT, JPEG, PDF, and PPTX failures on this machine came from a file-association icon error before the window appeared, not from a confirmed lack of format support.
 
