@@ -26,6 +26,7 @@ internal sealed partial class PreviewRequest : IDisposable
         "save-result.json", "save-result.tmp", "media.tmp", "visual.gif", "visual.webp", "visual-copy.tmp", "cancelled",
         "navigate.json", "navigate.tmp", "navigate-result.json", "navigate-result.tmp",
         "reload.json", "reload.tmp", "reload-result.json", "reload-result.tmp",
+        "source-change-result.json", "source-change-result.tmp",
         "text-chunk.json", "text-chunk.tmp", "text-chunk-result.json", "text-chunk-result.tmp",
         "video-frame.json", "video-frame.tmp", "video-frame-result.json", "video-frame-result.tmp",
         "pinned", "pinned.tmp", "isolated", "office-image-input.tmp", "office-image-output.tmp" };
@@ -37,6 +38,7 @@ internal sealed partial class PreviewRequest : IDisposable
     private PreviewEdit edit;
     private PreviewImages.Lease image;
     private Dictionary<string, object> metadata;
+    private bool HasPreviewNotice { get; set; }
     private PreviewImages.Key? derivativeKey;
     internal bool Preparing { get; private set; }
     internal bool HasImage { get { return image != null; } }
@@ -178,6 +180,11 @@ internal sealed partial class PreviewRequest : IDisposable
                         if (safe)
                         {
                             data["size"] = request.metadata["size"] = version.Length;
+                            if (archiveName == null)
+                            {
+                                request.sourceVersion = version;
+                                request.sourceWatchPath = decoderPath;
+                            }
                             if (linked != null)
                             {
                                 data["readOnlyReason"] = "directory-link";
@@ -264,6 +271,7 @@ internal sealed partial class PreviewRequest : IDisposable
             if (!current()) return null;
             if (failure != null)
             {
+                request.HasPreviewNotice = true;
                 if (strictAccess && (failure == "file-unavailable" || failure == "cloud-only"))
                     throw new IOException(failure == "cloud-only" ? "File is not available offline." : "File is not accessible as a local file.");
                 string failureKind = failure == "unsupported-type" || failure == "office-legacy" || failure == "archive-unavailable" ||
@@ -869,6 +877,7 @@ internal sealed partial class PreviewRequest : IDisposable
         watcher.Renamed += (sender, entry) => changed();
         watcher.Error += (sender, entry) => changed();
         watcher.EnableRaisingEvents = true;
+        StartSourceWatch(changed);
     }
 
     internal void CheckSave()
@@ -924,8 +933,11 @@ internal sealed partial class PreviewRequest : IDisposable
         // The common viewer validates structured syntax before emitting save.json.
         // This host (and protocol peers) still independently enforce write authority,
         // snapshot identity, encoding, line endings and byte limits.
+        var before = edit.SnapshotVersion;
         var status = Has("closed") || Has("open") || Has("locate") || Has("failed") || Has("cancelled") ?
             "conflict" : edit.Save((string)value);
+        // Only adopt a version the writer verified against the exact bytes saved.
+        if (!before.Equals(edit.SnapshotVersion)) sourceVersion = edit.SnapshotVersion;
         var result = Path.Combine(directory, "save-result.json");
         var temporary = Path.Combine(directory, "save-result.tmp");
         File.Delete(temporary);
@@ -1021,6 +1033,7 @@ internal sealed partial class PreviewRequest : IDisposable
         CloseSessionParts();
         DropReplacement();
         var session = pdf;
+        StopSourceWatch();
         if (watcher != null) { watcher.Dispose(); watcher = null; }
         if (archiveSession != null && archiveSession.Preview != null) archiveSession.Preview.Dispose();
         foreach (var asset in officeImages) asset.Dispose();

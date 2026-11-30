@@ -124,7 +124,7 @@ internal static class CrossVolumeMediaPartTests
             using (var s = File.OpenRead(alias))
                 Check(data.ContainsKey("media") && !data.ContainsKey("playbackPending") && !data.ContainsKey("sessionParts") &&
                     PreviewEdit.IsLocalHandle(s,alias,out v) && (legacy ? v.Links == 1 : v.Links == 2),
-                    legacy ? "v1 complete cross-volume projection" : "same-volume hard link; no part handshake");
+                    legacy ? "v1 complete cross-volume projection" : "same-volume playback snapshot; no part handshake");
         }
         // Probe using the real signed-format parser. Swap only the disposable
         // test worker, then drive the generic lane exactly as the client does.

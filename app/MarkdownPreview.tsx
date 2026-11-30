@@ -68,11 +68,12 @@ function PlainBlock(props: { readText: () => string; onFailure: () => void; scal
   </View>;
 }
 
-type PreviewProps = { keyboard?:()=>boolean; headerInset?:number; railWidth?:number; onSidebar?:(width:number) => void; body: string; styles: TextViewStyles; office?: boolean; workbook?: boolean; worksheets?:Worksheet[]; zh: boolean;
+type PreviewProps = { keyboard?:()=>boolean; headerInset?:number; railWidth?:number; onSidebar?:(width:number, restoring?:boolean) => void; body: string; styles: TextViewStyles; office?: boolean; workbook?: boolean; worksheets?:Worksheet[]; zh: boolean;
   openingSize: Bounds["size"]; scale:number; request:string;
   officeImages?:OfficeImage[]; officeSheets?:OfficeSheet[]; officeSlides?:OfficeSlide[];
   officeParts?:OfficeDirectory; onOfficeBody?:(body:string) => void;
   onOutline?: (action:OutlineAction | null) => void;
+  initialOutlineOpen?: boolean;
   readingPosition?: { line?:number; register:(reader:MarkdownPositionReader) => void };
   onReady: (plain: boolean) => void; onActionFocus: (focused: boolean) => void };
 
@@ -135,7 +136,7 @@ function ReadingPreview(props: PreviewProps) {
   const outlineWidth = computed(() => markdownOutlineWidth(outlineTree()));
   const activeSection = signal<number | undefined>(undefined);
   const open = signal(false);
-  const toggle = (value:boolean) => {
+  const toggle = (value:boolean, restoring = false) => {
     batch(() => {
       open.set(value);
       if (!value) activeSection.set(undefined);
@@ -144,7 +145,7 @@ function ReadingPreview(props: PreviewProps) {
       jumpRevision++;
       releaseOutlineJump();
     }
-    props.onSidebar?.(value ? outlineWidth() : 0);
+    props.onSidebar?.(value ? outlineWidth() : 0,restoring);
   };
   cleanup(() => { if (open()) props.onSidebar?.(0); });
   const onOutline = props.onOutline;
@@ -337,6 +338,7 @@ function ReadingPreview(props: PreviewProps) {
       if (step.done) {
         stages = undefined;
         if (step.value.kind === "source") {
+          if (props.initialOutlineOpen) toggle(false,true);
           mode.set("source");
           return;
         }
@@ -345,9 +347,11 @@ function ReadingPreview(props: PreviewProps) {
           if (!sections().length && targetLine) { restored = true; mode.set("short"); }
           outline.set(step.value.outline);
           const count = step.value.outline.length;
-          if (autoOpenOutline(count,count > 0 && count <= 5 && documentExceedsViewports(
+          if (props.initialOutlineOpen !== undefined) toggle(props.initialOutlineOpen && count > 0,true);
+          else if (autoOpenOutline(count,count > 0 && count <= 5 && documentExceedsViewports(
             {body:source,markdown:true,lineNumbers:false},props.openingSize,3))) toggle(true);
         } else {
+          if (props.initialOutlineOpen) toggle(false,true);
           const options = hydrationOptions(); // The "short" plan fits in 4 KiB.
           const rich = !!images || !props.office && (options.math || source.includes("mermaid"));
           if (!first.complete || rich) {

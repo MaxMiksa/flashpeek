@@ -17,6 +17,10 @@ export async function requestCancelled(request: string) {
 // hints during a read into one retry; a dropped hint only costs one slow tick.
 const subscribers = new Set<() => void>();
 export function notifyRequestChange() { for (const wake of subscribers) wake(); }
+export function onRequestChange(wake: () => void) {
+  subscribers.add(wake);
+  return () => { subscribers.delete(wake); };
+}
 export function requestChanges() {
   let pending = false, resume:(() => void) | undefined;
   const wake = () => { if (resume) resume(); else pending = true; };

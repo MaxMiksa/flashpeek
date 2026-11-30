@@ -16,6 +16,8 @@ import { ChromeTextButton, ChromeButton, Icon, PreviewStatus } from "./PreviewCh
 import { chrome, radius, space, type } from "./preview-theme";
 import { palette } from "./preview-colors";
 
+export type MediaViewPosition = {time:number; volume:number; muted:boolean};
+
 function PlayerSlider(props: {label: string; value: number; max: number; step: number; disabled: boolean;
   onChange: (value: number) => void; onEnd?: (value: number) => void}) {
   return <Slider accessibilityLabel={props.label} value={props.value} min={0} max={props.max} step={props.step}
@@ -29,9 +31,16 @@ function PlayerSlider(props: {label: string; value: number; max: number; step: n
 
 export function MediaPreview(props: {headerInset?:number; media: Playback; src?: string; playbackPending?:true; name: string; size: number; zh: boolean;
   request:string; frameEnabled?:true; visualZoom:VisualZoom; scale:number; keyboard:() => boolean; onFeedback:(label:string) => void;
+  initialPosition?:MediaViewPosition; onPosition?:(read:() => MediaViewPosition) => void;
   onCoverReady?:() => void;
   onActionFocus: (focused: boolean) => void; onSpace: (toggle: (() => void) | undefined) => void}) {
-  const initial = transport(props.media.durationMs / 1000), state = signal(initial);
+  const base = transport(props.media.durationMs / 1000), resume = props.initialPosition;
+  const initial = resume ? {...base,time:Math.min(base.duration,resume.time),volume:resume.volume,muted:resume.muted} : base;
+  const state = signal(initial);
+  props.onPosition?.(() => {
+    const {time,volume,muted} = state();
+    return {time,volume,muted};
+  });
   const initialCover = props.media.cover === true;
   const source = signal(props.src);
   const pending = props.playbackPending === true;
@@ -43,7 +52,7 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
   const zh = props.zh, isVideo = props.media.kind === "video";
   let audio: AudioPlayer | undefined, video: VideoRef | undefined, live = true;
   let unsub: (() => void)[] = [];
-  let pendingSeek:number | undefined, engineLoaded = false;
+  let pendingSeek = initial.time || undefined, engineLoaded = false;
   let timer = initialCover || pending ? undefined : setTimeout(fail, isVideo ? 5000 : 1800);
   function startVideo() {
     if (source() && !nativeVideo()) {
@@ -85,7 +94,11 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
     if (pendingSeek !== undefined) {
       const target = pendingSeek;
       pendingSeek = undefined;
-      try { video?.seek(target); } catch { fail(); }
+      try {
+        const time = dispatch({type:"seek",value:target}).time;
+        if (isVideo) video?.seek(time);
+        else audio?.seek(time);
+      } catch { fail(); }
     }
   }
   function progress(currentTime: number, duration: number) {
@@ -186,7 +199,7 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
     props.onSpace(togglePlay);
     function openAudio(url:string) {
       try {
-        audio = new AudioPlayer(url, {volume:initial.volume});
+        audio = new AudioPlayer(url, {volume:initial.muted ? 0 : initial.volume});
         unsub = [audio.on("load", event => loaded(event.duration)),
           audio.on("progress", event => progress(event.currentTime, event.duration)),
           audio.on("end", ended), audio.on("error", fail)];
@@ -199,10 +212,14 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
         .then(url => {
           if (!current()) return;
           source.set(url);
-          if (isVideo) ready.set(true);
+          if (isVideo) {
+            ready.set(true);
+            if (pendingSeek !== undefined) startVideo();
+          }
           else { timer = setTimeout(fail,1800); openAudio(url); }
         }).catch(() => { if (current()) fail(); });
     } else if (!isVideo && props.src) openAudio(props.src);
+    else if (isVideo && pendingSeek !== undefined) startVideo();
     return () => {
       live = false;
       if (pending) cancelSessionPart(props.request,"media-playback");

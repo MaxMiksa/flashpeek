@@ -11,13 +11,17 @@ import { fontFooterHeight } from "../preview-layout";
 import { visualCompensation, type VisualZoom } from "../preview-zoom";
 import { animationAvailable, imagePhase, type ImagePhase } from "./image-presentation";
 
+export type ImageViewPosition = {zoom:number; quarter:number; pan:{x:number;y:number}; actual:boolean};
+
 export function ImagePreview(props: {src:string; animated?:string; width:number; height:number;
   pixelWidth?:number; pixelHeight?:number; keyboard:() => boolean; zh:boolean;
   visualZoom?:VisualZoom; scale?:number; font?:FontSpecimen;
+  initialPosition?:ImageViewPosition; onPosition?:(read:() => ImageViewPosition) => void;
   onReady:() => void; onError:() => void; onActionFocus:(focus:boolean) => void; onFeedback:(label:string) => void;
   onZoomChange:(zoomed:boolean) => void}) {
-  const size = signal({width:0,height:0}), zoom = signal(1), quarter = signal(0);
-  const pan = signal({x:0,y:0}), actual = signal(false);
+  const initial = props.initialPosition;
+  const size = signal({width:0,height:0}), zoom = signal(initial?.zoom ?? 1), quarter = signal(initial?.quarter ?? 0);
+  const pan = signal(initial?.pan ?? {x:0,y:0}), actual = signal(initial?.actual ?? false);
   const phase = signal<ImagePhase>("still"), broken = () => phase() === "failed", loaded = signal(false);
   const controls = signal(false);
   let controlsFrame: number | undefined;
@@ -47,6 +51,7 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
     const bounds = overflow();
     return {x:Math.max(-bounds.x, Math.min(bounds.x, pan().x)), y:Math.max(-bounds.y, Math.min(bounds.y, pan().y))};
   };
+  props.onPosition?.(() => ({zoom:zoom(),quarter:quarter(),actual:actual(),pan:offset()}));
   function reset() {
     batch(() => { actual.set(false); zoom.set(1); pan.set({x:0,y:0}); });
   }

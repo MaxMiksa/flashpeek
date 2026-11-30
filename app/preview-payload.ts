@@ -26,6 +26,7 @@ export type Item = {
   readOnlyReason?: ReadOnlyReason; encoding?: string; visualSource?: VisualSource; locatable?: boolean;
   fileActionHost?: number;
   navigable?: Navigable; explorerSelection?: ExplorerSelection; reloadable?: true; supersedes?: string;
+  sourceChanges?: true;
   textPaging?: TextPaging; videoFrame?: true; font?: FontSpecimen;
   officeImages?: OfficeImage[]; officeSheets?: OfficeSheet[]; officeSlides?: OfficeSlide[];
   svgPreview?: ReturnType<typeof inertSvg>;
@@ -54,6 +55,7 @@ export async function previewPayload(value: unknown, request: string, supersedes
       (has("locatable") && typeof data.locatable !== "boolean") ||
       (has("navigable") && !isNavigable(data.navigable)) ||
       (has("reloadable") && data.reloadable !== true && data.reloadable !== false) ||
+      (!nested && has("sourceChanges") && (data.sourceChanges !== true || data.reloadable !== true)) ||
       (has("noticeDetail") && (typeof data.noticeDetail !== "string" || data.noticeDetail.length > 1000)) ||
       (has("pageCount") && (!has("image") || data.poster === true || !whole(data.pageCount, 1, 0x7fffffff))) ||
       (has("page") && (!has("pageCount") || !whole(data.page, 1, data.pageCount))) ||
@@ -100,6 +102,7 @@ export async function previewPayload(value: unknown, request: string, supersedes
     locatable:nested ? false : data.locatable, explorerSelection,
     navigable:explorerSelection ? {previous:true,next:true} : nested ? undefined : data.navigable,
     reloadable:!nested && data.reloadable === true ? true : undefined, supersedes,
+    sourceChanges:!nested && data.sourceChanges === true ? true : undefined,
     svgPreview:svg?.inertSvg(data.body!),
     editable: canEdit && (manual || data.editable === true) };
   if (next.image) {

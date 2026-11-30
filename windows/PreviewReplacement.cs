@@ -7,7 +7,7 @@ using System.Web.Script.Serialization;
 
 internal sealed partial class PreviewRequest
 {
-    private bool readOnlyRequested, strictAccessRequested, cliActionsRequested, completeText;
+    private bool readOnlyRequested, strictAccessRequested, cliActionsRequested, completeText, canReloadSource;
     private long navigationRevision, reloadRevision;
     private PreviewRequest replacement;
     private Stopwatch replacementAge;
@@ -33,7 +33,9 @@ internal sealed partial class PreviewRequest
         // Legacy navigation still enumerates only on demand.
         else if (!folder || Path.GetDirectoryName(Original) != null)
             data["navigable"] = new { previous = true, next = true };
-        if (edit != null) data["reloadable"] = true;
+        canReloadSource = !folder && sourceVersion.HasValue;
+        if (edit != null || canReloadSource) data["reloadable"] = true;
+        if (canReloadSource) data["sourceChanges"] = true;
     }
 
     private bool Finished()
@@ -87,7 +89,7 @@ internal sealed partial class PreviewRequest
             Func<bool> active = () => current() && !Finished();
             var deadline = Stopwatch.StartNew();
             Func<bool> staging = () => active() && deadline.ElapsedMilliseconds < 8000;
-            if (reload && command.Count == 1 && edit != null)
+            if (reload && command.Count == 1 && (edit != null || canReloadSource))
             {
                 status = "failed";
                 target = Original;
@@ -123,7 +125,9 @@ internal sealed partial class PreviewRequest
                     }
                     catch (IOException) { }
                     catch (UnauthorizedAccessException) { }
-                    if (candidate != null && (!reload || candidate.completeText))
+                    if (candidate != null && (!reload || (canReloadSource
+                        ? candidate.canReloadSource && !candidate.HasPreviewNotice
+                        : candidate.completeText)))
                     {
                         candidate.InheritWindow(this);
                         candidate.Watch(wake);

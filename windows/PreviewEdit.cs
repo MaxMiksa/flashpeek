@@ -19,6 +19,7 @@ internal sealed class PreviewEdit
     private readonly bool bom, crlf;
     private Version version;
     private byte[] original;
+    internal Version SnapshotVersion { get { return version; } }
 
     private PreviewEdit(string path, Version version, byte[] bytes, bool bom, bool crlf)
     {

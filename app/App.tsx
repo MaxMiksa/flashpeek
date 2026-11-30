@@ -18,7 +18,10 @@ import { interpolatePreviewFrame, nextZoom, physicalZoomKey, previewFrame as cen
 import { noticeReason, readOnlyLabel } from "./preview-notice";
 import { boundedJson, notifyRequestChange, optionalStat, publishReady, requestCancelled, requestChanges, requestOperation, saveReply, waitForRequest, writePinned } from "./request-files";
 import { ChromeTextButton, PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
+import { SourceChangeNotice } from "./ui/SourceChangeNotice";
 import type { OutlineAction } from "./ui/PreviewChrome";
+import type { ImageViewPosition } from "./ui/ImagePreview";
+import type { MediaViewPosition } from "./ui/MediaPreview";
 import { SearchBar } from "./ui/SearchBar";
 import type { SearchNavigation } from "./ui/SearchBar";
 import { ImagePreview, MarkdownPreview, MediaPreview, OverviewPreview, PdfPreview, PreviewGrid, prepareVisuals } from "./preview-features";
@@ -26,11 +29,12 @@ import { readPreferences, writePreferences, type OverviewSort, type PreviewPrefe
 import { createWarmStandby, standbyMilliseconds, warmMarker } from "./warm-standby";
 import { chrome, motion, shortcuts, space, type } from "./ui/preview-theme";
 import { markdownStyles, palette } from "./ui/preview-colors";
-import { canReloadDraft, configExtension, hasUnsavedDraft, isNewVersion, launchMonitor,
+import { configExtension, hasUnsavedDraft, isNewVersion, launchMonitor,
   delimitedRevision, matchesExplorerReplacement, navigationKeys, type parseDelimited, replacementReply,
   type Direction, type Navigable } from "./preview-interaction";
 import { canParseMarkdownForSearch, markdownOptions } from "./markdown-preview-plan";
 import { placeMarkdownEditor, type MarkdownPositionReader } from "./markdown-reading-position";
+import { allowSourceReload, sourceRefreshAction, watchSourceChange, type SourceChange } from "./source-refresh";
 import manifest from "./nsh.json";
 
 type DismissAction = "closed" | "open" | "locate";
@@ -41,7 +45,15 @@ type Draft = {
   timer?: ReturnType<typeof setTimeout>; pending?: Promise<SaveResult>;
   queuedSave?: {body:string; task:Promise<SaveResult>};
 };
-type Replacement = {from:Item; direction:Direction} | {from:Item; edit:Draft; value:string};
+type Replacement = {from:Item; direction:Direction} |
+  {from:Item; reload:true; edit?:Draft; value?:string; discard:boolean; decision:number; automatic?:number};
+type ReloadPosition = {
+  line?:number; scroll?:Awaited<ReturnType<EditorRef["scrollOffset"]>>;
+  selections?:Awaited<ReturnType<EditorRef["selections"]>>;
+  editorFocused?:boolean; searchFocused?:boolean;
+  outlineOpen?:boolean;
+  image?:ImageViewPosition; media?:MediaViewPosition;
+};
 const saveDelay = 450;
 const textLimit = 160 * 1024;
 const dismissArg = "--dismiss-preview=";
@@ -242,8 +254,15 @@ function App() {
     return sent;
   }
   let draft: Draft | undefined;
+  let sourceWatch: ReturnType<typeof watchSourceChange> | undefined;
+  let sourceChange: SourceChange | undefined, sourceAttempt = 0, sourceDecision = 0;
+  const sourceUnavailable = signal(false), sourceReloadFailed = signal(false), keepingDraft = signal(false);
+  const conflictHasDraft = signal(false);
+  let reloadPosition: ReloadPosition | undefined;
+  let readImagePosition:(() => ImageViewPosition) | undefined, readMediaPosition:(() => MediaViewPosition) | undefined;
   let sourceEditor: EditorRef | undefined;
   let readMarkdownLine: MarkdownPositionReader | undefined, markdownLine: number | undefined;
+  let readOutlineOpen: (() => boolean) | undefined;
   let lastMarkdownEditorLine: number | undefined;
   let editorBookmark: { editor:EditorRef; line:number; offset:number } | undefined;
   let modeChange = 0;
@@ -457,6 +476,10 @@ function App() {
     timer = setTimeout(() => Application.quit(), delay);
   }
   function releaseContent() {
+    sourceWatch?.close();
+    sourceWatch = undefined;
+    sourceChange = reloadPosition = undefined;
+    readImagePosition = readMediaPosition = undefined;
     activateSessionParts();
     clearTimeout(timer);
     clearTimeout(updateTimer);
@@ -466,6 +489,7 @@ function App() {
     if (draft) clearTimeout(draft.timer);
     draft = undefined;
     sourceEditor = undefined;
+    readOutlineOpen = undefined;
     readMarkdownLine = markdownLine = lastMarkdownEditorLine = undefined;
     editorBookmark = undefined;
     tableRevision = undefined;
@@ -523,6 +547,7 @@ function App() {
     batch(() => {
       showSaved.set(status === "saved");
       saveStatus.set(status);
+      if (status === "conflict") conflictHasDraft.set(hasUnsavedDraft(edit));
     });
     if (status === "saved") savedTimer = setTimeout(() => showSaved.set(false), 1600);
   }
@@ -603,13 +628,40 @@ function App() {
     if (draft === edit) showFeedback(result === "failed" ? (zh ? "无法复制草稿" : "Couldn’t copy the draft")
       : (zh ? "草稿已复制" : "Draft copied"));
   }
+  function reconsiderSource(f:Item, change?:SourceChange) {
+    if (item() !== f || paintedRequest !== f.request || recycle) return;
+    if (change) {
+      sourceChange = change;
+      batch(() => {
+        sourceUnavailable.set(change.status === "unavailable");
+        sourceReloadFailed.set(false);
+      });
+    }
+    if (!sourceChange) return;
+    const action = sourceRefreshAction(sourceChange,draft,sourceAttempt);
+    if (action === "protect" && draft && draft.status !== "conflict") {
+      clearTimeout(draft.timer);
+      setStatus(draft,"conflict");
+    } else if (action === "reload" && !replacing && !reading && !queued && !dismissing()) {
+      const automatic = sourceAttempt = sourceChange.revision;
+      void replace({from:f,reload:true,edit:draft,value:draft?.value,discard:false,decision:sourceDecision,automatic});
+    }
+  }
+  function keepDraft() {
+    if (draft?.status !== "conflict") return;
+    sourceDecision++;
+    keepingDraft.set(true);
+    if (sourceEditor && win.state()?.focused) sourceEditor.focus();
+    else rootView?.focus();
+  }
   async function reloadFile() {
-    const edit = draft;
-    if (!edit || edit.status !== "conflict" || dismissing()) return;
-    if (edit.item.reloadable) {
-      await replace({from:edit.item, edit, value:edit.value});
+    const f = item(), edit = draft;
+    if (!f || dismissing() || edit?.pending) return;
+    if (f.reloadable) {
+      await replace({from:f,reload:true,edit,value:edit?.value,discard:hasUnsavedDraft(edit),decision:sourceDecision});
       return;
     }
+    if (!edit || edit.status !== "conflict") return;
     const zh = edit.item.zh;
     // Older or non-participating hosts can still offer a safe way out.
     dismissing.set(true);
@@ -643,9 +695,11 @@ function App() {
   async function replace(change: Replacement) {
     const {from} = change;
     if (replacing || reading || queued || item() !== from || paintedRequest !== from.request) return;
-    const reload = "edit" in change;
+    const reload = "reload" in change;
     const allowed = () => !dismissing() && (reload
-      ? draft === change.edit && canReloadDraft(draft, change.value)
+      ? change.decision === sourceDecision &&
+        (change.automatic === undefined || sourceChange?.revision === change.automatic) &&
+        allowSourceReload(draft,change.edit,change.value,change.discard)
       : !hasUnsavedDraft(draft));
     if (!allowed()) return;
     replacing = true;
@@ -666,9 +720,14 @@ function App() {
     } catch { result = "failed"; }
     finally { replacing = false; }
     if (!current()) return;
+    if (reload) {
+      if (allowed()) sourceReloadFailed.set(true);
+      else if (change.automatic === sourceAttempt) sourceAttempt = 0;
+      reconsiderSource(from);
+      return;
+    }
     const zh = from.zh;
-    showFeedback(!allowed() && !reload ? (zh ? "已保留未保存的修改" : "Unsaved changes kept") :
-      reload ? (zh ? "无法重新加载磁盘版本，草稿已保留" : "Couldn’t reload the disk version. Draft kept.") :
+    showFeedback(!allowed() ? (zh ? "已保留未保存的修改" : "Unsaved changes kept") :
       result === "unavailable" ? (zh ? "该方向没有可预览的文件" : "No file to preview in that direction.") :
       (zh ? "无法切换文件" : "Couldn’t switch files"));
   }
@@ -847,7 +906,10 @@ function App() {
       await mark(f.request, "presented");
       if (item() !== f) return;
       await mark(f.request, "ready");
-      if (item() === f) await syncPin(f.request, pinned());
+      if (item() === f) {
+        if (f.sourceChanges) sourceWatch = watchSourceChange(f.request, change => reconsiderSource(f,change));
+        await syncPin(f.request, pinned());
+      }
       if (f.supersedes) { await syncPin(f.supersedes, false); await mark(f.supersedes, "closed"); }
     })();
   }
@@ -894,6 +956,28 @@ function App() {
       reading = false;
     }
   }
+  async function captureReloadPosition(): Promise<ReloadPosition> {
+    const active = item(), edit = draft, before = edit?.value, editable = sourceEditor;
+    const editor = searchOpen() ? searchEditor : editable;
+    // A native edit can already be visible while its change event is queued.
+    const pendingValue = edit && editable ? editable.value().catch(() => undefined) : undefined;
+    const position:ReloadPosition = {editorFocused:editorFocused(),searchFocused:searchOpen() ? searchInputFocused() : undefined,
+      image:readImagePosition?.(),media:readMediaPosition?.(),
+      outlineOpen:active && isMarkdown(active) && !isOfficeMarkdown(active) ? readOutlineOpen?.() ?? false : undefined};
+    if (!sourceMode()) position.line = await readMarkdownLine?.().catch(() => undefined);
+    if (editor && (sourceMode() || !readMarkdownLine || searchOpen())) {
+      [position.scroll,position.selections] = await Promise.all([
+        editor.scrollOffset().catch(() => undefined),editor.selections().catch(() => undefined),
+      ]);
+    }
+    const nativeValue = await pendingValue;
+    if (edit && draft === edit && item() === active && sourceEditor === editable &&
+        edit.value === before && nativeValue !== undefined && nativeValue !== before) {
+      changed(edit.item,nativeValue);
+      reconsiderSource(edit.item);
+    }
+    return position;
+  }
   async function load(request: string, ticket: number,
       handoff?: {from:Item; allowed:() => boolean; reload:boolean; direction?:Direction},
       monitor?:string, wake?:Promise<void>): Promise<void> {
@@ -929,8 +1013,12 @@ function App() {
         handoff ? undefined : optionalStat(join(dirname(request), "focus-offer")).catch(() => null)]);
       if (stopped || !present) { abandon(); return; }
       if (stale()) return;
-      if (handoff?.reload && (next.name !== handoff.from.name || next.body === undefined || next.truncated))
+      if (handoff?.reload && (next.name !== handoff.from.name || next.notice || next.overview?.kind === "folder" ||
+          !handoff.from.sourceChanges && (next.body === undefined || next.truncated)))
         throw Error("Invalid reload payload");
+      const inPlace = handoff?.reload === true;
+      const position = inPlace ? await captureReloadPosition() : undefined;
+      if (stale()) return;
       if (handoff ? !handoff.allowed() : dismissing() || hasUnsavedDraft(draft)) {
         void mark(request, "blocked");
         return;
@@ -938,6 +1026,7 @@ function App() {
       const old = item();
       if (next.image && !runnerBudget.reserve(join(dirname(dirname(request)), next.image),
         next.imageWidth ?? next.width!, next.imageHeight ?? next.height!, next.page !== undefined ? "pdf-body" : "image")) {
+        if (inPlace) { void mark(request, "blocked"); return; }
         recycle = request;
         // Let the old request's owner transfer the staged candidate before
         // seeing the close. An unsaved draft has already vetoed this branch.
@@ -947,13 +1036,24 @@ function App() {
         return;
       }
       clearTimeout(timer);
+      if (inPlace) {
+        cancelAnimationFrame(resizeFrame);
+        resizeFrame = undefined;
+      }
+      sourceWatch?.close();
+      sourceWatch = sourceChange = undefined;
+      sourceAttempt = 0;
+      reloadPosition = position;
+      readImagePosition = readMediaPosition = undefined;
       if (next.media?.kind === "video") runnerBudget.account("media",request,next.media.width,next.media.height);
       if (draft) clearTimeout(draft.timer);
       draft = next.editable
         ? {item:next, value:next.body!, saved:next.body!, revision:0, status:"editable"}
         : undefined;
       sourceEditor = undefined;
-      readMarkdownLine = markdownLine = lastMarkdownEditorLine = undefined;
+      readOutlineOpen = undefined;
+      readMarkdownLine = lastMarkdownEditorLine = undefined;
+      markdownLine = position?.line;
       editorBookmark = undefined;
       const state = win.state();
       const deferShow = !handoff && !state?.visible && focusOffer?.isFile();
@@ -963,17 +1063,18 @@ function App() {
       tableRevision = sep ? delimitedRevision(sep) : undefined;
       const initialTable = tableRevision?.(next.body!);
       const invalidTable = initialTable === null;
+      const keepSource = inPlace && sourceMode() && (markdown && next.editable || !!sep || next.visualSource?.kind === "svg");
       const headerPinned = settings.revision === preferenceRevision
         ? settings.value?.pinHeader ?? (!preferencesInitialized ? settings.fallback : !autoHide()) : !autoHide();
       const content = openingContent(next,headerPinned,initialTable);
       const work = preferred?.work ?? display?.visibleBounds;
       const size = previewWindowSize(content, display?.bounds.size, work?.size);
-      rootBase = size;
-      sidebar = 0;
+      if (!inPlace) rootBase = size;
+      if (!position?.outlineOpen) sidebar = 0;
       railBase = undefined;
-      windowBase = size;
+      if (!inPlace) windowBase = size;
       const frame = work && previewFrame(size, old ? state?.bounds : undefined, work, minWindow, scale());
-      openingSize = frame?.size ?? size;
+      openingSize = inPlace ? state?.bounds.size ?? openingSize : frame?.size ?? size;
       // Resize an empty hidden surface before mounting the new editor/image:
       // its native children should lay out once, at the new document's size.
       const positionWindow = () => {
@@ -992,7 +1093,23 @@ function App() {
       awaitingPresentation = deferShow ? next : undefined;
       batch(() => {
         primingShell.set(false);
-        resetChrome();
+        if (!inPlace) resetChrome();
+        else {
+          actionFocused.set(false);
+          imageZoomed.set(false);
+          mediaSpace = undefined;
+          returnFocus = undefined;
+          listSearch = undefined;
+          searchCount.set({count:0,current:0});
+          clearTimeout(savedTimer);
+          showSaved.set(false);
+          clearTimeout(feedbackTimer);
+          feedback.set("");
+        }
+        searchEditor = undefined;
+        keepingDraft.set(false);
+        sourceUnavailable.set(false);
+        sourceReloadFailed.set(false);
         if (settings.revision === preferenceRevision) {
           if (settings.value) {
             autoHide.set(!settings.value.pinHeader);
@@ -1000,14 +1117,14 @@ function App() {
           } else if (!preferencesInitialized) autoHide.set(!settings.fallback);
           preferencesInitialized = true;
         }
-        updateVisualZoom(openingSize,scale());
+        if (!inPlace) updateVisualZoom(openingSize,scale());
         item.set(next);
-        railWidth.set(0);
+        railWidth.set(sidebar);
         nestedArrowKeys.set(false);
         editorFocused.set(false);
         saveStatus.set("editable");
-        sourceMode.set(invalidTable);
-        sourceEditorMounted.set(invalidTable);
+        sourceMode.set(invalidTable || keepSource);
+        sourceEditorMounted.set(invalidTable || keepSource);
         plainMarkdown.set(false);
         chunk.set(next.textPaging);
         chunkBusy.set(false);
@@ -1019,14 +1136,14 @@ function App() {
         void syncPin(old.request, false).then(() => mark(old.request, "closed"));
         if (old.supersedes) void syncPin(old.supersedes, false).then(() => mark(old.supersedes!, "closed"));
       }
-      if (old) positionWindow();
+      if (old && !inPlace) positionWindow();
       firstWindow = false;
-      needsKeyTarget = true;
+      needsKeyTarget = !inPlace;
       win.set({title: next.name + " — FlashPeek"});
       if (!handoff && !deferShow) win.show();
       requestAnimationFrame(() => {
         if (item() !== next) return;
-        if (!next.image && !markdown && !next.svgPreview && !next.media?.cover) painted(next);
+        if (keepSource || (!next.image && !markdown && !next.svgPreview && !next.media?.cover)) painted(next);
       });
     } catch {
       if (stale()) return;
@@ -1089,7 +1206,10 @@ function App() {
       rootView.focus();
     }
   }
-  win.on("focusChange", ({focused}) => { if (focused) confirmKeyTarget(); else clearHover(); });
+  win.on("focusChange", ({focused}) => {
+    if (focused) { confirmKeyTarget(); void sourceWatch?.check(); }
+    else clearHover();
+  });
   effect(() => {
     if (!item() || dismissing()) return;
     return keymap.bind("escape", () => { if (searchOpen()) closeSearch(); else void dismiss().catch(() => {}); },
@@ -1158,7 +1278,14 @@ function App() {
       const f = item() ?? (primingShell() ? emptyShell : null);
       if (!f) return null;
       const headerInset = () => autoHide() && !searchOpen() ? chrome.height : 0;
-      const sidebarChanged = (width:number) => { if (item() === f) setSidebar(width); };
+      const sidebarChanged = (width:number, restoring = false) => {
+        if (item() !== f) return;
+        if (!restoring) { setSidebar(width); return; }
+        sidebar = width;
+        const size = win.state()?.bounds.size;
+        railBase = width && size ? {...size,width:Math.max(1,size.width - width * scale())} : undefined;
+        railWidth.set(width);
+      };
       const ext = extension(f);
       const sep = f.body !== undefined && !f.textPaging ? delimiter(f) : undefined;
       const svgMode = f.visualSource?.kind === "svg";
@@ -1183,17 +1310,19 @@ function App() {
       const plainSource = computed(() => f.body !== undefined && skipHighlighting(viewBody()));
       const highlight = () => (ext ? ext !== "txt" && ext !== "log" : /^(?:dockerfile|makefile)$/i.test(f.name)) && !plainSource();
       const paging = f.page !== undefined && (f.pageCount ?? 0) > 1;
+      const restore = reloadPosition;
+      let editorRestored = false;
+      let restoreSearchFocus = restore?.searchFocused;
       const notice = () => {
         const status = saveStatus();
+        if (f.editable && status === "conflict" || sourceUnavailable() || sourceReloadFailed())
+          return <SourceChangeNotice zh={f.zh} draft={f.editable === true && status === "conflict" && conflictHasDraft()}
+            kept={keepingDraft()} unavailable={sourceUnavailable()} failed={sourceReloadFailed()} onKeep={keepDraft}
+            onReload={() => void reloadFile().catch(() => {})} onCopy={() => void copyDraft()} onActionFocus={actionFocused.set}/>;
         if (f.editable && (status !== "editable" && (status !== "saved" || showSaved()) ||
             status === "editable" && f.saveMode === "manual" && editing())) {
-          const warning = status === "conflict" || status === "limit" || status === "invalid" || status === "error";
-          return <PreviewNotice warning={warning} docked={status === "conflict"}
-            label={saveLabel(status, f.zh, f.saveMode === "manual")}
-            actions={status === "conflict" ? [
-              {label:f.zh ? "重新加载磁盘版本" : "Reload disk version", onPress:() => void reloadFile().catch(() => {})},
-              {label:f.zh ? "复制当前草稿" : "Copy current draft", onPress:() => void copyDraft()},
-            ] : undefined} onActionFocus={actionFocused.set}/>;
+          const warning = status === "limit" || status === "invalid" || status === "error";
+          return <PreviewNotice warning={warning} label={saveLabel(status, f.zh, f.saveMode === "manual")}/>;
         }
         const info = [
           f.readOnlyReason ? readOnlyLabel(f.readOnlyReason, f.zh, f.encoding) : null,
@@ -1227,7 +1356,23 @@ function App() {
           value={searchOnly ? plainSearchText() : f.editable ? undefined : viewBody()}
           language={!searchOnly && highlight() ? ext || f.name : undefined}
           highlighting={!searchOnly && highlight()}
-          onChange={!searchOnly && f.editable ? event => changed(f, event.value) : undefined}
+          onChange={!searchOnly && f.editable ? event => {
+            changed(f,event.value);
+            if (draft?.status === "conflict") conflictHasDraft.set(hasUnsavedDraft(draft));
+            reconsiderSource(f);
+          } : undefined}
+          onLayout={restore ? ({bounds}) => {
+            if (editorRestored || bounds.size.height <= 0 || searchOnly !== formattedSearch()) return;
+            editorRestored = true;
+            requestAnimationFrame(() => {
+              if (item() !== f || searchOnly !== formattedSearch()) return;
+              const ref = searchOnly ? searchEditor : sourceEditor;
+              if (!ref) return;
+              if (restore.editorFocused && win.state()?.focused) ref.focus();
+              if (restore.selections?.length) ref.setSelections(restore.selections);
+              if (restore.scroll) ref.setScrollOffset(restore.scroll);
+            });
+          } : undefined}
           search={searchOpen() && (searchOnly || textMode()) ? {query:searchQuery()} : null}
           onSearchChange={reportSearch}
           readOnly={searchOnly || !f.editable} autoClose={searchOnly || !f.editable}
@@ -1243,6 +1388,7 @@ function App() {
       } : svg;
       const imageView = () => <ImagePreview {...visual()!} zh={f.zh} keyboard={() => !searchOpen()}
         visualZoom={visualZoom()} font={f.font} scale={scale()}
+        initialPosition={restore?.image} onPosition={read => { if (item() === f) readImagePosition = read; }}
         onReady={() => painted(f)} onError={() => f.image ? failed(f) : painted(f)}
         onFeedback={showFeedback} onActionFocus={actionFocused.set} onZoomChange={imageZoomed.set}/>;
       const switchable = () => svgMode || !!sep && (Boolean(grid()) || Boolean(f.editable)) || markdown && Boolean(f.editable);
@@ -1267,7 +1413,11 @@ function App() {
               searchCount.set({count:0,current:0}); searchQuery.set(value);
             }); }}
             onMove={searchMove} onClose={closeSearch} onInputFocus={searchInputFocused.set}
-            onFocusHandle={focus => { searchFocus = focus; }}/>
+            autoFocus={restoreSearchFocus ?? true}
+            onFocusHandle={focus => {
+              searchFocus = focus;
+              if (!focus) restoreSearchFocus = undefined;
+            }}/>
         </View> : null}
         <If when={chunk()}>{page => <View role="toolbar" onFocusIn={() => actionFocused.set(true)} onFocusOut={() => actionFocused.set(false)}
           style={{paddingTop:headerInset(),flexDirection:"row",flexWrap:"wrap",alignItems:"center",
@@ -1311,6 +1461,7 @@ function App() {
             onActionFocus={actionFocused.set} onFeedback={showFeedback} onZoomChange={imageZoomed.set}/> :
           f.media ? <MediaPreview headerInset={headerInset()} media={f.media} name={f.name} size={f.size} zh={f.zh}
             request={f.request} frameEnabled={f.videoFrame} visualZoom={visualZoom()} scale={scale()}
+            initialPosition={restore?.media} onPosition={read => { if (item() === f) readMediaPosition = read; }}
             keyboard={() => !searchOpen()} onFeedback={showFeedback} onCoverReady={() => painted(f)}
             src={f.playbackPending ? undefined : pathToFileURL(join(dirname(f.request), f.media.asset)).href}
             playbackPending={f.playbackPending} onActionFocus={actionFocused.set}
@@ -1324,8 +1475,12 @@ function App() {
           {() => !sourceMode() && markdown ? <View accessibilityElementsHidden={formattedSearch()}
             style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex"}}>
             <MarkdownPreview keyboard={() => ext === "pptx" && !searchOpen()} onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles()}
-              onOutline={outline?.set}
-              readingPosition={f.editable ? {line:markdownLine,register:(reader:MarkdownPositionReader) => {
+              initialOutlineOpen={restore?.outlineOpen}
+              onOutline={outline ? action => {
+                if (item() === f) readOutlineOpen = action?.isOpen;
+                outline.set(action);
+              } : undefined}
+              readingPosition={f.editable || f.sourceChanges && !isOfficeMarkdown(f) ? {line:markdownLine,register:(reader:MarkdownPositionReader) => {
                 if (item() === f) readMarkdownLine = reader;
               }} : undefined}
               office={isOfficeMarkdown(f)} workbook={isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name)}
@@ -1356,7 +1511,7 @@ function App() {
           </View> : null}
           {() => formattedSearch() ? textEditor(true) : null}
         </>}
-        {!f.notice && notice}
+        {notice}
         {feedback() ? <PreviewNotice label={feedback()}/> : null}
       </View>;
     }}

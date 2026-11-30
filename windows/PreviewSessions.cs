@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Web.Script.Serialization;
 
@@ -73,18 +72,16 @@ internal sealed partial class PreviewRequest
             data["image"] = image.Name;
             return null;
         }
-        // The current viewer only accepts a regular file in the session, not
-        // the original path, a reparse point or a URL. If a link can't work,
-        // have the probing worker stage the default data stream on success.
+        // Keep playback on an independent snapshot. Holding a read lease on a
+        // hard link also locks the user's original against writes and replacement.
         bool crossVolume = !String.Equals(Path.GetPathRoot(staged), Path.GetPathRoot(decoderPath), StringComparison.OrdinalIgnoreCase);
-        bool copy = forceCopy || (version.Attributes & FileAttributes.ReadOnly) != 0 || crossVolume;
         bool split = offerParts && crossVolume && !forceCopy;
         try
         {
             string status;
             int duration;
             try { status = MediaWorker.Probe(worker, decoderPath, ext, kind, current, data, cancellation, out duration,
-                poster, copy && !split ? staged : null, started, seekCover: split && kind == "video",
+                poster, split ? null : staged, started, seekCover: split && kind == "video",
                 keepCover: split ? (Action<FileStream>)(pin => mediaCoverLease = pin) : null); }
             catch (IOException) { return "media-failed"; }
             catch (System.ComponentModel.Win32Exception) { return "media-failed"; }
@@ -108,29 +105,12 @@ internal sealed partial class PreviewRequest
             if (split && (status = MediaWorker.StagePlayback(worker, decoderPath, staged, current, cancellation)) != null)
                 return status;
 
-            // Keep the legacy asset name without exposing the user's path or sending
-            // a reparse point to the viewer. The validated source is pinned read-only.
-            bool linked = false;
-            try
-            {
-                if (!copy)
-                    using (PreviewOverview.PinParents(decoderPath))
-                    using (PreviewOverview.Pin(directory))
-                        linked = CreateHardLink(staged, decoderPath, IntPtr.Zero);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            // Unexpected link failures (e.g. a filesystem without hard links)
-            // still use the killable, bounded copy, never a path to the original.
-            if (!copy && !linked && (status = MediaWorker.StagePlayback(worker, decoderPath, staged, current, cancellation)) != null)
-                return status;
             var input = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
             try
             {
                 PreviewEdit.Version stagedVersion;
-                if (!PreviewEdit.IsLocalHandle(input, staged, out stagedVersion) || input.Length != length ||
-                    linked && (version.Volume != stagedVersion.Volume || version.IndexHigh != stagedVersion.IndexHigh ||
-                        version.IndexLow != stagedVersion.IndexLow)) return "media-failed";
+                if (!PreviewEdit.IsLocalHandle(input, staged, out stagedVersion) || stagedVersion.Links != 1 ||
+                    input.Length != length) return "media-failed";
                 playbackAsset = staged;
                 playbackLease = input;
                 input = null;
@@ -155,9 +135,6 @@ internal sealed partial class PreviewRequest
             }
         }
     }
-
-    [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern bool CreateHardLink(string alias, string source, IntPtr reserved);
 
     private static void DeletePlayback(string path)
     {
