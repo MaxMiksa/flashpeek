@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$Workspace,
     [string]$Python = 'python',
-    [string]$Ffmpeg = 'ffmpeg'
+    [string]$Ffmpeg = 'ffmpeg',
+    [switch]$DriverOnly
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
@@ -18,5 +19,6 @@ if ($version -cnotmatch '^[0-9A-Za-z.+-]+$') { throw 'Invalid package version.' 
     Set-Content -LiteralPath $versionDeclaration -Encoding Ascii
 & $csc /nologo /unsafe /warnaserror /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /main:PreviewBenchmark "/out:$destination\FlashPeekBenchmark.exe" $sources $versionDeclaration (Join-Path $PSScriptRoot 'PreviewBenchmark.cs')
 if ($LASTEXITCODE) { throw 'FlashPeek benchmark host compilation failed.' }
+if ($DriverOnly) { return }
 & $Python (Join-Path $PSScriptRoot 'fixtures.py') (Join-Path $destination 'fixtures') --ffmpeg $Ffmpeg
 if ($LASTEXITCODE) { throw 'Fixture generation failed.' }
