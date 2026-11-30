@@ -39,7 +39,7 @@ internal unsafe sealed class PreviewRequestHost
         internal IntPtr Root, View, Focus;
         internal int Key, Scan;
         internal IntPtr DismissView;
-        internal int Warmup, WatchFocus;
+        internal int Resident, WatchFocus;
     }
 
     private IntPtr DismissView
@@ -74,20 +74,37 @@ internal unsafe sealed class PreviewRequestHost
         if (args.Length > 0 && args[0] == "--cli-worker") return PreviewCli.Worker(args);
         if (args.Length > 0 && args[0] == "--cli") return PreviewCli.Run(args, 1);
         if (args.Length > 0 && args[0].StartsWith("-", StringComparison.Ordinal)) return PreviewCli.Run(args);
-        long map, signal, quit;
-        if (args.Length != 3 || !Int64.TryParse(args[0], out map) || !Int64.TryParse(args[1], out signal) ||
-            !Int64.TryParse(args[2], out quit) || map <= 0 || signal <= 0 || quit <= 0) return 2;
+        long map, signal, quit, owner;
+        if (args.Length != 4 || !Int64.TryParse(args[0], out map) || !Int64.TryParse(args[1], out signal) ||
+            !Int64.TryParse(args[2], out quit) || !Int64.TryParse(args[3], out owner) || owner <= 0 || map <= 0 || signal <= 0 || quit <= 0) return 2;
         var mapping = new IntPtr(map);
         // Keep the listener's state out of subsequently launched viewers and decoders.
         if (!SetHandleInformation(mapping, 1, 0) || !SetHandleInformation(new IntPtr(signal), 1, 0) ||
-            !SetHandleInformation(new IntPtr(quit), 1, 0)) return 2;
+            !SetHandleInformation(new IntPtr(quit), 1, 0) || !SetHandleInformation(new IntPtr(owner), 1, 0)) return 2;
         IntPtr view = MapViewOfFile(mapping, 2, 0, 0, new UIntPtr((uint)sizeof(Shared))); // FILE_MAP_WRITE
         if (view == IntPtr.Zero) return 2;
         try
         {
             using (var wake = AdoptEvent(signal))
             using (var stop = AdoptEvent(quit))
-                new PreviewRequestHost((Shared*)view, wake, stop).Work();
+            using (var parent = AdoptEvent(owner)) // Wait-only process handle, never signalled by us.
+            {
+                var abandoned = ThreadPool.RegisterWaitForSingleObject(parent, delegate {
+                    try { stop.Set(); } catch (ObjectDisposedException) { }
+                }, null, Timeout.Infinite, true);
+                try { new PreviewRequestHost((Shared*)view, wake, stop).Work(); }
+                finally
+                {
+                    abandoned.Unregister(null);
+                    if (parent.WaitOne(0))
+                    {
+                        // A crashed tray cannot send its final idle-policy notification.
+                        string entry = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Preview.exe");
+                        using (Process.Start(new ProcessStartInfo(entry, "--internal-resident") {
+                            UseShellExecute = false, CreateNoWindow = true })) { }
+                    }
+                }
+            }
             return 0;
         }
         catch (Exception error) { if (Expected(error)) return 1; throw; }
@@ -128,9 +145,6 @@ internal unsafe sealed class PreviewRequestHost
         long deferredDue = 0, lastSpaceAt = 0;
         try
         {
-            // A key-down can start this process; don't touch any selection until key-up.
-            if (Volatile.Read(ref shared->Sequence) == Volatile.Read(ref shared->Acknowledged) &&
-                WaitHandle.WaitAny(signals, 350) != 1) return;
             while (!stop.WaitOne(0))
             {
                 try
@@ -173,7 +187,12 @@ internal unsafe sealed class PreviewRequestHost
                 if (active == null && pending == null && recycling == null && deferred == null && comparisons.Count == 0)
                 {
                     // The native listener handles a gesture racing this exit.
-                    if (!wake.WaitOne(0)) return;
+                    if (Volatile.Read(ref shared->Resident) != 0)
+                    {
+                        images.ClearIdleCache();
+                        if (WaitHandle.WaitAny(signals) == 0) return;
+                    }
+                    else if (!wake.WaitOne(0)) return;
                     continue;
                 }
                 var waitSignals = recycling != null && recycling.ProcessExit != null

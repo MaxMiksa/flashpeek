@@ -67,6 +67,19 @@ internal static partial class RequestTests
                 Require((string)Chunk(request, 6, "tail")["status"] == "changed", "file changes cannot mix text snapshots");
             }
         }
+        // The unchanged ASCII head must retain exactly the same bytes and
+        // offsets, and the fast path must not hide a control late in the head.
+        var ascii = String.Concat(Enumerable.Repeat("record\t" + new string('x',64) + "\n",limit / 32));
+        File.WriteAllText(path, ascii, new UTF8Encoding(false));
+        using (var r = PreviewRequest.Stage(path,root))
+        {
+            var d = ReadSessionFile(r,"request.previewreq");
+            Require((string)d["body"] == ascii.Substring(0,limit) &&
+                (int)ObjectAt(d,"textPaging")["chunkEnd"] == limit, "unchanged ASCII page and exact next offset");
+        }
+        File.WriteAllText(path, ascii.Insert(limit - 1,"\u007f"),new UTF8Encoding(false));
+        using (var r = PreviewRequest.Stage(path,root))
+            Require(ReadSessionFile(r,"request.previewreq").ContainsKey("notice"), "late control in a paged head is still rejected");
     }
 
     private static byte[] TinyJpeg(int width = 64, int height = 40)

@@ -15,18 +15,20 @@ struct ObserverEnvironment {
     ObserverEnvironment& operator=(const ObserverEnvironment&) = delete;
 };
 
-void startChangeHints(const std::wstring& launcher, const PROCESS_INFORMATION& runner, LPWCH environment) {
-    const auto birth = processBirth(runner.hProcess);
-    if (!birth) return;
+bool startChangeHints(const std::wstring& launcher, HANDLE process, DWORD pid, LPWCH environment) {
+    const auto birth = processBirth(process);
+    if (!birth || GetProcessId(process) != pid) return false;
     auto command = quoteArgument(launcher) + L" --internal-request-hints " +
-        std::to_wstring(runner.dwProcessId) + L" " + std::to_wstring(birth);
+        std::to_wstring(pid) + L" " + std::to_wstring(birth);
     STARTUPINFOW si{}; si.cb = sizeof(si);
     PROCESS_INFORMATION observer{};
     if (CreateProcessW(launcher.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
             environment, nullptr, &si, &observer)) {
         CloseHandle(observer.hThread);
         CloseHandle(observer.hProcess);
+        return true;
     }
+    return false;
 }
 
 template<class Wake>

@@ -426,7 +426,7 @@ Routing routing(const std::wstring& runner, const std::wstring& root, Handle* di
     return route;
 }
 
-std::string instancePacket(const std::wstring& path, bool space) {
+std::string quotedArgument(const std::wstring& path) {
     const auto length = static_cast<int>(path.size());
     const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path.data(), length,
         nullptr, 0, nullptr, nullptr);
@@ -434,14 +434,20 @@ std::string instancePacket(const std::wstring& path, bool space) {
     std::string utf8(static_cast<size_t>(size), '\0');
     if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path.data(), length,
         utf8.data(), size, nullptr, nullptr)) return {};
-    std::string packet = "{\"args\":[\"";
+    std::string packet = "\"";
     for (const auto c : utf8) {
         if (static_cast<unsigned char>(c) < 0x20) return {};
         if (c == '\\' || c == '"') packet += '\\';
         packet += c;
     }
-    packet += space ? "\",\"--space\"],\"cwd\":\"\"}" : "\"],\"cwd\":\"\"}";
-    return packet;
+    return packet + '"';
+}
+
+std::string instancePacket(const std::wstring& path, bool space, const std::wstring& display = {}) {
+    const auto argument = quotedArgument(path);
+    if (argument.empty()) return {};
+    return "{\"args\":[" + argument + (space ? ",\"--space\"" : "") +
+        (display.empty() ? "" : "," + quotedArgument(display)) + "],\"cwd\":\"\"}";
 }
 
 bool sendInstance(HWND window, std::string& packet) {
@@ -551,7 +557,36 @@ bool deliverVisible(Watch& watch, DWORD pid, const std::wstring& root, const std
 }
 
 #ifndef PREVIEW_LAUNCHER_TEST
-bool deliverWarm(ActivationWatch& watch, const std::wstring& root, const std::wstring& path, DWORD ms, bool handoff) {
+bool residentListener(const std::wstring& installed) {
+    const auto exe = installed + L"PreviewHotkey.exe";
+    for (const auto name : {L"Preview.Hotkey.Tray", L"Preview.Hotkey.Tray.Test"}) {
+        const auto window = FindWindowW(name, nullptr);
+        DWORD pid = 0;
+        if (window && GetWindowThreadProcessId(window, &pid) &&
+            GetPropW(window, L"Preview.InstantResident") == ULongToHandle(pid) && isRunner(pid, exe)) return true;
+    }
+    return false;
+}
+
+std::wstring monitorHint(HWND source);
+
+// No file protocol can be waiting on an unused prewarm. Arm its observer
+// on the first real dispatch instead of keeping another executable idle.
+constexpr wchar_t deferredObserver[] = L"Preview.Launcher.DeferredHints.v1";
+
+void armDeferredHints(const std::wstring& runner, HWND receiver, LPWCH environment = nullptr) {
+    if (!receiver) return;
+    DWORD pid = 0;
+    if (!GetWindowThreadProcessId(receiver, &pid) || !primaryReceiver(receiver, pid) ||
+        GetPropW(receiver, deferredObserver) != ULongToHandle(pid)) return;
+    Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    if (!process.value || !isRunner(pid, runner) || !RemovePropW(receiver, deferredObserver)) return;
+    const auto launcher = runner.substr(0, runner.rfind(L'\\') + 1) + L"Preview.exe";
+    if (!startChangeHints(launcher, process.value, pid, environment) && primaryReceiver(receiver, pid))
+        SetPropW(receiver, deferredObserver, ULongToHandle(pid));
+}
+
+bool deliverWarm(ActivationWatch& watch, const std::wstring& root, const std::wstring& path, DWORD ms, bool handoff, bool resident) {
     const auto window = watch.reuse;
     if (!ms || !window) return false;
     DWORD pid = 0;
@@ -559,18 +594,28 @@ bool deliverWarm(ActivationWatch& watch, const std::wstring& root, const std::ws
     if (!pid || findViewer(watch.runner, pid)) return false;
     Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid));
     FILETIME created{}, exited{}, kernel{}, user{}, written{}, now{};
-    if (!process.value || !GetProcessTimes(process.value, &created, &exited, &kernel, &user) ||
-        readRunnerMarker(root + L"\\warm-" + std::to_wstring(pid), created, &written) != pid) return false;
+    if (!process.value || !GetProcessTimes(process.value, &created, &exited, &kernel, &user)) return false;
+    const auto marker = root + (resident ? L"\\resident-" : L"\\warm-") + std::to_wstring(pid);
+    if (readRunnerMarker(marker, created, &written) != pid) return false;
     GetSystemTimePreciseAsFileTime(&now);
     const auto ticks = [](FILETIME t) { return (ULONGLONG(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
     // Leave a short margin for the viewer's timer. Failure uses normal NSH
     // single-instance startup; never extend the lease or kill a runner here.
     constexpr ULONGLONG margin = 1000000; // 100 ms in FILETIME units
-    if (ticks(now) < ticks(written) || ticks(now) - ticks(written) + margin >= ULONGLONG(ms) * 10000 ||
+    if (ticks(now) < ticks(written) || (!resident && ticks(now) - ticks(written) + margin >= ULONGLONG(ms) * 10000) ||
         WaitForSingleObject(process.value, 0) != WAIT_TIMEOUT) return false;
-    auto packet = instancePacket(path, false);
+    auto packet = instancePacket(path, false, handoff ? monitorHint(watch.intent.source) : L"");
+    for (HWND other = nullptr; (other = FindWindowExW(nullptr, other, L"NshWindow", nullptr));)
+        if (other != window && compatibleRunner(other)) return false;
+    if (!plainDirectory(root) || !launchable(root, path) || !isRunner(pid, watch.runner) || findViewer(watch.runner, pid)) return false;
     if (handoff) watch.grant(pid, window);
-    return sendInstance(window, packet);
+    DWORD owner = 0;
+    if (!GetWindowThreadProcessId(window, &owner) || owner != pid || findViewer(watch.runner, pid) ||
+        WaitForSingleObject(process.value, 0) != WAIT_TIMEOUT) return false;
+    watch.childPid = pid;
+    if (!sendInstance(window, packet)) return false;
+    armDeferredHints(watch.runner, window);
+    return true;
 }
 
 bool deliverIndependent(const std::wstring& runner, const std::wstring& folder, const std::wstring& path,
@@ -603,10 +648,9 @@ bool running(const std::wstring& runner) {
     return false;
 }
 
-void setMonitorHint(HWND source) {
-    SetEnvironmentVariableW(L"PREVIEW_LAUNCH_MONITOR", nullptr);
+std::wstring monitorHint(HWND source) {
     const auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    if (!previous) return;
+    if (!previous) return {};
     wchar_t name[64]{};
     if (source) GetClassNameW(source, name, ARRAYSIZE(name));
     const bool desktop = !source || !_wcsicmp(name, L"Progman") || !_wcsicmp(name, L"WorkerW");
@@ -617,14 +661,15 @@ void setMonitorHint(HWND source) {
     info.cbSize = sizeof(info);
     const bool available = monitor && GetMonitorInfoW(monitor, &info);
     SetThreadDpiAwarenessContext(previous);
-    if (!available) return;
+    if (!available) return {};
     // Optional child-only hint in physical desktop pixels; the request/activation ABI is unchanged.
     const auto& r = info.rcMonitor;
     const auto& w = info.rcWork;
     wchar_t value[256];
     if (swprintf_s(value, L"{\"bounds\":[%ld,%ld,%ld,%ld],\"workArea\":[%ld,%ld,%ld,%ld]}",
         r.left, r.top, r.right, r.bottom, w.left, w.top, w.right, w.bottom) > 0)
-        SetEnvironmentVariableW(L"PREVIEW_LAUNCH_MONITOR", value);
+        return value;
+    return {};
 }
 
 bool canAttach(HWND foreground) {
@@ -730,17 +775,33 @@ int launch(int count, wchar_t** args) try {
         return 2;
     }
     const auto& values = arguments.values;
-    if (values.empty() || !protocolArgument(values[0])) return cli(installed, arguments);
+    const bool sync = count == 2 && values.size() == 1 && values[0] == L"--internal-resident";
+    if (!sync && (values.empty() || !protocolArgument(values[0]))) return cli(installed, arguments);
     const auto data = knownFolder(FOLDERID_RoamingAppData);
     const auto app = data + L"\\dev.preview.windows";
     const auto root = app + L"\\requests";
     Request request{};
-    const bool valid = !data.empty() && parse(root + L"\\",
-        values[0], values.size() > 1 ? values[1] : L"", static_cast<int>(values.size()), request);
-    if (!valid || (request.dismiss && arguments.newWindow) ||
-        !plainDirectory(app) || !plainDirectory(root) || !launchable(root, request.path)) return 2;
-    auto folder = request.path.substr(0, request.path.rfind(L'\\') + 1);
     const auto runner = installed + L"Preview.Runner.exe";
+    const bool resident = residentListener(installed);
+    if (sync) {
+        // Never forward a prewarm launch into a live window. A mode hint changes
+        // only its next idle policy; it cannot show, replace or dismiss content.
+        auto packet = instancePacket(resident ? L"--preview-resident" : L"--preview-release", false);
+        for (HWND w = nullptr; (w = FindWindowExW(nullptr, w, L"NshWindow", nullptr));) {
+            DWORD pid = 0;
+            if (compatibleRunner(w) && GetWindowThreadProcessId(w, &pid) && isRunner(pid, runner)) sendInstance(w, packet);
+        }
+        if (!resident || running(runner)) return 0;
+        if (data.empty() || GetEnvironmentVariableW(L"NSH_APP_DIR", nullptr, 0)) return 1;
+        for (const auto* dir : {&app, &root})
+            if ((!CreateDirectoryW(dir->c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) ||
+                !plainDirectory(*dir)) return 1;
+    }
+    const bool valid = sync || (!data.empty() && parse(root + L"\\",
+        values[0], values.size() > 1 ? values[1] : L"", static_cast<int>(values.size()), request));
+    if (!valid || (request.dismiss && arguments.newWindow) ||
+        !plainDirectory(app) || !plainDirectory(root) || (!sync && !launchable(root, request.path))) return 2;
+    auto folder = request.path.substr(0, request.path.rfind(L'\\') + 1);
     const auto isolated = folder + L"isolated";
     if (request.dismiss && exists(isolated)) {
         const auto pid = readRunnerMarker(isolated);
@@ -749,19 +810,31 @@ int launch(int count, wchar_t** args) try {
         return window && sendInstance(window, packet) ? 0 : 1;
     }
     const HWND source = GetForegroundWindow();
-    const bool handoff = !request.dismiss && !exists(folder + L"presented");
+    const bool handoff = !sync && !request.dismiss && !exists(folder + L"presented");
     const bool alreadyRecycling = handoff && exists(folder + L"recycle");
     ActivationWatch activation(runner, source, handoff);
     wchar_t cliFlag[2]{};
-    const auto relative = std::wstring_view(request.path).substr(root.size() + 1);
+    const auto relative = sync ? std::wstring_view() : std::wstring_view(request.path).substr(root.size() + 1);
     const bool cliNew = begins(relative, L"cli\\") &&
         GetEnvironmentVariableW(preview_launch::cliNewWindowEnv, cliFlag, ARRAYSIZE(cliFlag)) == 1 && cliFlag[0] == L'1';
     const bool forced = arguments.newWindow || cliNew;
+    wchar_t standby[32]{};
+    const auto lengthMs = GetEnvironmentVariableW(warmStandbyEnv, standby, ARRAYSIZE(standby));
+    const auto ms = standbyMs(lengthMs < ARRAYSIZE(standby) ? std::wstring_view(standby, lengthMs) : L"");
+    if (resident && handoff && !forced && !alreadyRecycling) {
+        activation.reuse = findReceiver(runner);
+        if (deliverWarm(activation, root, request.path, ms, handoff, true)) {
+            activation.exact = true;
+            activate(activation, folder, false);
+            return 0;
+        }
+    }
+    if (!sync && !request.dismiss) armDeferredHints(runner, findReceiver(runner));
     Handle directOwner(nullptr);
-    const auto route = !request.dismiss && !forced ?
+    const auto route = !sync && !request.dismiss && !forced ?
         routing(runner, root, handoff && !alreadyRecycling ? &directOwner : nullptr) : Routing{};
     bool independent = !request.dismiss && (forced || route.pinned);
-    if (!request.dismiss && !independent) activation.reuse = findReceiver(runner);
+    if (!sync && !request.dismiss && !independent) activation.reuse = findReceiver(runner);
     if (route.directPid) {
         if (deliverVisible(activation, route.directPid, root, request.path, folder, directOwner.value)) {
             activation.childPid = route.directPid;
@@ -782,21 +855,18 @@ int launch(int count, wchar_t** args) try {
             return 1;
         }
     }
-    wchar_t standby[32]{};
-    const auto lengthMs = GetEnvironmentVariableW(warmStandbyEnv, standby, ARRAYSIZE(standby));
-    const auto ms = standbyMs(lengthMs < ARRAYSIZE(standby) ? std::wstring_view(standby, lengthMs) : L"");
     // Legacy viewers don't consume this opt-in and keep quitting immediately.
-    if (!request.dismiss && !independent && deliverWarm(activation, root, request.path, ms, handoff)) {
+    if (!request.dismiss && !independent && deliverWarm(activation, root, request.path, ms, handoff, false)) {
         activation.exact = true;
         if (handoff) activate(activation, folder, alreadyRecycling);
         return 0;
     }
     const auto standbyValue = std::to_wstring(independent ? 0 : ms);
     if (!SetEnvironmentVariableW(warmStandbyEnv, standbyValue.c_str())) return 1;
-    if (handoff) setMonitorHint(source);
-    else SetEnvironmentVariableW(L"PREVIEW_LAUNCH_MONITOR", nullptr);
+    const auto display = handoff ? monitorHint(source) : L"";
+    SetEnvironmentVariableW(L"PREVIEW_LAUNCH_MONITOR", display.empty() ? nullptr : display.c_str());
     auto command = quoteArgument(runner);
-    if (!independent) command += L" " + quoteArgument((request.dismiss ? std::wstring(dismissFlag) : L"") + request.path) +
+    if (!sync && !independent) command += L" " + quoteArgument((request.dismiss ? std::wstring(dismissFlag) : L"") + request.path) +
         (request.space ? L" --space" : L"");
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
@@ -817,6 +887,7 @@ int launch(int count, wchar_t** args) try {
     // NSH 0.7.2 uses USERPROFILE for dataDir on Windows, but tries HOME first
     // for filesystem grants. Keep the Roaming protocol and Local settings separate.
     const auto local = knownFolder(FOLDERID_LocalAppData);
+    if (!SetEnvironmentVariableW(L"PREVIEW_RESIDENT", resident && !independent ? (sync ? L"prewarm" : L"1") : nullptr)) return 1;
     if (local.empty() || !SetEnvironmentVariableW(L"HOME", local.c_str()) ||
         !SetEnvironmentVariableW(L"USERPROFILE", data.c_str())) return 1;
     if (!CreateProcessW(runner.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr,
@@ -855,7 +926,8 @@ int launch(int count, wchar_t** args) try {
         TerminateProcess(process.value, 1);
         return 1;
     }
-    if (observerEnvironment.block) startChangeHints(executable, child, observerEnvironment.block);
+    if (!sync && observerEnvironment.block)
+        startChangeHints(executable, child.hProcess, child.dwProcessId, observerEnvironment.block);
     if (independent && !deliverIndependent(runner, folder, request.path, child)) {
         TerminateProcess(process.value, 1); // Only our own child; never close the existing preview.
         DeleteFileW(isolated.c_str());
@@ -870,6 +942,27 @@ int launch(int count, wchar_t** args) try {
             if (now >= deadline || WaitForMultipleObjects(pidChanges.value == INVALID_HANDLE_VALUE ? 1 : 2,
                 signals, FALSE, static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0 + 1 ||
                 !FindNextChangeNotification(pidChanges.value)) break;
+        }
+    }
+    if (pid.value != INVALID_HANDLE_VALUE && !independent) {
+        // Reconcile a tray switch while the child was starting, without ever
+        // sending a close command to a visible window.
+        const auto receiver = findReceiver(runner, child.dwProcessId);
+        if (sync && observerEnvironment.block) {
+            if (!receiver || GetEnvironmentVariableW(L"NSH_APP_DIR", nullptr, 0) ||
+                !SetPropW(receiver, primaryProperty, ULongToHandle(child.dwProcessId)) ||
+                !SetPropW(receiver, deferredObserver, ULongToHandle(child.dwProcessId))) {
+                startChangeHints(executable, child.hProcess, child.dwProcessId, observerEnvironment.block);
+            } else if (findViewer(runner, child.dwProcessId)) {
+                // The first request can race startup. Claim the same property
+                // as the dispatching launcher so only one observer is spawned.
+                armDeferredHints(runner, receiver, observerEnvironment.block);
+            }
+        }
+        const bool latest = residentListener(installed);
+        if (receiver && latest != resident) {
+            auto packet = instancePacket(latest ? L"--preview-resident" : L"--preview-release", false);
+            sendInstance(receiver, packet);
         }
     }
     // No legacy runner, forwarding child or independent bundle can opt in by

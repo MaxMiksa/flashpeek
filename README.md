@@ -19,7 +19,7 @@ Preview ships in two forms:
 
 ### File Explorer and the desktop
 
-Double-click `PreviewHotkey.exe` to enable previews for this Windows session. A lightweight tray icon shows running status and lets you toggle sign-in startup, check for updates (installed builds), or exit. To manage it from PowerShell, run `.\PreviewHotkey.exe --enable`, `--disable`, `--status`, or `--stop`. If another previewer also uses plain **Space**, exit it or change its shortcut before enabling Preview.
+Double-click `PreviewHotkey.exe` to enable previews for this Windows session. A lightweight tray icon shows running status and lets you toggle **Instant resident** mode (default on for ~37–40 ms opening; turn off for low-memory mode ≤ 10 MB idle), sign-in startup, font preview, update checks (installed builds), or exit. To manage it from PowerShell, run `.\PreviewHotkey.exe --enable`, `--disable`, `--status`, or `--stop`. If another previewer also uses plain **Space**, exit it or change its shortcut before enabling Preview.
 
 Select one local file or folder in File Explorer or on the desktop and press **Space**. Supported text files can be edited in Preview. The shortcut does not apply to file dialogs, search boxes, or rename fields.
 
@@ -84,7 +84,7 @@ Preview focuses on minimal idle residency, fast progressive first-screen loading
 | **Office & PDF** | Zero-dependency DOCX/XLSX/PPTX (+ bounded legacy `.doc`/`.xls`/`.ppt`) & multi-page PDF with native thumbnails and text copy | Office requires plugins / system handlers; native PDF | Relies on Windows preview handlers; native PDF | Office via Windows preview handlers; built-in PDF viewer |
 | **Images, media & fonts** | Static/animated images, SVG, WIC HEIC/AVIF, RAW thumbnails, zoom/rotate/copy; local audio/video with frame step & copy; opt-in font preview | Common images/media (some formats depend on codecs/plugins) | Common images (incl. SVG/QOI) & basic media | Common images & basic media |
 | **Archives & folders** | Progressive paginated folder overview; ZIP/RAR/7z/TAR browsing with bounded single-entry & nested preview | Archive browsing via plugins | Folder summary only (no archive browsing) | Folder summary; ZIP showed no entries in testing |
-| **Window workflow** | Global zoom (`Ctrl +/-/0`), arrow-key neighbor stepping, pin & side-by-side windows, exits viewer on close | Borderless window, arrow-key stepping, plugin ecosystem | Pin window for side-by-side comparison | Minimal native Win11 UI |
+| **Window workflow** | Global zoom (`Ctrl +/-/0`), arrow-key neighbor stepping, pin & side-by-side windows, dual residency mode (instant resident / low-memory exit-on-close) | Borderless window, arrow-key stepping, plugin ecosystem | Pin window for side-by-side comparison | Minimal native Win11 UI |
 
 ### Performance & memory comparison
 
@@ -119,7 +119,7 @@ Preview opens on the active monitor (following File Explorer or the pointer) at 
 
 By default the title bar is hidden while keeping the top edge draggable. Move the pointer into the top quarter to reveal the file name and size. The action icons remain visible: hover over one to see its name and shortcut. Use **Ctrl+Shift+O** to open or show the original file, **Ctrl+Shift+H** to pin or auto-hide the bar, **Ctrl+Shift+T** to keep the window always on top (new previews open in a separate window while pinned for side-by-side comparison), **Ctrl+`+` / Ctrl+`-` / Ctrl+`0`** to scale both content and window size together within the monitor work area, and **Ctrl+F** for in-page search across text, Markdown, Office documents, folders, and archives. Use **Alt+← / Alt+→** (or **← / →** when not editing, paging PDF, or zoomed in) to step through neighboring files in the same folder.
 
-If Windows keeps focus in the original file list, **Esc** and **Space** still work on the same selected item. Preview does not take focus back after you switch apps. The window process exits on close. Only the lightweight shortcut listener stays in the background if enabled; it does not replace the built-in Explorer preview pane or preload files.
+If Windows keeps focus in the original file list, **Esc** and **Space** still work on the same selected item. Preview does not take focus back after you switch apps. In **Instant resident** mode (default), closing hides the pre-warmed window and clears the previous view for instant reuse; switching to **Low-memory** mode from the tray returns to exit-on-close with only the lightweight shortcut listener (~9.4 MB working set / 1.6 MB private) remaining in the background. Preview never replaces the built-in Explorer preview pane.
 
 Long Markdown previews render the sections near the viewport as you scroll. Expensive blocks and very large source views use plain text; this does not change which files you can edit or save. See the [performance measurements and loading strategy](docs/preview-performance.md) and [Windows preview benchmark](docs/windows-preview-benchmark.md).
 
@@ -142,6 +142,8 @@ All entry points use the same save modes and config syntax validation for comple
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Preview.ps1 -NshExe 'C:\path\to\nsh\bin\nsh.exe'
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Preview.ps1 -NshExe 'C:\path\to\nsh\bin\nsh.exe' -OutputDir .\dist
+# Optional: build with the custom-cache resident runner (requires MSVC Rust toolchain):
+powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\launch\Build-ResidentPreview.ps1 -NshExe 'C:\path\to\nsh\bin\nsh.exe' -OutputDir .\dist\resident -BuildDir .\.validation-runtime\resident-build
 ```
 
 This uses the official prebuilt Windows runtime and the Windows .NET Framework C# compiler bundled with the OS. No local Rust compilation or third-party runtime is required. The build produces `Preview.zip`, an unpacked `Preview` folder, and `Preview.iss` (plus `Preview-Setup.exe` when Inno Setup `ISCC.exe` is installed).

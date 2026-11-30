@@ -5,13 +5,14 @@
 #include <string_view>
 
 namespace preferences {
-constexpr std::string_view key = "enableFontPreview";
+enum class Setting { Font, Resident };
 constexpr DWORD maxBytes = 16 * 1024;
 
 // Validate the object and locate the one value we own. Keep all other bytes
 // intact, including nested objects, numeric spelling, and UTF-8/BOM.
 class Document {
     std::string_view text;
+    std::string_view key;
     size_t pos{};
 
     char peek() const { return pos < text.size() ? text[pos] : '\0'; }
@@ -117,7 +118,8 @@ public:
     size_t begin = std::string_view::npos, length{}, insert{};
     bool enabled{}, hasMembers{};
 
-    explicit Document(std::string_view input) : text(input) {}
+    Document(std::string_view input, Setting setting) : text(input),
+        key(setting == Setting::Resident ? "instantResident" : "enableFontPreview"), enabled(setting == Setting::Resident) {}
     bool read() {
         if (text.empty() || text.size() > maxBytes ||
             !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0)) return false;
@@ -129,7 +131,7 @@ public:
     }
     void toggle(std::string& bytes) const {
         if (begin != text.npos) bytes.replace(begin, length, enabled ? "false" : "true");
-        else bytes.insert(insert, hasMembers ? ",\"enableFontPreview\":true" : "\"enableFontPreview\":true");
+        else bytes.insert(insert, std::string(hasMembers ? ",\"" : "\"") + std::string(key) + (enabled ? "\":false" : "\":true"));
     }
 };
 
@@ -156,14 +158,14 @@ inline bool load(const std::wstring& path, std::string& bytes) {
     return ReadFile(file.value, bytes.data(), info.nFileSizeLow, &read, nullptr) && read == info.nFileSizeLow;
 }
 
-inline bool fontEnabled(const std::wstring& path) {
+inline bool enabled(const std::wstring& path, Setting setting) {
     std::string bytes;
     if (!load(path, bytes)) return false;
-    Document document(bytes);
+    Document document(bytes, setting);
     return document.read() && document.enabled;
 }
 
-inline bool toggleFont(const std::wstring& path) {
+inline bool toggle(const std::wstring& path, Setting setting) {
     const auto slash = path.find_last_of(L'\\');
     if (slash == path.npos) return false;
     const auto folder = path.substr(0, slash);
@@ -178,7 +180,7 @@ inline bool toggleFont(const std::wstring& path) {
     if (lock.value == INVALID_HANDLE_VALUE) return false;
     std::string bytes;
     if (!load(path, bytes)) return false;
-    Document document(bytes);
+    Document document(bytes, setting);
     if (!document.read()) return false;
     document.toggle(bytes);
     if (bytes.size() > maxBytes) return false;

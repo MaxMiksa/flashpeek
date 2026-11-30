@@ -54,13 +54,17 @@ bool settings() {
     const std::string missingKey = R"({ "inner": {"enableFontPreview":true}, "text":"\"enableFontPreview\":true" })";
     std::string actual;
     const auto same = [&](const std::string& bytes) { return preferences::load(path, actual) && actual == bytes; };
-    bool ok = !preferences::fontEnabled(path) && preferences::toggleFont(path) && same(R"({"enableFontPreview":true})") &&
-        preferences::fontEnabled(path) && preferences::toggleFont(path) && same(R"({"enableFontPreview":false})") &&
-        !preferences::fontEnabled(path) && write(path, original) && preferences::toggleFont(path) && same(expected) &&
-        preferences::toggleFont(path) && same(original) && write(path, missingKey) && !preferences::fontEnabled(path) &&
-        preferences::toggleFont(path) && preferences::fontEnabled(path) &&
+    const auto mode = preferences::Setting::Resident;
+    bool ok = preferences::enabled(path, mode) && preferences::toggle(path, mode) &&
+        same(R"({"instantResident":false})") && !preferences::enabled(path, mode) &&
+        preferences::toggle(path, mode) && same(R"({"instantResident":true})") &&
+        write(path, "{}") && !preferences::enabled(path, preferences::Setting::Font) && preferences::toggle(path, preferences::Setting::Font) && same(R"({"enableFontPreview":true})") &&
+        preferences::enabled(path, preferences::Setting::Font) && preferences::toggle(path, preferences::Setting::Font) && same(R"({"enableFontPreview":false})") &&
+        !preferences::enabled(path, preferences::Setting::Font) && write(path, original) && preferences::toggle(path, preferences::Setting::Font) && same(expected) &&
+        preferences::toggle(path, preferences::Setting::Font) && same(original) && write(path, missingKey) && !preferences::enabled(path, preferences::Setting::Font) &&
+        preferences::toggle(path, preferences::Setting::Font) && preferences::enabled(path, preferences::Setting::Font) &&
         same(missingKey.substr(0, missingKey.size() - 2) + ",\"enableFontPreview\":true }") &&
-        write(path, invalid) && !preferences::fontEnabled(path) && !preferences::toggleFont(path) && same(invalid);
+        write(path, invalid) && !preferences::enabled(path, preferences::Setting::Font) && !preferences::toggle(path, preferences::Setting::Font) && same(invalid);
     const bool cleaned = DeleteFileW(path.c_str()) && RemoveDirectoryW(dir);
     return ok && cleaned;
 }

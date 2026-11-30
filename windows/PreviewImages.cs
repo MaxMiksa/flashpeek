@@ -10,7 +10,7 @@ internal sealed class PreviewImages : IDisposable
 {
     internal const int ByteLimit = 12 * 1024 * 1024;
     internal static readonly Regex NamePattern = new Regex(@"\Aimage-[0-9a-f]{64}\.(jpg|png)\z");
-    private readonly byte[] key = new byte[32];
+    private byte[] key;
     private readonly Dictionary<string, Asset> assets = new Dictionary<string, Asset>();
     private readonly Dictionary<Key, LinkedListNode<Derivative>> derivatives =
         new Dictionary<Key, LinkedListNode<Derivative>>();
@@ -21,7 +21,16 @@ internal sealed class PreviewImages : IDisposable
     internal PreviewImages(bool keepDerivatives = true)
     {
         this.keepDerivatives = keepDerivatives;
-        using (var random = RandomNumberGenerator.Create()) random.GetBytes(key);
+    }
+
+    // The per-host secret is needed only when staging the first image, not
+    // when prewarming the shell host or opening text. Never use an unkeyed hash.
+    private byte[] Secret()
+    {
+        if (key != null) return key;
+        var fresh = new byte[32];
+        using (var random = RandomNumberGenerator.Create()) random.GetBytes(fresh);
+        return key = fresh;
     }
 
     private sealed class Asset
@@ -86,7 +95,7 @@ internal sealed class PreviewImages : IDisposable
 
     private string Digest(Stream stream)
     {
-        using (var hash = new HMACSHA256(key)) return Hex(hash.ComputeHash(stream));
+        using (var hash = new HMACSHA256(Secret())) return Hex(hash.ComputeHash(stream));
     }
 
     private static string Hex(byte[] bytes) { return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant(); }
@@ -97,7 +106,7 @@ internal sealed class PreviewImages : IDisposable
         int length;
         if (temp == null)
         {
-            using (var hash = new HMACSHA256(key)) digest = Hex(hash.ComputeHash(bytes));
+            using (var hash = new HMACSHA256(Secret())) digest = Hex(hash.ComputeHash(bytes));
             length = bytes.Length;
         }
         else
@@ -181,9 +190,11 @@ internal sealed class PreviewImages : IDisposable
         entry.Value.Image.Dispose();
     }
 
+    internal void ClearIdleCache() { while (recent.Last != null) Remove(recent.Last); }
+
     public void Dispose()
     {
-        while (recent.Last != null) Remove(recent.Last);
-        Array.Clear(key, 0, key.Length);
+        ClearIdleCache();
+        if (key != null) Array.Clear(key, 0, key.Length);
     }
 }

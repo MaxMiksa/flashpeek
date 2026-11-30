@@ -41,7 +41,7 @@ function estimatedWidth(line: string, em: number, mono: boolean, stopAt: number)
   return units * em;
 }
 
-type Block = { width: number; extraWidth: number; row: number; spacing: number; noWrap: boolean };
+type Block = { width: number; extraWidth: number; row: number; spacing: number; repeat: number; noWrap: boolean };
 
 function documentMetrics(doc: Document, cap: Size) {
   const minWidth = Math.min(minimumDocument.width, cap.width);
@@ -50,6 +50,7 @@ function documentMetrics(doc: Document, cap: Size) {
   const extent = cap.width * (1 + Math.ceil(cap.height / sourceRow));
   // A bounded list of metrics, not a second Markdown parse or a set of rendered views.
   const blocks: Block[] = [];
+  let measured = 0;
   // Logs often repeat the same fixed-width records. Measure identical rows
   // once per layout; don't retain a file-sized cache between requests.
   let lastPlain: string | undefined, lastWidth = 0;
@@ -66,7 +67,14 @@ function documentMetrics(doc: Document, cap: Size) {
   function add(width: number, row: number, spacing = 0, extraWidth = 0, prose = false, padding = 0, noWrap = false) {
     const gutters = insets + extraWidth;
     preferred = Math.max(preferred, Math.min(prose ? readingWidth : cap.width, Math.ceil(width + gutters)));
-    blocks.push({width, extraWidth:gutters, row, spacing:(blocks.length ? spacing : 0) + padding,noWrap});
+    measured++;
+    const before = (blocks.length ? spacing : 0) + padding;
+    const last = blocks[blocks.length - 1];
+    // Aligned log/code records often have identical wrap geometry. Keep run
+    // lengths instead of one object per line; the sampling cap is still rows.
+    if (last && last.width === width && last.extraWidth === gutters && last.row === row &&
+        last.spacing === before && last.noWrap === noWrap) last.repeat++;
+    else blocks.push({width,extraWidth:gutters,row,spacing:before,noWrap,repeat:1});
   }
   function flushParagraph() {
     if (paragraphLines) add(paragraph, proseRow, gap, 0, true);
@@ -83,7 +91,7 @@ function documentMetrics(doc: Document, cap: Size) {
     for (let at = line.indexOf("|"); at >= 0 && pipes < 64; at = line.indexOf("|", at + 1)) pipes++;
     return pipes ? Math.max(1, pipes - Number(line.startsWith("|")) - Number(line.endsWith("|")) + 1) * 20 : 0;
   }
-  while (start < doc.body.length && blocks.length < layoutBudget) {
+  while (start < doc.body.length && measured < layoutBudget) {
     const newline = doc.body.indexOf("\n", start);
     const end = newline < 0 ? doc.body.length : newline;
     const raw = doc.body.slice(start, end);
@@ -177,7 +185,7 @@ function documentMetrics(doc: Document, cap: Size) {
       // Tables scroll sideways; a wide row doesn't add wrapped lines.
       const rows = block.noWrap || block.width <= usable
         ? 1 : Math.ceil(block.width / (usable * (doc.markdown ? 0.93 : 1)));
-      height += block.spacing + block.row * rows;
+      height += (block.spacing + block.row * rows) * block.repeat;
     }
     return height;
   }

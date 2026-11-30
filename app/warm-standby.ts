@@ -5,9 +5,9 @@ export function standbyMilliseconds(raw?:string) {
   return raw && /^\d+$/.test(raw) ? Math.min(5000, Number(raw)) : 2500;
 }
 
-export function warmMarker(root:string, pid:string) {
+export function warmMarker(root:string, pid:string, resident = false) {
   if (!root || !/^[1-9]\d{0,9}$/.test(pid) || Number(pid) > 0xffffffff) return undefined;
-  const marker = join(root, "warm-" + pid), temp = marker + ".tmp";
+  const marker = join(root, (resident ? "resident-" : "warm-") + pid), temp = marker + ".tmp";
   return {
     async publish(current:() => boolean) {
       try {
@@ -25,31 +25,32 @@ export function warmMarker(root:string, pid:string) {
 
 // Serialize marker I/O so an in-flight close cannot recreate a marker after a
 // second instance has removed it. Invalidation and timer cancellation are synchronous.
-export function createWarmStandby(delay:number, marker:Promise<ReturnType<typeof warmMarker>>, quit:() => void) {
+export function createWarmStandby(delay:number, marker:Promise<ReturnType<typeof warmMarker>>, quit:() => void,
+    residentMarker = marker) {
   let generation = 0, timer:ReturnType<typeof setTimeout> | undefined;
-  let pending = Promise.resolve(), ownsMarker = false;
+  let pending = Promise.resolve(), owned:ReturnType<typeof warmMarker>;
   function cancel() {
     generation++;
     clearTimeout(timer);
     timer = undefined;
     return pending = pending.then(async () => {
-      if (!ownsMarker) return;
-      await (await marker)?.remove();
-      ownsMarker = false;
+      await owned?.remove();
+      owned = undefined;
     }).catch(() => {});
   }
-  function enter(idle:() => boolean, underPressure = false) {
+  function enter(idle:() => boolean, underPressure = false, resident = false) {
     const ticket = generation;
     const current = () => generation === ticket && idle();
     pending = pending.then(async () => {
       if (!current()) return;
-      const files = delay > 0 && !underPressure ? await marker : undefined;
+      const files = delay > 0 && (resident || !underPressure) ? await (resident ? residentMarker : marker) : undefined;
       if (!current()) return;
       if (!files) { quit(); return; }
-      ownsMarker = true;
+      owned = files;
       try { await files.publish(current); }
       catch { if (current()) quit(); return; }
       if (!current()) return;
+      if (resident) return;
       timer = setTimeout(() => {
         if (!current()) return;
         const expiring = generation + 1;

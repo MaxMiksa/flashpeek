@@ -41,7 +41,7 @@ struct Shared {
     HWND volatile root, view, focus;
     volatile LONG key, scan;
     PVOID volatile dismissView;
-    LONG reservedWarmup, watchFocus;
+    LONG resident, watchFocus;
 };
 static_assert(sizeof(Shared) == 56 && FIELD_OFFSET(Shared, dismissView) == 40);
 struct View { HWND root, view, focus; };
@@ -162,7 +162,7 @@ bool taskbarUsesLightTheme() {
 
 struct Tray {
     enum class Action { None, Background, Check, Update };
-    enum : UINT { ToggleStartup = 1, ToggleFont, CheckUpdate, Exit, UpdateTimer, IconRetry };
+    enum : UINT { ToggleStartup = 1, ToggleFont, ToggleResident, CheckUpdate, Exit, UpdateTimer, IconRetry };
     const std::wstring& exe;
     const std::wstring& folder;
     const HANDLE stop;
@@ -332,6 +332,23 @@ struct Tray {
         }
     }
 
+    void syncResident(bool enabled) {
+        if (InterlockedExchange(&state->resident, enabled) == static_cast<LONG>(enabled)) return;
+        if (enabled) SetPropW(window, L"Preview.InstantResident", ULongToHandle(GetCurrentProcessId()));
+        else RemovePropW(window, L"Preview.InstantResident");
+        SetEvent(dispatch);
+        SetEvent(hostWake);
+        const auto launcher = folder + L"Preview.exe";
+        auto command = L"\"" + launcher + L"\" --internal-resident";
+        STARTUPINFOW startup{sizeof(STARTUPINFOW)};
+        PROCESS_INFORMATION helper{};
+        if (CreateProcessW(launcher.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+            nullptr, folder.c_str(), &startup, &helper)) {
+            CloseHandle(helper.hThread);
+            CloseHandle(helper.hProcess);
+        }
+    }
+
     void menu(POINT point, bool keyboard) {
         if (activeMenu || WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return;
         refresh();
@@ -342,7 +359,8 @@ struct Tray {
             {0, label(L"空格预览正在监听", L"Space preview is active")},
             {},
             {ToggleStartup, label(L"开机自启动", L"Start at sign-in"), true, on},
-            {ToggleFont, label(L"字体文件预览（默认关闭）", L"Font preview (off by default)"), true, preferences::fontEnabled(preferencesPath)},
+            {ToggleResident, label(L"极速常驻", L"Instant resident"), true, state->resident != 0},
+            {ToggleFont, label(L"字体文件预览（默认关闭）", L"Font preview (off by default)"), true, preferences::enabled(preferencesPath, preferences::Setting::Font)},
             {CheckUpdate, updateLabel, installed && !child.value},
             {},
             {Exit, label(L"退出监听", L"Exit listener"), true},
@@ -361,8 +379,9 @@ struct Tray {
         if (added && restoreFocus) { auto info = iconData(); Shell_NotifyIconW(NIM_SETFOCUS, &info); }
         if (selected == ToggleStartup && setAutostart(exe, !on) != ERROR_SUCCESS)
             balloon(label(L"无法更改开机自启动。", L"Could not change the sign-in setting."));
-        if (selected == ToggleFont && !preferences::toggleFont(preferencesPath))
+        if (selected == ToggleFont && !preferences::toggle(preferencesPath, preferences::Setting::Font))
             balloon(label(L"无法保存字体预览设置。", L"Could not save the font preview setting."));
+        if (selected == ToggleResident) SendMessageW(window, WM_COMMAND, ToggleResident, 0);
         if (selected == CheckUpdate) { refresh(); start(pending.empty() ? Action::Check : Action::Update); }
         if (selected == Exit) SetEvent(stop);
     }
@@ -381,6 +400,10 @@ struct Tray {
             self->refresh(); self->announce(); self->start(Action::Background);
         } else if (message == WM_TIMER && wParam == IconRetry) {
             self->addIcon(); self->announce();
+        } else if (message == WM_COMMAND && wParam == ToggleResident && !lParam) {
+            if (preferences::toggle(self->preferencesPath, preferences::Setting::Resident))
+                self->syncResident(preferences::enabled(self->preferencesPath, preferences::Setting::Resident));
+            else self->balloon(self->label(L"无法保存常驻设置。", L"Could not save the resident setting."));
         } else if (message == duplicateNotice) {
             if (!self->added) self->addIcon();
             self->balloon(self->label(L"Preview 空格预览已在后台运行", L"Preview’s Space shortcut is already running."));
@@ -439,6 +462,7 @@ struct Tray {
         if (RegisterClassW(&wc)) window = CreateWindowExW(WS_EX_TOOLWINDOW, trayClass, L"Preview", WS_POPUP,
             0, 0, 1, 1, nullptr, nullptr, module, this);
         if (window) {
+            syncResident(preferences::enabled(preferencesPath, preferences::Setting::Resident));
             addIcon();
             if (installed) SetTimer(window, UpdateTimer, 60 * 60 * 1000, nullptr);
             announce();
@@ -460,7 +484,10 @@ struct Broker {
     HANDLE map, wake, stop;
 
     HANDLE start(LONG seq) const {
-        HANDLE inherited[] = {map, wake, stop};
+        Handle owner;
+        if (!DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &owner.value,
+                SYNCHRONIZE, TRUE, 0)) return nullptr;
+        HANDLE inherited[] = {map, wake, stop, owner.value};
         SIZE_T bytes = 0;
         InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
         auto attributes = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(), 0, bytes));
@@ -471,7 +498,7 @@ struct Broker {
                 inherited, sizeof(inherited), nullptr, nullptr)) {
                 const auto worker = folder + L"PreviewRequestHost.exe";
                 auto handleText = [](HANDLE handle) { return std::to_wstring(reinterpret_cast<UINT_PTR>(handle)); };
-                auto args = L"\"" + worker + L"\" " + handleText(map) + L" " + handleText(wake) + L" " + handleText(stop);
+                auto args = L"\"" + worker + L"\" " + handleText(map) + L" " + handleText(wake) + L" " + handleText(stop) + L" " + handleText(owner.value);
                 STARTUPINFOEXW startup{};
                 startup.StartupInfo.cb = sizeof(startup);
                 startup.lpAttributeList = attributes;
@@ -507,6 +534,7 @@ void restoreUnclaimed(LONG seq) {
 DWORD WINAPI brokerThread(void* pointer) {
     const auto& config = *static_cast<Broker*>(pointer);
     Handle worker;
+    bool retryIdle = false;
     hotkey::Delivery delivery;
     HANDLE events[] = {config.stop, dispatch, nullptr};
     for (;;) {
@@ -516,6 +544,13 @@ DWORD WINAPI brokerThread(void* pointer) {
             worker.reset();
             InterlockedExchange(&state->watchFocus, 0);
             InterlockedExchangePointer(&state->dismissView, nullptr);
+        }
+        // A rapid off/on can race the old idle host's exit. Allow one recovery
+        // after a dispatch, but never spin on a repeatedly failing executable.
+        if (next == WAIT_OBJECT_0 + 1) retryIdle = true;
+        if (retryIdle && value(state->resident) && !worker.value && value(state->acknowledged) == value(state->sequence)) {
+            retryIdle = next == WAIT_OBJECT_0 + 1;
+            worker.reset(config.start(0));
         }
         while (WaitForSingleObject(config.stop, 0) == WAIT_TIMEOUT) {
             const LONG seq = value(state->sequence), ack = value(state->acknowledged);
@@ -597,6 +632,7 @@ int listen(const std::wstring& executable) {
                 }
             }
         } catch (...) { }
+        tray.syncResident(false);
         SetEvent(stop.value);
         WaitForSingleObject(broker.value, INFINITE);
     }

@@ -316,9 +316,8 @@ static bool observerInheritsNativeEnvironment() {
     SetEnvironmentVariableW(L"PREVIEW_TEST_HINT_ENV",nullptr);
     wchar_t exe[32768]{};
     if (!beforeRunner.block || !GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe))) return false;
-    PROCESS_INFORMATION self{};
-    self.hProcess = GetCurrentProcess(); self.dwProcessId = GetCurrentProcessId();
-    startChangeHints(exe,self,beforeRunner.block);
+    if (startChangeHints(exe,GetCurrentProcess(),0,beforeRunner.block) ||
+        !startChangeHints(exe,GetCurrentProcess(),GetCurrentProcessId(),beforeRunner.block)) return false;
     return WaitForSingleObject(received.value,3000) == WAIT_OBJECT_0;
 }
 

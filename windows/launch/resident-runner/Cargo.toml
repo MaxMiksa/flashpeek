@@ -1,0 +1,12 @@
+[package]
+name = "preview-resident-runner"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+version = "0.1.0"
+[dependencies]
+nsh-core = { version = "=0.7.2", default-features = false }
+nsh-base = { version = "=0.7.2", default-features = false }
+nsh-platform-windows = { version = "=0.7.2", default-features = false }
+nsh-windows-app = { version = "=0.7.2", default-features = false, features = ["js","editor","highlight","math","svg","media"] }
+

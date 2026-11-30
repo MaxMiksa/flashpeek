@@ -213,14 +213,16 @@ function App() {
   let windowBase = minWindow;
   let tableRevision: ReturnType<typeof delimitedRevision> | undefined;
   let serial = 0, lastRequest = "", timer: ReturnType<typeof setTimeout>;
-  let queued: {request: string; ticket: number; wake:Promise<void>} | undefined;
+  let queued: {request: string; monitor?:string; ticket: number; wake:Promise<void>} | undefined;
   let reading = false;
   let replacing = false, replacementRevision = 0;
   let recycle = "";
   const runnerPid = readRunnerPid();
   const standbyMs = standbyMilliseconds(process.env.PREVIEW_WARM_STANDBY_MS);
-  const standby = createWarmStandby(standbyMs, runnerPid.then(pid =>
-    manifest.singleInstance && standbyMs > 0 ? warmMarker(requestRoot,pid) : undefined), () => Application.quit());
+  let resident = standbyMs > 0 && !!process.env.PREVIEW_RESIDENT;
+  const idleMarker = (permanent:boolean) => runnerPid.then(pid =>
+    manifest.singleInstance && standbyMs > 0 ? warmMarker(requestRoot,pid,permanent) : undefined);
+  const standby = createWarmStandby(standbyMs, idleMarker(false), () => Application.quit(), idleMarker(true));
   const recycleMarks = new Map<string, Promise<void>>();
   function markRecycle(request: string) {
     const sent = recycleMarks.get(request) ?? runnerPid.then(pid => mark(request, "recycle", pid));
@@ -476,7 +478,7 @@ function App() {
     await Promise.all([request && syncPin(request, false).then(() => mark(request, action)),
       supersedes && syncPin(supersedes, false).then(() => mark(supersedes, "closed"))]);
     if (!recycle && closing === serial) await standby.enter(() => closing === serial && !item() && !recycle,
-      runnerBudget.underPressure());
+      runnerBudget.underPressure(), resident);
   }
   function setStatus(edit: Draft, status: SaveStatus) {
     edit.status = status;
@@ -760,7 +762,7 @@ function App() {
     arm();
     void syncPin(f.request, false).then(() => mark(f.request, "failed"));
   }
-  function receive(path: string) {
+  function receive(path: string, monitor?:string) {
     const request = requestPath(path);
     if (!request || request === lastRequest) return;
     lastRequest = request;
@@ -770,7 +772,7 @@ function App() {
     }
     if (queued) void mark(queued.request, "closed");
     clearTimeout(timer);
-    queued = {request, ticket:++serial, wake:standby.cancel()};
+    queued = {request, ticket:++serial, wake:standby.cancel(), monitor};
     notifyRequestChange(); // Don't leave an obsolete preparing read asleep on its fallback tick.
     if (!reading) void readLatest();
   }
@@ -778,10 +780,9 @@ function App() {
     reading = true;
     try {
       while (queued) {
-        const {request, ticket, wake} = queued;
+        const {request, ticket, wake, monitor} = queued;
         queued = undefined;
-        await wake;
-        if (ticket === serial) await load(request, ticket);
+        if (ticket === serial) await load(request, ticket, undefined, monitor, wake);
         else void mark(request, "closed");
       }
     } finally {
@@ -789,7 +790,7 @@ function App() {
     }
   }
   async function load(request: string, ticket: number,
-      handoff?: {from:Item; allowed:() => boolean; reload:boolean}): Promise<void> {
+      handoff?: {from:Item; allowed:() => boolean; reload:boolean}, monitor?:string, wake?:Promise<void>): Promise<void> {
     const stale = () => {
       if (ticket === serial && !recycle && (!handoff || item() === handoff.from)) return false;
       if (handoff) void mark(request, "blocked");
@@ -800,7 +801,9 @@ function App() {
     const abandon = () => { if (!stale() && !item()) Application.quit(); };
     try {
       const preferences = loadPreferences();
-      const status = await waitForRequest(request, () => ticket === serial && !recycle);
+      // Removing the previous idle marker and checking the new staged file
+      // touch independent paths. Both must finish before consuming the payload.
+      const [status] = await Promise.all([waitForRequest(request, () => ticket === serial && !recycle), wake]);
       if (stale()) return;
       if (!status) { abandon(); return; }
       if (!status.isFile() || !status.size || status.size > 1024 * 1024) throw Error("Invalid request");
@@ -843,7 +846,7 @@ function App() {
       sourceEditor = undefined;
       const state = win.state();
       const screens = displays();
-      const preferred = firstWindow ? launchMonitor(monitorHint, screens) : undefined;
+      const preferred = !old ? launchMonitor(monitor ?? (firstWindow ? monitorHint : undefined), screens) : undefined;
       const display = preferred?.display ?? state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
       tableRevision = sep ? delimitedRevision(sep) : undefined;
       const initialTable = tableRevision?.(next.body!);
@@ -859,6 +862,19 @@ function App() {
       windowBase = size;
       const frame = work && previewFrame(size, old ? state?.bounds : undefined, work, minWindow, scale());
       openingSize = frame?.size ?? size;
+      // Resize an empty hidden surface before mounting the new editor/image:
+      // its native children should lay out once, at the new document's size.
+      const positionWindow = () => {
+        win.set({minSize:{width:Math.min(openingSize.width,minWindow.width),height:Math.min(openingSize.height,minWindow.height)}});
+        cancelAnimationFrame(resizeFrame);
+        resizeFrame = undefined;
+        if (frame) win.setBounds(frame);
+        else {
+          win.setBounds({size});
+          if (!old) win.center();
+        }
+      };
+      if (!old) positionWindow();
       activateSessionParts(request,next.sessionParts);
       batch(() => {
         resetChrome();
@@ -888,14 +904,7 @@ function App() {
         void syncPin(old.request, false).then(() => mark(old.request, "closed"));
         if (old.supersedes) void syncPin(old.supersedes, false).then(() => mark(old.supersedes!, "closed"));
       }
-      win.set({minSize:{width:Math.min(openingSize.width,minWindow.width),height:Math.min(openingSize.height,minWindow.height)}});
-      cancelAnimationFrame(resizeFrame);
-      resizeFrame = undefined;
-      if (frame) win.setBounds(frame);
-      else {
-        win.setBounds({size});
-        if (!old) win.center();
-      }
+      if (old) positionWindow();
       firstWindow = false;
       needsKeyTarget = true;
       if (!handoff) {
@@ -919,9 +928,20 @@ function App() {
   Application.on("secondInstance", ({ args }) => {
     const arg = args[0];
     if (arg === "--preview-files-changed") { notifyRequestChange(); return; }
+    if (arg === "--preview-resident" || arg === "--preview-release") {
+      const next = standbyMs > 0 && arg === "--preview-resident";
+      if (next === resident) return;
+      resident = next;
+      if (!item() && !reading && !queued && !recycle) {
+        clearTimeout(timer);
+        const ticket = ++serial;
+        void standby.cancel().then(() => standby.enter(() => ticket === serial && !item(), false, next));
+      }
+      return;
+    }
     if (!arg) return;
     if (!arg.startsWith(dismissArg)) {
-      void receive(arg);
+      void receive(arg, args[1]);
       return;
     }
     const request = requestPath(arg.slice(dismissArg.length));
@@ -989,7 +1009,12 @@ function App() {
       [key, () => { if (key.startsWith("alt+") || !editorFocused()) navigate(direction); }])),
       {when:"notEditing", repeat:true});
   });
-  if (!reading) arm();
+  if (!reading && process.env.PREVIEW_RESIDENT === "prewarm") {
+    // NSH's implicit content window is separate from its hidden IPC host.
+    win.hide();
+    void standby.enter(() => serial === 0 && !item(), false, resident);
+  }
+  else if (!reading) arm();
 
   return <View ref={ref => { rootView = ref; }} focusable style={{flex:1,width:"100%",flexDirection:"column",overflow:"hidden",backgroundColor:palette.canvas}}
     onKeyDown={event => {

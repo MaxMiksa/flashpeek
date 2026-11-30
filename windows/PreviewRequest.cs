@@ -550,6 +550,21 @@ internal sealed partial class PreviewRequest : IDisposable
             using (new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete)) { }
     }
 
+    // Common read-only log pages need neither charset conversion nor line
+    // rewriting. Recognize only the exact unchanged projection; every other
+    // input still takes the strict decoder/normalizer below.
+    private static string PlainPagedHead(byte[] bytes, int count)
+    {
+        int lines = 1, column = 0;
+        for (int i = 0; i < count; i++)
+        {
+            byte c = bytes[i];
+            if (c == 10) { if (++lines > PreviewEdit.LineLimit) return null; column = 0; }
+            else if ((c < 32 && c != 9) || c >= 127 || ++column > PreviewEdit.ColumnLimit) return null;
+        }
+        return Encoding.ASCII.GetString(bytes, 0, count);
+    }
+
     private bool ReadText(FileStream stream, long size, string path, string ext, string editMode,
         bool readOnly, bool writable, bool redirected,
         PreviewEdit.Version version, Dictionary<string, object> data, out PreviewEdit edit, out TextSession paging)
@@ -586,46 +601,52 @@ internal sealed partial class PreviewRequest : IDisposable
                 encoding = new UnicodeEncoding(big != 0, false, true);
             }
         }
-        var chars = new char[count - bom];
-        int length;
-        try { length = encoding.GetDecoder().GetChars(bytes, bom, count - bom, chars, 0, !truncated); }
-        catch (DecoderFallbackException)
-        {
-            if (bom != 0 || encoding != Utf8) return false;
-            if (!DecodeChinese(bytes, count, chars, truncated, out length, out encodingName)) return false;
-        }
-
-        int write = 0, lines = 1, column = 0;
+        string body = truncated && size > PreviewEdit.TextLimit && !fullSvg && bom == 0 && encoding == Utf8
+            ? PlainPagedHead(bytes, count) : null;
         bool lf = false, crlf = false, cr = false;
-        for (int i = 0; i < length; i++)
+        if (body == null)
         {
-            char c = chars[i];
-            if (c == '\r' || c == '\n')
+            var chars = new char[count - bom];
+            int length;
+            try { length = encoding.GetDecoder().GetChars(bytes, bom, count - bom, chars, 0, !truncated); }
+            catch (DecoderFallbackException)
             {
-                if (c == '\n') lf = true;
-                else if (i + 1 < length && chars[i + 1] == '\n') { crlf = true; i++; }
-                else cr = true;
-                if (fullSvg || lines < PreviewEdit.LineLimit) chars[write++] = '\n';
-                else truncated = true;
-                lines++;
-                column = 0;
+                if (bom != 0 || encoding != Utf8) return false;
+                if (!DecodeChinese(bytes, count, chars, truncated, out length, out encodingName)) return false;
             }
-            else
+
+            int write = 0, lines = 1, column = 0;
+            for (int i = 0; i < length; i++)
             {
-                if (Char.IsControl(c) && c != '\t' || c == '\uFFFE' || c == '\uFFFF') return false;
-                if (fullSvg || lines <= PreviewEdit.LineLimit && column < PreviewEdit.ColumnLimit)
-                    chars[write++] = c;
-                else if (lines <= PreviewEdit.LineLimit && column == PreviewEdit.ColumnLimit)
+                char c = chars[i];
+                if (c == '\r' || c == '\n')
                 {
-                    if (Char.IsHighSurrogate(chars[write - 1])) write--;
-                    truncated = true;
+                    if (c == '\n') lf = true;
+                    else if (i + 1 < length && chars[i + 1] == '\n') { crlf = true; i++; }
+                    else cr = true;
+                    if (fullSvg || lines < PreviewEdit.LineLimit) chars[write++] = '\n';
+                    else truncated = true;
+                    lines++;
+                    column = 0;
                 }
-                column++;
+                else
+                {
+                    if (Char.IsControl(c) && c != '\t' || c == '\uFFFE' || c == '\uFFFF') return false;
+                    if (fullSvg || lines <= PreviewEdit.LineLimit && column < PreviewEdit.ColumnLimit)
+                        chars[write++] = c;
+                    else if (lines <= PreviewEdit.LineLimit && column == PreviewEdit.ColumnLimit)
+                    {
+                        if (Char.IsHighSurrogate(chars[write - 1])) write--;
+                        truncated = true;
+                    }
+                    column++;
+                }
             }
+            body = new string(chars, 0, write);
         }
         data["ext"] = ext;
         data["truncated"] = truncated;
-        data["body"] = new string(chars, 0, write);
+        data["body"] = body;
         data["encoding"] = encodingName;
         if (size > PreviewEdit.TextLimit && !fullSvg)
         {

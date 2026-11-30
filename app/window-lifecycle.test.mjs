@@ -80,6 +80,21 @@ test("standby removes its PID marker before reuse, then expires on the next clos
   } finally { await standby.cancel(); await rm(dir,{recursive:true,force:true}); }
 });
 
+test("resident idle has no expiry, switching back restores a finite lease", async () => {
+  let quits = 0, published = 0;
+  const standby = createWarmStandby(10, Promise.resolve({
+    async publish() { ++published; }, async remove() {},
+  }), () => { ++quits; });
+  await standby.enter(() => true, true, true);
+  await sleep(35);
+  assert.equal(quits,0);
+  assert.equal(published,1);
+  await standby.cancel();
+  await standby.enter(() => true);
+  await sleep(35);
+  assert.equal(quits,1);
+});
+
 test("a request arriving during marker publication cannot be closed by a stale generation", async () => {
   const started = Promise.withResolvers(), allowPublish = Promise.withResolvers();
   let quits = 0, markerExists = false;
@@ -109,7 +124,8 @@ test("closing hides and drops the active document before publishing its terminal
     'viewBody.set("")',"chunk.set(undefined)","cancelAnimationFrame(resizeFrame)"])
     assert.ok(release.includes(statement), statement);
   assert.match(app,/win.hide\(\);\s*win.set\(\{level:"normal"\}\);\s*releaseContent\(\);[\s\S]*?mark\(request, action\)[\s\S]*?closing === serial\) await standby.enter/);
-  assert.match(app,/ticket:\+\+serial, wake:standby.cancel\(\)[\s\S]*?await wake;\s*if \(ticket === serial\) await load/);
+  assert.match(app,/ticket:\+\+serial, wake:standby.cancel\(\)[\s\S]*?if \(ticket === serial\) await load\(request, ticket, undefined, monitor, wake\)/);
+  assert.match(app,/await Promise\.all\(\[waitForRequest\([^.]*?\), wake\]\);[\s\S]*?if \(stale\(\)\) return;[\s\S]*?await readFile\(request/);
 });
 
 test("small worksheet fits with chrome and rails widen around the existing center", async () => {

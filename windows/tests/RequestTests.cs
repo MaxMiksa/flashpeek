@@ -1072,7 +1072,10 @@ internal static partial class RequestTests
                     var data = ReadRequest(root);
                     Require((string)data["image"] == name && (int)data["pageCount"] == 2 && !data.ContainsKey("pdfText"),
                         "cached PDF retains page count without advertising a missing text worker");
+                    cache.ClearIdleCache();
+                    Require(File.Exists(Path.Combine(root, name)), "cache eviction cannot drop a live request lease");
                 }
+                Require(!File.Exists(Path.Combine(root, name)), "a resident host releases idle derivative handles");
                 File.Copy(pdf, bmp, true);
                 using (PreviewRequest.Stage(bmp, root, worker, cache: cache))
                     RequireNotice(ReadRequest(root), "failed", "invalid-image");
