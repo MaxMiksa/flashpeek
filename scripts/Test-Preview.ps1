@@ -23,6 +23,12 @@ function Invoke-PreviewNativeTests {
     Build-PreviewNative -OutputFile $smartResidency -Sources 'hotkey\SmartResidencyTests.cpp' -Subsystem CONSOLE -Libraries @('kernel32.lib')
     & $smartResidency
     if ($LASTEXITCODE -ne 0) { throw 'SmartResidencyTests failed.' }
+    $hotkey = Join-Path $testRoot 'HotkeyTests.exe'
+    Build-PreviewNative -OutputFile $hotkey -Sources 'hotkey\HotkeyTests.cpp' -Subsystem CONSOLE -Libraries @('kernel32.lib','user32.lib')
+    & $hotkey $testRoot
+    if ($LASTEXITCODE -ne 0) { throw 'HotkeyTests failed.' }
+    & $hotkey $testRoot --check-persisted
+    if ($LASTEXITCODE -ne 0) { throw 'HotkeyTests persistence check failed.' }
     $launcher = Join-Path $testRoot 'LauncherTests.exe'
     Build-PreviewNative -OutputFile $launcher -Sources 'tests\LauncherTests.cpp' -Subsystem CONSOLE -Libraries @('user32.lib','shell32.lib')
     & $launcher

@@ -9,7 +9,7 @@ using Microsoft.Win32.SafeHandles;
 
 internal unsafe sealed class PreviewRequestHost
 {
-    private const int Space = 0x20, Escape = 0x1B, KeyDown = 0x0100, KeyUp = 0x0101;
+    private const int Space = 0x20, Escape = 0x1B, KeyDown = 0x0100, KeyUp = 0x0101, NoReplay = -1;
     private static readonly int[] Modifiers = { 0x10, 0x11, 0x12, 0x5B, 0x5C };
     private readonly string viewer, mediaWorker;
     private readonly EventWaitHandle wake, stop;
@@ -296,7 +296,7 @@ internal unsafe sealed class PreviewRequestHost
                     try { request.Cancel(); }
                     finally { request.Dispose(); }
                 }
-                if (!fileTarget && Current(input) && !HasModifiers() && view.StillFocused())
+                if (!fileTarget && input.Scan != NoReplay && Current(input) && !HasModifiers() && view.StillFocused())
                 {
                     // Restore the ordinary action only to the still-focused file view.
                     int detail = 1 | ((input.Scan & 0xFF) << 16);

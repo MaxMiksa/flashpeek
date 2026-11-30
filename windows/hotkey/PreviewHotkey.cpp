@@ -10,6 +10,7 @@
 #include "../ShellIconTheme.h"
 #include "GestureDispatch.h"
 #include "Preferences.h"
+#include "ShortcutDialog.h"
 #include "TrayMenu.h"
 #include "UpdateState.h"
 
@@ -56,12 +57,37 @@ HWND residencyWindow, residencyEventWindow;
 bool residencyCheckPosted;
 hotkey::Gesture gesture;
 int capturedScan;
+unsigned capturedModifiers;
 View captured;
+preferences::ShortcutConfig shortcutConfig{hotkey::DefaultShortcut, false};
+bool shortcutConflict, ctrlSelecting;
 
-bool hasModifiers() {
-    for (int key : {VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN})
-        if (GetAsyncKeyState(key) < 0) return true;
-    return false;
+unsigned modifiers() {
+    return (GetAsyncKeyState(VK_CONTROL) < 0 ? hotkey::Ctrl : 0u) |
+        (GetAsyncKeyState(VK_SHIFT) < 0 ? hotkey::Shift : 0u) |
+        (GetAsyncKeyState(VK_MENU) < 0 ? hotkey::Alt : 0u) |
+        (GetAsyncKeyState(VK_LWIN) < 0 || GetAsyncKeyState(VK_RWIN) < 0 ? hotkey::Win : 0u);
+}
+
+unsigned modifierKey(int key) {
+    switch (key) {
+    case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: return hotkey::Ctrl;
+    case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: return hotkey::Shift;
+    case VK_MENU: case VK_LMENU: case VK_RMENU: return hotkey::Alt;
+    case VK_LWIN: case VK_RWIN: return hotkey::Win;
+    default: return 0;
+    }
+}
+
+bool occupied(hotkey::Shortcut chord) {
+    // Probe only during configuration. Keeping a registered global hotkey
+    // would eat the shortcut even in editors, where the hook must pass it on.
+    constexpr int probeId = 1;
+    const UINT flags = (chord.modifiers & hotkey::Ctrl ? MOD_CONTROL : 0) |
+        (chord.modifiers & hotkey::Shift ? MOD_SHIFT : 0) |
+        (chord.modifiers & hotkey::Alt ? MOD_ALT : 0);
+    if (!RegisterHotKey(nullptr, probeId, flags, chord.key)) return true;
+    return !UnregisterHotKey(nullptr, probeId);
 }
 
 bool named(HWND window, const wchar_t* expected) {
@@ -124,24 +150,46 @@ void CALLBACK focusChanged(HWINEVENTHOOK, DWORD event, HWND window, LONG, LONG, 
 LRESULT CALLBACK keyboard(int code, WPARAM kind, LPARAM data) {
     if (code == HC_ACTION) {
         const auto& input = *reinterpret_cast<KBDLLHOOKSTRUCT*>(data);
-        int key = static_cast<int>(input.vkCode);
-        if (!(input.flags & LLKHF_INJECTED) && (key == VK_SPACE || key == VK_ESCAPE)) {
-            if (kind == WM_KEYDOWN || kind == WM_SYSKEYDOWN) {
+        const int key = static_cast<int>(input.vkCode);
+        const bool down = kind == WM_KEYDOWN || kind == WM_SYSKEYDOWN;
+        if (!(input.flags & LLKHF_INJECTED)) {
+            const unsigned modifier = modifierKey(key);
+            // Preserve Explorer's Ctrl+Arrow, then Space method of growing a
+            // selection within the same Ctrl hold, even if Ctrl+Space is set.
+            if (!down && modifier == hotkey::Ctrl) ctrlSelecting = false;
+            if (down && key >= VK_LEFT && key <= VK_DOWN && GetAsyncKeyState(VK_CONTROL) < 0)
+                ctrlSelecting = true;
+            if (down && gesture.captured && key != gesture.captured &&
+                !(modifier & capturedModifiers)) gesture.cancel();
+            if (!hotkey::triggerKey(key) && key != VK_ESCAPE) return CallNextHookEx(nullptr, code, kind, data);
+            const auto currentModifiers = [&] { return modifiers() | (input.flags & LLKHF_ALTDOWN ? hotkey::Alt : 0u); };
+            // Never swallow repeats or a release in a different control.
+            if (gesture.captured == key && !focused(captured)) gesture.releaseCapture();
+            if (down) {
                 if (gesture.down(key, [&] {
-                    if ((input.flags & LLKHF_ALTDOWN) || hasModifiers() || !capture(captured) ||
-                        (key == VK_ESCAPE && captured.view != InterlockedCompareExchangePointer(&state->dismissView, nullptr, nullptr)))
-                        return false;
-                    capturedScan = static_cast<int>(input.scanCode);
+                    if (!shortcutConfig.enabled || shortcutConflict) return false;
+                    const auto chord = shortcutConfig.shortcut;
+                    if (key != VK_ESCAPE && key != chord.key) return false;
+                    const unsigned current = currentModifiers();
+                    if (key == VK_ESCAPE ? current != 0 : current != chord.modifiers) return false;
+                    if (key == VK_SPACE && current == hotkey::Ctrl && ctrlSelecting) return false;
+                    if (!capture(captured) || (key == VK_ESCAPE &&
+                        captured.view != InterlockedCompareExchangePointer(&state->dismissView, nullptr, nullptr))) return false;
+                    capturedModifiers = current;
+                    capturedScan = key == VK_ESCAPE || chord == hotkey::DefaultShortcut ?
+                        static_cast<int>(input.scanCode) : hotkey::NoReplay;
                     return true;
                 })) return 1;
             } else if (kind == WM_KEYUP || kind == WM_SYSKEYUP) {
                 if (gesture.up(key, [&] {
-                    if ((input.flags & LLKHF_ALTDOWN) || hasModifiers() || !focused(captured)) return;
+                    if (currentModifiers() & ~capturedModifiers) return;
                     // Commit before waking the broker. A cold host starts for a
                     // complete release, never for a speculative key-down.
+                    // The wire key is the action (preview/dismiss), not the chord.
                     InterlockedIncrement(&state->sequence);
                     state->root = captured.root; state->view = captured.view; state->focus = captured.focus;
-                    state->key = key; state->scan = capturedScan;
+                    state->key = key == VK_ESCAPE ? VK_ESCAPE : VK_SPACE;
+                    state->scan = capturedScan;
                     InterlockedIncrement(&state->sequence);
                     SetEvent(dispatch);
                 })) return 1;
@@ -189,7 +237,7 @@ bool autostart(const std::wstring& exe) {
 struct Tray {
     enum class Action { None, Background, Check, Update };
     enum : UINT { ToggleStartup = 1, ToggleFont, SetInstant, CheckUpdate, Exit, UpdateTimer, IconRetry,
-        SetLowMemory, SetSmart, ResidencyCooldown, ForegroundRecheck };
+        SetLowMemory, SetSmart, ResidencyCooldown, ForegroundRecheck, EditShortcut, ToggleShortcut, ResetShortcut };
     using Mode = residency::Mode;
     const std::wstring& exe;
     const std::wstring& folder;
@@ -207,6 +255,7 @@ struct Tray {
     DWORD rightButtonTime{};
     bool added{}, version4{}, installed{}, sawRightButton{};
     tray_menu::Popup* activeMenu{};
+    hotkey::ShortcutDialog* activeShortcutDialog{};
     Action action = Action::None;
     Handle child;
 
@@ -228,11 +277,19 @@ struct Tray {
         return d;
     }
 
-    const wchar_t* tip() const {
+    std::wstring shortcutStatus() const {
+        const auto key = hotkey::formatShortcut(shortcutConfig.shortcut);
+        auto display = std::wstring(key.begin(), key.end());
+        if (shortcutConflict) return display + label(L"（快捷键已被占用）", L" (shortcut in use)");
+        if (!shortcutConfig.enabled) return display + label(L"（预览快捷键已暂停）", L" (preview shortcut paused)");
+        return label(L"预览快捷键：", L"Preview shortcut: ") + display;
+    }
+
+    std::wstring tip() const {
         if (action == Action::Update) return label(L"FlashPeek · 正在更新", L"FlashPeek · Updating");
         if (action == Action::Check) return label(L"FlashPeek · 正在检查更新", L"FlashPeek · Checking for updates");
         if (!pending.empty()) return label(L"FlashPeek · 有新版本可更新", L"FlashPeek · Update available");
-        return label(L"FlashPeek · 空格预览正在监听", L"FlashPeek · Space preview is active");
+        return L"FlashPeek · " + shortcutStatus();
     }
 
     bool iconRect(RECT& rect) const {
@@ -282,7 +339,7 @@ struct Tray {
         info.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP;
         info.hIcon = icon;
         info.uCallbackMessage = trayCallback;
-        wcscpy_s(info.szTip, tip());
+        wcscpy_s(info.szTip, tip().c_str());
         added = !!Shell_NotifyIconW(NIM_ADD, &info);
         if (added) {
             info.uVersion = NOTIFYICON_VERSION_4;
@@ -296,7 +353,7 @@ struct Tray {
         if (!added) return;
         auto info = iconData();
         info.uFlags = NIF_TIP | NIF_SHOWTIP;
-        wcscpy_s(info.szTip, tip());
+        wcscpy_s(info.szTip, tip().c_str());
         Shell_NotifyIconW(NIM_MODIFY, &info);
     }
 
@@ -436,22 +493,65 @@ struct Tray {
         else balloon(label(L"无法保存常驻模式。", L"Could not save the residency mode."));
     }
 
+    void syncShortcut() {
+        const auto next = preferences::shortcut(preferencesPath);
+        const bool conflict = next.enabled && hotkey::validateShortcut(next.shortcut, occupied) != hotkey::ShortcutError::None;
+        if (next.shortcut == shortcutConfig.shortcut && next.enabled == shortcutConfig.enabled && conflict == shortcutConflict)
+            return;
+        gesture.cancel();
+        shortcutConfig = next;
+        shortcutConflict = conflict;
+        updateTip();
+    }
+
+    void changeShortcut(UINT command) {
+        if (command == EditShortcut) {
+            hotkey::ShortcutDialog dialog(chinese, preferencesPath, occupied);
+            activeShortcutDialog = &dialog;
+            const auto result = dialog.open(window);
+            activeShortcutDialog = nullptr;
+            if (added) { auto info = iconData(); Shell_NotifyIconW(NIM_SETFOCUS, &info); }
+            if (result == IDOK) syncShortcut();
+            else if (result == -1) balloon(label(L"无法打开快捷键设置。", L"Could not open shortcut settings."));
+            return;
+        }
+        const auto current = preferences::shortcut(preferencesPath);
+        const bool reset = command == ResetShortcut;
+        if ((reset || !current.enabled) && hotkey::validateShortcut(
+            reset ? hotkey::DefaultShortcut : current.shortcut, occupied) != hotkey::ShortcutError::None) {
+            balloon(label(L"该快捷键已被占用，请换一个。", L"This shortcut is already in use. Choose another."));
+            return;
+        }
+        const bool saved = reset ? preferences::resetShortcut(preferencesPath) :
+            preferences::setShortcutEnabled(preferencesPath, !current.enabled);
+        if (saved) syncShortcut();
+        else balloon(label(L"无法保存快捷键设置，请重试。", L"Could not save shortcut settings. Try again."));
+    }
+
     void menu(POINT point, bool keyboard) {
-        if (activeMenu || WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return;
+        if (activeMenu || activeShortcutDialog || WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return;
         refresh();
+        syncShortcut();
         const bool on = autostart(exe);
         const auto mode = residencyPolicy.mode();
-        const auto updateLabel = child.value && action != Action::Background ? tip() : pending.empty() ?
+        const std::wstring updateLabel = child.value && action != Action::Background ? tip() : pending.empty() ?
             label(L"检查更新", L"Check for updates") : label(L"有新版本可更新", L"Update available");
+        const auto shortcutLabel = shortcutStatus();
         const tray_menu::Rows rows{{
-            {0, label(L"空格预览正在监听", L"Space preview is active")},
+            {0, shortcutLabel.c_str()},
+            {},
+            {EditShortcut, label(L"更改预览快捷键…", L"Change preview shortcut…"), true},
+            {ToggleShortcut, shortcutConfig.enabled ? label(L"暂停预览快捷键", L"Pause preview shortcut") :
+                label(L"启用预览快捷键", L"Enable preview shortcut"), true},
+            {ResetShortcut, label(L"恢复默认空格键", L"Restore default (Space)"),
+                !shortcutConfig.enabled || shortcutConflict || shortcutConfig.shortcut != hotkey::DefaultShortcut},
             {},
             {ToggleStartup, label(L"开机自启动", L"Start at sign-in"), true, on},
             {SetInstant, label(L"极速常驻", L"Instant resident"), true, mode == Mode::Instant},
             {SetLowMemory, label(L"低内存模式", L"Low-memory mode"), true, mode == Mode::LowMemory},
             {SetSmart, label(L"智能模式（打开资源管理器时预热）", L"Smart mode (prewarm in File Explorer)"), true, mode == Mode::Smart},
             {ToggleFont, label(L"字体文件预览（默认关闭）", L"Font preview (off by default)"), true, preferences::enabled(preferencesPath, preferences::Setting::Font)},
-            {CheckUpdate, updateLabel, installed && !child.value},
+            {CheckUpdate, updateLabel.c_str(), installed && !child.value},
             {},
             {Exit, label(L"退出监听", L"Exit listener"), true},
         }};
@@ -474,6 +574,7 @@ struct Tray {
         if (selected == SetInstant) changeMode(Mode::Instant);
         if (selected == SetLowMemory) changeMode(Mode::LowMemory);
         if (selected == SetSmart) changeMode(Mode::Smart);
+        if (selected == EditShortcut || selected == ToggleShortcut || selected == ResetShortcut) changeShortcut(selected);
         if (selected == CheckUpdate) { refresh(); start(pending.empty() ? Action::Check : Action::Update); }
         if (selected == Exit) SetEvent(stop);
     }
@@ -510,7 +611,7 @@ struct Tray {
             if (residencyWindow) self->updateResidency(eventWindow);
         } else if (message == duplicateNotice) {
             if (!self->added) self->addIcon();
-            self->balloon(self->label(L"FlashPeek 空格预览已在后台运行", L"FlashPeek’s Space shortcut is already running."));
+            self->balloon(self->label(L"FlashPeek 已在后台运行", L"FlashPeek is already running in the background."));
         } else if (message == trayCallback) {
             const UINT event = self->version4 ? LOWORD(lParam) : static_cast<UINT>(lParam);
             if (event == WM_RBUTTONDOWN || event == WM_RBUTTONUP) {
@@ -537,7 +638,12 @@ struct Tray {
             } else if (event == NIN_POPUPOPEN) {
                 self->syncIcon();
             }
-        } else if (message == WM_CANCELMODE && self->activeMenu) self->activeMenu->cancel();
+        } else if (message == WM_CANCELMODE) {
+            if (self->activeMenu) self->activeMenu->cancel();
+            if (self->activeShortcutDialog && self->activeShortcutDialog->window &&
+                WaitForSingleObject(self->stop, 0) != WAIT_TIMEOUT)
+                PostMessageW(self->activeShortcutDialog->window, WM_COMMAND, IDCANCEL, 0);
+        }
         else if (message == WM_DPICHANGED || message == WM_DISPLAYCHANGE || message == WM_THEMECHANGED ||
             (message == WM_SETTINGCHANGE && (!lParam ||
                 wcscmp(reinterpret_cast<const wchar_t*>(lParam), L"ImmersiveColorSet") == 0))) {
@@ -556,6 +662,7 @@ struct Tray {
             statePath = data + L"update-state.json";
             preferencesPath = data + L"preferences.json";
         }
+        syncShortcut();
         refresh();
         const auto module = GetModuleHandleW(nullptr);
         WNDCLASSW wc{};
@@ -579,7 +686,8 @@ LONG value(volatile LONG& field) { return InterlockedCompareExchange(&field, 0, 
 
 void allowForGesture(DWORD pid, LONG seq) {
     const View view{state->root, state->view, state->focus};
-    if (pid && state->key == VK_SPACE && !hasModifiers() && focused(view) && value(state->sequence) == seq)
+    if (pid && state->key == VK_SPACE && (state->scan == hotkey::NoReplay || !modifiers()) &&
+        focused(view) && value(state->sequence) == seq)
         AllowSetForegroundWindow(pid);
 }
 
@@ -629,7 +737,7 @@ struct Broker {
 void restoreUnclaimed(LONG seq) {
     View view{state->root, state->view, state->focus};
     const int key = state->key, scan = state->scan;
-    if (value(state->sequence) != seq || !focused(view) || hasModifiers()) return;
+    if (scan == hotkey::NoReplay || value(state->sequence) != seq || !focused(view) || modifiers()) return;
     const LPARAM detail = 1 | ((scan & 0xff) << 16);
     PostMessageW(view.focus, WM_KEYDOWN, static_cast<WPARAM>(key), detail);
     PostMessageW(view.focus, WM_KEYUP, static_cast<WPARAM>(key), detail | 0xc0000000);
@@ -712,6 +820,8 @@ int listen(const std::wstring& executable) {
     dispatch = work.value;
     hostWake = wake.value;
     Broker config{folder, mapping.value, wake.value, stop.value};
+    for (const int key : {VK_SPACE, VK_F7, VK_F8, VK_F9, VK_ESCAPE})
+        if (GetAsyncKeyState(key) < 0) gesture.down(key, [] { return false; });
     HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard, GetModuleHandleW(nullptr), 0);
     const auto foreground = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
         focusChanged, 0, 0, WINEVENT_OUTOFCONTEXT);

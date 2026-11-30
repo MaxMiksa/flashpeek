@@ -3,11 +3,22 @@
 #include <windows.h>
 #include <string>
 #include <string_view>
+#include "HotkeyShortcut.h"
 #include "SmartResidency.h"
 
 namespace preferences {
-enum class Setting { Font, Resident, ResidencyMode };
+enum class Setting { Font, Resident, ResidencyMode, PreviewShortcut, PreviewShortcutEnabled };
 constexpr DWORD maxBytes = 16 * 1024;
+
+constexpr std::string_view settingKey(Setting setting) {
+    switch (setting) {
+    case Setting::ResidencyMode: return "residencyMode";
+    case Setting::Resident: return "instantResident";
+    case Setting::PreviewShortcut: return "previewShortcut";
+    case Setting::PreviewShortcutEnabled: return "previewShortcutEnabled";
+    default: return "enableFontPreview";
+    }
+}
 
 // Validate the object and locate the one value we own. Keep all other bytes
 // intact, including nested objects, numeric spelling, and UTF-8/BOM.
@@ -119,9 +130,8 @@ public:
     size_t begin = std::string_view::npos, length{}, insert{};
     bool enabled{}, hasMembers{};
 
-    Document(std::string_view input, Setting setting) : text(input),
-        key(setting == Setting::ResidencyMode ? "residencyMode" :
-            setting == Setting::Resident ? "instantResident" : "enableFontPreview"), enabled(setting == Setting::Resident) {}
+    Document(std::string_view input, Setting setting) :
+        text(input), key(settingKey(setting)), enabled(setting == Setting::Resident) {}
     bool read() {
         if (text.empty() || text.size() > maxBytes ||
             !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0)) return false;
@@ -183,7 +193,28 @@ inline residency::Mode mode(const std::wstring& path) {
     return legacy.read() && legacy.enabled ? Mode::Instant : Mode::LowMemory;
 }
 
-inline bool update(const std::wstring& path, Setting setting, std::string_view json = {}) {
+struct ShortcutConfig {
+    hotkey::Shortcut shortcut = hotkey::DefaultShortcut;
+    bool enabled = true;
+};
+
+inline ShortcutConfig shortcut(const std::wstring& path) {
+    ShortcutConfig result;
+    std::string bytes;
+    if (!load(path, bytes)) return {hotkey::DefaultShortcut, false};
+    Document enabled(bytes, Setting::PreviewShortcutEnabled);
+    result.enabled = enabled.read() && (enabled.member().empty() || enabled.enabled);
+    Document chord(bytes, Setting::PreviewShortcut);
+    if (chord.read()) {
+        const auto value = chord.member();
+        if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+            hotkey::parseShortcut(value.substr(1, value.size() - 2), result.shortcut);
+    }
+    return result;
+}
+
+template<class Edit>
+bool updateDocument(const std::wstring& path, Edit edit) {
     const auto slash = path.find_last_of(L'\\');
     if (slash == path.npos) return false;
     const auto folder = path.substr(0, slash);
@@ -197,12 +228,7 @@ inline bool update(const std::wstring& path, Setting setting, std::string_view j
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_DELETE_ON_CLOSE, nullptr)};
     if (lock.value == INVALID_HANDLE_VALUE) return false;
     std::string bytes;
-    if (!load(path, bytes)) return false;
-    Document document(bytes, setting);
-    if (!document.read()) return false;
-    if (json.empty()) json = document.enabled ? "false" : "true";
-    document.assign(bytes, json);
-    if (bytes.size() > maxBytes) return false;
+    if (!load(path, bytes) || !edit(bytes) || bytes.size() > maxBytes) return false;
 
     // Exclusive creation in the same directory, then one atomic replacement.
     const auto temporary = path + L".tmp-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
@@ -219,11 +245,39 @@ inline bool update(const std::wstring& path, Setting setting, std::string_view j
     return false;
 }
 
+inline bool assign(std::string& bytes, Setting setting, std::string_view json) {
+    Document document(bytes, setting);
+    if (!document.read()) return false;
+    if (json.empty()) json = document.enabled ? "false" : "true";
+    document.assign(bytes, json);
+    return true;
+}
+
+inline bool update(const std::wstring& path, Setting setting, std::string_view json = {}) {
+    return updateDocument(path, [&](std::string& bytes) { return assign(bytes, setting, json); });
+}
+
 inline bool toggle(const std::wstring& path, Setting setting) { return update(path, setting); }
 
 inline bool setMode(const std::wstring& path, residency::Mode mode) {
     using residency::Mode;
     return update(path, Setting::ResidencyMode,
         mode == Mode::Smart ? "\"smart\"" : mode == Mode::Instant ? "\"instant\"" : "\"low-memory\"");
+}
+
+inline bool setShortcut(const std::wstring& path, hotkey::Shortcut value) {
+    const auto text = hotkey::formatShortcut(value);
+    return !text.empty() && update(path, Setting::PreviewShortcut, "\"" + text + "\"");
+}
+
+inline bool setShortcutEnabled(const std::wstring& path, bool enabled) {
+    return update(path, Setting::PreviewShortcutEnabled, enabled ? "true" : "false");
+}
+
+inline bool resetShortcut(const std::wstring& path) {
+    return updateDocument(path, [](std::string& bytes) {
+        return assign(bytes, Setting::PreviewShortcut, "\"Space\"") &&
+            assign(bytes, Setting::PreviewShortcutEnabled, "true");
+    });
 }
 }
