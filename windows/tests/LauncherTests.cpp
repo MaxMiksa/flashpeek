@@ -262,7 +262,7 @@ bool foregroundActivation() {
         bool topmost() const { return pinned; }
         bool position(HWND after, UINT flags) {
             correctFlags &= flags == (SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
-            calls += after == HWND_TOPMOST ? 'T' : after == HWND_NOTOPMOST ? 'N' : '?';
+            calls += after == HWND_TOPMOST ? 'T' : after == HWND_NOTOPMOST ? 'N' : after == HWND_TOP ? 'S' : '?';
             if (after == HWND_TOPMOST && switchOnRaise) switchAway();
             return true;
         }
@@ -319,7 +319,20 @@ bool foregroundActivation() {
     auto switched = fresh();
     switched.canActivate = switched.switchOnActivation = true;
     raiseReadyWindow(switched);
-    return switched.calls == "TNF";
+    if (switched.calls != "TNF") return false;
+
+    using preview_launch::revealReadyWindow;
+    auto firstShow = fresh();
+    firstShow.canActivate = true;
+    revealReadyWindow(firstShow);
+    if (!firstShow.correctFlags || firstShow.calls != "FKS") return false;
+    auto deniedShow = fresh();
+    revealReadyWindow(deniedShow);
+    if (!deniedShow.correctFlags || deniedShow.calls != "FAS") return false;
+    auto switchedBeforeShow = fresh();
+    switchedBeforeShow.canActivate = switchedBeforeShow.switchOnActivation = true;
+    revealReadyWindow(switchedBeforeShow);
+    return switchedBeforeShow.calls == "F";
 }
 
 static bool observerInheritsNativeEnvironment() {

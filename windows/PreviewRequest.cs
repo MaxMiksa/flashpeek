@@ -20,7 +20,8 @@ internal sealed partial class PreviewRequest : IDisposable
     private static readonly HashSet<string> TextNames = new HashSet<string>(
         new[] { "readme", "license", "dockerfile", "makefile", ".gitignore", ".gitattributes", ".env.example" },
         StringComparer.OrdinalIgnoreCase);
-    private static readonly string[] Markers = { "source.txt", "media-cover.jpg", "request.previewreq", "request.tmp", "preparing", "presented", "ready",
+    private static readonly string[] Markers = { "source.txt", "media-cover.jpg", "request.previewreq", "request.tmp", "preparing",
+        "focus-offer", "focus-ready", "presented", "ready",
         "ready.tmp", "failed", "open", "locate", "closed", "recycle", "recycle.tmp", "blocked", "save.json", "save.tmp",
         "save-result.json", "save-result.tmp", "media.tmp", "visual.gif", "visual.webp", "visual-copy.tmp", "cancelled",
         "navigate.json", "navigate.tmp", "navigate-result.json", "navigate-result.tmp",

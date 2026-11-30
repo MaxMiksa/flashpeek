@@ -287,9 +287,9 @@ HWND findReceiver(const std::wstring& runner, DWORD expectedPid = 0) {
     return nullptr;
 }
 
-HWND findViewer(const std::wstring& runner, DWORD expectedPid = 0) {
+HWND findViewer(const std::wstring& runner, DWORD expectedPid = 0, bool includeHidden = false) {
     for (HWND window = nullptr; (window = FindWindowExW(nullptr, window, L"NshWindow", nullptr));) {
-        if (!IsWindowVisible(window) || compatibleRunner(window)) continue;
+        if ((!includeHidden && !IsWindowVisible(window)) || compatibleRunner(window)) continue;
         DWORD pid = 0;
         GetWindowThreadProcessId(window, &pid);
         if (pid && (!expectedPid || pid == expectedPid) && findReceiver(runner, pid)) return window;
@@ -472,6 +472,8 @@ struct ActivationWatch {
     const std::wstring& runner;
     preview_launch::ForegroundIntent intent;
     HWINEVENTHOOK hook{};
+    Handle offer{INVALID_HANDLE_VALUE};
+    HWND presenting{};
     HWND reuse{};
     HANDLE child{};
     DWORD childPid{};
@@ -488,6 +490,12 @@ struct ActivationWatch {
         if (hook) UnhookWinEvent(hook);
         if (listening == this) listening = nullptr;
     }
+    void offerPresentation(const std::wstring& folder) {
+        if (hook && intent.source && missing(folder + L"focus-ready"))
+            offer.value = CreateFileW((folder + L"focus-offer").c_str(), DELETE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
+                FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    }
     static void CALLBACK changed(HWINEVENTHOOK, DWORD, HWND window, LONG, LONG, DWORD, DWORD) {
         if (!listening) return;
         try { listening->observe(window); }
@@ -495,6 +503,7 @@ struct ActivationWatch {
     }
     bool forwarded() const { return child && !exact && WaitForSingleObject(child, 0) == WAIT_OBJECT_0; }
     bool candidate(HWND window) const {
+        if (window == presenting) return true; // Selected and validated before activating it while hidden.
         if (!IsWindowVisible(window)) return false;
         DWORD pid = 0, reusedPid = 0;
         GetWindowThreadProcessId(window, &pid);
@@ -519,17 +528,17 @@ struct ActivationWatch {
         const auto granted = AllowSetForegroundWindow(pid);
         return granted || (target && GetForegroundWindow() == target);
     }
-    HWND readyWindow() const {
+    HWND readyWindow(bool includeHidden = false) const {
         // Prefer the actual receiving instance; only fall back after NSH's
         // short-lived forwarding child relinquishes the single-instance path.
         if (childPid) {
-            if (auto window = findViewer(runner, childPid)) return window;
+            if (auto window = findViewer(runner, childPid, includeHidden)) return window;
             if (!forwarded()) return nullptr;
         }
         DWORD reusedPid = 0;
         if (reuse && GetWindowThreadProcessId(reuse, &reusedPid) && reusedPid)
-            if (auto window = findViewer(runner, reusedPid)) return window;
-        return exact ? nullptr : findViewer(runner);
+            if (auto window = findViewer(runner, reusedPid, includeHidden)) return window;
+        return exact || includeHidden ? nullptr : findViewer(runner);
     }
 };
 
@@ -705,14 +714,16 @@ struct ReadyWindow {
     const bool alreadyRecycling;
     const HWND window;
     const DWORD pid;
+    const bool preparingToShow{};
 
     bool stillOurs() const {
         DWORD current = 0;
-        return GetWindowThreadProcessId(window, &current) && current == pid && findViewer(watch.runner, pid) == window;
+        return GetWindowThreadProcessId(window, &current) && current == pid &&
+            findViewer(watch.runner, pid, preparingToShow) == window;
     }
     bool allowed() {
         return watch.permits(window) && !terminal(folder, alreadyRecycling) &&
-            IsWindowVisible(window) && !IsIconic(window) && !IsHungAppWindow(window) && stillOurs();
+            (preparingToShow || IsWindowVisible(window)) && !IsIconic(window) && !IsHungAppWindow(window) && stillOurs();
     }
     bool topmost() const { return (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }
     bool position(HWND after, UINT flags) const {
@@ -755,12 +766,39 @@ struct ReadyWindow {
 };
 
 void activate(ActivationWatch& watch, const std::wstring& folder, bool alreadyRecycling) {
+    // Releasing the offer on every exit lets the runner show without activation
+    // if the user switched windows, or this launcher couldn't claim its window.
+    Handle offer(watch.offer.value);
+    watch.offer.value = INVALID_HANDLE_VALUE;
     Change changes(folder);
     const auto deadline = GetTickCount64() + 10000; // Match the broker's presentation budget.
+    bool revealAttempted = false;
     for (;;) {
         watch.refresh();
         if (watch.intent.abandoned || terminal(folder, alreadyRecycling)) return;
         const bool presented = exists(folder + L"presented");
+        if (presented && revealAttempted) return;
+        const DWORD preparedPid = offer.value == INVALID_HANDLE_VALUE ? 0 : readRunnerMarker(folder + L"focus-ready");
+        if (!presented && preparedPid) {
+            if (const auto window = watch.readyWindow(true)) {
+                DWORD owner = 0;
+                if (GetWindowThreadProcessId(window, &owner) && owner == preparedPid) {
+                    ReadyWindow ready{watch, folder, alreadyRecycling, window, owner, true};
+                    if (ready.allowed()) {
+                        watch.presenting = window;
+                        watch.grant(owner, window);
+                        preview_launch::revealReadyWindow(ready);
+                        CloseHandle(offer.value);
+                        offer.value = INVALID_HANDLE_VALUE;
+                        // The app still acknowledges the visible window. Cold
+                        // launches use that marker to certify the receiver.
+                        revealAttempted = true;
+                        continue;
+                    }
+                    if (watch.intent.abandoned) return;
+                }
+            }
+        }
         if (presented) {
             if (const auto window = watch.readyWindow()) {
                 DWORD pid = 0;
@@ -780,7 +818,7 @@ void activate(ActivationWatch& watch, const std::wstring& folder, bool alreadyRe
         const auto remaining = static_cast<DWORD>(deadline - now);
         // The file marker can arrive before the window is visible. There may
         // be no second filesystem change to wake the watcher in that case.
-        const DWORD wait = (presented || !count) && remaining > 25 ? 25 : remaining;
+        const DWORD wait = (presented || preparedPid || !count) && remaining > 25 ? 25 : remaining;
         const auto signal = MsgWaitForMultipleObjectsEx(count, &changes.value, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (signal == WAIT_FAILED || (count && signal == WAIT_OBJECT_0 && !FindNextChangeNotification(changes.value)))
             return;
@@ -862,6 +900,7 @@ int launch(int count, wchar_t** args) try {
     const bool handoff = !sync && !request.dismiss && !exists(folder + L"presented");
     const bool alreadyRecycling = handoff && exists(folder + L"recycle");
     ActivationWatch activation(runner, source, handoff);
+    if (handoff) activation.offerPresentation(folder);
     wchar_t cliFlag[2]{};
     const auto relative = sync ? std::wstring_view() : std::wstring_view(request.path).substr(root.size() + 1);
     const bool cliNew = begins(relative, L"cli\\") &&

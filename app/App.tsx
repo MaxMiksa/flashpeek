@@ -238,6 +238,7 @@ function App() {
   const editorFocused = signal(false);
   const editing = () => Boolean(item()?.editable && (sourceMode() || editorFocused()));
   let paintedRequest = "";
+  let awaitingPresentation: Item | undefined;
   const dismissing = signal(false);
   let pinWrite = Promise.resolve();
   function syncPin(request:string, enabled:boolean) {
@@ -450,6 +451,7 @@ function App() {
     sourceEditor = undefined;
     tableRevision = undefined;
     paintedRequest = "";
+    awaitingPresentation = undefined;
     needsKeyTarget = false;
     batch(() => {
       resetChrome();
@@ -726,6 +728,24 @@ function App() {
       if (item() === active) dismissing.set(false);
     }
   }
+  async function presentWithLauncher(f: Item) {
+    const folder = dirname(f.request), offer = join(folder, "focus-offer");
+    const changes = requestChanges();
+    try {
+      const pid = await runnerPid;
+      if (pid && item() === f && await optionalStat(offer)) {
+        if (item() !== f) return;
+        await writeFile(join(folder, "focus-ready"), pid);
+        // The launcher gives the still-hidden window focus, then shows it.
+        // A cancelled/old launcher can never leave a rendered preview hidden.
+        const deadline = Date.now() + 240;
+        while (item() === f && !win.state()?.visible && Date.now() < deadline &&
+               await optionalStat(offer)) await changes.wait(deadline);
+      }
+    } catch { /* Present without taking focus if the handoff failed. */ }
+    finally { changes.close(); }
+    if (item() === f && !win.state()?.visible) win.show();
+  }
   function painted(f: Item) {
     if (item() !== f || paintedRequest === f.request) return;
     const request = paintedRequest = f.request;
@@ -741,14 +761,19 @@ function App() {
         });
       }, 180);
     }
-    if (win.state()?.focused) confirmKeyTarget();
-    // Activate only once rendered; a failed image should not steal focus from its host.
-    void mark(f.request, "presented").then(async () => {
+    void (async () => {
+      if (awaitingPresentation === f) {
+        awaitingPresentation = undefined;
+        await presentWithLauncher(f);
+      }
+      if (item() !== f) return;
+      if (win.state()?.focused) confirmKeyTarget();
+      await mark(f.request, "presented");
       if (item() !== f) return;
       await mark(f.request, "ready");
       if (item() === f) await syncPin(f.request, pinned());
       if (f.supersedes) { await syncPin(f.supersedes, false); await mark(f.supersedes, "closed"); }
-    });
+    })();
   }
   function failed(f: Item) {
     if (item()?.request !== f.request) return;
@@ -821,7 +846,8 @@ function App() {
       const markdown = isMarkdown(next) && next.visualSource?.kind !== "svg" && !next.textPaging && !sep;
       const [settings] = await Promise.all([preferences, prepareVisuals(next, markdown, !!sep)]);
       if (stale()) return;
-      const [stopped, present] = await Promise.all([requestCancelled(request), optionalStat(request)]);
+      const [stopped, present, focusOffer] = await Promise.all([requestCancelled(request), optionalStat(request),
+        handoff ? undefined : optionalStat(join(dirname(request), "focus-offer")).catch(() => null)]);
       if (stopped || !present) { abandon(); return; }
       if (stale()) return;
       if (handoff?.reload && (next.name !== handoff.from.name || next.body === undefined || next.truncated))
@@ -849,6 +875,7 @@ function App() {
         : undefined;
       sourceEditor = undefined;
       const state = win.state();
+      const deferShow = !handoff && !state?.visible && focusOffer?.isFile();
       const screens = displays();
       const preferred = !old ? launchMonitor(monitor ?? (firstWindow ? monitorHint : undefined), screens) : undefined;
       const display = preferred?.display ?? state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
@@ -880,6 +907,7 @@ function App() {
       };
       if (!old) positionWindow();
       activateSessionParts(request,next.sessionParts);
+      awaitingPresentation = deferShow ? next : undefined;
       batch(() => {
         primingShell.set(false);
         resetChrome();
@@ -912,10 +940,8 @@ function App() {
       if (old) positionWindow();
       firstWindow = false;
       needsKeyTarget = true;
-      if (!handoff) {
-        win.show();
-      }
       win.set({title: next.name + " — FlashPeek"});
+      if (!handoff && !deferShow) win.show();
       requestAnimationFrame(() => {
         if (item() !== next) return;
         if (!next.image && !markdown && !next.svgPreview && !next.media?.cover) painted(next);

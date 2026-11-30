@@ -64,7 +64,7 @@ int observeFileNames(const std::wstring& root, HANDLE stop, Wake wake, HANDLE ar
             auto name = std::wstring_view(record->FileName, record->FileNameLength / sizeof(wchar_t));
             name.remove_prefix(name.rfind(L'\\') + 1);
             constexpr std::wstring_view result = L"-result.json";
-            relevant = name == L"request.previewreq" || name == L"cancelled" || name == L"pdf-text.json" ||
+            relevant = name == L"request.previewreq" || name == L"cancelled" || name == L"pdf-text.json" || name == L"focus-offer" ||
                 (name.size() > result.size() && name.substr(name.size() - result.size()) == result);
             if (!record->NextEntryOffset) break;
             at += record->NextEntryOffset;

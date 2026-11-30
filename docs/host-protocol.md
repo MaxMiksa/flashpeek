@@ -27,7 +27,7 @@ For the complete package that ships `FlashPeekRequestHost.exe`, a host can start
 Preview creates marker files beside the request:
 
 - `ready`: The preview accepted and rendered the request (including status notices). Contains `dismiss-v1` when keyboard fallback is supported.
-- `presented`: The window has been shown for this request (internal activation marker).
+- `presented`: The window has been shown for this request.
 - `failed`: The viewer rejected a malformed request or could not load the staged asset.
 - `open`: The user clicked Open or Locate. Reauthorize the original host selection before acting; this marker grants no authority by itself.
 - `closed`: The request was dismissed, replaced, or skipped in favor of a newer request.
@@ -60,6 +60,8 @@ Hosts that support text extraction for text-based PDFs (no OCR for image-only/sc
 ## Optional keyboard fallback
 
 Normally, FlashPeek takes keyboard focus and handles keys itself. If Windows does not allow the handoff and the host still receives `Esc` or a second `Space` on the same selection while FlashPeek is visible, it can launch `FlashPeek.exe` with `--dismiss-preview=<absolute request path>` (plus `--space` as a second argument for Space, which leaves the preview open while editing). Send this only for the current request whose `ready` marker contains `dismiss-v1`. Do not forward other keys; the user can click FlashPeek to focus it.
+
+On first display, FlashPeek prepares the window hidden and transfers keyboard focus before revealing it. The `focus-offer` and `focus-ready` files are internal to that handoff; hosts should not create or interpret them.
 
 ## Optional text write-back
 
