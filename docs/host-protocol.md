@@ -59,7 +59,7 @@ Hosts that support text extraction for text-based PDFs (no OCR for image-only/sc
 
 ## Optional keyboard fallback
 
-If the host still receives `Esc` or a second `Space` on the same selection while FlashPeek is visible, it can launch `FlashPeek.exe` with `--dismiss-preview=<absolute request path>` (plus `--space` as a second argument for Space, which leaves the preview open while editing). Send this only for the current request whose `ready` marker contains `dismiss-v1`.
+Normally, FlashPeek takes keyboard focus and handles keys itself. If Windows does not allow the handoff and the host still receives `Esc` or a second `Space` on the same selection while FlashPeek is visible, it can launch `FlashPeek.exe` with `--dismiss-preview=<absolute request path>` (plus `--space` as a second argument for Space, which leaves the preview open while editing). Send this only for the current request whose `ready` marker contains `dismiss-v1`. Do not forward other keys; the user can click FlashPeek to focus it.
 
 ## Optional text write-back
 

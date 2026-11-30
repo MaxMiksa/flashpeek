@@ -686,6 +686,19 @@ bool canAttach(HWND foreground) {
     return GetForegroundWindow() == foreground;
 }
 
+struct ScopedInput {
+    const DWORD caller = GetCurrentThreadId();
+    const DWORD input;
+    const bool attached;
+
+    explicit ScopedInput(HWND foreground) : input(GetWindowThreadProcessId(foreground, nullptr)),
+        attached(input && input != caller && GetForegroundWindow() == foreground &&
+            AttachThreadInput(caller, input, TRUE)) {}
+    ~ScopedInput() { if (attached) AttachThreadInput(caller, input, FALSE); }
+    ScopedInput(const ScopedInput&) = delete;
+    ScopedInput& operator=(const ScopedInput&) = delete;
+};
+
 struct ReadyWindow {
     ActivationWatch& watch;
     const std::wstring& folder;
@@ -705,22 +718,39 @@ struct ReadyWindow {
     bool position(HWND after, UINT flags) const {
         return stillOurs() && SetWindowPos(window, after, 0, 0, 0, 0, flags);
     }
-    void bring() const { BringWindowToTop(window); }
-    bool focus() const { return SetForegroundWindow(window) != FALSE; }
-    void focusWithAttachedInput() {
-        const auto foreground = GetForegroundWindow();
-        if (foreground == window || !canAttach(foreground) || !allowed()) return;
-        const auto caller = GetCurrentThreadId();
-        const auto input = GetWindowThreadProcessId(foreground, nullptr);
-        // refresh() already created the caller's message queue. Attach only for
-        // the fallback attempt; never remain linked to another app's input.
-        if (!input || input == caller || GetForegroundWindow() != foreground ||
-            !AttachThreadInput(caller, input, TRUE)) return;
-        struct Detach {
-            DWORD caller, input;
-            ~Detach() { AttachThreadInput(caller, input, FALSE); }
-        } detach{caller, input};
-        if (allowed()) focus();
+    bool foreground() const { return GetForegroundWindow() == window; }
+    bool awaitActivation() {
+        // Cross-thread activation can succeed before the target processes it.
+        // A bounded message round trip lets that settle without polling or
+        // joining the source and target input queues.
+        DWORD_PTR ignored = 0;
+        return SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 80, &ignored) &&
+            allowed() && foreground();
+    }
+    bool activate() { return SetForegroundWindow(window) && awaitActivation(); }
+    void activateFromSource() {
+        const auto source = GetForegroundWindow();
+        if (source == window || !canAttach(source) || !allowed()) return;
+        bool requested = false;
+        {
+            const ScopedInput access(source);
+            if (access.attached && allowed() && GetForegroundWindow() == source)
+                requested = SetForegroundWindow(window) != FALSE;
+        }
+        if (requested) awaitActivation();
+    }
+    bool hasKeyboardFocus() const {
+        GUITHREADINFO gui{sizeof(gui)};
+        const auto thread = GetWindowThreadProcessId(window, nullptr);
+        return thread && GetGUIThreadInfo(thread, &gui) && gui.hwndFocus &&
+            GetAncestor(gui.hwndFocus, GA_ROOT) == window;
+    }
+    void focusActiveWindow() {
+        // Only repair a missing keyboard target in the already-active viewer.
+        // Don't replace focus in a child control or pull the user back to us.
+        if (!canAttach(window) || !allowed()) return;
+        const ScopedInput access(window);
+        if (access.attached && allowed() && foreground() && !hasKeyboardFocus()) SetFocus(window);
     }
 };
 

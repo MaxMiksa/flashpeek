@@ -255,10 +255,10 @@ bool foregroundActivation() {
     const auto source = reinterpret_cast<HWND>(1), target = reinterpret_cast<HWND>(2), other = reinterpret_cast<HWND>(3);
     struct Window {
         preview_launch::ForegroundIntent intent;
-        HWND foreground, target, other;
+        HWND active, target, other;
         std::string calls;
-        bool pinned{}, canFocus{}, visible{true}, switchOnRaise{}, switchOnDenial{}, correctFlags{true};
-        bool allowed() const { return visible && intent.permits(foreground, target); }
+        bool pinned{}, canActivate{}, hasKeys{}, visible{true}, switchOnRaise{}, switchOnActivation{}, correctFlags{true};
+        bool allowed() const { return visible && intent.permits(active, target); }
         bool topmost() const { return pinned; }
         bool position(HWND after, UINT flags) {
             correctFlags &= flags == (SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
@@ -266,14 +266,18 @@ bool foregroundActivation() {
             if (after == HWND_TOPMOST && switchOnRaise) switchAway();
             return true;
         }
-        void bring() { calls += 'B'; }
-        bool focus() {
+        bool foreground() const { return active == target; }
+        bool activate() {
             calls += 'F';
-            if (switchOnDenial) switchAway();
-            return canFocus;
+            if (switchOnActivation) switchAway();
+            else if (canActivate) enter();
+            return canActivate;
         }
-        void focusWithAttachedInput() { calls += 'A'; }
-        void switchAway() { foreground = other; intent.observe(other, false); }
+        void activateFromSource() { calls += 'A'; }
+        bool hasKeyboardFocus() const { return hasKeys; }
+        void focusActiveWindow() { calls += 'K'; }
+        void enter() { active = target; intent.observe(target, true); }
+        void switchAway() { active = other; intent.observe(other, false); }
     };
     const auto fresh = [&] { return Window{{source}, source, target, other, {}}; };
     using preview_launch::raiseReadyWindow;
@@ -281,24 +285,28 @@ bool foregroundActivation() {
     cold.visible = false;
     raiseReadyWindow(cold);
     if (!cold.calls.empty()) return false;
-    cold.visible = cold.canFocus = true;
+    cold.visible = cold.canActivate = cold.hasKeys = true;
     raiseReadyWindow(cold);
-    if (!cold.correctFlags || cold.calls != "TNBF") return false;
+    if (!cold.correctFlags || cold.calls != "TNF") return false;
+
+    auto missingFocus = fresh();
+    missingFocus.canActivate = true;
+    raiseReadyWindow(missingFocus);
+    if (missingFocus.calls != "TNFK") return false;
 
     auto pinned = fresh();
     pinned.pinned = true;
-    pinned.foreground = target; // The runner may activate itself while showing.
-    pinned.intent.observe(target, true);
+    pinned.enter(); // The runner may activate itself while showing.
     raiseReadyWindow(pinned);
-    if (pinned.calls != "TBFA") return false;
-    pinned.foreground = source;
+    if (pinned.calls != "TK") return false;
+    pinned.active = source;
     pinned.intent.observe(source, false);
     raiseReadyWindow(pinned);
-    if (pinned.calls != "TBFA") return false;
+    if (pinned.calls != "TK") return false;
 
     auto cancelled = fresh();
     cancelled.switchAway();
-    cancelled.foreground = source; // Even switching away and back cancels the old handoff.
+    cancelled.active = source; // Even switching away and back cancels the old handoff.
     raiseReadyWindow(cancelled);
     if (!cancelled.calls.empty()) return false;
     auto duringRaise = fresh();
@@ -307,11 +315,11 @@ bool foregroundActivation() {
     if (duringRaise.calls != "TN") return false;
     auto denied = fresh();
     raiseReadyWindow(denied);
-    if (denied.calls != "TNBFA") return false;
+    if (denied.calls != "TNFA") return false;
     auto switched = fresh();
-    switched.switchOnDenial = true;
+    switched.canActivate = switched.switchOnActivation = true;
     raiseReadyWindow(switched);
-    return switched.calls == "TNBF";
+    return switched.calls == "TNF";
 }
 
 static bool observerInheritsNativeEnvironment() {

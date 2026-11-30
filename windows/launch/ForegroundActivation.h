@@ -28,7 +28,9 @@ void raiseReadyWindow(Window& window) {
     constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE;
     if (window.position(HWND_TOPMOST, flags) && !topmost) window.position(HWND_NOTOPMOST, flags);
     if (!window.allowed()) return;
-    window.bring();
-    if (window.allowed() && !window.focus() && window.allowed()) window.focusWithAttachedInput();
+    if (!window.foreground() && !window.activate() && window.allowed()) window.activateFromSource();
+    // Being on top (or even being the foreground window) doesn't prove
+    // that Windows is routing keys to this window.
+    if (window.allowed() && window.foreground() && !window.hasKeyboardFocus()) window.focusActiveWindow();
 }
 }
