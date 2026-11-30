@@ -257,12 +257,16 @@ bool foregroundActivation() {
         preview_launch::ForegroundIntent intent;
         HWND active, target, other;
         std::string calls;
-        bool pinned{}, canActivate{}, hasKeys{}, visible{true}, switchOnRaise{}, switchOnActivation{}, correctFlags{true};
-        bool allowed() const { return visible && intent.permits(active, target); }
+        bool pinned{}, canActivate{}, hasKeys{}, visible{true}, prepared{}, activateWhileHidden{};
+        bool switchOnRaise{}, switchOnActivation{}, correctFlags{true};
+        bool allowed() const { return (visible || prepared) && intent.permits(active, target); }
         bool topmost() const { return pinned; }
         bool position(HWND after, UINT flags) {
-            correctFlags &= flags == (SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            const auto expected = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
+                (after == HWND_NOTOPMOST ? 0 : SWP_SHOWWINDOW);
+            correctFlags &= flags == static_cast<UINT>(expected);
             calls += after == HWND_TOPMOST ? 'T' : after == HWND_NOTOPMOST ? 'N' : after == HWND_TOP ? 'S' : '?';
+            if (flags & SWP_SHOWWINDOW) visible = true;
             if (after == HWND_TOPMOST && switchOnRaise) switchAway();
             return true;
         }
@@ -270,8 +274,8 @@ bool foregroundActivation() {
         bool activate() {
             calls += 'F';
             if (switchOnActivation) switchAway();
-            else if (canActivate) enter();
-            return canActivate;
+            else if (canActivate && (visible || activateWhileHidden)) enter();
+            return foreground();
         }
         void activateFromSource() { calls += 'A'; }
         bool hasKeyboardFocus() const { return hasKeys; }
@@ -287,12 +291,12 @@ bool foregroundActivation() {
     if (!cold.calls.empty()) return false;
     cold.visible = cold.canActivate = cold.hasKeys = true;
     raiseReadyWindow(cold);
-    if (!cold.correctFlags || cold.calls != "TNF") return false;
+    if (!cold.correctFlags || cold.calls != "TFN") return false;
 
     auto missingFocus = fresh();
     missingFocus.canActivate = true;
     raiseReadyWindow(missingFocus);
-    if (missingFocus.calls != "TNFK") return false;
+    if (missingFocus.calls != "TFKN") return false;
 
     auto pinned = fresh();
     pinned.pinned = true;
@@ -315,24 +319,34 @@ bool foregroundActivation() {
     if (duringRaise.calls != "TN") return false;
     auto denied = fresh();
     raiseReadyWindow(denied);
-    if (denied.calls != "TNFA") return false;
+    if (denied.calls != "TFAN") return false;
     auto switched = fresh();
     switched.canActivate = switched.switchOnActivation = true;
     raiseReadyWindow(switched);
-    if (switched.calls != "TNF") return false;
+    if (switched.calls != "TFN") return false;
 
     using preview_launch::revealReadyWindow;
     auto firstShow = fresh();
-    firstShow.canActivate = true;
+    firstShow.visible = false;
+    firstShow.prepared = firstShow.canActivate = true;
     revealReadyWindow(firstShow);
-    if (!firstShow.correctFlags || firstShow.calls != "FKS") return false;
+    if (!firstShow.correctFlags || !firstShow.foreground() || firstShow.calls != "FATFKN") return false;
+    auto earlyFocus = fresh();
+    earlyFocus.visible = false;
+    earlyFocus.prepared = earlyFocus.canActivate = earlyFocus.activateWhileHidden = earlyFocus.hasKeys = true;
+    revealReadyWindow(earlyFocus);
+    if (!earlyFocus.correctFlags || !earlyFocus.visible || earlyFocus.calls != "FS") return false;
     auto deniedShow = fresh();
+    deniedShow.visible = false;
+    deniedShow.prepared = true;
     revealReadyWindow(deniedShow);
-    if (!deniedShow.correctFlags || deniedShow.calls != "FAS") return false;
+    if (!deniedShow.correctFlags || !deniedShow.visible || deniedShow.calls != "FATFAN") return false;
     auto switchedBeforeShow = fresh();
+    switchedBeforeShow.visible = false;
+    switchedBeforeShow.prepared = true;
     switchedBeforeShow.canActivate = switchedBeforeShow.switchOnActivation = true;
     revealReadyWindow(switchedBeforeShow);
-    return switchedBeforeShow.calls == "F";
+    return !switchedBeforeShow.visible && switchedBeforeShow.calls == "F";
 }
 
 static bool observerInheritsNativeEnvironment() {

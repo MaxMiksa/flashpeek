@@ -716,10 +716,10 @@ struct ReadyWindow {
     const DWORD pid;
     const bool preparingToShow{};
 
-    bool stillOurs() const {
+    bool stillOurs(bool includeHidden = false) const {
         DWORD current = 0;
         return GetWindowThreadProcessId(window, &current) && current == pid &&
-            findViewer(watch.runner, pid, preparingToShow) == window;
+            findViewer(watch.runner, pid, preparingToShow || includeHidden) == window;
     }
     bool allowed() {
         return watch.permits(window) && !terminal(folder, alreadyRecycling) &&
@@ -727,7 +727,7 @@ struct ReadyWindow {
     }
     bool topmost() const { return (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }
     bool position(HWND after, UINT flags) const {
-        return stillOurs() && SetWindowPos(window, after, 0, 0, 0, 0, flags);
+        return stillOurs(after == HWND_NOTOPMOST) && SetWindowPos(window, after, 0, 0, 0, 0, flags);
     }
     bool foreground() const { return GetForegroundWindow() == window; }
     bool awaitActivation() {
@@ -792,7 +792,7 @@ void activate(ActivationWatch& watch, const std::wstring& folder, bool alreadyRe
                         offer.value = INVALID_HANDLE_VALUE;
                         // The app still acknowledges the visible window. Cold
                         // launches use that marker to certify the receiver.
-                        revealAttempted = true;
+                        revealAttempted = IsWindowVisible(window);
                         continue;
                     }
                     if (watch.intent.abandoned) return;

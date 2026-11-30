@@ -28,22 +28,29 @@ void focusReadyWindow(Window& window) {
     if (window.allowed() && window.foreground() && !window.hasKeyboardFocus()) window.focusActiveWindow();
 }
 
-// Fallback for already-visible previews. Keep the Z-order change separate
-// from activation, and unwind it even if the user switches.
+// Raise independently of focus permission. Keep the temporary level until
+// after activation, then unwind it even if the user switches or hides the window.
 template <class Window>
 void raiseReadyWindow(Window& window) {
     if (!window.allowed()) return;
     const bool topmost = window.topmost();
-    constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE;
-    if (window.position(HWND_TOPMOST, flags) && !topmost) window.position(HWND_NOTOPMOST, flags);
+    constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    const bool raised = window.position(HWND_TOPMOST, flags | SWP_SHOWWINDOW);
     focusReadyWindow(window);
+    if (raised && !topmost) window.position(HWND_NOTOPMOST, flags);
 }
 
-// The caller owns a prepared but still hidden viewer. Transfer input before
-// making it visible; if Windows denies focus, showing still must not steal it.
+// Prefer handing off input before showing. If Windows won't activate a hidden
+// viewer, raise it without activation and retry once it's visible.
 template <class Window>
 void revealReadyWindow(Window& window) {
     focusReadyWindow(window);
-    if (window.allowed()) window.position(HWND_TOP, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    if (!window.allowed()) return;
+    if (window.foreground() &&
+        window.position(HWND_TOP, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE)) {
+        focusReadyWindow(window);
+        return;
+    }
+    raiseReadyWindow(window);
 }
 }

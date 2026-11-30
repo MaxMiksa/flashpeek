@@ -61,7 +61,7 @@ Hosts that support text extraction for text-based PDFs (no OCR for image-only/sc
 
 Normally, FlashPeek takes keyboard focus and handles keys itself. If Windows does not allow the handoff and the host still receives `Esc` or a second `Space` on the same selection while FlashPeek is visible, it can launch `FlashPeek.exe` with `--dismiss-preview=<absolute request path>` (plus `--space` as a second argument for Space, which leaves the preview open while editing). Send this only for the current request whose `ready` marker contains `dismiss-v1`. Do not forward other keys; the user can click FlashPeek to focus it.
 
-On first display, FlashPeek prepares the window hidden and transfers keyboard focus before revealing it. The `focus-offer` and `focus-ready` files are internal to that handoff; hosts should not create or interpret them.
+On first display, FlashPeek tries to transfer keyboard focus before revealing the window. If Windows won't activate it while hidden, FlashPeek raises it and retries once it is visible, without turning on permanent pinning. The `focus-offer` and `focus-ready` files are internal to that handoff; hosts should not create or interpret them.
 
 ## Optional text write-back
 
