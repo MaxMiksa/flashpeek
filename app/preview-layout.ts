@@ -84,7 +84,7 @@ function documentMetrics(doc: Document, cap: Size) {
   let preferred = minWidth;
   let start = 0, blankRows = 0;
   let paragraph = 0, paragraphLines = 0, possibleTableHeader = "";
-  let hardBreak = false, hasHeading = false, afterHeading = false, listMarker = "";
+  let hardBreak = false, afterHeading = false, listMarker = "";
   let fence = "", firstCodeRow = false, tableRows = 0, tableWidth = 0;
   function flushTable() {
     if (!tableRows) return;
@@ -107,7 +107,7 @@ function documentMetrics(doc: Document, cap: Size) {
   }
   function addHeading(width:number, level:number) {
     add(width, headingRows[level - 1], markdownHeadingGap(level, afterHeading));
-    hasHeading = afterHeading = true;
+    afterHeading = true;
   }
   function flushParagraph() {
     if (paragraphLines) add(paragraph, proseRow, markdownBlockGap, 0, true);
@@ -218,7 +218,7 @@ function documentMetrics(doc: Document, cap: Size) {
 
   function heightAt(width: number) {
     let height = (doc.markdown
-      ? chrome.height + space.sm + space.reading + (hasHeading ? chrome.control : 0)
+      ? chrome.height + space.sm + space.reading
       : 68) + (doc.footer ?? 0);
     for (const block of blocks) {
       const usable = Math.max(1, width - block.extraWidth);

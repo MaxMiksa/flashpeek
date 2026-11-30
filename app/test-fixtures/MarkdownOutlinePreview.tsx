@@ -2,9 +2,10 @@ import { host, mount, signal, Text, View } from "nsh";
 import { currentWindow } from "nsh/desktop";
 import { MarkdownPreview } from "../MarkdownPreview";
 import { buildMarkdownOutline } from "../markdown-outline-tree";
-import { ChromeButton } from "../ui/PreviewChrome";
+import { ChromeButton, PreviewChrome, type OutlineAction } from "../ui/PreviewChrome";
 import { MarkdownOutline } from "../ui/MarkdownOutline";
 import { palette } from "../ui/preview-colors";
+import { chrome } from "../ui/preview-theme";
 
 const tree = buildMarkdownOutline([
   {section:1,label:"Personality",level:2},
@@ -22,9 +23,22 @@ mount(() => {
     const body = Array.from({length:host.params.compactSpy ? 6 : 20},(_,index) =>
       `${index ? "###" : "#"} ${index ? `Section ${index}` : "Beginning: a chapter with a deliberately very long heading"}\n\n` +
       Array.from({length:host.params.shortSpy ? 1 : 6},(_,paragraph) => `Passage ${index}.${paragraph}. A short line of body text.\n\n`).join("")).join("");
-    return <MarkdownPreview request="test.previewreq" body={body} styles={{}} zh={false} scale={1}
+    const inChrome = Boolean(host.params.chromeOutline);
+    const action = signal<OutlineAction | null>(null);
+    const noop = () => {};
+    const reader = () => <MarkdownPreview request="test.previewreq" body={body} styles={{}} zh={false} scale={1}
+      headerInset={inChrome ? 0 : chrome.height} onOutline={inChrome ? action.set : undefined}
       railWidth={railWidth()} onSidebar={railWidth.set} openingSize={{width:650,height:380}}
-      onReady={() => {}} onActionFocus={() => {}}/>;
+      onReady={noop} onActionFocus={noop}/>;
+    return inChrome ? <View style={{flex:1}}>
+      <View testID="preview-chrome" style={{height:chrome.height,flexShrink:0}}>
+        <PreviewChrome name="Outline.md" size="2 KB" zh={false} image={false} openable={false} locatable={false}
+          visible autoHide={false} switchable={false} source={false} pinned={false} update="" outline={action()}
+          onActionFocus={noop} onToggleAutoHide={noop} onFileAction={noop} onToggleSource={noop}
+          onClose={noop} onPin={noop} onLocate={noop} onUpdate={noop}/>
+      </View>
+      {reader()}
+    </View> : reader();
   }
   const open = signal(true), jump = signal(0);
   return <View style={{flex:1,flexDirection:"row",backgroundColor:palette.canvas}}>

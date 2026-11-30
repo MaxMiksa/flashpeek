@@ -93,7 +93,7 @@ export function MarkdownOutline(props: { tree: readonly OutlineRow[]; activeSect
         onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
         onLayout={({bounds}) => viewportHeight.set(bounds.size.height)}
         onMouseLeave={clearHover} onScroll={clearHover}
-        style={{flex:1,minHeight:0,marginTop:chrome.control,overflow:"hidden"}} contentStyle={{padding}}>
+        style={{flex:1,minHeight:0,overflow:"hidden"}} contentStyle={{padding}}>
         {(row,index) => {
           const active = () => index() === activeIndex();
           const folded = () => row().hasChildren && collapsed().has(row().section);

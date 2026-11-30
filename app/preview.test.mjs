@@ -77,11 +77,11 @@ test("opening width trades near-cap wrapping for height without stretching short
   assert.deepEqual(previewWindowSize({panel:{width:800,height:800}},work,{width:900,height:600}),{width:675,height:450});
 });
 
-test("opening Markdown leaves room for the outline, list starts, and heading gaps", () => {
+test("opening Markdown leaves room for chrome, list starts, and heading gaps without an extra outline row", () => {
   const body = "# Index\n\nShort introduction.\n- First\n- Second\n- Third\n- Fourth\n\n" +
     "## Details\n- Alpha\n- Beta\n- Last line";
   const markdown = {body,markdown:true,lineNumbers:false};
-  assert.deepEqual(previewWindowSize(markdown,{width:1920,height:1080}),{width:400,height:475});
+  assert.deepEqual(previewWindowSize(markdown,{width:1920,height:1080}),{width:400,height:445});
   assert.deepEqual(previewWindowSize(markdown,{width:1920,height:540}),{width:400,height:405});
 });
 
