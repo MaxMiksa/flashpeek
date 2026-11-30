@@ -82,7 +82,7 @@ Download the latest build from [**GitHub Releases**](https://github.com/MaxMiksa
 
 | Category | Built-in Capabilities |
 | :--- | :--- |
-| **Markdown, Tables & Code** | Rendered Markdown (offline LaTeX math, Mermaid diagrams, outline), CSV/TSV aligned tables, UTF-8 / UTF-16 / GBK / GB18030 text (Head/Tail & chunked paging for > 160 KiB files), syntax-highlighted source code |
+| **Markdown, Tables & Code** | Rendered Markdown (offline LaTeX math, Mermaid diagrams, collapsible outline), CSV/TSV aligned tables, UTF-8 / UTF-16 / GBK / GB18030 text (Head/Tail & chunked paging for > 160 KiB files), syntax-highlighted source code |
 | **Office (Read-only)** | `.docx`, `.xlsx` (multi-sheet, styles, merged cells), `.pptx` (slide outline) with zero Office/WPS dependency; bounded text extraction for legacy `.doc` / `.xls` / `.ppt` |
 | **PDF** | On-demand multi-page rendering, zoom, page jump, collapsible thumbnail sidebar, and per-page selectable text extraction |
 | **Images, Vector & Fonts** | JPEG (up to 50 MP), PNG, WebP, BMP, GIF, ICO, TIFF, SVG, WIC HEIC/AVIF, RAW thumbnails with zoom, pan, 90° rotation, and `Ctrl+C` copy; opt-in `.ttf` / `.otf` font preview |

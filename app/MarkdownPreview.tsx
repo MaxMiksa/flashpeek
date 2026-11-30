@@ -16,6 +16,7 @@ import { runnerBudget } from "./load-budget";
 import { ChromeButton } from "./ui/PreviewChrome";
 import type { OutlineAction } from "./ui/PreviewChrome";
 import { PreviewGrid } from "./ui/PreviewGrid";
+import { MarkdownOutline } from "./ui/MarkdownOutline";
 import { chrome, palette, radius, space, type } from "./ui/preview-theme";
 
 const stack = {flexDirection:"column",width:"100%"} as const;
@@ -277,27 +278,6 @@ function ReadingPreview(props: PreviewProps) {
     </View>;
   }
   return <>{() => render(mode())}</>;
-}
-
-function MarkdownOutline(props: { entries: OutlineEntry[]; open:boolean; width:number; top:number; zh: boolean; onJump: (section: number) => void;
-  onActionFocus: (focused: boolean) => void }) {
-  const base = Math.min(...props.entries.map(entry => entry.level));
-  return <View style={{width:props.width,maxWidth:"40%",flexShrink:0,flexDirection:"column",
-    paddingTop:props.top,borderRightWidth:props.width ? 1 : 0,borderColor:palette.line}}>
-    <If when={props.open}>
-      <List each={props.entries} estimatedItemSize={30} onFocusIn={() => props.onActionFocus(true)}
-        onFocusOut={() => props.onActionFocus(false)} style={{flex:1,marginTop:chrome.control,overflow:"hidden"}}
-        contentStyle={{padding:space.xs}}>
-        {entry => <Button accessibilityLabel={entry().label} onPress={() => {
-          props.onJump(entry().section);
-        }} style={{height:30,paddingRight:space.sm,paddingLeft:space.sm + (entry().level - base) * space.sm,
-          justifyContent:"center",borderRadius:radius.control}}
-          hoverStyle={{backgroundColor:palette.hover}} focusVisibleStyle={{backgroundColor:palette.hover}}>
-          <Text style={{color:palette.fg,fontSize:type.chrome,numberOfLines:1}}>{entry().label}</Text>
-        </Button>}
-      </List>
-    </If>
-  </View>;
 }
 
 function WorkbookPreview(props: { headerInset?:number; sheets: Worksheet[]; zh: boolean; openingSize: Bounds["size"]; scale:number;

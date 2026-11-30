@@ -14,6 +14,7 @@ const icons = {
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   previous: '<path d="m15 18-6-6 6-6"/>',
   next: '<path d="m9 18 6-6-6-6"/>',
+  disclosureDown: '<path d="m6 9 6 6 6-6"/>',
   ascending: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
   descending: '<path d="M12 5v14m-6-6 6 6 6-6"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',

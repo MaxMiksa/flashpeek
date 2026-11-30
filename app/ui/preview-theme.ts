@@ -4,6 +4,7 @@ export const palette = {
   fg: "#f4f4f5",
   secondary: "#d2d2d6",
   line: "#393b40",
+  outlineGuide: "#53575e",
   link: "#91d7cf",
   inlineCode: "#26282c",
   codeBlock: "#1d1f22",

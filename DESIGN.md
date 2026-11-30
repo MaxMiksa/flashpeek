@@ -8,11 +8,12 @@ The default view has no title row in the layout. Direct actions and the system c
 
 Use near-black surfaces, readable cool neutrals, and a restrained warning color. File actions use small outline glyphs, square hit areas, and visible keyboard focus. The system owns window snapping, borders, and the close button. The expanded title area is draggable; the same content-aware sizing applies regardless of entry point.
 
-When a Markdown outline is available, its toggle sits beside the file size in the top bar. It follows the bar’s visibility; the outline pane and document keep their existing layout.
+When a Markdown outline is available, its toggle sits beside the file size in the top bar and follows the bar’s visibility. The outline opens with all branches expanded. Thin tree connectors show which headings belong to each parent and end at its last direct child. The chevron folds only that branch, keeping the document still; the title still jumps to the heading. Hiding the outline does not reset its branches while the same preview is open.
 
 ## Motion
 
 - Top overlay: translate vertically, with a short ease-out on reveal and a quicker ease-in on hide. The slide reverses from its current position; the hidden bar does not take input. Its blur and metadata are mounted only while shown or exiting; the effect samples the existing scene, without a separate image decode. A pinned bar needs no pointer tracking.
 - Controls: small hover and pressed color washes, with no movement. The tooltip, Markdown mode icon and pin state update immediately. Focus is indicated by an outline, not by motion.
+- Outline branches: the chevron changes direction and the affected rows and connectors update together, without a height tween that would move the click target or animate the rest of a dense list. Clicking a title retains the existing document scroll; with reduced motion it jumps directly. The containing rail keeps its existing window resize behavior.
 - File replacement and window sizing happen together, without a loading or resize tween. Markdown preview/editor swaps and save feedback are immediate so the caret and the result of a save are not delayed. Dragging and resizing are native. No continuous motion or sound.
 - Reduced motion: no slide or fade. The overlay and the controls stay in exactly the same places.

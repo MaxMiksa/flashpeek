@@ -82,7 +82,7 @@
 
 | 类别 | 内置能力 |
 | :--- | :--- |
-| **Markdown、表格与代码** | 渲染 Markdown（离线 LaTeX 公式、Mermaid 图表、目录大纲）、CSV/TSV 对齐表格、UTF-8 / UTF-16 / GBK / GB18030 纯文本（超过 160 KiB 自动 Head/Tail 分块分页）、源码语法高亮 |
+| **Markdown、表格与代码** | 渲染 Markdown（离线 LaTeX 公式、Mermaid 图表、可折叠大纲）、CSV/TSV 对齐表格、UTF-8 / UTF-16 / GBK / GB18030 纯文本（超过 160 KiB 自动 Head/Tail 分块分页）、源码语法高亮 |
 | **Office 文档（只读）** | 零 Office/WPS 依赖原生解析 `.docx`、`.xlsx`（多工作表、样式与合并单元格）、`.pptx`（幻灯片大纲）；对旧版 `.doc` / `.xls` / `.ppt` 提供轻量文本提取 |
 | **PDF** | 多页按需渲染、缩放、页码跳转、可折叠缩略图侧边栏与按页提取可选文本 |
 | **图片、矢量图与字体** | JPEG（最高 50 MP）、PNG、WebP、BMP、GIF、ICO、TIFF、SVG、WIC 支持的 HEIC/AVIF 及相机 RAW 缩略图，支持缩放、拖拽平移、90° 旋转与 `Ctrl+C` 复制；支持在托盘按需开启 `.ttf` / `.otf` 字体预览 |
