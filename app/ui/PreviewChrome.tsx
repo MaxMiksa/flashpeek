@@ -1,6 +1,7 @@
 import { Image, Text, View, effect, reduceMotion, signal, untracked, windowSize } from "nsh";
 import { Button, Toggle, ToggleGroup, Tooltip } from "nsh/base";
 import type { OverviewSort } from "../preview-preferences";
+import type { Direction, ExplorerSelection } from "../preview-interaction";
 import { chrome, motion, radius, shortcuts, space, type } from "./preview-theme";
 import { palette } from "./preview-colors";
 
@@ -123,6 +124,7 @@ export function PreviewChrome(props: {
   visible: boolean;
   autoHide: boolean; switchable: boolean; source: boolean; sourceLabel?: string; pinned:boolean; update:string;
   outline?: OutlineAction | null;
+  explorerSelection?: ExplorerSelection; onNavigate?: (direction: Direction) => void;
   onActionFocus: (focused: boolean) => void;
   onToggleAutoHide: () => void; onFileAction: () => void; onToggleSource: () => void; onClose: () => void;
   onPin:() => void; onLocate:() => void; onUpdate:() => void;
@@ -136,9 +138,10 @@ export function PreviewChrome(props: {
   const scrim = () => props.image && !props.visible;
   const right = space.sm;
   const actionSpace = () => (3 + Number(legacyAction()) + Number(Boolean(props.locatable && props.openable)) +
-    Number(props.switchable) + Number(Boolean(props.update))) * (chrome.control + space.xs);
+    Number(props.switchable) + Number(Boolean(props.update)) + (props.explorerSelection ? 2 : 0)) * (chrome.control + space.xs);
   const titleWidth = () => windowSize().width - right - actionSpace();
-  const compactTitle = () => Boolean(props.outline) && titleWidth() < 4 * chrome.control;
+  const compactTitle = () => props.explorerSelection ? titleWidth() < 6 * chrome.control :
+    Boolean(props.outline) && titleWidth() < 4 * chrome.control;
   const barMounted = signal(false);
   effect(() => {
     if (props.visible) {
@@ -176,8 +179,13 @@ export function PreviewChrome(props: {
             gap:compactTitle() ? Math.max(0, Math.min(space.xs, (titleWidth() - chrome.control - space.xs) / 2)) : space.md}}>
           <Text style={{fontSize:type.chrome,fontWeight:"600",color:palette.fg,flexShrink:1,minWidth:0,
             numberOfLines:1,textOverflow:"ellipsis-middle"}}>{props.name}</Text>
-          <Text style={{fontSize:type.small,color:palette.secondary,flexShrink:compactTitle() ? 1 : 0,
-            minWidth:compactTitle() ? 0 : undefined,numberOfLines:1}}>{props.size}</Text>
+          <If when={props.explorerSelection}>{selection =>
+            <Text accessibilityLabel={props.zh ? `第 ${selection().position} 项，共 ${selection().count} 项` :
+              `${selection().position} of ${selection().count} selected files`} style={{fontSize:type.small,
+              color:palette.fg,flexShrink:0,numberOfLines:1}}>{`${selection().position}/${selection().count}`}</Text>
+          }</If>
+          {!props.explorerSelection || !compactTitle() ? <Text style={{fontSize:type.small,color:palette.secondary,
+            flexShrink:compactTitle() ? 1 : 0,minWidth:compactTitle() ? 0 : undefined,numberOfLines:1}}>{props.size}</Text> : null}
           <If when={props.outline}>{outline =>
             <View desktop={{windowDrag:false}} style={{flexShrink:0}}
               onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}>
@@ -191,6 +199,12 @@ export function PreviewChrome(props: {
     <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
       style={{position:"absolute",zIndex:3,top:(chrome.height - chrome.control) / 2,right,
         flexDirection:"row",gap:space.xs,pointerEvents:"box-none"}}>
+      <If when={props.explorerSelection}>
+        <ChromeButton label={props.zh ? "上一个选中文件" : "Previous selected file"} icon="previous"
+          shortcut="Alt+←" scrim={scrim()} onPress={() => props.onNavigate?.("previous")}/>
+        <ChromeButton label={props.zh ? "下一个选中文件" : "Next selected file"} icon="next"
+          shortcut="Alt+→" scrim={scrim()} onPress={() => props.onNavigate?.("next")}/>
+      </If>
       {props.update ? <ChromeButton label={props.zh ? "新版本 v" + props.update : "New version v" + props.update}
         icon="update" scrim={scrim()} onPress={props.onUpdate}/> : null}
       {props.switchable ? <ChromeButton label={mode()} icon={props.source ? "preview" : props.sourceLabel ? "text" : "edit"}

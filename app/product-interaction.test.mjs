@@ -7,8 +7,8 @@ import {test} from "node:test";
 import {validConfig} from "./config-syntax.mjs";
 import {readOnlyFrom, readOnlyLabel} from "./preview-notice.ts";
 import {isOverview, isVisualSource, parseArchiveReply, parseFolderPage, validFolderPages} from "./preview-content.ts";
-import {canReloadDraft, catalogMatches, configExtension, cycleMatch, findMatches, hasUnsavedDraft, isNavigable,
-  isNewVersion, launchMonitor, navigationKeys, parseDelimited, replacementReply} from "./preview-interaction.ts";
+import {canReloadDraft, catalogMatches, configExtension, cycleMatch, explorerSelectionFrom, findMatches, hasUnsavedDraft,
+  isNavigable, isNewVersion, launchMonitor, matchesExplorerReplacement, navigationKeys, parseDelimited, replacementReply} from "./preview-interaction.ts";
 import {requestOperation} from "./request-files.ts";
 import {inertSvg} from "./visual-source.ts";
 import {entryImageSize, entryText} from "./staged-entry.ts";
@@ -121,6 +121,29 @@ test("switching never discards a draft and reload only replaces the confirmed co
   assert.equal(canReloadDraft({...edit,value:"newer draft"}, "draft"), false);
   assert.equal(canReloadDraft({...edit,pending:true}, "draft"), false);
   assert.equal(canReloadDraft({...edit,status:"saved"}, "draft"), false);
+});
+
+test("Explorer position is bounded, private to Windows requests, and cannot change scope on handoff", () => {
+  const id = "a1234567-1234-1234-1234-123456789abc/request.previewreq";
+  const explorer = "C:/data/requests/windows/v2/sessions/" + id;
+  const middle = {position:2,count:3}, first = {...middle,position:1}, last = {...middle,position:3};
+  assert.deepEqual(explorerSelectionFrom(middle, explorer.replaceAll("/", "\\"), false), middle);
+  assert.equal(explorerSelectionFrom(undefined, explorer, false), undefined);
+  assert.equal(explorerSelectionFrom(middle, "C:/data/requests/cli/v2/sessions/" + id, false), undefined);
+  assert.equal(explorerSelectionFrom(middle, "C:/data/requests/" + id, false), undefined);
+  assert.equal(explorerSelectionFrom(middle, explorer, true), undefined);
+  for (const invalid of [null, {...middle,paths:[]}, {...middle,position:0}, {...middle,position:1.5},
+      {...middle,position:4}, {position:1,count:1}, {...middle,count:4097}]) {
+    assert.throws(() => explorerSelectionFrom(invalid, explorer, false), /Invalid Explorer selection/);
+  }
+  for (const [from, next, dir] of [[middle,last,"next"],[last,first,"next"],[first,last,"previous"],[middle,middle,undefined]]) {
+    assert.equal(matchesExplorerReplacement(from, next, dir), true);
+  }
+  assert.equal(matchesExplorerReplacement(middle, first, "next"), false);
+  assert.equal(matchesExplorerReplacement(middle, {...last,count:4}, "next"), false);
+  assert.equal(matchesExplorerReplacement(middle, undefined, "next"), false);
+  assert.equal(matchesExplorerReplacement(undefined, middle, "next"), false);
+  assert.equal(matchesExplorerReplacement(undefined, undefined, "next"), true);
 });
 
 test("navigate and reload publish atomic commands and only accept matching sibling UUIDs", {timeout:3000}, async () => {

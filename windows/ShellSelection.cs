@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -67,6 +68,56 @@ internal struct FileView
     private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
 }
 
+// The broker keeps this immutable snapshot; only position/count leave the broker.
+internal sealed class ShellPreviewSelection
+{
+    internal const int Limit = 4096;
+    private readonly string[] paths;
+    private readonly int focused;
+    private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
+
+    private ShellPreviewSelection(string[] paths, int focused)
+    { this.paths = paths; this.focused = focused; }
+
+    internal string Current { get { return paths[focused]; } }
+    internal int Count { get { return paths.Length; } }
+
+    internal static ShellPreviewSelection Create(string[] orderedPaths, string focusedPath)
+    {
+        if (orderedPaths.Length == 0 || orderedPaths.Length > Limit) return null;
+        int focused = 0;
+        var unique = orderedPaths.Length > 1 ? new HashSet<string>(Names) : null;
+        for (int i = 0; i < orderedPaths.Length; ++i)
+        {
+            string path = orderedPaths[i];
+            if (String.IsNullOrEmpty(path) || unique != null && (!PreviewRequest.IsLocalPath(path) || !unique.Add(path)))
+                return null;
+            if (Names.Equals(path, focusedPath)) focused = i;
+        }
+        return new ShellPreviewSelection((string[])orderedPaths.Clone(), focused);
+    }
+
+    internal bool SameAs(ShellPreviewSelection other)
+    {
+        if (other == null || Count != other.Count || focused != other.focused) return false;
+        for (int i = 0; i < Count; ++i)
+            if (!Names.Equals(paths[i], other.paths[i])) return false;
+        return true;
+    }
+
+    internal int IndexOf(string path)
+    {
+        for (int i = 0; i < Count; ++i)
+            if (Names.Equals(paths[i], path)) return i;
+        return -1;
+    }
+
+    internal string Adjacent(int index, bool previous)
+    {
+        return paths[(index + (previous ? Count - 1 : 1)) % Count];
+    }
+}
+
 internal sealed class ShellSelection : IDisposable
 {
     private static readonly Guid ShellWindowsClass = new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39");
@@ -75,30 +126,31 @@ internal sealed class ShellSelection : IDisposable
 
     private IShellWindows windows;
 
-    internal string Read(FileView target)
+    internal ShellPreviewSelection Read(FileView target)
     {
-        return ReadStable(target.StillFocused, (out string path) => TryRead(target, out path), Thread.Sleep);
+        return ReadStable(target.StillFocused,
+            (out ShellPreviewSelection value) => TryRead(target, out value), Thread.Sleep);
     }
 
-    // False means the captured view wasn't ready, not that it had no single
-    // selection. Never retry a confirmed empty/multiple selection or follow focus.
-    internal delegate bool ReadAttempt(out string path);
+    // False means the captured view wasn't ready. Never retry a confirmed
+    // empty or ineligible selection, and never follow focus to another view.
+    internal delegate bool ReadAttempt(out ShellPreviewSelection value);
 
-    internal static string ReadStable(Func<bool> focused, ReadAttempt read, Action<int> wait)
+    internal static ShellPreviewSelection ReadStable(Func<bool> focused, ReadAttempt read, Action<int> wait)
     {
         for (int retry = 0; focused(); retry++)
         {
-            string path;
-            bool available = read(out path);
+            ShellPreviewSelection value;
+            bool available = read(out value);
             if (!focused()) return null;
-            if (available) return path;
+            if (available) return value;
             if (retry == ShellRetryDelays.Length) return null;
             wait(ShellRetryDelays[retry]);
         }
         return null;
     }
 
-    private bool TryRead(FileView target, out string selected)
+    private bool TryRead(FileView target, out ShellPreviewSelection selected)
     {
         selected = null;
         try
@@ -136,7 +188,7 @@ internal sealed class ShellSelection : IDisposable
 
     public void Dispose() { Release(windows); windows = null; }
 
-    private static bool TryReadWindow(object window, FileView target, out string selected)
+    private static bool TryReadWindow(object window, FileView target, out ShellPreviewSelection selected)
     {
         selected = null;
         try
@@ -166,7 +218,7 @@ internal sealed class ShellSelection : IDisposable
                 {
                     IntPtr viewWindow;
                     if (active != 0 || view.GetWindow(out viewWindow) != 0 || viewWindow != target.View) return false;
-                    return TryReadItem(view, out selected);
+                    return TryReadItems(view, target, out selected);
                 }
                 finally { Release(view); }
             }
@@ -195,7 +247,7 @@ internal sealed class ShellSelection : IDisposable
         }
     }
 
-    private static bool TryReadItem(IShellView view, out string selected)
+    private static bool TryReadItems(IShellView view, FileView target, out ShellPreviewSelection selected)
     {
         selected = null;
         IShellItemArray items;
@@ -208,22 +260,74 @@ internal sealed class ShellSelection : IDisposable
             uint count;
             status = items.GetCount(out count);
             if (status != 0) return !ShellBusy(status);
-            if (count != 1) return true;
-            IShellItem item;
-            status = items.GetItemAt(0, out item);
-            if (item == null) return !ShellBusy(status);
-            try
+            if (count == 1)
             {
-                if (status != 0) return !ShellBusy(status);
-                IntPtr path;
-                status = item.GetDisplayName(0x80058000, out path); // SIGDN_FILESYSPATH
-                try { if (status == 0) selected = Marshal.PtrToStringUni(path); }
-                finally { Marshal.FreeCoTaskMem(path); }
+                string path;
+                status = PathAt(items, 0, out path);
+                if (status == 0) selected = ShellPreviewSelection.Create(new[] { path }, null);
                 return !ShellBusy(status);
             }
-            finally { Release(item); }
+            if (target.Desktop || count < 2 || count > ShellPreviewSelection.Limit) return true;
         }
         finally { Release(items); }
+
+        // Ask the actual focused tab for its selected items in view order,
+        // not the directory's natural order or the order in which clicks arrived.
+        var folder = view as IFolderView2;
+        if (folder == null) return true;
+        status = folder.Items(0x80000001, ref iid, out items); // SVGIO_SELECTION | SVGIO_FLAG_VIEWORDER
+        try
+        {
+            if (status != 0 || items == null) return !ShellBusy(status);
+            uint count;
+            status = items.GetCount(out count);
+            if (status != 0 || count < 2 || count > ShellPreviewSelection.Limit) return !ShellBusy(status);
+            var paths = new string[count];
+            for (uint i = 0; i < count; ++i)
+            {
+                if (i % 32 == 0 && !target.StillFocused()) return false;
+                status = PathAt(items, i, out paths[i]);
+                if (status != 0 || paths[i] == null) return !ShellBusy(status);
+            }
+
+            string focusedPath = null;
+            int focused;
+            status = folder.GetFocusedItem(out focused);
+            if (ShellBusy(status)) return false;
+            if (status == 0 && focused >= 0)
+            {
+                IShellItem item;
+                iid = typeof(IShellItem).GUID;
+                status = folder.GetItem(focused, ref iid, out item);
+                try
+                {
+                    if (status == 0 && item != null) status = FilePath(item, out focusedPath);
+                    if (ShellBusy(status)) return false;
+                }
+                finally { Release(item); }
+            }
+            selected = ShellPreviewSelection.Create(paths, focusedPath);
+            return true;
+        }
+        finally { Release(items); }
+    }
+
+    private static int PathAt(IShellItemArray items, uint index, out string path)
+    {
+        path = null;
+        IShellItem item;
+        int status = items.GetItemAt(index, out item);
+        try { return status == 0 && item != null ? FilePath(item, out path) : status; }
+        finally { Release(item); }
+    }
+
+    private static int FilePath(IShellItem item, out string path)
+    {
+        IntPtr value;
+        int status = item.GetDisplayName(0x80058000, out value); // SIGDN_FILESYSPATH
+        try { path = status == 0 ? Marshal.PtrToStringUni(value) : null; }
+        finally { Marshal.FreeCoTaskMem(value); }
+        return status;
     }
 
     internal static void Locate(string file)
@@ -303,6 +407,22 @@ internal sealed class ShellSelection : IDisposable
         void BindToHandler(); void GetPropertyStore(); void GetPropertyDescriptionList(); void GetAttributes();
         [PreserveSig] int GetCount(out uint count);
         [PreserveSig] int GetItemAt(uint index, out IShellItem item);
+    }
+
+    [ComImport, Guid("1AF3A467-214F-4298-908E-06B03E0B39F9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IFolderView2
+    {
+        // Flatten the IFolderView slots before the IFolderView2 methods.
+        void GetCurrentViewMode(); void SetCurrentViewMode(); void GetFolder(); void Item(); void ItemCount();
+        [PreserveSig] int Items(uint flags, ref Guid iid, out IShellItemArray items);
+        void GetSelectionMarkedItem();
+        [PreserveSig] int GetFocusedItem(out int index);
+        void GetItemPosition(); void GetSpacing(); void GetDefaultSpacing(); void GetAutoArrange();
+        void SelectItem(); void SelectAndPositionItems();
+        void SetGroupBy(); void GetGroupBy(); void SetViewProperty(); void GetViewProperty(); void SetTileViewProperties();
+        void SetExtendedTileViewProperties(); void SetText(); void SetCurrentFolderFlags(); void GetCurrentFolderFlags();
+        void GetSortColumnCount(); void SetSortColumns(); void GetSortColumns();
+        [PreserveSig] int GetItem(int index, ref Guid iid, out IShellItem item);
     }
 
     [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

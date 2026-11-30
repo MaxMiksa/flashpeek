@@ -12,6 +12,8 @@ The launcher passes `PREVIEW_WARM_STANDBY_MS` to the runner: default 2500, clamp
 
 When the bundled broker advertises a direction in `navigable`, it means the command is available, not that the broker has already found a neighbor. It enumerates on demand and may reply `unavailable` at either boundary.
 
+**Explorer multi-selection (bundled Windows broker only).** The broker snapshots the focused Explorer view's selected paths in view order, starts at the focused selected file (or the first selected row if focus is outside the selection), and rechecks the snapshot before publishing. The request includes only `explorerSelection: { position, count }` (one-based position, up to 4,096 items), never the list of source paths. The existing `navigate.json` command stages only the requested neighbor and wraps at the ends; reload keeps the same position. The viewer keeps the current file until the candidate is accepted and vetoes the switch if any draft or save is pending. Single selections, the desktop, CLI and external hosts keep the existing behavior.
+
 In addition to `name`, `size`, `zh`, and `openable`, send exactly one content form. These forms are never editable.
 
 ## Folder and archive overview

@@ -226,9 +226,12 @@ internal unsafe sealed class PreviewRequestHost
 
     private bool Focused(Input input) { return !stop.WaitOne(0) && Current(input) && input.View.StillFocused(); }
 
-    private bool Authorized(Input input, string selected)
+    private bool Authorized(Input input, string original, ShellPreviewSelection multi)
     {
-        return Focused(input) && String.Equals(selection.Read(input.View), selected, StringComparison.OrdinalIgnoreCase)
+        if (!Focused(input)) return false;
+        var selected = selection.Read(input.View);
+        return (multi != null ? multi.SameAs(selected) :
+            selected != null && selected.Count == 1 && String.Equals(selected.Current, original, StringComparison.OrdinalIgnoreCase))
             && Focused(input);
     }
 
@@ -241,11 +244,14 @@ internal unsafe sealed class PreviewRequestHost
         try
         {
             if (!Current(input) || !view.StillFocused()) return;
-            string selected = selection.Read(view);
+            var captured = selection.Read(view);
+            string selected = captured == null ? null : captured.Current;
+            var multi = captured != null && captured.Count > 1 ? captured : null;
             if (!Current(input) || !view.StillFocused()) return;
             if (active != null && view.View == DismissView &&
-                (String.Equals(selected, activeSelection, StringComparison.OrdinalIgnoreCase) ||
-                 String.Equals(selected, active.Original, StringComparison.OrdinalIgnoreCase)) &&
+                (active.ExplorerSelection != null ? active.ExplorerSelection.SameAs(captured) :
+                 multi == null && (String.Equals(selected, activeSelection, StringComparison.OrdinalIgnoreCase) ||
+                 String.Equals(selected, active.Original, StringComparison.OrdinalIgnoreCase))) &&
                 active.CanDismiss())
             {
                 active.Launch(viewer, true, key == Space);
@@ -268,7 +274,8 @@ internal unsafe sealed class PreviewRequestHost
             try
             {
                 request = PreviewRequest.Stage(selected, worker: mediaWorker, current: () => Focused(input),
-                    begin: begin, publish: () => Authorized(input, selected), cache: images, cancellationSignals: signals, sessionParts: true);
+                    begin: begin, publish: () => Authorized(input, selected, multi), cache: images,
+                    cancellationSignals: signals, sessionParts: true, explorerSelection: multi);
             }
             finally { Volatile.Write(ref shared->WatchFocus, 0); }
             if (request == null) return;
@@ -367,7 +374,7 @@ internal unsafe sealed class PreviewRequestHost
                 pendingInput != null && !Focused(pendingInput)) DropPending();
             else if (recycling == null)
             {
-                if (pendingInput != null && !Authorized(pendingInput, pending.Original)) DropPending();
+                if (pendingInput != null && !Authorized(pendingInput, pending.Original, pending.ExplorerSelection)) DropPending();
                 else
                 {
                     pending.Launch(viewer);
@@ -409,7 +416,8 @@ internal unsafe sealed class PreviewRequestHost
         {
             var input = pendingInput;
             var original = pending.Original;
-            var notice = pending.ImageFailure(() => Authorized(input, original));
+            var multi = pending.ExplorerSelection;
+            var notice = pending.ImageFailure(() => Authorized(input, original, multi));
             DropPending();
             if (notice != null)
             {
