@@ -11,6 +11,11 @@ on:
         description: New version (tag, branch, or commit SHA); blank = this workflow's commit
         required: false
         type: string
+      suite:
+        description: Benchmark scope (desktop covers two synthetic PNG cases)
+        type: choice
+        default: both
+        options: [backend, desktop, both]
       trials:
         description: Paired attempts per fixture (20–40)
         default: 20
@@ -25,6 +30,7 @@ concurrency:
 
 jobs:
   backend:
+    if: inputs.suite != 'desktop'
     name: Paired Windows backend benchmark
     runs-on: windows-2025
     timeout-minutes: 45
@@ -40,18 +46,10 @@ jobs:
           BENCH_CANDIDATE: ${{ inputs.candidate }}
         run: |
           $ErrorActionPreference = 'Stop'
-          function Get-Commit([string]$ref) {
-            if ($ref -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$') { throw "Use a tag, branch or commit SHA." }
-            foreach ($name in @("refs/tags/$ref", "refs/remotes/origin/$ref", $ref)) {
-              $sha = git rev-parse --verify --quiet --end-of-options "$name^{commit}"
-              if ($LASTEXITCODE -eq 0 -and $sha -cmatch '^[0-9a-f]{40}$') { return $sha }
-            }
-            throw "Requested version could not be resolved: $ref"
-          }
-          $a = Get-Commit $env:BENCH_BASELINE
           $ref = if ($env:BENCH_CANDIDATE) { $env:BENCH_CANDIDATE } else { $env:GITHUB_SHA }
-          $b = Get-Commit $ref
-          if ($a -eq $b) { throw 'Baseline and candidate must differ.' }
+          $refs = & .\scripts\benchmark\Resolve-HostedRefs.ps1 -Baseline $env:BENCH_BASELINE -Candidate $ref
+          $a = $refs.baseline
+          $b = $refs.candidate
           foreach ($side in 'baseline','candidate') {
             $sha = if ($side -eq 'baseline') { $a } else { $b }
             $src = Join-Path $env:RUNNER_TEMP "bench-$side-src"
@@ -86,5 +84,53 @@ jobs:
         with:
           name: FlashPeek-Benchmark
           path: ${{ runner.temp }}/flashpeek-benchmark-report
+          if-no-files-found: warn
+          retention-days: 90
+  desktop:
+    if: inputs.suite != 'backend'
+    name: Paired Windows Explorer desktop benchmark
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      NSH_VERSION: '0.7.2'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download and verify the pinned Windows NSH SDK
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
+          $uri = "https://github.com/longbridge/nsh/releases/download/v$env:NSH_VERSION/nsh-windows-x86_64.zip"
+          Invoke-WebRequest -Uri $uri -OutFile $archive -MaximumRetryCount 3 -TimeoutSec 180
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ine 'f22684757c75e744a3ede334ee0f3c395970f81e975349f33295d61734b7d640') {
+            throw 'NSH Windows SDK checksum mismatch.'
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'nsh-sdk'
+          Expand-Archive -LiteralPath $archive -DestinationPath $root
+          $binary = @(Get-ChildItem $root -Recurse -File -Filter 'nsh.exe' | Where-Object { $_.Directory.Name -eq 'bin' })
+          if ($binary.Count -ne 1) { throw 'Expected exactly one NSH SDK bin/nsh.exe.' }
+          "NSH_EXE=$($binary[0].FullName)" >> $env:GITHUB_ENV
+      - name: Run desktop comparison
+        shell: pwsh
+        env:
+          BENCH_BASELINE: ${{ inputs.baseline }}
+          BENCH_CANDIDATE: ${{ inputs.candidate }}
+          BENCH_TRIALS: ${{ inputs.trials }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:BENCH_TRIALS -notmatch '^(2[0-9]|3[0-9]|40)$') { throw 'Select 20–40 trials.' }
+          python -m pip install --disable-pip-version-check -r scripts/benchmark/requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ref = if ($env:BENCH_CANDIDATE) { $env:BENCH_CANDIDATE } else { $env:GITHUB_SHA }
+          & .\scripts\benchmark\Run-HostedDesktop.ps1 -NshExe $env:NSH_EXE -Baseline $env:BENCH_BASELINE -Candidate $ref -Trials $env:BENCH_TRIALS -Output "$env:RUNNER_TEMP/flashpeek-desktop-report"
+          exit $LASTEXITCODE
+      - name: Upload desktop measurements and screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: FlashPeek-Benchmark-Desktop
+          path: ${{ runner.temp }}/flashpeek-desktop-report
           if-no-files-found: warn
           retention-days: 90
