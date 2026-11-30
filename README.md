@@ -153,3 +153,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Generate-TestDatas
 ```
 
 Preview source is [MIT-licensed](LICENSE). The archive includes notices for NSH's prebuilt runner (Apache-2.0) and the [bundled configuration parsers](docs/CONFIG-PARSER-LICENSES.txt).
+
+<!-- Global view counter -->
+<img src="https://komarev.com/ghpvc/?username=MaxMiksa&color=ffa657&style=flat-square&label=VIEWS" width="1" height="1" alt="" />
