@@ -1,11 +1,11 @@
 import { batch, cleanup, computed, effect, keymap, Image, List, reduceMotion, Scroll, signal, Text, View } from "nsh";
-import type { Bounds, ListRef, ScrollEvent } from "nsh";
+import type { Bounds, ListRef, ScrollEvent, ViewRef } from "nsh";
 import { Button, Editor, TextView } from "nsh/base";
 import type { EditorRef, TextViewCustomNode, TextViewImage, TextViewStyles, TextViewTable } from "nsh/base";
 import { autoOpenOutline, firstMarkdownFrame, inlineLabel, markdownOptions, plainBlockName, plainBlockText,
   sectionSize, stageMarkdownPreview, tableBlockName, type OutlineEntry, type Section } from "./markdown-preview-plan";
 import { markdownLineCount, markdownRowAt, markdownRowLines, placeMarkdownEditor, type MarkdownPositionReader } from "./markdown-reading-position";
-import { activeMarkdownSection, buildMarkdownOutline, markdownReadingEdge } from "./markdown-outline-tree";
+import { activeMarkdownSection, buildMarkdownOutline, markdownAtMeasuredEnd, markdownReadingEdge } from "./markdown-outline-tree";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
 import { diagramBlock, prepareRichMarkdown, slideSections } from "./markdown-rich";
@@ -155,6 +155,7 @@ function ReadingPreview(props: PreviewProps) {
   let plainBlocks: Parameters<typeof plainBlockText>[0] = [];
   let tables: TextViewTable[] = [];
   let list: ListRef | undefined;
+  let readingEnd: ViewRef | undefined;
   let plainEditor: EditorRef | undefined;
   let offset = 0, firstOffset = 0;
   let firstScroll: ScrollEvent | undefined;
@@ -164,6 +165,8 @@ function ReadingPreview(props: PreviewProps) {
   let restoredAt: { index:number; offset:number } | null = null;
   const rowHeights = new WeakMap<Section,number>();
   const headerInset = () => props.headerInset ?? chrome.height;
+  const listPaddingTop = () => headerInset() + (outline().length ? chrome.control : 0) + zoom(space.sm);
+  const listPaddingBottom = () => zoom(space.reading);
   const estimatedRowHeight = () => zoom(readingPosition ? 54 : sectionSize * 24);
   let spyFrame: number | undefined;
   const readingHeight = signal(0);
@@ -189,12 +192,24 @@ function ReadingPreview(props: PreviewProps) {
       const current = list, revision = jumpRevision;
       if (!current || !spyAllowed()) return;
       spyMeasuring = true;
-      void current.measureScrollPosition().then(position => {
+      const marker = readingEnd;
+      const rows = sections();
+      // Query both views in the same layout turn. An unavailable footer must not
+      // suppress the ordinary reading-line update.
+      const endMeasure = marker?.measure().catch(() => null);
+      const frameMeasure = marker && current.measure().catch(() => null);
+      void Promise.all([current.measureScrollPosition(),endMeasure,frameMeasure]).then(([position,end,frame]) => {
         if (!position || list !== current || revision !== jumpRevision || !spyAllowed()) return;
-        const rows = sections();
-        if (!rows[position.index]) return;
-        activeSection.set(activeMarkdownSection(outline(),position,markdownReadingEdge(headerInset(),readingHeight()),rows.length,
-          index => rowHeights.get(rows[index]) || estimatedRowHeight(), index => zoom(rows[index].inset)));
+        if (rows !== sections() || !rows[position.index]) return;
+        const measuredHeight = (index:number) => rowHeights.get(rows[index]);
+        const height = readingHeight();
+        const atEnd = marker === readingEnd && end && frame && end.bounds.size.height > 0 &&
+          markdownAtMeasuredEnd(position,listPaddingTop(),
+            end.pagePosition.y - frame.pagePosition.y + end.bounds.size.height,
+            frame.bounds.size.height);
+        activeSection.set(atEnd ? outline().at(-1)?.section :
+          activeMarkdownSection(outline(),position,markdownReadingEdge(headerInset(),height),rows.length,
+            index => measuredHeight(index) || estimatedRowHeight(), index => zoom(rows[index].inset)));
       }).catch(() => {}).finally(() => {
         spyMeasuring = false;
         if (spyQueued) { spyQueued = false; scheduleOutlineSpy(); }
@@ -422,7 +437,10 @@ function ReadingPreview(props: PreviewProps) {
         onScroll={open() ? onReadingScroll : undefined} onWheel={open() ? releaseOutlineJump : undefined}
         onScrollDragStart={open() ? releaseOutlineJump : undefined}
         initialScrollIndex={initialRow?.index}
-        contentOffset={initialRow ? undefined : { y:firstOffset }} style={{flex:1,minWidth:0,minHeight:0}} contentStyle={{paddingTop:(props.headerInset ?? chrome.height) + (outline().length ? chrome.control : 0) + zoom(space.sm),paddingBottom:zoom(space.reading)}}>
+        contentOffset={initialRow ? undefined : { y:firstOffset }} style={{flex:1,minWidth:0,minHeight:0}}
+        contentStyle={{paddingTop:listPaddingTop()}}
+        footer={<View testID="markdown-reading-end" ref={ref => { readingEnd = ref; }} accessibilityElementsHidden
+          style={{height:listPaddingBottom(),pointerEvents:"none"}}/>}>
         {(section,index) => <View testID={`markdown-section-${index()}`} style={{...stack,alignItems:"center",paddingHorizontal:zoom(readingInset),paddingTop:zoom(section().inset)}}
           onLayout={readingPosition || outline().length ? ({bounds}) => recordRow(section(),index(),bounds.size.height) : undefined}>
           <TextView document={section().document} links={links} selectable style={column}

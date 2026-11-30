@@ -19,7 +19,7 @@ mount(() => {
   currentWindow().show();
   if (host.params.scrollSpy) {
     const railWidth = signal(0);
-    const body = Array.from({length:20},(_,index) =>
+    const body = Array.from({length:host.params.compactSpy ? 6 : 20},(_,index) =>
       `${index ? "###" : "#"} ${index ? `Section ${index}` : "Beginning: a chapter with a deliberately very long heading"}\n\n` +
       Array.from({length:host.params.shortSpy ? 1 : 6},(_,paragraph) => `Passage ${index}.${paragraph}. A short line of body text.\n\n`).join("")).join("");
     return <MarkdownPreview request="test.previewreq" body={body} styles={{}} zh={false} scale={1}
