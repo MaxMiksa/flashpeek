@@ -7,6 +7,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Web.Script.Serialization;
 
@@ -93,6 +94,54 @@ internal static partial class RequestTests
         }
     }
 
+    private static bool AllowMissingHostedWebpCodec()
+    {
+        return Environment.GetEnvironmentVariable("FLASHPEEK_CI_ALLOW_MISSING_WEBP") == "1";
+    }
+
+    private static string DiagnoseWebpCodec(string fixture, string source, string worker, string mode, out bool classMissing)
+    {
+        // Microsoft distributes the WebP WIC decoder as an extension; a Server
+        // runner can lack the registered COM class. Independently activate the
+        // documented decoder CLSID before attributing a worker error to this.
+        // https://learn.microsoft.com/windows/win32/wic/native-wic-codecs
+        const int notRegistered = unchecked((int)0x80040154);
+        int activation = 0;
+        try
+        {
+            var clsid = new Guid("7693e886-51c9-4070-8419-9f70738ec8fa");
+            object decoder = Activator.CreateInstance(Type.GetTypeFromCLSID(clsid, true));
+            Marshal.ReleaseComObject(decoder);
+        }
+        catch (COMException error) { activation = error.ErrorCode; }
+
+        classMissing = false;
+        string output = Path.Combine(fixture, "webp-diagnostic.png");
+        try
+        {
+            using (var process = Process.Start(new ProcessStartInfo(worker, mode + " \"" + source + "\" \"" + output + "\"") {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                WorkingDirectory = Path.GetDirectoryName(worker)
+            }))
+            {
+                var stdout = process.StandardOutput.ReadToEndAsync();
+                var stderr = process.StandardError.ReadToEndAsync();
+                if (!process.WaitForExit(5000))
+                {
+                    process.Kill();
+                    process.WaitForExit();
+                    return "WIC activation 0x" + activation.ToString("X8") + "; worker timed out";
+                }
+                string diagnostic = stderr.GetAwaiter().GetResult().Trim();
+                classMissing = activation == notRegistered && process.ExitCode == 1 &&
+                    diagnostic.Equals("FlashPeekMedia error 80040154", StringComparison.OrdinalIgnoreCase);
+                return "WIC activation 0x" + activation.ToString("X8") + "; worker exit " + process.ExitCode +
+                    "; stdout " + stdout.GetAwaiter().GetResult().Trim() + "; stderr " + diagnostic;
+            }
+        }
+        finally { File.Delete(output); }
+    }
+
     private static void CheckMediaLoading(string fixture, string root, string worker)
     {
         byte[] outside = TinyJpeg(1400, 850);
@@ -123,7 +172,20 @@ internal static partial class RequestTests
         using (var request = PreviewRequest.Stage(source, root, pass == 0 ? worker : null, cache: cache))
         {
             var data = ReadSessionFile(request, "request.previewreq");
-            var visual = ObjectAt(data, "visualSource");
+            object view;
+            if (!data.TryGetValue("visualSource", out view) || !(view is Dictionary<string, object>))
+            {
+                bool classMissing;
+                string diagnostic = DiagnoseWebpCodec(fixture, source, worker, "webp-first", out classMissing);
+                if (pass == 0 && classMissing && AllowMissingHostedWebpCodec())
+                {
+                    RequireNotice(data, "failed", "invalid-image");
+                    Console.WriteLine("Animated WebP decode, alpha, and cache checks not exercised: both WIC and the worker report the decoder class is unregistered. " + diagnostic);
+                    break; // Always continue to the GIF and other independent checks.
+                }
+                Require(false, "animated WebP pass " + pass + "; staged " + new JavaScriptSerializer().Serialize(data) + "; " + diagnostic);
+            }
+            var visual = (Dictionary<string, object>)view;
             string staged = Path.Combine(Path.GetDirectoryName(request.RequestPath), (string)visual["asset"]);
             Require(Object.Equals(visual["deferred"], true) && data.ContainsKey("image"), "verified first frame even on cache hit without worker");
             using (var image = new Bitmap(Path.Combine(root, (string)data["image"])))
@@ -146,7 +208,7 @@ internal static partial class RequestTests
             var data = ReadSessionFile(request, "request.previewreq");
             Require(data.ContainsKey("image") && !data.ContainsKey("visualSource"), "a single-frame GIF never stages a duplicate");
         }
-        Console.WriteLine("RAW explicit quality/fallback and animated WebP cold/cache/version regressions passed.");
+        Console.WriteLine("RAW fallback and media loading checks completed; see above for any unavailable WebP coverage.");
     }
 
     private static void CheckRawAndFont(string fixture, string root, string worker)
