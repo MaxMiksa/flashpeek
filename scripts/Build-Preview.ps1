@@ -60,6 +60,7 @@ try {
     $independentConfig.singleInstance = $false
     [IO.File]::WriteAllText($independentManifest, ($independentConfig | ConvertTo-Json -Depth 32 -Compress))
     Build-PreviewNative -OutputFile $previewEntry -AppIcon -Sources 'launch\PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','ole32.lib','uuid.lib') -Manifest 'launch\PreviewLauncher.manifest'
+    Build-PreviewNative -OutputFile (Join-Path $nshProduct 'FlashPeekFocus.exe') -Sources 'launch\FileActionFocus.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib')
     Build-PreviewNative -OutputFile (Join-Path $nshProduct 'FlashPeekHotkey.exe') -AppIcon -Sources 'hotkey\PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey\PreviewHotkey.manifest'
     $previewHost = Join-Path $nshProduct 'FlashPeekRequestHost.exe'
     $previewVersionSource = Join-Path $nshOutput 'PreviewBuild.g.cs'
@@ -97,7 +98,7 @@ try {
             $independentEntry = $independentFile.FullName.Substring($nshProduct.Length + 1).Replace('\','/')
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,$independentFile.FullName,$nshPrefix+$independentEntry) | Out-Null
         }
-        foreach ($previewFile in 'preview.ico','NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','ICON-LICENSE.txt','FlashPeekHotkey.exe','FlashPeekRequestHost.exe','FlashPeekMedia.exe','FlashPeekUpdater.exe') {
+        foreach ($previewFile in 'preview.ico','NSH-LICENSE-APACHE.txt','LICENSE.txt','CONFIG-PARSER-LICENSES.txt','THIRD-PARTY-NOTICE.txt','ICON-LICENSE.txt','FlashPeekHotkey.exe','FlashPeekRequestHost.exe','FlashPeekFocus.exe','FlashPeekMedia.exe','FlashPeekUpdater.exe') {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($nshZip,(Join-Path $nshProduct $previewFile),$nshPrefix+$previewFile) | Out-Null
         }
     } finally { $nshZip.Dispose() }

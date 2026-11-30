@@ -155,7 +155,7 @@ internal static partial class RequestTests
             {
                 var data = ReadRequest(root);
                 Require((string)data["body"] == "# 中文 😀\n\nHello", "UTF-8, BOM, and line endings");
-                Require(!(bool)data["openable"] && (bool)data["editable"] &&
+                Require(!(bool)data["openable"] && (bool)data["locatable"] && (bool)data["editable"] &&
                     !data.ContainsKey("saveMode") && !data.ContainsKey("path"), "autosave without exposing original path");
                 Require(Save(request, 1, "# 已编辑 😀\n\nHello") == "saved", "first autosave");
                 Require(File.ReadAllBytes(md).SequenceEqual(Encoding.UTF8.GetPreamble().Concat(

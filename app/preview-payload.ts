@@ -24,6 +24,7 @@ export type Item = {
   overview?: Overview; media?: Playback; folderPages?: FolderPages; archiveEntry?: true; archiveFormat?: string;
   editable?: boolean; saveMode?: "manual"; notice?: Notice; noticeDetail?: string;
   readOnlyReason?: ReadOnlyReason; encoding?: string; visualSource?: VisualSource; locatable?: boolean;
+  fileActionHost?: number;
   navigable?: Navigable; reloadable?: true; supersedes?: string;
   textPaging?: TextPaging; videoFrame?: true; font?: FontSpecimen;
   officeImages?: OfficeImage[]; officeSheets?: OfficeSheet[]; officeSlides?: OfficeSlide[];
@@ -94,7 +95,8 @@ export async function previewPayload(value: unknown, request: string, supersedes
   const next: Item = { ...data, request, readOnlyReason, saveMode: manual ? "manual" : undefined,
     sessionParts, officeParts: sessionParts?.kind === "office" ? directory : undefined,
     zh:data.zh === true, openable:!nested && data.openable === true,
-    locatable:!nested && data.locatable === true, navigable:nested ? undefined : data.navigable,
+    // Omission keeps the legacy Open/Locate action (and its "open" reply).
+    locatable:nested ? false : data.locatable, navigable:nested ? undefined : data.navigable,
     reloadable:!nested && data.reloadable === true ? true : undefined, supersedes,
     svgPreview:svg?.inertSvg(data.body!),
     editable: canEdit && (manual || data.editable === true) };

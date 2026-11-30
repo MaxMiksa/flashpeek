@@ -363,7 +363,7 @@ internal static partial class RequestTests
                 {
                     var payload = ReadSessionFile(middle, "request.previewreq");
                     Require(middle.Original == second && (string)payload["body"] == "item10.txt" &&
-                        (bool)payload["zh"] && payload.ContainsKey("locatable") == cli && payload.ContainsKey("editable") != cli,
+                        (bool)payload["zh"] && (bool)payload["locatable"] && payload.ContainsKey("editable") != cli,
                         "natural ordering skips hidden, unsupported and directory entries, preserving entry-point options");
                     var rejected = OfferReplacement(middle, worker, "navigate", "{\"revision\":1,\"direction\":\"previous\"}", "ok");
                     string rejectedDir = Path.Combine(root, rejected);

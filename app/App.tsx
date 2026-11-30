@@ -487,6 +487,17 @@ function App() {
     });
   }
   async function hide(action: DismissAction = "closed") {
+    const active = item();
+    const host = active?.fileActionHost;
+    if (action !== "closed" && active && typeof host === "number" && Number.isInteger(host) && host > 0 && host < 0xffffffff &&
+        process.env.FLASHPEEK_FOCUS_RELAY === "1" &&
+        /^(windows|cli)\//.test(active.request.replace(/\\/g, "/").slice(requestPrefix.length))) {
+      // Transfer the user's click/keystroke before hiding the only foreground window we own.
+      const before = serial;
+      try { await process.run("FlashPeekFocus.exe", [String(host)], {timeoutMs:350}); }
+      catch { /* The action still works if Windows declines the focus transfer. */ }
+      if (serial !== before || item() !== active) return;
+    }
     const closing = ++serial;
     notifyRequestChange();
     clearTimeout(timer);

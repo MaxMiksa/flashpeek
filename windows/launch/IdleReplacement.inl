@@ -78,6 +78,7 @@ bool replaceIdle(const std::wstring& installed,const std::wstring& root,const st
     if(local.empty() || !SetEnvironmentVariableW(L"HOME",local.c_str()) || !SetEnvironmentVariableW(L"USERPROFILE",data.c_str()) ||
         !SetEnvironmentVariableW(L"FLASHPEEK_LAUNCH",token.c_str()) || !SetEnvironmentVariableW(L"FLASHPEEK_RESIDENT",L"renew") ||
         !SetEnvironmentVariableW(L"FLASHPEEK_RESERVE_SLOT",slot)) return false;
+    configureFocusRelay(installed);
     auto command=quoteArgument(runner); STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION child{};
     if(!CreateProcessW(runner.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED|CREATE_NO_WINDOW,
                        nullptr,installed.c_str(),&si,&child))return false;

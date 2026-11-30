@@ -29,7 +29,8 @@ Preview creates marker files beside the request:
 - `ready`: The preview accepted and rendered the request (including status notices). Contains `dismiss-v1` when keyboard fallback is supported.
 - `presented`: The window has been shown for this request.
 - `failed`: The viewer rejected a malformed request or could not load the staged asset.
-- `open`: The user clicked Open or Locate. Reauthorize the original host selection before acting; this marker grants no authority by itself.
+- `open`: The user requested Open, or Locate with legacy metadata that omits `locatable`. Reauthorize the original host selection before acting; this marker grants no authority by itself.
+- `locate`: The user requested Locate with `locatable: true`. Reauthorize the selection, then reveal it in its folder without executing the file.
 - `closed`: The request was dismissed, replaced, or skipped in favor of a newer request.
 - `recycle`: The runner is exiting to release decoded images and may contain the exiting PID. Wait for that process to exit before resending.
 - `blocked`: The runner declined this replacement while the visible editor has unsaved changes.
@@ -39,6 +40,8 @@ Host-written control marker:
 - `cancelled`: Written by the host when an in-flight `preparing` request is superseded or abandoned.
 
 The host owns cleanup. Keep staged assets available while displayed, remove completed requests and unused assets on close or replacement, and prune abandoned copies on later use. The bundled Explorer listener and CLI use isolated `requests/windows` and `requests/cli` namespaces so host cleanup never interferes across entry points.
+
+Treat Open and Locate as user-initiated foreground actions, not requests for permanent always-on-top windows. The bundled hosts receive a one-time Windows focus handoff before the preview hides; external hosts own their activation behavior and should respect subsequent user input and Windows foreground rules.
 
 ## PDF paging
 

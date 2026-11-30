@@ -33,7 +33,7 @@ def verify(output):
     product = output / "FlashPeek"
     files = {p.relative_to(product).as_posix() for p in product.rglob("*") if p.is_file()}
     required = {"FlashPeek.exe", "FlashPeek.Runner.exe", "FlashPeekRequestHost.exe", "FlashPeekUpdater.exe",
-                "FlashPeekHotkey.exe", "FlashPeekMedia.exe", "preview.ico",
+                "FlashPeekHotkey.exe", "FlashPeekFocus.exe", "FlashPeekMedia.exe", "preview.ico",
                 "LICENSE.txt", "NSH-LICENSE-APACHE.txt", "THIRD-PARTY-NOTICE.txt", "CONFIG-PARSER-LICENSES.txt",
                 "ICON-LICENSE.txt"}
     for bundle in ("nsh", "nsh-independent"):

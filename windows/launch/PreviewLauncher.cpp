@@ -463,6 +463,19 @@ bool sendInstance(HWND window, std::string& packet) {
 #ifndef PREVIEW_LAUNCHER_TEST
 bool residentListener(const std::wstring& installed);
 #endif
+#ifndef PREVIEW_LAUNCHER_TEST
+void configureFocusRelay(const std::wstring& installed) {
+    SetEnvironmentVariableW(L"FLASHPEEK_FOCUS_RELAY", nullptr);
+    const auto attributes = GetFileAttributesW((installed + L"FlashPeekFocus.exe").c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        installed.find(L';') != installed.npos) return;
+    // NSH executes one exact bare command. Resolve it only in this package,
+    // never in user PATH directories or relative to the selected file.
+    if (SetEnvironmentVariableW(L"PATH", installed.c_str()))
+        SetEnvironmentVariableW(L"FLASHPEEK_FOCUS_RELAY", L"1");
+}
+#endif
+
 #include "IdleReplacement.inl"
 #include "RequestChangeHints.inl"
 
@@ -979,6 +992,7 @@ int launch(int count, wchar_t** args) try {
     if (!SetEnvironmentVariableW(L"FLASHPEEK_RESIDENT", resident && !independent ? (sync ? L"prewarm" : L"1") : nullptr)) return 1;
     if (local.empty() || !SetEnvironmentVariableW(L"HOME", local.c_str()) ||
         !SetEnvironmentVariableW(L"USERPROFILE", data.c_str())) return 1;
+    configureFocusRelay(installed);
     if (!CreateProcessW(runner.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr,
         installed.c_str(), &startup, &child)) return 1;
     Handle process(child.hProcess), thread(child.hThread);

@@ -76,6 +76,12 @@ internal sealed partial class PreviewRequest : IDisposable
         };
     }
 
+    private static readonly int FileActionHost = CurrentProcessId();
+    private static int CurrentProcessId()
+    {
+        using (var process = Process.GetCurrentProcess()) return process.Id;
+    }
+
     internal static PreviewRequest Stage(string source, string root = null, string worker = null,
         Func<bool> current = null, Action<PreviewRequest> begin = null, Func<bool> publish = null,
         PreviewImages cache = null, WaitHandle[] cancellationSignals = null,
@@ -95,12 +101,16 @@ internal sealed partial class PreviewRequest : IDisposable
         if (folder && source.Length > 3) source = source.TrimEnd('\\');
         root = root ?? EnsureRoot();
         var request = NewRequest(root, source, Metadata(source, language));
+        if (archiveName == null)
+        {
+            request.metadata["fileActionHost"] = FileActionHost;
+            request.metadata["locatable"] = true;
+        }
         request.offerParts = sessionParts && archiveName == null;
         if (archiveName != null) request.metadata["name"] = archiveName;
         request.readOnlyRequested = readOnly;
         request.strictAccessRequested = strictAccess;
         request.cliActionsRequested = cliActions;
-        if (cliActions) request.metadata["locatable"] = true;
         bool staged = false, ownsCache = cache == null;
         bool pdf = !folder && String.Equals(Path.GetExtension(source), ".pdf", StringComparison.OrdinalIgnoreCase);
         try
@@ -138,6 +148,7 @@ internal sealed partial class PreviewRequest : IDisposable
                     if (request.offerParts) request.StageSessionFolder(source, data, current);
                     else request.StageFolder(source, data, current);
                     data["openable"] = true;
+                    data["locatable"] = false; // Opening a folder already navigates to it.
                     failure = null;
                 }
                 else if ((attributes & NonFile) != 0) failure = "file-unavailable";
