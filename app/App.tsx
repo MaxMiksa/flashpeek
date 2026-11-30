@@ -36,6 +36,7 @@ type SaveStatus = "editable" | "dirty" | "saving" | "saved" | "conflict" | "limi
 type Draft = {
   item: Item; value: string; saved: string; revision: number; status: SaveStatus;
   timer?: ReturnType<typeof setTimeout>; pending?: Promise<boolean>;
+  queuedSave?: {body:string; task:Promise<boolean>};
 };
 type Replacement = {from:Item; direction:Direction} | {from:Item; edit:Draft; value:string};
 const saveDelay = 450;
@@ -721,12 +722,26 @@ function App() {
       return "error";
     } finally { changes.close(); }
   }
-  function save(edit: Draft): Promise<boolean> {
+  function saveExplicit(edit: Draft): Promise<boolean> {
+    if (!edit.pending || edit.item.saveMode !== "manual") return save(edit);
+    if (edit.queuedSave) {
+      edit.queuedSave.body = edit.value;
+      return edit.queuedSave.task;
+    }
+    // Forward one explicit snapshot after the preceding write succeeds. Edits
+    // made after the last Ctrl+S must stay unsaved in manual mode.
+    const queued: NonNullable<Draft["queuedSave"]> = {body:edit.value, task:edit.pending.then(saved => {
+      edit.queuedSave = undefined;
+      return saved && draft === edit ? save(edit, queued.body) : false;
+    })};
+    edit.queuedSave = queued;
+    return queued.task;
+  }
+  function save(edit: Draft, body = edit.value): Promise<boolean> {
     clearTimeout(edit.timer);
     if (edit.pending) return edit.pending;
-    if (edit.value === edit.saved) return Promise.resolve(true);
+    if (body === edit.saved) return Promise.resolve(true);
     if (edit.status === "conflict") return Promise.resolve(false);
-    const body = edit.value;
     if (body.length > textLimit) {
       setStatus(edit, "limit");
       return Promise.resolve(false);
@@ -763,7 +778,8 @@ function App() {
       const edit = draft;
       if (edit) {
         const manual = edit.item.saveMode === "manual";
-        if (edit.pending) await edit.pending;
+        const pending = edit.queuedSave?.task ?? edit.pending;
+        if (pending) await pending;
         while (edit.value !== edit.saved) {
           if (!manual && (await save(edit) || edit.value === edit.saved)) continue;
           const zh = edit.item.zh;
@@ -1081,7 +1097,7 @@ function App() {
     },
       { when: "always", forFocus: true, overFocused: true });
   });
-  keymap.bind("mod+s", () => { if (draft && !dismissing()) void save(draft); }, { when: "always", overFocused: true });
+  keymap.bind("mod+s", () => { if (draft && !dismissing()) void saveExplicit(draft); }, { when: "always", overFocused: true });
   effect(() => {
     if (!item() || dismissing()) return;
     return keymap.bind({

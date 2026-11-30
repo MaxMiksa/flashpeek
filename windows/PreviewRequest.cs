@@ -22,7 +22,7 @@ internal sealed partial class PreviewRequest : IDisposable
         StringComparer.OrdinalIgnoreCase);
     private static readonly string[] Markers = { "source.txt", "media-cover.jpg", "request.previewreq", "request.tmp", "preparing",
         "focus-offer", "focus-ready", "presented", "ready",
-        "ready.tmp", "failed", "open", "locate", "closed", "recycle", "recycle.tmp", "blocked", "save.json", "save.tmp",
+        "ready.tmp", "failed", "open", "locate", "closed", "recycle", "recycle.tmp", "blocked", "save.json", "save.tmp", "save.work",
         "save-result.json", "save-result.tmp", "media.tmp", "visual.gif", "visual.webp", "visual-copy.tmp", "cancelled",
         "navigate.json", "navigate.tmp", "navigate-result.json", "navigate-result.tmp",
         "reload.json", "reload.tmp", "reload-result.json", "reload-result.tmp",
@@ -872,17 +872,32 @@ internal sealed partial class PreviewRequest : IDisposable
         if (!File.Exists(payload)) return;
         using (PreviewOverview.PinParents(directory))
         using (PreviewOverview.Pin(directory))
-            CheckSave(payload);
+        {
+            string claimed = ClaimSaveCommand(payload);
+            if (claimed != null) CheckSave(claimed);
+        }
     }
 
-    private void CheckSave(string payload)
+    internal static string ClaimSaveCommand(string payload)
+    {
+        // Only the request's broker consumes saves. A retry owns the public
+        // mailbox again as soon as the move succeeds; never delete that name
+        // after reading the older command.
+        string claimed = Path.ChangeExtension(payload, ".work");
+        File.Delete(claimed); // Retry a failed cleanup from the prior consume.
+        try { File.Move(payload, claimed); }
+        catch (FileNotFoundException) { return null; }
+        return claimed;
+    }
+
+    private void CheckSave(string claimed)
     {
         var serializer = new JavaScriptSerializer { MaxJsonLength = SavePayloadLimit, RecursionLimit = 4 };
         Dictionary<string, object> data;
         try
         {
-            if ((File.GetAttributes(payload) & FileAttributes.ReparsePoint) != 0) return;
-            using (var stream = new FileStream(payload, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            if ((File.GetAttributes(claimed) & FileAttributes.ReparsePoint) != 0) return;
+            using (var stream = new FileStream(claimed, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 if (stream.Length > SavePayloadLimit) return;
                 var bytes = new byte[(int)stream.Length];
@@ -892,7 +907,7 @@ internal sealed partial class PreviewRequest : IDisposable
         }
         catch (ArgumentException) { return; }
         catch (InvalidOperationException) { return; }
-        finally { File.Delete(payload); }
+        finally { File.Delete(claimed); }
 
         object number, value;
         if (data == null || data.Count != 2 || !data.TryGetValue("revision", out number) ||
