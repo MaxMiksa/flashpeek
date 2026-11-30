@@ -63,3 +63,14 @@ python scripts/benchmark/run.py summary "$bench/run.jsonl"
 - 输出逐次 JSONL，原始单位毫秒与字节。在日志中 `title` 只表示观察到文件名对应的窗口，`rejected` 只表示 Preview 的接入层没有交给此渲染器；不代表上游回退软件不能打开。`preview_internal_ready_ms` 只用于 Preview 自己的回归对照。
 - 人工核验可在同一组参数后添加 `--apps Preview --inspect orientation.jpg` 或 `--apps Peek --inspect small.txt`，改用新的输出文件。它保留窗口并记录标题和自然关闭时间线。只有安装版本确实支持多文件命令行时，才向 Peek 一次传入六个文件；0.97.2 只接受最后一个路径，原生切换要走资源管理器。人工确认像素内容，不把快照 API 或键盘注入的周转时间冒充物理按键到屏幕首帧。
 - 对 Peek 0.97.2，可另用 `--apps Peek --peek-resident-runner <已运行的 PowerToys PID>` 采集待机 UI。它按[该版模块启动参数](https://github.com/microsoft/PowerToys/blob/v0.97.2/src/modules/peek/peek/dllmain.cpp)只启动等候事件的 UI，确认 Runner 与 Peek 来自同一安装路径；不启用全局快捷键、不发送预览事件、不动 Runner。此值不包含 Peek 给共享 Runner 增加的内存。
+
+## 大版本 GitHub Actions 自动对照
+
+在 GitHub 的 **Actions → FlashPeek Benchmark → Run workflow**（选择 `main`）填写：
+- **baseline**：上一版的 tag 或 SHA，例如 `v0.2.0`。
+- **candidate**：新版 tag、同仓库分支或 SHA；留空时比较本次工作流选择的提交。
+- **trials**：默认 20，最多 40。日常提交不会自动跑分，也不会自动发版。
+
+同一台 GitHub 托管 Windows runner 比较两个版本的原生后端；只生成一套合成素材。先各预热一轮，再打乱文件顺序、逐用例交替 A/B 与 B/A。Actions Summary 提供每个用例的 p50/p95、配对差值及可比样本数；**FlashPeek-Benchmark** artifact 保存逐次数据、两版 SHA、素材和可执行文件的 SHA-256、环境信息与 Markdown 报告。超时或不同输出不会当成性能提升。回退预警只作复测提示，不是发版门禁。
+
+该流程计时的是后端进程启动、请求准备及回收，不测资源管理器、托盘、首屏、播放或整条进程树的内存。后者仍使用上面的独立 Windows 桌面基准。旧版必须支持当前的 `RequestTests --inspect` 接口；不兼容的历史版本会在构建或验证阶段明确失败。旧媒体构建脚本使用 C++17 时，临时以 C++20 适配托管 Windows SDK（不修改源代码或 tag）。默认重跑指定旧版，不直接拿另一台机器或过期的 artifact 做对比。
