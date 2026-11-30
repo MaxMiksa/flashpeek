@@ -7,7 +7,7 @@ const planUrl = new URL("./markdown-preview-plan.ts", import.meta.url);
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     const local = context.parentURL === planUrl.href
-      ? ["./load-budget", "./markdown-table", "./preview-layout"].includes(specifier)
+      ? ["./load-budget", "./markdown-table", "./preview-layout", "./markdown-reading-position"].includes(specifier)
       : context.parentURL === new URL("./preview-layout.ts", import.meta.url).href &&
         ["./markdown-table", "./ui/preview-theme"].includes(specifier);
     return nextResolve(local ? specifier + ".ts" : specifier, context);
@@ -16,6 +16,7 @@ const hooks = registerHooks({
 const { firstMarkdownFrame, planMarkdownPreview, plainBlockName, plainBlockText,
   sectionSize, stageMarkdownPreview, tableBlockName } = await import(planUrl.href);
 hooks.deregister();
+const { markdownLineCount, markdownRowAt, markdownRowLines } = await import("./markdown-reading-position.ts");
 
 const text = text => ({ type: "text", text });
 const paragraph = (...content) => ({ type: "paragraph", content });
@@ -26,6 +27,30 @@ const formatted = plan => {
   assert.equal(plan.kind, "formatted");
   return plan;
 };
+
+test("reading position follows rendered blocks instead of counting blank or code lines as prose", () => {
+  const source = [
+    "# Intro", "", "**First** [link](https://example.com)", "", "```md", "# Later", "example", "```",
+    "", "Later", "-----", "", "A new paragraph", "wrapped onto another source line", "", "Last passage",
+  ].join("\r\n");
+  const plan = formatted(planMarkdownPreview(source, () => ({
+    blocks: [heading("Intro"), paragraph(text("First link")),
+      {type:"codeBlock",language:"md",code:"# Later\nexample\n"},heading("Later",2),
+      paragraph(text("A new paragraph wrapped onto another source line")),paragraph(text("Last passage"))],
+  }), undefined, true, true));
+  assert.deepEqual(plan.sections.map(row => row.sourceLine),[0,2,4,9,12,15]);
+  const lines = markdownRowLines(plan.sections,markdownLineCount(source));
+  assert.deepEqual(markdownRowAt(lines,9),{index:3,fraction:0});
+  assert.deepEqual(markdownRowAt(lines,6),{index:2,fraction:0.4});
+  assert.deepEqual(markdownRowAt(lines,15),{index:5,fraction:0});
+});
+
+test("unknown rows interpolate between known passages, not across the entire document", () => {
+  const lines = markdownRowLines([{sourceLine:0},{sourceLine:5},{},{sourceLine:9},{sourceLine:80}],100);
+  assert.deepEqual(lines,[0,5,7,9,80,100]);
+  assert.deepEqual(markdownRowAt(lines,8),{index:2,fraction:0.5});
+  assert.equal(markdownRowAt([0],0),undefined);
+});
 
 // Feed the planner the parsed TextViewDocument shape. The NSH parser isn't
 // available in Node; these fixtures include its resolved links and footnotes.

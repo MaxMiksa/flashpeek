@@ -105,6 +105,7 @@ Unsupported, cloud-only, locked, or oversized files show a clean status card exp
 
 Editable UTF-8 files up to 160 KiB can be edited directly across all entry points (unless `--read-only` is passed). If a file changes on disk while you edit, FlashPeek protects your draft and lets you copy or reload instead of overwriting.
 
+- **Markdown reading position** — Switching between Preview and Edit keeps you near the same passage, so you don't have to scroll back to it.
 - **Autosave** — Markdown, plain text, notes, CSV/TSV, and structured configs (`.json`, `.yaml`, `.toml`, `.ini`, etc.). Invalid config syntax is never written to disk.
 - **`Ctrl+S` manual save** — Common source code files (`.ts`, `.js`, `.py`, `.rs`, `.go`, `.cs`, `.cpp`, `.ps1`, etc.). Closing never saves an uncommitted draft automatically.
 - **Read-only** — Binary/Office/archive files, non-UTF-8 files, actual `.env` files, truncated views, mixed line endings, and hard-linked/redirected files display a clear reason banner.

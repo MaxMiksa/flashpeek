@@ -28,6 +28,7 @@ import { chrome, markdownStyles, motion, palette, shortcuts, space, type } from 
 import { canReloadDraft, configExtension, hasUnsavedDraft, isNewVersion, launchMonitor,
   delimitedRevision, navigationKeys, type parseDelimited, replacementReply, type Direction, type Navigable } from "./preview-interaction";
 import { canParseMarkdownForSearch, markdownOptions } from "./markdown-preview-plan";
+import { placeMarkdownEditor, type MarkdownPositionReader } from "./markdown-reading-position";
 import manifest from "./nsh.json";
 
 type DismissAction = "closed" | "open" | "locate";
@@ -238,6 +239,10 @@ function App() {
   }
   let draft: Draft | undefined;
   let sourceEditor: EditorRef | undefined;
+  let readMarkdownLine: MarkdownPositionReader | undefined, markdownLine: number | undefined;
+  let lastMarkdownEditorLine: number | undefined;
+  let editorBookmark: { editor:EditorRef; line:number; offset:number } | undefined;
+  let modeChange = 0;
   const editorFocused = signal(false);
   const editing = () => Boolean(item()?.editable && (sourceMode() || editorFocused()));
   let paintedRequest = "";
@@ -457,6 +462,8 @@ function App() {
     if (draft) clearTimeout(draft.timer);
     draft = undefined;
     sourceEditor = undefined;
+    readMarkdownLine = markdownLine = lastMarkdownEditorLine = undefined;
+    editorBookmark = undefined;
     tableRevision = undefined;
     paintedRequest = "";
     awaitingPresentation = undefined;
@@ -504,7 +511,7 @@ function App() {
     });
     if (status === "saved") savedTimer = setTimeout(() => showSaved.set(false), 1600);
   }
-  function setSourceMode(source: boolean) {
+  async function setSourceMode(source: boolean) {
     const f = item();
     const edit = draft;
     if (dismissing() || !f || !(f.visualSource?.kind === "svg" || delimiter(f) && f.body !== undefined ||
@@ -513,6 +520,25 @@ function App() {
     if (!source && sep && !tableRevision?.(edit?.value ?? f.body ?? "")) {
       showFeedback(f.zh ? "表格格式无效，已保留源码视图" : "Invalid table format; staying in source view");
       return;
+    }
+    const change = ++modeChange;
+    const markdown = !sep && f.visualSource?.kind !== "svg" && !f.textPaging && isMarkdown(f);
+    const editor = sourceEditor;
+    if (markdown) {
+      try {
+        let line: number | undefined;
+        if (source) line = await readMarkdownLine?.();
+        else if (editor) {
+          const [visible,scroll] = await Promise.all([editor.visibleRange(),editorBookmark?.editor === editor ? editor.scrollOffset() : undefined]);
+          const bookmark = editorBookmark;
+          line = bookmark?.editor === editor && scroll && Math.abs(scroll.y - bookmark.offset) < 0.5
+            ? bookmark.line : visible.start.line;
+        }
+        if (item() !== f || modeChange !== change || dismissing()) return;
+        if (line !== undefined) markdownLine = line;
+        if (!source) lastMarkdownEditorLine = line;
+      } catch { /* Keep the last position if the native viewport is unavailable. */ }
+      if (item() !== f || modeChange !== change || dismissing()) return;
     }
     if (searchOpen()) resetSearch();
     if (!source) {
@@ -528,12 +554,23 @@ function App() {
         sourceMode.set(true);
       });
       requestAnimationFrame(() => {
-        if (item() === f && sourceMode()) sourceEditor?.focus();
+        if (item() !== f || !sourceMode() || modeChange !== change) return;
+        const target = sourceEditor;
+        if (!target) return;
+        target.focus();
+        const line = markdownLine;
+        if (markdown && line !== undefined && (target !== editor || lastMarkdownEditorLine !== line)) {
+          const active = () => item() === f && sourceMode() && modeChange === change;
+          void placeMarkdownEditor(target,line,active,true).then(async () => {
+            const scroll = await target.scrollOffset();
+            if (active()) editorBookmark = {editor:target,line,offset:scroll.y};
+          }).catch(() => {});
+        }
       });
     }
   }
   function toggleSourceMode() {
-    setSourceMode(!sourceMode());
+    void setSourceMode(!sourceMode());
   }
   function openFile() {
     const active = item();
@@ -641,6 +678,7 @@ function App() {
       edit.timer = setTimeout(() => void save(edit), saveDelay);
   }
   function changed(f: Item, value: string) {
+    if (item() === f) editorBookmark = undefined;
     const edit = draft;
     if (!edit || edit.item !== f || edit.value === value) return;
     edit.value = value;
@@ -882,6 +920,8 @@ function App() {
         ? {item:next, value:next.body!, saved:next.body!, revision:0, status:"editable"}
         : undefined;
       sourceEditor = undefined;
+      readMarkdownLine = markdownLine = lastMarkdownEditorLine = undefined;
+      editorBookmark = undefined;
       const state = win.state();
       const deferShow = !handoff && !state?.visible && focusOffer?.isFile();
       const screens = displays();
@@ -1251,6 +1291,9 @@ function App() {
             style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex"}}>
             <MarkdownPreview keyboard={() => ext === "pptx" && !searchOpen()} onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles}
               onOutline={outline?.set}
+              readingPosition={f.editable ? {line:markdownLine,register:(reader:MarkdownPositionReader) => {
+                if (item() === f) readMarkdownLine = reader;
+              }} : undefined}
               office={isOfficeMarkdown(f)} workbook={isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name)}
               worksheets={isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name) ? workbookIndex(f) : undefined}
               officeParts={f.officeParts} onOfficeBody={officeSearchBody?.set}

@@ -2,6 +2,7 @@ import type { MarkdownOptions, TextViewBlock, TextViewDocument, TextViewFootnote
 import { skipHighlighting } from "./load-budget";
 import { markdownTableColumns, markdownTableRowColumns } from "./markdown-table";
 import { markdownBlockGap, markdownHeadingGap } from "./preview-layout";
+import { markdownSourceLines } from "./markdown-reading-position";
 
 export const markdownOptions = { html: false, images: false };
 const virtualizeAfter = 96;
@@ -16,8 +17,8 @@ export const plainBlockName = "preview-plain-block";
 export const tableBlockName = "preview-grid";
 
 type CodeBlock = Extract<TextViewBlock, { type: "codeBlock" }>;
-type Entry = ({ block: TextViewBlock } | { note: TextViewFootnote }) & { cost: number };
-export type Section = { document: TextViewDocument; inset: number };
+type Entry = ({ block: TextViewBlock } | { note: TextViewFootnote }) & { cost: number; sourceLine?: number };
+export type Section = { document: TextViewDocument; inset: number; sourceLine?: number };
 export function autoOpenOutline(headings:number, exceedsThreePages:boolean) {
   return headings > 5 || headings > 0 && exceedsThreePages;
 }
@@ -50,6 +51,27 @@ export function inlineLabel(content: TextViewInline[], limit = 256) {
     else if (node.type === "math") text += node.tex.slice(0, limit - text.length);
   }
   return text.trim();
+}
+
+function blockSourceLine(block: TextViewBlock, locator: ReturnType<typeof markdownSourceLines>, depth = 0): number | undefined {
+  if (depth >= 32) return;
+  switch (block.type) {
+    case "heading": return locator.find("heading",inlineLabel(block.content));
+    case "paragraph": return locator.find("text",inlineLabel(block.content));
+    case "table": return locator.find("text",block.head.slice(0,8).map(cell => inlineLabel(cell.content,48)).join(" "));
+    case "rule": return locator.find("rule","");
+    case "codeBlock": return locator.find("verbatim",block.code.trimStart().split(/\r?\n/,1)[0]) ??
+      locator.find("text",block.code.trimStart().split(/\r?\n/,1)[0]);
+    case "math": return locator.find("verbatim",block.tex.trimStart().split(/\r?\n/,1)[0]);
+    case "custom": return typeof block.data === "string" ?
+      locator.find("verbatim",block.data.trimStart().split(/\r?\n/,1)[0]) : undefined;
+    case "details": return locator.find("text",inlineLabel(block.summary));
+    case "blockquote": return block.children[0] && blockSourceLine(block.children[0],locator,depth + 1);
+    case "list": {
+      const first = block.items[0]?.children[0];
+      return first && blockSourceLine(first,locator,depth + 1);
+    }
+  }
 }
 
 function isCodeBlock(value: object): value is CodeBlock {
@@ -233,11 +255,11 @@ function prescan(source: string) {
       previous.textEnd = previous.end;
     } else merged.push(block);
   }
-  return { blocks:merged, remaining, nonblank, lines:lines.length, hasTable, unsafeTable:oversized.length > 0 };
+  return { blocks:merged, offsets, remaining, nonblank, lines:lines.length, hasTable, unsafeTable:oversized.length > 0 };
 }
 
 export function* stageMarkdownPreview(source: string, parse: Parse, options: MarkdownOptions = markdownOptions,
-  outlineWanted = false): Generator<Stage | undefined, Plan> {
+  outlineWanted = false, trackPosition = false): Generator<Stage | undefined, Plan> {
   const scan = prescan(source);
   const prefix = "PREVIEWBLOCK" + source.length + "X";
   const blocks = source.includes(prefix) ? [] : scan.blocks;
@@ -275,25 +297,28 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
         placeholders.clear();
         document = parse(source, options);
       }
-    } else if (!outlineWanted && !scan.hasTable && source.length <= 4096 && scan.lines <= 40 && !skipHighlighting(source))
+    } else if (!trackPosition && !outlineWanted && !scan.hasTable && source.length <= 4096 && scan.lines <= 40 && !skipHighlighting(source))
       return { kind: "short" };
     else document = parse(source, options);
   } catch {
     return { kind: "source" };
   }
   const sections: Section[] = [], tables: TextViewTable[] = [];
+  const locator = trackPosition ? markdownSourceLines(source) : undefined;
   const outline: OutlineEntry[] = [];
   const entries: Entry[] = [];
   let previous: Entry | undefined, total = 0, costInSection = 0;
   function seal(): Stage {
-    const section = { document:sectionDocument(entries), inset:sectionInset(previous, entries[0]) };
+    const {sourceLine} = entries[0];
+    const section = { document:sectionDocument(entries), inset:sectionInset(previous, entries[0]),
+      ...(sourceLine === undefined ? {} : {sourceLine}) };
     previous = entries.at(-1);
     entries.length = costInSection = 0;
     sections.push(section);
     return { section, plainBlocks, tables };
   }
   function* add(entry: Entry, heading?: Omit<OutlineEntry, "section">) {
-    if (entries.length && (heading || entries.length >= sectionSize || costInSection + entry.cost > sectionBudget))
+    if (entries.length && (heading || trackPosition && "block" in entries[0] || entries.length >= sectionSize || costInSection + entry.cost > sectionBudget))
       yield seal();
     if (heading) outline.push({ section:sections.length, ...heading });
     entries.push(entry);
@@ -307,23 +332,30 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
   for (const block of document.blocks) {
     const id = placeholders.get(block);
     if (id !== undefined) {
-      yield* add({ block: placeholder(id), cost: plainBlockCost });
+      let sourceLine: number | undefined;
+      if (locator) {
+        sourceLine = scan.offsets.indexOf(blocks[id].start);
+        const nextLine = scan.offsets.indexOf(blocks[id].end,sourceLine + 1);
+        locator.advance(nextLine >= 0 ? nextLine : scan.lines);
+      }
+      yield* add({ block: placeholder(id), cost: plainBlockCost, sourceLine });
       rich ||= scan.unsafeTable;
       continue;
     }
     const longCode = new Set<CodeBlock>();
     const cost = renderCost(block, longCode);
+    const sourceLine = locator && blockSourceLine(block,locator);
     if (block.type === "table" && (cost > blockBudget || block.head.length > 7)) {
       rich = true;
       const data = tables.push(block) - 1;
-      yield* add({ block:{ type:"custom", name:tableBlockName, data }, cost:sectionBudget });
+      yield* add({ block:{ type:"custom", name:tableBlockName, data }, cost:sectionBudget, sourceLine });
     } else if (block.type !== "heading" && (cost > blockBudget || (block.type === "codeBlock" && longCode.has(block)))) {
-      yield* add({ block: replace([block]), cost: blockBudget });
+      yield* add({ block: replace([block]), cost: blockBudget, sourceLine });
     } else {
       rich = true;
       const label = outlineWanted && block.type === "heading" ? inlineLabel(block.content) : "";
       const heading = label && block.type === "heading" ? { label, level:block.level } : undefined;
-      yield* add({ block: longCode.size ? replaceLongCode(block, longCode, replace) : block, cost }, heading);
+      yield* add({ block: longCode.size ? replaceLongCode(block, longCode, replace) : block, cost, sourceLine }, heading);
     }
   }
   for (const note of document.footnotes ?? []) {
@@ -344,8 +376,8 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
   return { kind: "formatted", sections, virtualize, plainBlocks, tables, outline };
 }
 
-export function planMarkdownPreview(source: string, parse: Parse, options = markdownOptions, outlineWanted = false): Plan {
-  const stages = stageMarkdownPreview(source, parse, options, outlineWanted);
+export function planMarkdownPreview(source: string, parse: Parse, options = markdownOptions, outlineWanted = false, trackPosition = false): Plan {
+  const stages = stageMarkdownPreview(source, parse, options, outlineWanted, trackPosition);
   for (;;) {
     const step = stages.next();
     if (step.done) return step.value;

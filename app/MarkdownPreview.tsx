@@ -1,9 +1,10 @@
 import { batch, cleanup, effect, keymap, Image, List, reduceMotion, Scroll, signal, Text, View } from "nsh";
-import type { Bounds, ListRef } from "nsh";
+import type { Bounds, ListRef, ScrollEvent } from "nsh";
 import { Button, Editor, TextView } from "nsh/base";
-import type { TextViewCustomNode, TextViewImage, TextViewStyles, TextViewTable } from "nsh/base";
+import type { EditorRef, TextViewCustomNode, TextViewImage, TextViewStyles, TextViewTable } from "nsh/base";
 import { autoOpenOutline, firstMarkdownFrame, inlineLabel, markdownOptions, plainBlockName, plainBlockText,
   sectionSize, stageMarkdownPreview, tableBlockName, type OutlineEntry, type Section } from "./markdown-preview-plan";
+import { markdownLineCount, markdownRowAt, markdownRowLines, placeMarkdownEditor, type MarkdownPositionReader } from "./markdown-reading-position";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
 import { diagramBlock, prepareRichMarkdown, slideSections } from "./markdown-rich";
@@ -69,6 +70,7 @@ type PreviewProps = { keyboard?:()=>boolean; headerInset?:number; railWidth?:num
   officeImages?:OfficeImage[]; officeSheets?:OfficeSheet[]; officeSlides?:OfficeSlide[];
   officeParts?:OfficeDirectory; onOfficeBody?:(body:string) => void;
   onOutline?: (action:OutlineAction | null) => void;
+  readingPosition?: { line?:number; register:(reader:MarkdownPositionReader) => void };
   onReady: (plain: boolean) => void; onActionFocus: (focused: boolean) => void };
 
 export function MarkdownPreview(props: PreviewProps) {
@@ -101,6 +103,9 @@ export function MarkdownPreview(props: PreviewProps) {
 
 function ReadingPreview(props: PreviewProps) {
   const source = props.body;
+  const readingPosition = props.readingPosition;
+  const targetLine = readingPosition?.line ?? 0;
+  const lineCount = readingPosition ? markdownLineCount(source) : 0;
   const zoom = (size:number) => size * props.scale;
   const images = props.officeImages?.length ? new Map(props.officeImages.map(image => ["../" + image.asset,image])) : undefined;
   const resolveImage = (url:string) => {
@@ -135,7 +140,39 @@ function ReadingPreview(props: PreviewProps) {
   let plainBlocks: Parameters<typeof plainBlockText>[0] = [];
   let tables: TextViewTable[] = [];
   let list: ListRef | undefined;
+  let plainEditor: EditorRef | undefined;
   let offset = 0, firstOffset = 0;
+  let firstScroll: ScrollEvent | undefined;
+  let initialRow: ReturnType<typeof markdownRowAt>;
+  let restoreFrame: number | undefined;
+  let restored = !targetLine;
+  let restoredAt: { index:number; offset:number } | null = null;
+  const rowHeights = new WeakMap<Section,number>();
+  readingPosition?.register(async () => {
+    if (!restored) return targetLine;
+    const current = mode();
+    if (current === "formatted" && list) {
+      const position = await list.measureScrollPosition();
+      const rows = sections();
+      if (!position || !rows[position.index] || position.index === 0 && position.offset < 0) return 0;
+      if (restoredAt?.index === position.index && Math.abs(restoredAt.offset - position.offset) < 0.5) return targetLine;
+      // The auto-hiding window bar overlays the list; the readable edge is below it.
+      let index = position.index, y = position.offset + (props.headerInset ?? chrome.height);
+      let height = rowHeights.get(rows[index]);
+      while (height && y >= height && index + 1 < rows.length) {
+        y -= height;
+        height = rowHeights.get(rows[++index]);
+      }
+      const lines = markdownRowLines(rows,lineCount);
+      const start = lines[index], end = lines[index + 1], inset = zoom(rows[index].inset);
+      const fraction = height ? Math.max(0,Math.min(1,(y - inset) / Math.max(1,height - inset))) : 0;
+      return start + (end - start) * fraction;
+    }
+    if (plainEditor) return (await plainEditor.visibleRange()).start.line;
+    // Only the bounded first frame is present before the full plan arrives.
+    return firstScroll ? Math.max(0,Math.min(1, offset / Math.max(1,firstScroll.contentSize.height))) *
+      markdownLineCount(current === "first" ? first.text : source) : 0;
+  });
   let stages: ReturnType<typeof stageMarkdownPreview> | undefined;
   function hydrationOptions() {
     return props.office ? {...officeOptions,images:!!images} : {...markdownOptions,math:source.includes("$")};
@@ -143,18 +180,44 @@ function ReadingPreview(props: PreviewProps) {
   const parseRich:typeof TextView.parse = (body, options) =>
     prepareRichMarkdown(TextView.parse(body, options), !!props.office, resolveImage);
   let reported: boolean | undefined;
-  let frame: number | undefined;
-  cleanup(() => { cancelAnimationFrame(frame); stages = undefined; });
+  let frame: number | undefined, readyFrame: number | undefined;
+  cleanup(() => { cancelAnimationFrame(frame); cancelAnimationFrame(readyFrame); cancelAnimationFrame(restoreFrame); stages = undefined; });
+  if (targetLine) frame = requestAnimationFrame(hydrate);
   function ready({ bounds }: { bounds: Bounds }) {
     const plain = mode() === "source";
     if (bounds.size.width <= 0 || reported === plain) return;
     const firstPaint = reported === undefined;
     reported = plain;
-    if (frame !== undefined) cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(() => {
-      frame = undefined;
+    cancelAnimationFrame(readyFrame);
+    readyFrame = requestAnimationFrame(() => {
+      readyFrame = undefined;
       props.onReady(plain);
-      if (firstPaint) frame = requestAnimationFrame(hydrate);
+      if (firstPaint && !targetLine) frame = requestAnimationFrame(hydrate);
+    });
+  }
+  function plainReady(event: { bounds:Bounds }) {
+    ready(event);
+    if (mode() !== "source" || !plainEditor || restored || restoreFrame !== undefined || event.bounds.size.height <= 0) return;
+    const editor = plainEditor;
+    restoreFrame = requestAnimationFrame(() => {
+      restoreFrame = undefined;
+      if (mode() !== "source" || editor !== plainEditor) return;
+      restored = true;
+      void placeMarkdownEditor(editor,targetLine,() => mode() === "source" && editor === plainEditor).catch(() => {});
+    });
+  }
+  function recordRow(section: Section, index:number, height:number) {
+    rowHeights.set(section,height);
+    if (restored || restoreFrame !== undefined || initialRow?.index !== index || height <= 0) return;
+    const inset = zoom(section.inset);
+    const y = inset + initialRow.fraction * Math.max(1,height - inset);
+    // The list starts on the target row; refine the offset when that row is measured.
+    restoreFrame = requestAnimationFrame(() => {
+      restoreFrame = undefined;
+      if (mode() !== "formatted" || !list) return;
+      list.scrollToIndex({index,viewOffset:(props.headerInset ?? chrome.height) - y,animated:false});
+      void list.measureScrollPosition().then(position => { restoredAt = position; })
+        .catch(() => {}).finally(() => { restored = true; });
     });
   }
   function hydrate() {
@@ -163,7 +226,7 @@ function ReadingPreview(props: PreviewProps) {
       const options = hydrationOptions();
       const rich = !!images || !props.office && (options.math || source.includes("mermaid"));
       stages = stageMarkdownPreview(source, rich ? parseRich : TextView.parse, options,
-        /^(?: {0,3}#{1,6}(?:\s|$)| {0,3}(?:=+|-+)\s*$)/m.test(source));
+        /^(?: {0,3}#{1,6}(?:\s|$)| {0,3}(?:=+|-+)\s*$)/m.test(source),!!readingPosition);
     }
     const deadline = Date.now() + 5;
     const append: Section[] = [];
@@ -176,7 +239,8 @@ function ReadingPreview(props: PreviewProps) {
           return;
         }
         if (step.value.kind === "formatted") {
-          publish(append);
+          publish(append,true);
+          if (!sections().length && targetLine) { restored = true; mode.set("short"); }
           outline.set(step.value.outline);
           const count = step.value.outline.length;
           if (autoOpenOutline(count,count > 0 && count <= 5 && documentExceedsViewports(
@@ -202,11 +266,17 @@ function ReadingPreview(props: PreviewProps) {
     publish(append);
     frame = requestAnimationFrame(hydrate);
   }
-  function publish(append: Section[]) {
-    if (!append.length) return;
-    if (mode() === "first") firstOffset = offset;
+  function publish(append: Section[], done = false) {
+    if (!append.length && !done) return;
     batch(() => {
-      sections.update(current => current.concat(append));
+      if (append.length) sections.update(current => current.concat(append));
+      if (mode() === "first") {
+        if (!sections().length) return;
+        if (targetLine) {
+          if (!done) return;
+          initialRow = markdownRowAt(markdownRowLines(sections(),lineCount),targetLine);
+        } else firstOffset = offset;
+      }
       mode.set("formatted");
     });
   }
@@ -238,16 +308,18 @@ function ReadingPreview(props: PreviewProps) {
       openingWidth={props.openingSize.width - readingInset * 2} onActionFocus={props.onActionFocus}/>;
   };
   function render(current: ReturnType<typeof mode>) {
+    if (current === "first" && targetLine) return <View style={viewport}/>;
     if (current === "source" || (current === "first" && first.plain))
       return <View style={{ ...viewport, paddingTop: (props.headerInset ?? chrome.height) + zoom(space.xs), paddingHorizontal: zoom(space.sm) }}>
         <Editor fontSize={zoom(13)} lineHeight={zoom(20)} value={current === "source" ? source : first.text}
-          style={{ ...viewport, backgroundColor: palette.canvas }} onLayout={ready}
+          style={{ ...viewport, backgroundColor: palette.canvas }} onLayout={plainReady}
+          ref={readingPosition ? ref => { plainEditor = ref; } : undefined}
           readOnly softWrap highlighting={false} activeLine={false} scrollBeyondLastLine={false}/>
       </View>;
     if (current === "first" || current === "short") {
       const document = current === "short" ? shortDocument() : undefined;
       const body = current === "short" ? source : first.text;
-      return <Scroll style={viewport} contentOffset={{y:firstOffset}} onScroll={e => { offset = e.offset.y; }}
+      return <Scroll style={viewport} contentOffset={{y:firstOffset}} onScroll={e => { offset = e.offset.y; firstScroll = e; }}
         contentStyle={{...stack,paddingTop:(props.headerInset ?? chrome.height) + zoom(space.sm),paddingBottom:zoom(space.reading),paddingHorizontal:zoom(readingInset),alignItems:"center"}}>
         <TextView markdown={document ? undefined : body} document={document}
           options={props.office ? officeOptions : {...markdownOptions,math:false}}
@@ -256,15 +328,17 @@ function ReadingPreview(props: PreviewProps) {
           renderImage={images ? renderImage : undefined} onLayout={ready}/>
       </Scroll>;
     }
-    return <View style={{...viewport,flexDirection:"row"}} selectable>
+    return <View style={{...viewport,flexDirection:"row"}} selectable onLayout={reported === undefined ? ready : undefined}>
       <If when={outline().length > 0}>
         <MarkdownOutline entries={outline()} zh={props.zh} onActionFocus={props.onActionFocus}
           open={open()} width={zoom(props.railWidth ?? (open() ? 196 : 0))} top={props.headerInset ?? chrome.height}
           onJump={index => list?.scrollToIndex({index,animated:!reduceMotion(),viewPosition:0})}/>
       </If>
-      <List ref={ref => { list = ref; }} each={sections()} estimatedItemSize={zoom(sectionSize * 24)}
-        contentOffset={{ y:firstOffset }} style={{flex:1,minWidth:0,minHeight:0}} contentStyle={{paddingTop:(props.headerInset ?? chrome.height) + (outline().length ? chrome.control : 0) + zoom(space.sm),paddingBottom:zoom(space.reading)}}>
-        {section => <View style={{...stack,alignItems:"center",paddingHorizontal:zoom(readingInset),paddingTop:zoom(section().inset)}}>
+      <List ref={ref => { list = ref; }} each={sections()} estimatedItemSize={zoom(readingPosition ? 54 : sectionSize * 24)}
+        initialScrollIndex={initialRow?.index}
+        contentOffset={initialRow ? undefined : { y:firstOffset }} style={{flex:1,minWidth:0,minHeight:0}} contentStyle={{paddingTop:(props.headerInset ?? chrome.height) + (outline().length ? chrome.control : 0) + zoom(space.sm),paddingBottom:zoom(space.reading)}}>
+        {(section,index) => <View style={{...stack,alignItems:"center",paddingHorizontal:zoom(readingInset),paddingTop:zoom(section().inset)}}
+          onLayout={readingPosition ? ({bounds}) => recordRow(section(),index(),bounds.size.height) : undefined}>
           <TextView document={section().document} links={links} selectable style={column}
             styles={styles()} renderCustom={renderCustom} renderImage={images ? renderImage : undefined}/>
         </View>}
