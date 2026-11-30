@@ -1,7 +1,8 @@
 import { Image, Text, View, effect, reduceMotion, signal, untracked, windowSize } from "nsh";
 import { Button, Toggle, ToggleGroup, Tooltip } from "nsh/base";
 import type { OverviewSort } from "../preview-preferences";
-import { chrome, motion, palette, radius, shortcuts, space, type } from "./preview-theme";
+import { chrome, motion, radius, shortcuts, space, type } from "./preview-theme";
+import { palette } from "./preview-colors";
 
 const icons = {
   folder: '<path d="M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l2 2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2Z"/>',
@@ -37,22 +38,28 @@ const icons = {
   locate: '<circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>',
 };
 type IconName = keyof typeof icons;
-const glyphs = Object.fromEntries(Object.entries(icons).map(([key, path]) => [key,
-  "data:image/svg+xml," + encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="${palette.fg}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`),
-])) as Record<IconName, string>;
+const glyphs = new Map<string, string>();
+function glyph(name: IconName, color: string) {
+  const key = name + color;
+  const cached = glyphs.get(key);
+  if (cached) return cached;
+  const src = "data:image/svg+xml," + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${icons[name]}</svg>`);
+  glyphs.set(key, src);
+  return src;
+}
 
 export function Icon(props: { name: IconName; size?: number }) {
-  return <Image src={glyphs[props.name]} accessibilityElementsHidden style={{width:props.size ?? 16,height:props.size ?? 16}}/>;
+  return <Image src={glyph(props.name,palette.fg)} accessibilityElementsHidden style={{width:props.size ?? 16,height:props.size ?? 16}}/>;
 }
 
 const controlStyle = {
   width:chrome.control, height:chrome.control, padding:0, borderRadius:radius.control,
   alignItems:"center", justifyContent:"center",
 } as const;
-const hoverStyle = {backgroundColor:palette.hover};
-const pressedStyle = {backgroundColor:palette.pressed};
-const focusStyle = {outlineColor:palette.focus,outlineStyle:"solid",outlineWidth:2,outlineOffset:1} as const;
+const hoverStyle = () => ({backgroundColor:palette.hover});
+const pressedStyle = () => ({backgroundColor:palette.pressed});
+const focusStyle = () => ({outlineColor:palette.focus,outlineStyle:"solid",outlineWidth:2,outlineOffset:1} as const);
 
 function Hint(props: { label: string; shortcut: string }) {
   return <Tooltip placement="bottom" delay={0}
@@ -71,7 +78,8 @@ export function ChromeButton(props: { label: string; icon: IconName; shortcut?: 
     style={{...controlStyle,backgroundColor:props.selected ? palette.selected : props.primary ? palette.line :
       props.scrim ? palette.floatingControl : palette.transparent}}
     disabledStyle={{opacity:0.45}}
-    hoverStyle={hoverStyle} activeStyle={pressedStyle} focusVisibleStyle={focusStyle}>
+    hoverStyle={props.selected ? {backgroundColor:palette.selected} : hoverStyle()}
+    activeStyle={pressedStyle()} focusVisibleStyle={focusStyle()}>
     <Icon name={props.icon}/>
   </Button>;
 }
@@ -80,7 +88,7 @@ export function ChromeTextButton(props: {label:string; onPress:() => void; disab
   const n = (size:number) => size * (props.scale ?? 1);
   return <Button onPress={props.onPress} disabled={props.disabled} accessibilityLabel={props.label}
     style={{...controlStyle,width:undefined,height:n(chrome.control),paddingHorizontal:n(space.sm)}}
-    hoverStyle={hoverStyle} activeStyle={pressedStyle} focusVisibleStyle={focusStyle} disabledStyle={{opacity:0.45}}>
+    hoverStyle={hoverStyle()} activeStyle={pressedStyle()} focusVisibleStyle={focusStyle()} disabledStyle={{opacity:0.45}}>
     <Text style={{color:palette.fg,fontSize:n(type.chrome),numberOfLines:1}}>{props.label}</Text>
   </Button>;
 }
@@ -94,7 +102,8 @@ export function OverviewSortControl(props:{sort:OverviewSort | null; zh:boolean;
         (props.zh ? "，升序" : ", ascending") : (props.zh ? "，降序" : ", descending")) : label}
       onChange={() => props.onSort({key,asc:selected() ? !props.sort?.asc : key === "name"})}
       style={{flexDirection:"row",alignItems:"center",height:n(24),gap:n(space.xs),paddingHorizontal:n(space.xs + 2),
-        borderRadius:radius.control}} hoverStyle={hoverStyle} activeStyle={pressedStyle} focusVisibleStyle={focusStyle}>
+        borderRadius:radius.control}} hoverStyle={selected() ? {backgroundColor:palette.selected} : hoverStyle()}
+        activeStyle={pressedStyle()} focusVisibleStyle={focusStyle()}>
       <Text style={{fontSize:n(type.small),color:palette.fg,numberOfLines:1}}>{label}</Text>
       {selected() ? <Icon name={props.sort?.asc ? "ascending" : "descending"} size={n(11)}/> : null}
     </Toggle>;
@@ -211,7 +220,7 @@ export function PreviewNotice(props: { label: string; warning?: boolean; docked?
     <Button onPress={props.onDismiss} accessibilityLabel={props.label} accessibilityHint={props.dismissLabel}
       style={{maxWidth:"80%",flexDirection:"row",alignItems:"center",gap:space.sm,paddingVertical:space.xs,paddingHorizontal:space.sm,
         backgroundColor:palette.floatingControl,borderWidth:1,borderColor:palette.glassEdge,borderRadius:radius.control}}
-      hoverStyle={hoverStyle} activeStyle={pressedStyle} focusVisibleStyle={focusStyle}>
+      hoverStyle={hoverStyle()} activeStyle={pressedStyle()} focusVisibleStyle={focusStyle()}>
       <Text accessibilityLiveRegion="polite" style={{flexShrink:1,minWidth:0,fontSize:type.chrome,color:palette.fg}}>{props.label}</Text>
       <Icon name="close" size={13}/>
     </Button>

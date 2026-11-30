@@ -4,7 +4,7 @@ import { MarkdownPreview } from "../MarkdownPreview";
 import { buildMarkdownOutline } from "../markdown-outline-tree";
 import { ChromeButton } from "../ui/PreviewChrome";
 import { MarkdownOutline } from "../ui/MarkdownOutline";
-import { palette } from "../ui/preview-theme";
+import { palette } from "../ui/preview-colors";
 
 const tree = buildMarkdownOutline([
   {section:1,label:"Personality",level:2},

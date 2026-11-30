@@ -4,16 +4,17 @@ import type { DataTableRange } from "nsh/base";
 import type { ScrollEvent, ScrollRef } from "nsh/types";
 import { worksheetRowHeight as rowHeight, columnWidth, columnWidthAt, worksheetViewport, type Grid } from "../worksheet-preview";
 import type { OfficeCell, OfficeSheet } from "../preview-content";
-import { palette, radius, type } from "./preview-theme";
+import { radius, type } from "./preview-theme";
+import { palette } from "./preview-colors";
 
-const edge = { borderColor:palette.line, borderBottomWidth:1, borderRightWidth:1 };
-const parts = {
+const edge = () => ({ borderColor:palette.line, borderBottomWidth:1, borderRightWidth:1 });
+const parts = () => ({
   root:{ backgroundColor:palette.canvas, borderWidth:1, borderColor:palette.line, borderRadius:radius.control },
   header:{ backgroundColor:palette.codeBlock },
-  headerCell:{ ...edge, color:palette.fg, fontWeight:"600" as const }, cell:{ ...edge, color:palette.fg },
+  headerCell:{ ...edge(), color:palette.fg, fontWeight:"600" as const }, cell:{ ...edge(), color:palette.fg },
   rowHover:{ backgroundColor:palette.inlineCode }, cellSelected:{ backgroundColor:palette.hover },
   resizeHandle:{ backgroundColor:palette.line },
-};
+});
 
 
 type GridProps = { grid: Grid; label: string; worksheet?: boolean; height?: number; scale?:number; sheet?:OfficeSheet;
@@ -87,28 +88,28 @@ function MergedWorksheet(props:GridProps) {
         vertical?.scrollTo({y:Math.max(0,Math.min(end,next))});
       }
     }}
-    style={{...parts.root,flex:1,minHeight:0,overflow:"hidden"}} focusVisibleStyle={{borderColor:palette.link}}
+    style={{...parts().root,flex:1,minHeight:0,overflow:"hidden"}} focusVisibleStyle={{borderColor:palette.focus}}
     contentStyle={{height:"100%"}}>
     <View style={{flexDirection:"column",width:width(),height:"100%",flexShrink:0}}>
       <View role="row" style={{width:"100%",height:h(),flexShrink:0,backgroundColor:palette.codeBlock}}>
-        <Each of={indices(columns())} key={i => i}>{i => <View role="columnheader" style={{...edge,position:"absolute",
+        <Each of={indices(columns())} key={i => i}>{i => <View role="columnheader" style={{...edge(),position:"absolute",
           left:offsets[i()] * scale(),width:(offsets[i() + 1] - offsets[i()]) * scale(),height:h()}}>
           <WorksheetValue columnHeader column={i()} text={grid.headers[i()]} scale={scale()}/>
         </View>}</Each>
-        <View role="columnheader" style={{...edge,position:"absolute",left:x(),width:rowNumber(),height:h(),zIndex:1}}>
+        <View role="columnheader" style={{...edge(),position:"absolute",left:x(),width:rowNumber(),height:h(),zIndex:1}}>
           <WorksheetValue columnHeader column={0} text={grid.headers[0]} scale={scale()}/>
         </View>
       </View>
       <Scroll ref={ref => { vertical = ref; }} style={{flex:1,width:"100%",minHeight:0}} onScroll={scrollY}>
         <View style={{width:width(),height:grid.rowCount * h()}}>
           <Each of={visible()} key={cell => cellKey(cell.row,cell.column)}>{cell =>
-            <View role="cell" style={{...edge,position:"absolute",top:cell().row * h(),
+            <View role="cell" style={{...edge(),position:"absolute",top:cell().row * h(),
               left:offsets[cell().column] * scale(),width:(offsets[cell().endColumn + 1] - offsets[cell().column]) * scale(),
               height:(cell().endRow - cell().row + 1) * h(),overflow:"hidden"}}>
               <WorksheetValue column={cell().column} text={cell().text}
                 hint={hints.get(cellKey(cell().row + 1,cell().column))} scale={scale()}/>
             </View>}</Each>
-          <Each of={indices(rows())} key={i => i}>{i => <View role="header" style={{...edge,position:"absolute",
+          <Each of={indices(rows())} key={i => i}>{i => <View role="header" style={{...edge(),position:"absolute",
             left:x(),top:i() * h(),width:rowNumber(),height:h(),zIndex:1}}>
             <WorksheetValue column={0} text={String(i() + 1)} scale={scale()}/>
           </View>}</Each>
@@ -157,7 +158,7 @@ export function PreviewGrid(props: GridProps) {
   return <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
     style={{width:"100%",flexDirection:"column",...(props.height === undefined ? {flex:1,minHeight:0} : {height:n(props.height)})}}>
     <DataTable style={{flex:1,minHeight:0}}
-    accessibilityLabel={props.label} styles={parts} fontSize={n(type.chrome)}
+    accessibilityLabel={props.label} styles={parts()} fontSize={n(type.chrome)}
     columns={columns()} data={data().rows} dataStart={data().start} rowCount={grid.rowCount} headerHeight={n(rowHeight)} rowHeight={n(rowHeight)}
     renderCell={props.worksheet ? cell => formatCell(cell.row,cell.column,cell.text) : undefined}
     rowHeader={false} rowSelectable={false} columnSelectable={false} cellSelectable movableColumns={false}

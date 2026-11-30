@@ -2,7 +2,8 @@ import { Text, View, cleanup, effect, keymap, signal } from "nsh";
 import type { InputRef } from "nsh/types";
 import { Input } from "nsh/base";
 import { ChromeButton } from "./PreviewChrome";
-import { palette, radius, space, type } from "./preview-theme";
+import { radius, space, type } from "./preview-theme";
+import { palette } from "./preview-colors";
 
 export type SearchNavigation = {
   query: () => string;
@@ -10,8 +11,8 @@ export type SearchNavigation = {
   register: (move:((step:1 | -1) => void) | undefined) => void;
 };
 
-export const inlineInput = {fontSize:type.chrome,color:palette.fg,backgroundColor:palette.codeBlock,
-  borderWidth:1,borderColor:palette.line,borderRadius:radius.control,height:30,paddingHorizontal:space.sm} as const;
+export const inlineInput = () => ({fontSize:type.chrome,color:palette.fg,backgroundColor:palette.codeBlock,
+  borderWidth:1,borderColor:palette.inputEdge,borderRadius:radius.control,height:30,paddingHorizontal:space.sm} as const);
 
 export function SearchBar(props: {zh:boolean; query:string; current:number; count:number;
   onQuery:(value:string) => void; onMove:(step:1 | -1) => void; onClose:() => void;
@@ -27,7 +28,7 @@ export function SearchBar(props: {zh:boolean; query:string; current:number; coun
     gap:space.xs,borderBottomWidth:1,borderColor:palette.line,backgroundColor:palette.canvas}} role="search">
     <Input accessibilityLabel={zh ? "在页面中查找" : "Find in preview"}
       placeholder={zh ? "查找…" : "Find…"} value={props.query} maxLength={256}
-      onChange={e => props.onQuery(e.value)} submitBehavior="submit" style={{...inlineInput,flex:1,minWidth:48}}
+      onChange={e => props.onQuery(e.value)} submitBehavior="submit" style={{...inlineInput(),flex:1,minWidth:48}}
       focusStyle={{borderColor:palette.focus}}
       onCompositionChange={event => composing.set(event.composing)}
       onFocus={() => { focused.set(true); props.onInputFocus(true); }}

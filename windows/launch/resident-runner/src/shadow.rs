@@ -29,13 +29,19 @@ pub fn run(slot: &str) -> Option<ExitCode> {
     let bundle = unsafe { Bundle::read_trusted(&dir.join("bundle.nshc")) }.ok()?;
     let launch = nsh_engine::updates::launch(bundle,&dir,nsh_engine::support_dir().as_deref());
     let icon=dir.join("icon.ico");
+    // Match the ordinary NSH host's packaged-manifest appearance.
+    let appearance = match manifest["appearance"].as_str() {
+        Some("light") => Appearance::Light,
+        Some("dark") => Appearance::Dark,
+        _ => Appearance::System,
+    };
     let mut logging=nsh_engine::logging::LogOptions::default();
     logging.directory=nsh_engine::logging::log_directory(id,Some(&data_dir),None);
     nsh_engine::logging::install(logging);
     let options=AppOptions {
         app_id:format!("{id}.reserve-{slot}"), title:manifest["name"].as_str()?.into(),
         data_dir:Some(data_dir), asset_base:Some(AssetBase::Directory(launch.assets)),
-        icon:icon.is_file().then_some(icon), single_instance:true, appearance:Appearance::Dark,
+        icon:icon.is_file().then_some(icon), single_instance:true, appearance,
         limits:Limits::standalone(), ..Default::default()
     };
     Some(nsh_platform_windows::run_app(AppSource::Bundle(launch.bundle),options))

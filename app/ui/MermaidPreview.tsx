@@ -1,7 +1,8 @@
 import { Image, Scroll, Text, View } from "nsh";
 import { parseMermaid } from "../markdown-rich";
 import type { Diagram } from "../markdown-rich";
-import { palette, radius, space } from "./preview-theme";
+import { radius, space } from "./preview-theme";
+import { palette } from "./preview-colors";
 
 type Mark = {label:string; x:number; y:number; w:number; h:number; shape?:Diagram["nodes"][number]["shape"]};
 
@@ -85,7 +86,7 @@ function drawing(diagram:Diagram) {
     }
   });
   const {width,height} = panel;
-  const src = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><g stroke="${palette.secondary}" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" fill="none">${paths.join("")}</g></svg>`);
+  const src = (stroke:string) => "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><g stroke="${stroke}" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" fill="none">${paths.join("")}</g></svg>`);
   return {src,width,height,marks};
 }
 
@@ -96,7 +97,7 @@ export function MermaidPreview(props:{code:string; zh:boolean; scale:number; fal
   return <Scroll horizontal accessibilityLabel={props.zh ? "Mermaid 图表" : "Mermaid diagram"}
     style={{width:"100%",height:n(layout.height) + 12,backgroundColor:palette.codeBlock,borderRadius:radius.control}}>
     <View style={{flexDirection:"column",height:n(layout.height),width:n(layout.width)}}>
-      <Image src={layout.src} fadeDuration={0} accessibilityElementsHidden
+      <Image src={layout.src(palette.secondary)} fadeDuration={0} accessibilityElementsHidden
         style={{position:"absolute",top:0,left:0,width:"100%",height:"100%"}}/>
       <Each of={layout.marks}>{mark => <View style={{position:"absolute",top:n(mark().y),left:n(mark().x),
         width:n(mark().w),height:n(mark().h),backgroundColor:mark().shape ? palette.canvas : palette.codeBlock,

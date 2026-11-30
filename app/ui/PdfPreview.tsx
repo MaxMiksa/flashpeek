@@ -12,7 +12,8 @@ import { runnerBudget } from "../load-budget";
 import { visualCompensation, type VisualZoom } from "../preview-zoom";
 import { ChromeButton } from "./PreviewChrome";
 import { inlineInput } from "./SearchBar";
-import { chrome, palette, radius, space, type } from "./preview-theme";
+import { chrome, radius, space, type } from "./preview-theme";
+import { palette } from "./preview-colors";
 import { PdfThumbnailQueue, foregroundPage, nextThumbnail } from "./pdf-thumbnail-queue";
 
 const stack = {width:"100%",flexDirection:"column"} as const;
@@ -388,12 +389,13 @@ export function PdfPreview(props: {
               onPress={() => void jump(page())} selected={page() === frame().page}
               style={{...stack,height:110 * props.scale,alignItems:"center",justifyContent:"center",padding:space.xs,
                 gap:space.xs,backgroundColor:page() === frame().page ? palette.selected : palette.canvas}}
-              hoverStyle={{backgroundColor:palette.hover}} focusVisibleStyle={{backgroundColor:palette.hover}}>
+              hoverStyle={{backgroundColor:page() === frame().page ? palette.selected : palette.hover}}
+              focusVisibleStyle={{outlineWidth:2,outlineStyle:"solid",outlineColor:palette.focus,outlineOffset:-2}}>
               <View style={{height:82 * props.scale,width:"100%",backgroundColor:palette.codeBlock}}>
                 <If when={thumbnails()?.get(page())}>{src => <Image src={src()} fadeDuration={0} accessibilityElementsHidden
                   style={{width:"100%",height:"100%",objectFit:"contain"}}/>}</If>
               </View>
-              <Text style={{color:palette.fg,fontSize:type.small * props.scale}}>{page()}</Text>
+              <Text style={{color:palette.fg,fontSize:type.small * props.scale,fontWeight:page() === frame().page ? "600" : "400"}}>{page()}</Text>
             </Button>}
           </List>}</Each>
           {props.count > bank ? <View style={{flexDirection:"row",justifyContent:"center"}}>
@@ -506,7 +508,7 @@ export function PdfPreview(props: {
       <ChromeButton icon="previous" label={zh ? "上一页" : "Previous page"} shortcut="← / ↑ / Page Up"
         disabled={pageTarget(frame().page, props.count, -1) === null} onPress={() => { void turn(-1); }}/>
       <Input accessibilityLabel={zh ? "跳转页码" : "Go to page"} value={pageInput()} keyboardType="number-pad"
-        style={{...inlineInput,width:48,textAlign:"center",paddingHorizontal:space.xs}} submitBehavior="submit"
+        style={{...inlineInput(),width:48,textAlign:"center",paddingHorizontal:space.xs}} submitBehavior="submit"
         maxLength={10} onChange={event => pageInput.set(event.value)}
         onFocus={() => inputFocused.set(true)} onBlur={() => { inputFocused.set(false); pageInput.set(String(frame().page)); }}
         onSubmit={({text}) => {

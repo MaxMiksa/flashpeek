@@ -6,7 +6,8 @@ import { runnerBudget } from "../load-budget";
 import type { OfficeDirectory } from "../office-directory";
 import { officePosition, officeReader, sheetIndex, type OfficeFragment, type OfficePage } from "../office-reader";
 import { ChromeButton, ChromeTextButton } from "./PreviewChrome";
-import { chrome, palette, radius, space, type } from "./preview-theme";
+import { chrome, radius, space, type } from "./preview-theme";
+import { palette } from "./preview-colors";
 
 type Props = {
   directory:OfficeDirectory; request:string; first:OfficeFragment; zh:boolean; scale:number;
@@ -58,8 +59,9 @@ export function OfficeSessionPreview(props:Props) {
         onPress={() => select(sheets ? sheetIndex(i(),0) : i()+1)}
         style={{minHeight:n(40),padding:n(space.sm),justifyContent:"center",borderRadius:radius.control,
           backgroundColor:position().group === i() ? palette.selected : palette.canvas}}
-        hoverStyle={{backgroundColor:palette.hover}} focusVisibleStyle={{outlineWidth:2,outlineStyle:"solid",outlineColor:palette.focus}}>
-        <Text style={{color:palette.fg,fontSize:n(type.chrome),numberOfLines:2}}>{`${i()+1} · ${name(i())}`}</Text>
+        hoverStyle={{backgroundColor:position().group === i() ? palette.selected : palette.hover}}
+        focusVisibleStyle={{outlineWidth:2,outlineStyle:"solid",outlineColor:palette.focus,outlineOffset:-2}}>
+        <Text style={{color:palette.fg,fontSize:n(type.chrome),fontWeight:position().group === i() ? "600" : "400",numberOfLines:2}}>{`${i()+1} · ${name(i())}`}</Text>
       </Button>}
     </List> : null}
     <View style={{flex:1,minWidth:0,minHeight:0,flexDirection:"column"}}>

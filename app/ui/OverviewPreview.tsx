@@ -17,11 +17,11 @@ import type { OverviewSort } from "../preview-preferences";
 import { ChromeTextButton, Icon, OverviewSortControl, PreviewNotice, PreviewStatus } from "./PreviewChrome";
 import { ImagePreview, MediaPreview, PdfPreview, MarkdownPreview, prepareImage, prepareVisuals } from "../preview-features";
 import { canParseMarkdownForSearch, markdownOptions } from "../markdown-preview-plan";
-import { markdownStyles } from "./preview-theme";
 import { noticeReason } from "../preview-notice";
 import type { VisualZoom } from "../preview-zoom";
 import type { SearchNavigation } from "./SearchBar";
-import { chrome, palette, space, type } from "./preview-theme";
+import { chrome, space, type } from "./preview-theme";
+import { markdownStyles, palette } from "./preview-colors";
 
 
 function modified(ms: number) {
@@ -31,18 +31,18 @@ function modified(ms: number) {
 
 const column = {flexDirection:"column",width:"100%"} as const;
 const stack = {...column,flex:1,minHeight:0} as const;
-const rowStyle = { width:"100%", minHeight:32, paddingHorizontal:space.lg, flexDirection:"row", alignItems:"center", gap:space.sm,
-  borderBottomWidth:1, borderColor:palette.line } as const;
-const nameStyle = {flex:1,minWidth:0,fontSize:type.chrome,color:palette.fg,numberOfLines:1,textOverflow:"ellipsis-middle"} as const;
-const sizeStyle = {flexShrink:0,textAlign:"right",fontSize:type.chrome,color:palette.secondary,numberOfLines:1,
-  fontVariant:["tabular-nums"] as ["tabular-nums"]} as const;
+const rowStyle = () => ({ width:"100%", minHeight:32, paddingHorizontal:space.lg, flexDirection:"row", alignItems:"center", gap:space.sm,
+  borderBottomWidth:1, borderColor:palette.line } as const);
+const nameStyle = {flex:1,minWidth:0,fontSize:type.chrome,numberOfLines:1,textOverflow:"ellipsis-middle"} as const;
+const sizeStyle = () => ({flexShrink:0,textAlign:"right",fontSize:type.chrome,color:palette.secondary,numberOfLines:1,
+  fontVariant:["tabular-nums"] as ["tabular-nums"]} as const);
 const columns = {size:76,packed:76,modified:132};
-const meta = (key:keyof typeof columns, scale:number) => ({...sizeStyle,width:columns[key] * scale,fontSize:type.chrome * scale});
+const meta = (key:keyof typeof columns, scale:number) => ({...sizeStyle(),width:columns[key] * scale,fontSize:type.chrome * scale});
 
 function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boolean;
   active:boolean; scale:number; metaScale:number; packed:boolean; wide:boolean; onOpen?:() => void; busy:boolean}) {
   const folder = props.kind === "folder";
-  const rowMetrics = () => ({...rowStyle,minHeight:32 * props.scale,paddingHorizontal:space.lg * props.scale,gap:space.sm * props.scale});
+  const rowMetrics = () => ({...rowStyle(),minHeight:32 * props.scale,paddingHorizontal:space.lg * props.scale,gap:space.sm * props.scale});
   const labels = () => [
     props.row().cloud ? (props.zh ? "云端" : "Cloud") : "",
     props.row().link ? (props.zh ? "链接" : "Link") : "",
@@ -51,7 +51,7 @@ function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boole
   const cells = () => <>
     <View style={{flex:1,minWidth:0,flexDirection:"row",alignItems:"center",gap:space.sm * props.metaScale}}>
       <Icon name={props.row().directory ? "folder" : "file"} size={16 * props.metaScale}/>
-      <Text style={{...nameStyle,fontSize:type.chrome * props.scale}}>{props.row().name}</Text>
+      <Text style={{...nameStyle,color:palette.fg,fontSize:type.chrome * props.scale,fontWeight:props.active ? "600" : "400"}}>{props.row().name}</Text>
       {props.wide && labels() ? <Text style={{fontSize:type.small * props.metaScale,color:palette.secondary,numberOfLines:1}}>{labels()}</Text> : null}
       {props.wide && props.row().encrypted ? <Icon name="lock" size={14 * props.metaScale}/> : null}
     </View>
@@ -62,11 +62,11 @@ function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boole
   </>;
   return props.onOpen ?
     <Button accessibilityLabel={(props.zh ? "预览 " : "Preview ") + props.row().name} onPress={props.onOpen}
-      disabled={props.busy}
-      style={{...rowMetrics(),backgroundColor:props.active ? palette.highlight : palette.transparent}}
-      hoverStyle={{backgroundColor:palette.hover}} activeStyle={{backgroundColor:palette.pressed}}
-      focusVisibleStyle={{backgroundColor:palette.hover}}>{cells()}</Button> :
-    <View style={{...rowMetrics(),backgroundColor:props.active ? palette.highlight : palette.transparent}} role="row"
+      disabled={props.busy} selected={props.active}
+      style={{...rowMetrics(),backgroundColor:props.active ? palette.selected : palette.transparent}}
+      hoverStyle={{backgroundColor:props.active ? palette.selected : palette.hover}} activeStyle={{backgroundColor:palette.pressed}}
+      focusVisibleStyle={{outlineWidth:2,outlineStyle:"solid",outlineColor:palette.focus,outlineOffset:-2}}>{cells()}</Button> :
+    <View style={{...rowMetrics(),backgroundColor:props.active ? palette.selected : palette.transparent}} role="row"
       accessibilityHint={[labels(),props.row().encrypted ? (props.zh ? "已加密" : "Encrypted") : ""].filter(Boolean).join(" · ") || undefined}>
       {cells()}
     </View>;
@@ -321,7 +321,7 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
           borderBottomWidth:1,borderColor:palette.line}}>
           <ChromeTextButton scale={props.scale} label={zh ? "返回压缩包目录" : "Back to archive"}
             onPress={() => { entryEditor = undefined; entry.set(undefined); }}/>
-          <Text style={{...nameStyle,fontSize:sp(type.chrome)}}>{item.name}</Text>
+          <Text style={{...nameStyle,color:palette.fg,fontSize:sp(type.chrome)}}>{item.name}</Text>
         </View>
         {inner() ? null : item.nested ? <NestedPreview railWidth={props.railWidth} onSidebar={props.onSidebar} file={item.nested} scale={props.scale} visualZoom={props.visualZoom}
           openingSize={childSize()} keyboard={() => !props.searchOpen} onActionFocus={props.onActionFocus}
@@ -345,10 +345,10 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
     <View accessibilityElementsHidden={!displayingRows()} style={{...stack,display:displayingRows() ? "flex" : "none"}}>
     <View style={{width:"100%",flexDirection:"row",justifyContent:"space-between",alignItems:"center",
       height:38 * metaScale(),flexShrink:0,gap:space.sm,paddingHorizontal:sp(space.lg)}}>
-      <Text accessibilityLabel={summary()} style={{...nameStyle,textOverflow:"ellipsis",fontSize:type.chrome * metaScale()}}>{summary()}</Text>
+      <Text accessibilityLabel={summary()} style={{...nameStyle,color:palette.fg,textOverflow:"ellipsis",fontSize:type.chrome * metaScale()}}>{summary()}</Text>
       <OverviewSortControl sort={props.sort} zh={zh} scale={metaScale()} onSort={props.onSort}/>
     </View>
-    <View role="row" style={{...rowStyle,minHeight:sp(32),flexShrink:0,gap:sp(space.sm),paddingHorizontal:sp(space.lg),
+    <View role="row" style={{...rowStyle(),minHeight:sp(32),flexShrink:0,gap:sp(space.sm),paddingHorizontal:sp(space.lg),
       backgroundColor:palette.codeBlock,borderTopWidth:1}}>
       <Text role="columnheader" style={{...nameStyle,color:palette.secondary,fontSize:type.chrome * metaScale()}}>{folder ?
         (zh ? "名称" : "Name") : (zh ? "路径" : "Path")}</Text>
@@ -422,7 +422,7 @@ function NestedPreview(props:{railWidth:number; onSidebar:(width:number) => void
   cleanup(() => props.onSearchEditor(undefined));
   return <View style={stack}>
     <View accessibilityElementsHidden={props.searchOpen} style={{...stack,display:props.searchOpen ? "none" : "flex"}}>
-      <MarkdownPreview keyboard={() => /\.pptx$/i.test(f.name) && !props.searchOpen} headerInset={0} railWidth={props.railWidth} onSidebar={props.onSidebar} body={f.body!} styles={markdownStyles} office workbook={/\.xlsx?$/i.test(f.name)}
+      <MarkdownPreview keyboard={() => /\.pptx$/i.test(f.name) && !props.searchOpen} headerInset={0} railWidth={props.railWidth} onSidebar={props.onSidebar} body={f.body!} styles={markdownStyles()} office workbook={/\.xlsx?$/i.test(f.name)}
         worksheets={/\.xlsx?$/i.test(f.name) ? workbookIndex(f) : undefined}
         zh={f.zh} request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides}
         scale={props.scale} openingSize={props.openingSize} onReady={() => {}} onActionFocus={props.onActionFocus}/>
