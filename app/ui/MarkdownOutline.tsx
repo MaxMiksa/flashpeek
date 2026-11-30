@@ -1,13 +1,13 @@
 import { computed, effect, List, reduceMotion, signal, Text, untracked, View } from "nsh";
+import type { ListRef } from "nsh";
 import { Button } from "nsh/base";
-import { buildMarkdownOutline, visibleOutlineRows, type OutlineRow } from "../markdown-outline-tree";
-import type { OutlineEntry } from "../markdown-preview-plan";
-import { chrome, motion, outline, palette, radius, space, type } from "./preview-theme";
+import { outlineFollowPosition, outlineIndexAt, visibleOutlineRows, type OutlineRow } from "../markdown-outline-tree";
+import { markdownOutlineGeometry } from "../preview-layout";
+import { chrome, motion, outline, palette, radius, type } from "./preview-theme";
 
 const rowHeight = chrome.control;
 const middle = rowHeight / 2;
-const disclosureWidth = space.lg + space.xs;
-const indent = space.md;
+const {disclosureWidth,indent,padding,labelRight} = markdownOutlineGeometry;
 const guideX = (depth: number) => depth * indent + disclosureWidth / 2;
 const guideWidth = outline.guideWidth;
 const nodeSlot = {width:disclosureWidth,flexShrink:0,alignItems:"center",justifyContent:"center"} as const;
@@ -17,12 +17,12 @@ const focus = {outlineColor:palette.focus,outlineStyle:"solid",outlineWidth:2,ou
 const fade = () => ({transitionProperty:"background-color",
   transitionDuration:reduceMotion() ? 0 : motion.hide,transitionTimingFunction:motion.easeOut});
 
-function OutlineDot(props: { depth: number; halo?: boolean }) {
+function OutlineDot(props: { depth: number; halo?: boolean; active: boolean }) {
   return <View accessibilityElementsHidden style={{width:outline.halo,height:outline.halo,borderRadius:outline.halo / 2,
     alignItems:"center",justifyContent:"center",pointerEvents:"none",
     backgroundColor:props.halo ? palette.outlineHalo : palette.transparent,...fade()}}>
     <View style={{width:outline.dot,height:outline.dot,borderRadius:outline.dot / 2,
-      backgroundColor:headingColor(props.depth)}}/>
+      backgroundColor:props.active ? palette.link : headingColor(props.depth),...fade()}}/>
   </View>;
 }
 
@@ -50,11 +50,25 @@ function BranchGuides(props: { row: OutlineRow; expanded: boolean; hovered?: Out
   </View>;
 }
 
-export function MarkdownOutline(props: { entries: OutlineEntry[]; open: boolean; width: number; top: number; zh: boolean;
+export function MarkdownOutline(props: { tree: readonly OutlineRow[]; activeSection?: number; open: boolean; width: number; top: number; zh: boolean;
   onJump: (section: number) => void; onActionFocus: (focused: boolean) => void }) {
-  const tree = computed(() => buildMarkdownOutline(props.entries));
   const collapsed = signal<ReadonlySet<number>>(new Set());
-  const rows = computed(() => visibleOutlineRows(tree(),collapsed()));
+  const rows = computed(() => visibleOutlineRows(props.tree,collapsed()));
+  const activeIndex = computed(() => props.activeSection === undefined ? -1 : outlineIndexAt(rows(),props.activeSection));
+  const viewportHeight = signal(0);
+  const list = signal<ListRef | undefined>(undefined);
+  effect(() => {
+    const index = activeIndex(), height = viewportHeight(), visible = rows();
+    const current = list();
+    if (!props.open || !current || index < 0 || height <= 0 || visible.length * rowHeight + padding * 2 <= height) return;
+    let live = true;
+    void current.measureScrollPosition().then(position => {
+      if (!live || !position || list() !== current) return;
+      const viewPosition = outlineFollowPosition(index,position,height,rowHeight);
+      if (viewPosition !== undefined) current.scrollToIndex({index,viewPosition,animated:!reduceMotion()});
+    }).catch(() => {});
+    return () => { live = false; };
+  });
   const hoveredRow = signal<OutlineRow | undefined>(undefined);
   const clearHover = () => hoveredRow.set(undefined);
   effect(() => {
@@ -73,12 +87,14 @@ export function MarkdownOutline(props: { entries: OutlineEntry[]; open: boolean;
   return <View style={{width:props.width,maxWidth:"40%",flexShrink:0,flexDirection:"column",
     paddingTop:props.top,borderRightWidth:props.width ? 1 : 0,borderColor:palette.line}}>
     <If when={props.open}>
-      <List each={rows()} keyExtractor={row => String(row.section)} estimatedItemSize={rowHeight}
+      <List ref={list.set} each={rows()} keyExtractor={row => String(row.section)} estimatedItemSize={rowHeight}
         role="list" accessibilityLabel={props.zh ? "Markdown 大纲" : "Markdown outline"}
         onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
+        onLayout={({bounds}) => viewportHeight.set(bounds.size.height)}
         onMouseLeave={clearHover} onScroll={clearHover}
-        style={{flex:1,marginTop:chrome.control,overflow:"hidden"}} contentStyle={{padding:space.xs}}>
-        {row => {
+        style={{flex:1,minHeight:0,marginTop:chrome.control,overflow:"hidden"}} contentStyle={{padding}}>
+        {(row,index) => {
+          const active = () => index() === activeIndex();
           const folded = () => row().hasChildren && collapsed().has(row().section);
           const expanded = () => row().hasChildren && !folded();
           const disclosureLabel = () => expanded() ? (props.zh ? `收起 ${row().label}` : `Collapse ${row().label}`) :
@@ -87,21 +103,17 @@ export function MarkdownOutline(props: { entries: OutlineEntry[]; open: boolean;
           return <View onMouseEnter={hover} onMouseMove={hover}
             onMouseLeave={() => { if (hoveredRow() === row()) clearHover(); }}
             style={{height:rowHeight,flexDirection:"row",paddingLeft:row().depth * indent}}>
-            <View accessibilityElementsHidden style={{position:"absolute",top:0,left:0,right:0,bottom:0,
-              pointerEvents:"none",borderRadius:radius.control,
-              backgroundColor:hoveredRow() === row() ? palette.outlineHover : palette.transparent,...fade()}}/>
             <BranchGuides row={row()} expanded={expanded()} hovered={hoveredRow()}/>
-            <If when={row().hasChildren} else={<View style={nodeSlot}><OutlineDot depth={row().depth}/></View>}>
+            <If when={row().hasChildren} else={<View style={nodeSlot}><OutlineDot depth={row().depth} active={active()}/></View>}>
               <Button accessibilityLabel={disclosureLabel()} onPress={() => toggle(row().section)}
-                style={{...nodeSlot,borderRadius:radius.control,backgroundColor:palette.transparent,...fade()}}
-                hoverStyle={{backgroundColor:palette.outlineHover}} activeStyle={pressed} focusVisibleStyle={focus}>
-                <OutlineDot depth={row().depth} halo={folded()}/>
+                style={{...nodeSlot,borderRadius:radius.control}} activeStyle={pressed} focusVisibleStyle={focus}>
+                <OutlineDot depth={row().depth} halo={folded()} active={active()}/>
               </Button>
             </If>
-            <Button accessibilityLabel={row().label} onPress={() => props.onJump(row().section)}
-              style={{flex:1,minWidth:0,paddingLeft:0,paddingRight:space.xs,justifyContent:"center",borderRadius:radius.control}}
+            <Button accessibilityLabel={row().label} selected={active()} onPress={() => props.onJump(row().section)}
+              style={{flex:1,minWidth:0,paddingLeft:0,paddingRight:labelRight,justifyContent:"center",borderRadius:radius.control}}
               activeStyle={pressed} focusVisibleStyle={focus}>
-              <Text style={{color:headingColor(row().depth),
+              <Text style={{color:active() ? palette.fg : headingColor(row().depth),fontWeight:active() ? "600" : "400",
                 fontSize:type.chrome,numberOfLines:1}}>{row().label}</Text>
             </Button>
           </View>;

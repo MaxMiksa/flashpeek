@@ -1,17 +1,18 @@
-import { batch, cleanup, effect, keymap, Image, List, reduceMotion, Scroll, signal, Text, View } from "nsh";
+import { batch, cleanup, computed, effect, keymap, Image, List, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import type { Bounds, ListRef, ScrollEvent } from "nsh";
 import { Button, Editor, TextView } from "nsh/base";
 import type { EditorRef, TextViewCustomNode, TextViewImage, TextViewStyles, TextViewTable } from "nsh/base";
 import { autoOpenOutline, firstMarkdownFrame, inlineLabel, markdownOptions, plainBlockName, plainBlockText,
   sectionSize, stageMarkdownPreview, tableBlockName, type OutlineEntry, type Section } from "./markdown-preview-plan";
 import { markdownLineCount, markdownRowAt, markdownRowLines, placeMarkdownEditor, type MarkdownPositionReader } from "./markdown-reading-position";
+import { activeMarkdownSection, buildMarkdownOutline } from "./markdown-outline-tree";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
 import { diagramBlock, prepareRichMarkdown, slideSections } from "./markdown-rich";
 import type { OfficeImage, OfficeSheet, OfficeSlide } from "./preview-content";
 import type { OfficeDirectory } from "./office-directory";
 import { OfficeSessionPreview } from "./ui/OfficeSessionPreview";
-import { documentExceedsViewports, embeddedGridHeight } from "./preview-layout";
+import { documentExceedsViewports, embeddedGridHeight, markdownOutlineWidth } from "./preview-layout";
 import { worksheetPreview, type ColumnWindow, type Worksheet } from "./worksheet-preview";
 import { runnerBudget } from "./load-budget";
 import { ChromeButton } from "./ui/PreviewChrome";
@@ -23,6 +24,7 @@ import { chrome, palette, radius, space, type } from "./ui/preview-theme";
 const stack = {flexDirection:"column",width:"100%"} as const;
 const viewport = { ...stack,flex:1,minHeight:0 };
 const readingInset = space.xl;
+const outlineJumpQuietMs = 160;
 const column = { width: "100%" } as const;
 const plainViewport = { ...column, minWidth: 0, height: 200, backgroundColor: palette.codeBlock };
 const officeOptions = { ...markdownOptions, links: false, math: false };
@@ -128,8 +130,21 @@ function ReadingPreview(props: PreviewProps) {
   const shortDocument = signal<ReturnType<typeof TextView.parse> | undefined>(undefined);
   const sections = signal<Section[]>([]);
   const outline = signal<OutlineEntry[]>([]);
+  const outlineTree = computed(() => buildMarkdownOutline(outline()));
+  const outlineWidth = computed(() => markdownOutlineWidth(outlineTree()));
+  const activeSection = signal<number | undefined>(undefined);
   const open = signal(false);
-  const toggle = (value:boolean) => { open.set(value); props.onSidebar?.(value ? 196 : 0); };
+  const toggle = (value:boolean) => {
+    batch(() => {
+      open.set(value);
+      if (!value) activeSection.set(undefined);
+    });
+    if (!value) {
+      jumpRevision++;
+      releaseOutlineJump();
+    }
+    props.onSidebar?.(value ? outlineWidth() : 0);
+  };
   cleanup(() => { if (open()) props.onSidebar?.(0); });
   const onOutline = props.onOutline;
   if (onOutline) effect(() => {
@@ -148,6 +163,69 @@ function ReadingPreview(props: PreviewProps) {
   let restored = !targetLine;
   let restoredAt: { index:number; offset:number } | null = null;
   const rowHeights = new WeakMap<Section,number>();
+  const headerInset = () => props.headerInset ?? chrome.height;
+  const estimatedRowHeight = () => zoom(readingPosition ? 54 : sectionSize * 24);
+  let spyFrame: number | undefined;
+  let spyMeasuring = false, spyQueued = false, disposed = false;
+  let jumpTimer: ReturnType<typeof setTimeout> | undefined;
+  let jumpRevision = 0;
+  function releaseOutlineJump() {
+    clearTimeout(jumpTimer);
+    jumpTimer = undefined;
+  }
+  function deferOutlineSpy() {
+    clearTimeout(jumpTimer);
+    jumpTimer = setTimeout(releaseOutlineJump,outlineJumpQuietMs);
+  }
+  function spyAllowed() {
+    return !disposed && restored && open() && mode() === "formatted" && jumpTimer === undefined;
+  }
+  function scheduleOutlineSpy() {
+    if (!spyAllowed() || spyFrame !== undefined) return;
+    if (spyMeasuring) { spyQueued = true; return; }
+    spyFrame = requestAnimationFrame(() => {
+      spyFrame = undefined;
+      const current = list, revision = jumpRevision;
+      if (!current || !spyAllowed()) return;
+      spyMeasuring = true;
+      void current.measureScrollPosition().then(position => {
+        if (!position || list !== current || revision !== jumpRevision || !spyAllowed()) return;
+        const rows = sections();
+        if (!rows[position.index]) return;
+        activeSection.set(activeMarkdownSection(outline(),position,headerInset() + space.md,rows.length,
+          index => rowHeights.get(rows[index]) || estimatedRowHeight(), index => zoom(rows[index].inset)));
+      }).catch(() => {}).finally(() => {
+        spyMeasuring = false;
+        if (spyQueued) { spyQueued = false; scheduleOutlineSpy(); }
+      });
+    });
+  }
+  function onReadingScroll() {
+    // A title click selects its destination immediately. Ignore intermediate sections while it scrolls there.
+    if (jumpTimer !== undefined) deferOutlineSpy();
+    else scheduleOutlineSpy();
+  }
+  function jumpToSection(index:number) {
+    if (!list) return;
+    jumpRevision++;
+    deferOutlineSpy();
+    activeSection.set(index);
+    list.scrollToIndex({index,animated:!reduceMotion(),viewPosition:0,
+      viewOffset:headerInset() + space.xs - zoom(sections()[index].inset)});
+  }
+  effect(() => {
+    if (!open() || mode() !== "formatted") return;
+    // Recheck when the overlay or document scale moves the readable edge without a scroll event.
+    headerInset();
+    estimatedRowHeight();
+    outline();
+    scheduleOutlineSpy();
+  });
+  cleanup(() => {
+    disposed = true;
+    cancelAnimationFrame(spyFrame);
+    releaseOutlineJump();
+  });
   readingPosition?.register(async () => {
     if (!restored) return targetLine;
     const current = mode();
@@ -207,7 +285,10 @@ function ReadingPreview(props: PreviewProps) {
     });
   }
   function recordRow(section: Section, index:number, height:number) {
-    rowHeights.set(section,height);
+    if (rowHeights.get(section) !== height) {
+      rowHeights.set(section,height);
+      scheduleOutlineSpy();
+    }
     if (restored || restoreFrame !== undefined || initialRow?.index !== index || height <= 0) return;
     const inset = zoom(section.inset);
     const y = inset + initialRow.fraction * Math.max(1,height - inset);
@@ -217,7 +298,7 @@ function ReadingPreview(props: PreviewProps) {
       if (mode() !== "formatted" || !list) return;
       list.scrollToIndex({index,viewOffset:(props.headerInset ?? chrome.height) - y,animated:false});
       void list.measureScrollPosition().then(position => { restoredAt = position; })
-        .catch(() => {}).finally(() => { restored = true; });
+        .catch(() => {}).finally(() => { restored = true; scheduleOutlineSpy(); });
     });
   }
   function hydrate() {
@@ -330,15 +411,17 @@ function ReadingPreview(props: PreviewProps) {
     }
     return <View style={{...viewport,flexDirection:"row"}} selectable onLayout={reported === undefined ? ready : undefined}>
       <If when={outline().length > 0}>
-        <MarkdownOutline entries={outline()} zh={props.zh} onActionFocus={props.onActionFocus}
-          open={open()} width={zoom(props.railWidth ?? (open() ? 196 : 0))} top={props.headerInset ?? chrome.height}
-          onJump={index => list?.scrollToIndex({index,animated:!reduceMotion(),viewPosition:0})}/>
+        <MarkdownOutline tree={outlineTree()} activeSection={activeSection()} zh={props.zh} onActionFocus={props.onActionFocus}
+          open={open()} width={zoom(props.railWidth ?? (open() ? outlineWidth() : 0))} top={headerInset()}
+          onJump={jumpToSection}/>
       </If>
-      <List ref={ref => { list = ref; }} each={sections()} estimatedItemSize={zoom(readingPosition ? 54 : sectionSize * 24)}
+      <List ref={ref => { list = ref; }} testID="markdown-reading" each={sections()} estimatedItemSize={estimatedRowHeight()}
+        onScroll={open() ? onReadingScroll : undefined} onWheel={open() ? releaseOutlineJump : undefined}
+        onScrollDragStart={open() ? releaseOutlineJump : undefined}
         initialScrollIndex={initialRow?.index}
         contentOffset={initialRow ? undefined : { y:firstOffset }} style={{flex:1,minWidth:0,minHeight:0}} contentStyle={{paddingTop:(props.headerInset ?? chrome.height) + (outline().length ? chrome.control : 0) + zoom(space.sm),paddingBottom:zoom(space.reading)}}>
         {(section,index) => <View style={{...stack,alignItems:"center",paddingHorizontal:zoom(readingInset),paddingTop:zoom(section().inset)}}
-          onLayout={readingPosition ? ({bounds}) => recordRow(section(),index(),bounds.size.height) : undefined}>
+          onLayout={readingPosition || outline().length ? ({bounds}) => recordRow(section(),index(),bounds.size.height) : undefined}>
           <TextView document={section().document} links={links} selectable style={column}
             styles={styles()} renderCustom={renderCustom} renderImage={images ? renderImage : undefined}/>
         </View>}

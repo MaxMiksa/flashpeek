@@ -39,6 +39,42 @@ export function visibleOutlineRows(rows: readonly OutlineRow[], collapsed: Reado
   return visible;
 }
 
+export function outlineIndexAt(rows: readonly OutlineEntry[], section: number) {
+  let lo = 0, hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid].section <= section) lo = mid + 1;
+    else hi = mid;
+  }
+  // For a hidden heading, the preceding visible row is its closest visible ancestor.
+  return lo - 1;
+}
+
+type ListPosition = { index:number; offset:number };
+
+export function activeMarkdownSection(outline: readonly OutlineEntry[], position: ListPosition,
+    readingEdge:number, rowCount:number, heightAt:(index:number) => number, insetAt:(index:number) => number) {
+  let {index,offset} = position;
+  offset += readingEdge;
+  while (index + 1 < rowCount) {
+    const height = heightAt(index);
+    if (height <= 0 || offset < height) break;
+    offset -= height;
+    index++;
+  }
+  // The list's top padding is inside the viewport; a heading opening the document is already being read.
+  if (index === 0 && position.offset < 0 && outline[0]?.section === 0) return 0;
+  const section = offset < insetAt(index) ? index - 1 : index;
+  return outline[outlineIndexAt(outline,section)]?.section;
+}
+
+export function outlineFollowPosition(index:number, position:ListPosition, viewportHeight:number, rowHeight:number) {
+  const top = (index - position.index) * rowHeight - position.offset;
+  if (top < -0.5) return 0;
+  if (top + rowHeight > viewportHeight + 0.5) return 1;
+  return undefined;
+}
+
 export function continuingGuideDepths(row: OutlineRow): number[] {
   const depths: number[] = [];
   for (let ancestor = row.parent; ancestor?.parent; ancestor = ancestor.parent)

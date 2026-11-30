@@ -1,5 +1,5 @@
 import { markdownTableColumns } from "./markdown-table";
-import { chrome, space } from "./ui/preview-theme";
+import { chrome, space, type } from "./ui/preview-theme";
 
 type Size = { width: number; height: number };
 type Document = { body: string; markdown: boolean; lineNumbers: boolean; footer?: number };
@@ -49,6 +49,23 @@ function estimatedWidth(line: string, em: number, mono: boolean, stopAt: number)
     if (units * em >= stopAt) return stopAt;
   }
   return units * em;
+}
+
+export const markdownOutlineGeometry = {
+  indent:space.lg, disclosureWidth:space.lg + space.xs, padding:space.xs, labelRight:space.sm,
+};
+
+export function markdownOutlineWidth(rows: readonly { label:string; depth:number }[]) {
+  const {indent,disclosureWidth,padding,labelRight} = markdownOutlineGeometry;
+  const maxWidth = 294;
+  let width = 196;
+  for (const {label,depth} of rows) {
+    const inset = depth * indent + disclosureWidth + padding * 2 + labelRight + space.sm + 1;
+    // Reserve space for the scrollbar and measure conservatively for the active semibold label.
+    width = Math.max(width,Math.ceil(inset + estimatedWidth(label,type.chrome * 1.04,false,maxWidth - inset)));
+    if (width >= maxWidth) return maxWidth;
+  }
+  return width;
 }
 
 type Block = { width: number; extraWidth: number; row: number; spacing: number; repeat: number; noWrap: boolean };

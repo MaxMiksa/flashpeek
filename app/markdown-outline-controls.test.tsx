@@ -18,3 +18,27 @@ test("Markdown outline folds nested branches independently of document jumps", a
   await app.press("Writing PR descriptions");
   await app.waitFor("Document: 8");
 });
+
+test("the reading position selects and reveals outline rows, including a folded ancestor", async () => {
+  const app = await open("./test-fixtures/MarkdownOutlinePreview.tsx",{
+    platform:"windows",width:650,height:380,reducedMotion:true,host:{params:{scrollSpy:true}},
+  });
+  const root = "Beginning: a chapter with a deliberately very long heading";
+  const rail = "label:Markdown outline";
+  const selected = (label:string) => app.accessibility(`label:${label}`)?.selected === true;
+  await app.waitUntil(() => selected(root));
+  expect(app.layout(rail)!.width).toBeGreaterThan(196);
+  expect(app.layout(rail)!.width).toBeLessThanOrEqual(650 * 0.4);
+  await app.press("label:Section 8");
+  await app.wait(200);
+  expect(selected("Section 8")).toBe(true);
+  await app.scroll("id:markdown-reading",1050);
+  const later = Array.from({length:9},(_,i) => `Section ${11 + i}`);
+  await app.waitUntil(() => later.some(label => {
+    const layout = app.layout(`label:${label}`);
+    return layout && !layout.clipped && selected(label);
+  }));
+  await app.scroll(rail,-320);
+  await app.press(`Collapse ${root}`);
+  await app.waitUntil(() => selected(root));
+});
