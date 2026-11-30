@@ -69,6 +69,10 @@ jobs:
           if ($binary.Count -ne 1) { throw 'Expected exactly one NSH SDK bin/nsh.exe.' }
           "NSH_EXE=$($binary[0].FullName)" >> $env:GITHUB_ENV
       - name: Run type checking and Windows native tests
+        env:
+          # Server 2025 does not ship the WIC WebP extension. The tests still
+          # fail unless both the direct worker and COM confirm it is absent.
+          FLASHPEEK_CI_ALLOW_MISSING_WEBP: "1"
         shell: powershell
         run: .\scripts\Test-Preview.ps1 -NshExe "$env:NSH_EXE"
       - name: Build the portable distribution

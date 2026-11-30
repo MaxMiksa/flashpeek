@@ -94,7 +94,10 @@ internal static partial class RequestTests
         }
     }
 
-    private static string DiagnoseWebpCodec(string fixture, string source, string worker, out bool classMissing)
+    private static bool AllowMissingHostedWebpCodec() =>
+        Environment.GetEnvironmentVariable("FLASHPEEK_CI_ALLOW_MISSING_WEBP") == "1";
+
+    private static string DiagnoseWebpCodec(string fixture, string source, string worker, string mode, out bool classMissing)
     {
         // Microsoft distributes the WebP WIC decoder as an extension; a Server
         // runner can lack the registered COM class. Independently activate the
@@ -114,7 +117,7 @@ internal static partial class RequestTests
         string output = Path.Combine(fixture, "webp-diagnostic.png");
         try
         {
-            using (var process = Process.Start(new ProcessStartInfo(worker, "webp-first \"" + source + "\" \"" + output + "\"") {
+            using (var process = Process.Start(new ProcessStartInfo(worker, mode + " \"" + source + "\" \"" + output + "\"") {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 WorkingDirectory = Path.GetDirectoryName(worker)
             }))
@@ -171,8 +174,8 @@ internal static partial class RequestTests
             if (!data.TryGetValue("visualSource", out view) || !(view is Dictionary<string, object>))
             {
                 bool classMissing;
-                string diagnostic = DiagnoseWebpCodec(fixture, source, worker, out classMissing);
-                if (pass == 0 && classMissing)
+                string diagnostic = DiagnoseWebpCodec(fixture, source, worker, "webp-first", out classMissing);
+                if (pass == 0 && classMissing && AllowMissingHostedWebpCodec())
                 {
                     RequireNotice(data, "failed", "invalid-image");
                     Console.WriteLine("Animated WebP decode, alpha, and cache checks not exercised: both WIC and the worker report the decoder class is unregistered. " + diagnostic);
@@ -203,7 +206,7 @@ internal static partial class RequestTests
             var data = ReadSessionFile(request, "request.previewreq");
             Require(data.ContainsKey("image") && !data.ContainsKey("visualSource"), "a single-frame GIF never stages a duplicate");
         }
-        Console.WriteLine("RAW explicit quality/fallback and animated WebP cold/cache/version regressions passed.");
+        Console.WriteLine("RAW fallback and media loading checks completed; see above for any unavailable WebP coverage.");
     }
 
     private static void CheckRawAndFont(string fixture, string root, string worker)

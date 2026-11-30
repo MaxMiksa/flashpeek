@@ -1008,7 +1008,21 @@ internal static partial class RequestTests
                 using (PreviewRequest.Stage(image, root, worker, begin: _ => { CheckPlaceholder(root); began = true; }))
                 {
                     var data = ReadRequest(root);
-                    Require(began && ((string)data["image"]).EndsWith(image == ico ? ".png" : ".jpg") &&
+                    object raster;
+                    if (!data.TryGetValue("image", out raster) && image == webp)
+                    {
+                        bool classMissing;
+                        string diagnostic = DiagnoseWebpCodec(media, webp, worker, "webp", out classMissing);
+                        if (classMissing && AllowMissingHostedWebpCodec())
+                        {
+                            Require(began, "WebP used the shared prelaunch protocol");
+                            RequireNotice(data, "failed", "invalid-image");
+                            Console.WriteLine("Static WebP decode not exercised: WIC class is unregistered. " + diagnostic);
+                            continue;
+                        }
+                        Require(false, "static WebP staging failed: " + diagnostic + "; " + new JavaScriptSerializer().Serialize(data));
+                    }
+                    Require(began && raster is string && ((string)raster).EndsWith(image == ico ? ".png" : ".jpg") &&
                         (int)data["width"] == 3 &&
                         (int)data["height"] == 2 && (int)data["imageWidth"] == 3 && !data.ContainsKey("pageCount"),
                         Path.GetExtension(image) + " stages a worker raster with the shared prelaunch protocol");
