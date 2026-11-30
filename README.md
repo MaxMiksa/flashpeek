@@ -177,7 +177,7 @@ Building from source requires [NSH 0.7.2 for Windows x64](https://github.com/lon
 FlashPeek is released under the [MIT License](LICENSE). Distributions include notices for NSH's prebuilt runner (Apache-2.0) and [bundled configuration parsers](docs/CONFIG-PARSER-LICENSES.txt).
 
 <!-- Project view counter -->
-<img src="https://count.getloli.com/@MaxMiksa-FlashPeek?theme=3d-num&length=7&darkmode=auto&scale=0.6" alt="Views" />
+<img src="https://count.getloli.com/@MaxMiksa-FlashPeek?theme=3d-num&length=7&darkmode=auto" width="1" height="1" alt="" />
 
 <!-- Global view counter (aggregates into MaxMiksa profile README) -->
 <img src="https://count.getloli.com/@MaxMiksa?theme=3d-num&length=7&darkmode=auto" width="1" height="1" alt="" />
