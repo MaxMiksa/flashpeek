@@ -167,6 +167,23 @@ internal static class CatalogTests
         Need(entries.Length == 500 && (bool)data["listLimited"] && !(bool)data["truncated"] &&
             (string)entries[1]["name"] == "../inert/数据.txt" && (bool)entries[1]["encrypted"], "RAR5 catalog and extra encryption record");
         Need(!File.Exists(Path.Combine(folder, "inert", "数据.txt")), "archive content was not extracted");
+        string volume = Path.Combine(folder, "catalog-volume.rar");
+        using (var file = new BinaryWriter(File.Create(volume)))
+        {
+            file.Write(new byte[] { 0x52, 0x61, 0x72, 0x21, 0x1a, 7, 0 });
+            Rar4Block(file, 0x73, 1, new byte[6]); // Volume flag.
+            for (int i = 0; i < 501; ++i)
+                Rar4File(file, Encoding.ASCII.GetBytes("volume-" + i + ".txt"), 0, 0, 0);
+            Rar4Block(file, 0x7b, 1, new byte[0]); // Next volume is not part of the snapshot.
+        }
+        using (var request = PreviewRequest.Stage(volume, root, sessionParts: true))
+        {
+            var snapshot = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(request.RequestPath));
+            var page = request.RequestArchivePage(2, () => true);
+            Need(snapshot.ContainsKey("sessionParts") && !snapshot.ContainsKey("archiveEntry") &&
+                page.entries.Count == 1 && !page.more && !page.entries[0].extractable && request.RequestArchivePage(3, () => true) == null,
+                "archive paging lists only the current RAR volume and never authorizes its entries");
+        }
         var invalid = File.ReadAllBytes(rar);
         invalid[8] ^= 1;
         File.WriteAllBytes(rar, invalid);

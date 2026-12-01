@@ -2,11 +2,12 @@ import { rename, unlink, writeFile } from "fs/promises";
 import { basename, dirname, join } from "path";
 import { boundedJson, notifyRequestChange, optionalStat, requestChanges } from "./request-files.ts";
 
-export type PartOffer = {version:1; session:string; generation:number; kind:"folder" | "pdf" | "office" | "media" | "sqlite"};
+export type PartOffer = {version:1; session:string; generation:number; kind:"folder" | "archive" | "pdf" | "office" | "media" | "sqlite"};
 export type OfficeOperation = "office-slide" | "office-sheet" | "office-doc";
-export type PartOperation = "folder-index" | "folder-stats" | "folder-page" | "pdf-page" | "pdf-thumbnail" | "pdf-text" | OfficeOperation | "media-playback" | "sqlite-table";
+export type PartOperation = "folder-index" | "folder-stats" | "folder-page" | "archive-page" | "pdf-page" | "pdf-thumbnail" | "pdf-text" | OfficeOperation | "media-playback" | "sqlite-table";
 const limits = {
   "folder-index": 768*1024, "folder-stats": 768*1024, "folder-page": 768*1024,
+  "archive-page": 1024*1024,
   "pdf-page": 4096, "pdf-thumbnail": 4096, "pdf-text": 100*1024,
   "office-slide": 256*1024, "office-sheet": 768*1024, "office-doc": 768*1024, "media-playback": 4096,
   "sqlite-table": 768*1024,
@@ -16,7 +17,7 @@ const limits = {
 // snapshot, with the same UUID as its already-authorized staging directory.
 export function partOffer(value:unknown, request:string, kind?:string):PartOffer | undefined {
   const v = value as Partial<PartOffer> | null;
-  if (v?.version !== 1 || (kind !== "folder" && kind !== "pdf" && kind !== "office" && kind !== "media" && kind !== "sqlite") || kind !== v.kind ||
+  if (v?.version !== 1 || (kind !== "folder" && kind !== "archive" && kind !== "pdf" && kind !== "office" && kind !== "media" && kind !== "sqlite") || kind !== v.kind ||
       !Number.isSafeInteger(v.generation) || v.generation! < 1 || typeof v.session !== "string" ||
       !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v.session) ||
       v.session !== basename(dirname(request))) return;
@@ -28,6 +29,11 @@ type Lease = {request:string; offer:PartOffer; lanes:Map<PartOperation,Lane>; th
 let active:Lease | undefined;
 export function activateSessionParts(request?:string, offer?:PartOffer) {
   if (!active && (!request || !offer)) return;
+  const old = active, archive = old?.lanes.get("archive-page");
+  // Send the cancellation even when the renderer has already switched leases.
+  // The terminal marker independently stops brokers that close before it lands.
+  if (old && old.request !== request && archive?.waiting)
+    cancelArchivePart(old, archive);
   active = request && offer ? {request, offer, lanes:new Map(),thumbnails:new Set()} : undefined;
   notifyRequestChange();
 }
@@ -40,26 +46,37 @@ function laneFor(lease:Lease, op:PartOperation) {
 
 // Each lane has a fixed, allowlisted mailbox. Serialize only its atomic writes,
 // never its work/reply: a new revision can overtake an in-flight render.
-function post(lease:Lease, op:PartOperation, index:number, lane:Lane, revision:number) {
+function post(lease:Lease, op:PartOperation, index:number, lane:Lane, revision:number, retiring = false) {
+  const current = () => (active === lease || retiring && active?.request !== lease.request) && lane.revision === revision;
   const write = lane.writing.then(async () => {
-    if (active !== lease || lane.revision !== revision) return;
+    if (!current()) return;
     const dir = dirname(lease.request), base = "part-" + op, tmp = join(dir,base + ".tmp");
     if (await optionalStat(tmp)) throw Error("Busy staging mailbox");
     try {
       const {session,generation} = lease.offer;
       const retain = op === "pdf-thumbnail" ? [...lease.thumbnails] : undefined;
       await writeFile(tmp,JSON.stringify({session,generation,operation:op,revision,index,retain}));
-      if (active === lease && lane.revision === revision) await rename(tmp,join(dir,base + ".json"));
+      if (current()) await rename(tmp,join(dir,base + ".json"));
     } finally { await unlink(tmp).catch(() => {}); }
   });
   lane.writing = write.catch(() => {});
   return write;
 }
 
+function cancelArchivePart(lease:Lease, lane:Lane) {
+  lane.waiting = false;
+  void post(lease,"archive-page",-1,lane,++lane.revision,true).catch(() => {});
+}
+
 export function cancelSessionPart(request:string, operation:string) {
   const lease = active, op = operation as PartOperation;
   const lane = lease?.lanes.get(op);
   if (!lease || lease.request !== request || !lane?.waiting) return;
+  if (op === "archive-page") {
+    cancelArchivePart(lease,lane);
+    notifyRequestChange();
+    return;
+  }
   lane.waiting = false;
   void post(lease,op,-1,lane,++lane.revision).catch(() => {});
   notifyRequestChange();

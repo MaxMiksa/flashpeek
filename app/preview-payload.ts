@@ -1,6 +1,6 @@
 import { lstat, readFile } from "fs/promises";
 import { dirname, join } from "path";
-import { isFontSpecimen, isOfficeMarkdown, isOverview, isPlayback, isRaster, isTextPaging, isVisualSource,
+import { archivePageOffer, isFontSpecimen, isOfficeMarkdown, isOverview, isPlayback, isRaster, isTextPaging, isVisualSource,
   stagedTextLimit as textLimit, validFolderPages, validOfficeFields, whole, type FolderPages, type FontSpecimen,
   type OfficeImage, type OfficeSheet, type OfficeSlide, type Overview, type Playback, type TextPaging, type VisualSource } from "./preview-content";
 import { explorerSelectionFrom, isNavigable, type ExplorerSelection, type Navigable } from "./preview-interaction";
@@ -94,7 +94,7 @@ export async function previewPayload(value: unknown, request: string, supersedes
   requireCurrent(current);
   const directory = !nested && data.officeParts !== undefined ? officeDirectory(data) : undefined;
   const sessionParts = nested ? undefined : partOffer(data.sessionParts,request,
-    data.media && data.playbackPending === true ? "media" :
+    archivePageOffer(data.overview) ? "archive" : data.media && data.playbackPending === true ? "media" :
       directory ? "office" : data.sqlite ? "sqlite" : data.overview?.kind === "folder" ? "folder" : data.page !== undefined ? "pdf" : undefined);
   if (has("playbackPending") && (data.playbackPending !== true || !data.media || sessionParts?.kind !== "media" ||
       (data.media.kind === "video" && data.media.cover !== true))) throw Error("Invalid pending playback");

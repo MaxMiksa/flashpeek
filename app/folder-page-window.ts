@@ -15,9 +15,9 @@ export function slideFolderWindow(pages:Page[], next:Page, total:number, retainW
   throw Error("Non-adjacent folder page");
 }
 
-export function folderWindowRows(pages:Page[]) {
+export function folderWindowRows(pages:Page[], pageRows = folderPageRows) {
   return pages.flatMap(page => page.items.map((row, slot) => {
-    const index = (page.number - 1) * folderPageRows + slot;
+    const index = (page.number - 1) * pageRows + slot;
     return {row,index,key:String(index)};
   }));
 }
