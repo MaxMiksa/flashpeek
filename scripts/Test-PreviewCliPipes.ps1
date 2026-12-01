@@ -119,6 +119,7 @@ internal static class Probe {
                     if ($change.status -cne 'changed' -or $change.revision -ne 1) { throw 'Missing read-only CLI change notification.' }
 
                     # Navigate through the actual CLI worker, not a Stage call with test-supplied capability flags.
+                    Add-Type -AssemblyName System.IO.Compression.FileSystem
                     $archive = [IO.Compression.ZipFile]::Open((Join-Path $sources 'z-catalog.zip'), 'Create')
                     try { foreach ($index in 0..500) { [void]$archive.CreateEntry("row-$index.txt") } }
                     finally { $archive.Dispose() }
