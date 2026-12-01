@@ -1,6 +1,6 @@
 import { host, mount, signal, Text, View } from "nsh";
 import { currentWindow } from "nsh/desktop";
-import { MarkdownPreview } from "../MarkdownPreview";
+import { MarkdownPreview, prepareMarkdownOpening } from "../MarkdownPreview";
 import { buildMarkdownOutline } from "../markdown-outline-tree";
 import { ChromeButton, PreviewChrome, type OutlineAction } from "../ui/PreviewChrome";
 import { MarkdownOutline } from "../ui/MarkdownOutline";
@@ -18,6 +18,24 @@ const tree = buildMarkdownOutline([
 
 mount(() => {
   currentWindow().show();
+  if (host.params.fixedOpening) {
+    const prose = "A passage long enough to wrap at the opening width. ".repeat(3);
+    const body = "# Introduction\n\n" + (prose + "\n\n").repeat(40) +
+      "~~~md\n# Not a heading\n~~~\n\n" +
+      Array.from({length:6},(_,index) => "### " + (index === 5 ? "A late heading with a deliberately wide label" : `Topic ${index}`) +
+        "\n\n" + prose + "\n\n").join("");
+    const openingSize = {width:650,height:380};
+    const opening = prepareMarkdownOpening(body,openingSize,false);
+    const reported = signal("");
+    const outline = signal<OutlineAction | null>(null);
+    return <View style={{flex:1}}>
+      <Text>{reported()}</Text>
+      <MarkdownPreview request="test.previewreq" body={body} styles={{}} zh={false} scale={1}
+        headerInset={0} openingSize={openingSize} takeOpening={() => opening} onOutline={outline.set}
+        onReady={() => reported.set(`First paint: ${opening.width}, ${outline() ? "populated" : "pending"}`)}
+        onActionFocus={() => {}}/>
+    </View>;
+  }
   const lateCode = Boolean(host.params.lateCode);
   if (host.params.scrollSpy || lateCode) {
     const railWidth = signal(0);

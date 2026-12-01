@@ -1,6 +1,7 @@
 import type { Item } from "./preview-payload";
 
 export let MarkdownPreview: typeof import("./MarkdownPreview").MarkdownPreview;
+export let prepareMarkdownOpening: typeof import("./MarkdownPreview").prepareMarkdownOpening;
 export let MediaPreview: typeof import("./ui/MediaPreview").MediaPreview;
 export let OverviewPreview: typeof import("./ui/OverviewPreview").OverviewPreview;
 export let PdfPreview: typeof import("./ui/PdfPreview").PdfPreview;
@@ -14,7 +15,7 @@ export async function prepareVisuals(item:Item, markdown = false, grid = false) 
   else if (item.page !== undefined) PdfPreview ??= (await import("./ui/PdfPreview")).PdfPreview;
   else if (item.image || item.svgPreview) await prepareImage();
   else if (grid) PreviewGrid ??= (await import("./ui/PreviewGrid")).PreviewGrid;
-  else if (markdown) MarkdownPreview ??= (await import("./MarkdownPreview")).MarkdownPreview;
+  else if (markdown && !MarkdownPreview) ({MarkdownPreview,prepareMarkdownOpening} = await import("./MarkdownPreview"));
 }
 
 export async function prepareImage() {

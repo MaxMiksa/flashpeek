@@ -8,7 +8,7 @@ import { palette } from "./preview-colors";
 
 const rowHeight = chrome.control;
 const middle = rowHeight / 2;
-const {disclosureWidth,indent,padding,labelRight} = markdownOutlineGeometry;
+const {disclosureWidth,indent,padding,labelRight,maxShare} = markdownOutlineGeometry;
 const guideX = (depth: number) => depth * indent + disclosureWidth / 2;
 const guideWidth = outline.guideWidth;
 const nodeSlot = {width:disclosureWidth,flexShrink:0,alignItems:"center",justifyContent:"center"} as const;
@@ -85,9 +85,9 @@ export function MarkdownOutline(props: { tree: readonly OutlineRow[]; activeSect
       return next;
     });
   }
-  return <View style={{width:props.width,maxWidth:"40%",flexShrink:0,flexDirection:"column",
+  return <View style={{width:props.width,maxWidth:`${maxShare * 100}%`,flexShrink:0,flexDirection:"column",
     paddingTop:props.top,borderRightWidth:props.width ? 1 : 0,borderColor:palette.line}}>
-    <If when={props.open}>
+    <If when={props.open && props.tree.length > 0}>
       <List ref={list.set} each={rows()} keyExtractor={row => String(row.section)} estimatedItemSize={rowHeight}
         role="list" accessibilityLabel={props.zh ? "Markdown 大纲" : "Markdown outline"}
         onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}

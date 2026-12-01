@@ -20,7 +20,7 @@ const layoutHooks = registerHooks({
       ? specifier + ".ts" : specifier, context);
   },
 });
-const { documentExceedsTwoViewports, previewWindowSize } = await import(layoutUrl.href);
+const { documentExceedsTwoViewports, markdownReadingSize, previewWindowSize } = await import(layoutUrl.href);
 layoutHooks.deregister();
 
 test("in-place file revisions commit the new content size at current zoom around the same center", async () => {
@@ -43,8 +43,13 @@ test("in-place file revisions commit the new content size at current zoom around
   assert.equal(edge.origin.y,work.origin.y);
   assert.equal(edge.size.height,work.size.height);
   const app = await readFile(new URL("./App.tsx", import.meta.url),"utf8");
-  assert.match(app,/windowBase = size;\s*const frame = work && previewFrame\(size, old \? state\?\.bounds : undefined, work, minWindow, scale\(\)\)/);
+  assert.match(app,/windowBase = size;\s*const frame = work && previewFrame\(frameSize, old \? state\?\.bounds : undefined, work, minWindow, factor\)/);
   assert.match(app,/if \(frame\) win.setBounds\(frame\)/);
+});
+
+test("the opening Markdown reading size accounts for a fully reserved rail and narrow screens", () => {
+  assert.deepEqual(markdownReadingSize({width:950,height:380},294),{width:656,height:380});
+  assert.deepEqual(markdownReadingSize({width:400,height:380},294),{width:240,height:380});
 });
 
 test("the packaged runner and native hosts agree on the FlashPeek identity", async () => {
