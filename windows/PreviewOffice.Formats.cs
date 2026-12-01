@@ -18,11 +18,7 @@ internal sealed partial class PreviewOffice
         const string document = "word/document.xml";
         Dictionary<string, Relationship> relationships = null;
         if (stageImage != null && parts.ContainsKey("word/_rels/document.xml.rels"))
-        {
-            try { relationships = Relationships(document); }
-            catch (InvalidDataException) { if (window != null) throw; }
-            catch (System.Xml.XmlException) { if (window != null) throw; }
-        }
+            relationships = Relationships(document);
         bool body = false, list = false;
         Xml(document, "document", W, xml => Children(xml, part => {
             if (!Is(part, "body", W)) return;
@@ -247,7 +243,8 @@ internal sealed partial class PreviewOffice
                 Children(block, style => {
                     if (!Is(style, "xf", S) || styles.Count >= 4096) return;
                     var item = new CellStyle();
-                    Int32.TryParse(style.GetAttribute("fontId"), NumberStyles.None, CultureInfo.InvariantCulture, out item.Font);
+                    if (!Int32.TryParse(style.GetAttribute("fontId") ?? "0", NumberStyles.None, CultureInfo.InvariantCulture, out item.Font))
+                        item.Font = -1;
                     Int32.TryParse(style.GetAttribute("numFmtId"), NumberStyles.None, CultureInfo.InvariantCulture, out item.Format);
                     bool apply = style.GetAttribute("applyAlignment") != "0" && style.GetAttribute("applyAlignment") != "false";
                     Children(style, alignment => {
@@ -264,13 +261,13 @@ internal sealed partial class PreviewOffice
     private static CellHint ExcelHint(int row, int col, XElement cell, string type, List<bool> fonts, List<CellStyle> styles)
     {
         int index;
-        Int32.TryParse((string)cell.Attribute("s"), NumberStyles.None, CultureInfo.InvariantCulture, out index);
-        var style = index < styles.Count ? styles[index] : null;
+        var style = Int32.TryParse((string)cell.Attribute("s") ?? "0", NumberStyles.None, CultureInfo.InvariantCulture, out index) &&
+            index < styles.Count ? styles[index] : null;
         int format = style == null ? 0 : style.Format;
         string kind = type == "b" ? "boolean" : type == "e" ? "error" : type == "d" ? "date" :
             type == "s" || type == "str" || type == "inlineStr" ? "text" :
             format >= 14 && format <= 22 || format >= 45 && format <= 47 ? "date" : "number";
-        bool bold = style != null && style.Font < fonts.Count && fonts[style.Font];
+        bool bold = style != null && style.Font >= 0 && style.Font < fonts.Count && fonts[style.Font];
         string align = style != null && style.Align != null ? style.Align : kind == "number" || kind == "date" ? "right" :
             kind == "boolean" || kind == "error" ? "center" : "left";
         return new CellHint { row = row, column = col, type = kind, align = align,
@@ -301,10 +298,7 @@ internal sealed partial class PreviewOffice
         string stylePart = relationships.Values.Where(r => r.Type == "styles").Select(r => r.Target).FirstOrDefault() ?? "xl/styles.xml";
         var fonts = new List<bool>();
         var styles = new List<CellStyle>();
-        try { ExcelStyles(stylePart, fonts, styles); }
-        catch (XmlLimit) { if (window != null) throw; output.Truncated = true; }
-        catch (InvalidDataException) { if (window != null) throw; fonts.Clear(); styles.Clear(); }
-        catch (System.Xml.XmlException) { if (window != null) throw; fonts.Clear(); styles.Clear(); }
+        ExcelStyles(stylePart, fonts, styles); // Missing is optional; corrupt is not a valid default style.
         string sharedPart = relationships.Values.Where(r => r.Type == "sharedStrings").Select(r => r.Target).FirstOrDefault();
         if (sharedPart == null && parts.ContainsKey("xl/sharedStrings.xml")) sharedPart = "xl/sharedStrings.xml";
         if (sharedPart != null && (!sharedPart.StartsWith("xl/", StringComparison.Ordinal) ||
@@ -391,8 +385,8 @@ internal sealed partial class PreviewOffice
                                 sheet.Columns = Math.Max(sheet.Columns, col);
                                 int localRow = row - sheet.RowOffset;
                                 if (window != null && (localRow < 1 || localRow > sheet.VisibleRows)) return;
-                                if (localRow > RowLimit || ++visitedCells > RowLimit * ExcelColumns) throw new XmlLimit();
                                 if (col > ExcelColumns) return;
+                                if (localRow > RowLimit || ++visitedCells > RowLimit * ExcelColumns) throw new XmlLimit();
                                 var cell = Element(c);
                                 string t = (string)cell.Attribute("t"), value = (string)cell.Element(S + "v");
                                 if (t == "s" && value != null)
@@ -423,11 +417,11 @@ internal sealed partial class PreviewOffice
                                 else if (t == "inlineStr") value = RichText(cell.Element(S + "is"));
                                 else if (t == "b") value = value == "1" ? "TRUE" : value == "0" ? "FALSE" : value;
                                 if (String.IsNullOrEmpty(value)) return;
+                                visibleText += Math.Min(ExcelCellText, value.Length);
+                                if (visibleText > PreviewEdit.TextLimit) { sheet.Limited = true; return; }
                                 string[] rowCells;
                                 if (!sheet.Cells.TryGetValue(localRow, out rowCells)) sheet.Cells.Add(localRow, rowCells = new string[ExcelColumns]);
                                 rowCells[col - 1] = value;
-                                visibleText += Math.Min(ExcelCellText, (value ?? "").Length);
-                                if (visibleText > PreviewEdit.TextLimit) throw new XmlLimit();
                                 if (cellHintBudget > 0)
                                 {
                                     --cellHintBudget;

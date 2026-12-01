@@ -184,8 +184,9 @@ internal sealed partial class PreviewOffice
             if (reader.MoveToContent() != XmlNodeType.Element || !Is(reader, local, ns))
                 throw new InvalidDataException("Unexpected Office part root.");
             visit(reader);
-            if (!output.Full || readingOutline || window != null)
-                while (Next(reader)) { } // validate trailing XML as well
+            // Stopping projection at the display limit must not skip trailing
+            // XML or the end-of-stream CRC check, even for a v1 snapshot.
+            while (Next(reader)) { }
         }
     }
 
