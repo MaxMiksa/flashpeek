@@ -7,7 +7,6 @@ import { chrome, motion, outline, radius, type } from "./preview-theme";
 import { palette } from "./preview-colors";
 
 const rowHeight = chrome.control;
-const middle = rowHeight / 2;
 const {disclosureWidth,indent,padding,labelRight,maxShare} = markdownOutlineGeometry;
 const guideX = (depth: number) => depth * indent + disclosureWidth / 2;
 const guideWidth = outline.guideWidth;
@@ -33,21 +32,19 @@ function ancestors(row: OutlineRow): OutlineRow[] {
   return branches;
 }
 
-function GuideLine(props: { branch: OutlineRow; hovered?: OutlineRow; top: number }) {
+function GuideLine(props: { branch: OutlineRow; hovered?: OutlineRow }) {
   const active = () => props.branch === props.hovered || props.branch === props.hovered?.parent;
   return <View style={{position:"absolute",left:guideX(props.branch.depth) - guideWidth / 2,
-    top:props.top,bottom:0,width:guideWidth,backgroundColor:active() ? palette.outlineGuideActive : palette.line,
+    top:0,bottom:0,width:guideWidth,backgroundColor:active() ? palette.outlineGuideActive : palette.line,
     ...fade()}}/>;
 }
 
-function BranchGuides(props: { row: OutlineRow; expanded: boolean; hovered?: OutlineRow }) {
+// Guides start and end at row boundaries, half a row from either sibling dot.
+function BranchGuides(props: { row: OutlineRow; hovered?: OutlineRow }) {
   return <View accessibilityElementsHidden style={{position:"absolute",top:0,left:0,right:0,bottom:0,pointerEvents:"none"}}>
     <Each of={ancestors(props.row)} key={branch => branch.section}>
-      {branch => <GuideLine branch={branch()} hovered={props.hovered} top={0}/>}
+      {branch => <GuideLine branch={branch()} hovered={props.hovered}/>}
     </Each>
-    <If when={props.expanded}>
-      <GuideLine branch={props.row} hovered={props.hovered} top={middle + outline.dot / 2 + outline.guideGap}/>
-    </If>
   </View>;
 }
 
@@ -105,7 +102,7 @@ export function MarkdownOutline(props: { tree: readonly OutlineRow[]; activeSect
             onMouseLeave={() => { if (hoveredRow() === row()) clearHover(); }}
             style={{height:rowHeight,flexDirection:"row",paddingLeft:row().depth * indent,
               borderRadius:radius.control,backgroundColor:active() ? palette.hover : palette.transparent,...fade()}}>
-            <BranchGuides row={row()} expanded={expanded()} hovered={hoveredRow()}/>
+            <BranchGuides row={row()} hovered={hoveredRow()}/>
             <If when={row().hasChildren} else={<View style={nodeSlot}><OutlineDot depth={row().depth} active={active()}/></View>}>
               <Button accessibilityLabel={disclosureLabel()} onPress={() => toggle(row().section)}
                 style={{...nodeSlot,borderRadius:radius.control}} activeStyle={pressed()} focusVisibleStyle={focus()}>

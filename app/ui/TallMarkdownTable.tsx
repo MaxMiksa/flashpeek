@@ -1,0 +1,96 @@
+import { computed, List, Scroll, signal, Text, View } from "nsh";
+import { TextView } from "nsh/base";
+import type { TextViewDocument, TextViewLinks, TextViewStyles, TextViewTable } from "nsh/base";
+import type { ListRef, ScrollRef } from "nsh/types";
+import { fitMarkdownColumns, markdownRowSlots, sampleMarkdownColumns } from "../markdown-column-widths";
+import { palette } from "./preview-colors";
+import { radius, space } from "./preview-theme";
+
+type Props = {
+  table: TextViewTable; height: number; openingWidth: number; scale: number;
+  label: string; styles: TextViewStyles; links: TextViewLinks;
+  onLinkPress?: (event:{url:string}) => void;
+  onActionFocus: (focused: boolean) => void;
+};
+
+export function TallMarkdownTable(props: Props) {
+  const measured = signal(0);
+  const ideal = computed(() => sampleMarkdownColumns(props.table));
+  const edges = computed(() => {
+    const widths = fitMarkdownColumns(ideal(), Math.max(0, (measured() || props.openingWidth) - 2), props.scale);
+    const offsets = [0];
+    for (const width of widths) offsets.push(offsets[offsets.length - 1] + width);
+    return offsets;
+  });
+  const tableWidth = () => edges()[edges().length - 1];
+  const line = () => props.scale * 32;
+  const headerHeight = signal(0);
+  const headerLimit = () => props.height * 0.5;
+  let horizontal: ScrollRef | undefined, vertical: ListRef | undefined;
+  let x = 0, y = 0, page = props.height;
+
+  function renderRow(read: () => TextViewTable["head"], header: boolean) {
+    const slots = computed(() => markdownRowSlots(read(), ideal().length));
+    return <View role="row" onLayout={header ? ({bounds}) => headerHeight.set(bounds.size.height) : undefined}
+      style={{width:tableWidth(), flexDirection:"row", flexShrink:0,
+      backgroundColor:header ? palette.codeBlock : palette.canvas}}>
+      <Each of={slots()} key={slot => slot.start}>
+        {slot => {
+          const content = () => slot().cell?.content;
+          const plain = () => {
+            const nodes = content();
+            return !nodes?.length ? "" : nodes.length === 1 && nodes[0].type === "text" ? nodes[0].text : undefined;
+          };
+          const document = (): TextViewDocument => ({blocks:[{type:"paragraph", content:content() ?? []}]});
+          const alignment = () => props.table.align?.[slot().start];
+          const cellStyle = () => ({
+            textAlign:alignment() === "right" ? "right" as const : alignment() === "center" ? "center" as const : "left" as const,
+            fontWeight:header ? "600" as const : "400" as const,
+          });
+          return <View selectable role={header ? "columnheader" : "cell"} style={{
+            width:edges()[slot().end] - edges()[slot().start], flexShrink:0, minHeight:line(),
+            paddingHorizontal:space.sm * props.scale, paddingVertical:space.xs * props.scale,
+            borderRightWidth:1, borderBottomWidth:1, borderColor:palette.line,
+          }}>
+            {() => plain() !== undefined ? <Text style={[props.styles.root,cellStyle()]}>{plain()}</Text> :
+              <TextView document={document()} links={props.links} onLinkPress={props.onLinkPress} selectable style={{width:"100%"}}
+                styles={{...props.styles, paragraph:[props.styles.paragraph,cellStyle()]}}/>}
+          </View>;
+        }}
+      </Each>
+    </View>;
+  }
+
+  return <Scroll horizontal role="table" accessibilityLabel={props.label} focusable
+    ref={ref => { horizontal = ref; }} onScroll={({offset}) => { x = offset.x; }}
+    onLayout={({bounds}) => { if (bounds.size.width > 0) measured.set(bounds.size.width); }}
+    onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
+    captureKeys={["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","PageUp","PageDown","Home","End"]}
+    onKeyDown={({key,defaultPrevented}) => {
+      if (!defaultPrevented) return;
+      if (key === "ArrowLeft" || key === "ArrowRight")
+        horizontal?.scrollTo({x:Math.max(0, x + (key === "ArrowLeft" ? -1 : 1) * line() * 2)});
+      else if (key === "End") vertical?.scrollToEnd({animated:false});
+      else {
+        const delta = key === "PageDown" ? page : key === "PageUp" ? -page :
+          key === "ArrowDown" ? line() : key === "ArrowUp" ? -line() : 0;
+        if (delta || key === "Home") vertical?.scrollToOffset({offset:key === "Home" ? 0 : Math.max(0, y + delta), animated:false});
+      }
+    }}
+    style={{width:"100%", minWidth:0, height:props.height, flexShrink:0, overflow:"hidden",
+      borderWidth:1, borderRadius:radius.control, borderColor:palette.line, backgroundColor:palette.canvas}}
+    focusVisibleStyle={{borderColor:palette.focus}} contentStyle={{height:"100%"}}>
+    <View style={{width:tableWidth(), height:"100%", flexShrink:0}}>
+      {/* Keep even a multi-paragraph-sized header readable without displacing the body. */}
+      <Scroll scrollable={headerHeight() > headerLimit()} style={{
+        height:Math.min(headerHeight() || line(), headerLimit()), flexShrink:0, width:tableWidth(),
+      }}>
+        {renderRow(() => props.table.head, true)}
+      </Scroll>
+      <List each={props.table.rows ?? []} estimatedItemSize={line()} style={{flex:1, minHeight:0}}
+        ref={ref => { vertical = ref; }} onScroll={({offset,size}) => { y = offset.y; page = size.height; }}>
+        {row => renderRow(row, false)}
+      </List>
+    </View>
+  </Scroll>;
+}

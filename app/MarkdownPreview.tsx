@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, effect, keymap, Image, List, reduceMotion, Scroll, signal, Text, View } from "nsh";
+import { batch, cleanup, computed, effect, keymap, Image, List, openUrl, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import type { Bounds, ListRef, ScrollEvent, ViewRef } from "nsh";
 import { Button, Editor, TextView } from "nsh/base";
 import type { EditorRef, TextViewCustomNode, TextViewImage, TextViewStyles, TextViewTable } from "nsh/base";
@@ -12,12 +12,13 @@ import { diagramBlock, prepareRichMarkdown, slideSections } from "./markdown-ric
 import type { OfficeImage, OfficeSheet, OfficeSlide } from "./preview-content";
 import type { OfficeDirectory } from "./office-directory";
 import { OfficeSessionPreview } from "./ui/OfficeSessionPreview";
-import { documentExceedsViewports, embeddedGridHeight, markdownOutlineWidth } from "./preview-layout";
+import { documentExceedsViewports, embeddedGridHeight, inlineTableLimit, inlineTableRows, markdownOutlineWidth, tallTableViewport } from "./preview-layout";
 import { worksheetPreview, type ColumnWindow, type Worksheet } from "./worksheet-preview";
 import { runnerBudget } from "./load-budget";
 import { ChromeButton } from "./ui/PreviewChrome";
 import type { OutlineAction } from "./ui/PreviewChrome";
 import { PreviewGrid } from "./ui/PreviewGrid";
+import { TallMarkdownTable } from "./ui/TallMarkdownTable";
 import { MarkdownOutline } from "./ui/MarkdownOutline";
 import { chrome, radius, space, type } from "./ui/preview-theme";
 import { palette } from "./ui/preview-colors";
@@ -108,6 +109,7 @@ function PlainBlock(props: { readText: () => string; onFailure: () => void; scal
 }
 
 type PreviewProps = { keyboard?:()=>boolean; headerInset?:number; railWidth?:number; onSidebar?:(width:number, restoring?:boolean) => void; body: string; styles: TextViewStyles; office?: boolean; workbook?: boolean; worksheets?:Worksheet[]; zh: boolean;
+  onFileLink?:(url:string) => void;
   openingSize: Bounds["size"]; scale:number; request:string;
   officeImages?:OfficeImage[]; officeSheets?:OfficeSheet[]; officeSlides?:OfficeSlide[];
   officeParts?:OfficeDirectory; onOfficeBody?:(body:string) => void;
@@ -116,6 +118,24 @@ type PreviewProps = { keyboard?:()=>boolean; headerInset?:number; railWidth?:num
   takeOpening?: () => MarkdownOpening | undefined;
   readingPosition?: { line?:number; register:(reader:MarkdownPositionReader) => void };
   onReady: (plain: boolean) => void; onActionFocus: (focused: boolean) => void };
+
+// NSH's rich table measures content-derived column widths and wraps each row.
+// Measure the finished grid once per reflow, not every cell in JS. A fitting
+// table leaves wheel input to the document; only an unusually tall one scrolls.
+function InlineMarkdownTable(props:{table:TextViewTable; styles:TextViewStyles; links:"open" | "report";
+    onLinkPress?:(event:{url:string}) => void;
+    height:number; scale:number; renderImage?:(image:TextViewImage) => import("nsh").JSX.Element}) {
+  const measured = signal(0);
+  const document = {blocks:[{...props.table,type:"table" as const}]};
+  const tall = () => measured() > inlineTableLimit(props.height / props.scale) * props.scale;
+  const height = () => tall() ? tallTableViewport(props.height / props.scale) * props.scale :
+    measured() || embeddedGridHeight(props.table.rows?.length ?? 0,props.height / props.scale) * props.scale;
+  return <Scroll testID="markdown-table-viewport" scrollable={tall()} style={{...column,height:height()}} contentStyle={stack}>
+    <TextView testID="markdown-table-content" document={document} selectable links={props.links} onLinkPress={props.onLinkPress} styles={props.styles}
+      renderImage={props.renderImage} style={{...column,flexShrink:0}}
+      onLayout={({bounds}) => { if (bounds.size.height > 0) measured.set(Math.ceil(bounds.size.height)); }}/>
+  </Scroll>;
+}
 
 export function MarkdownPreview(props: PreviewProps) {
   const dir = props.officeParts;
@@ -169,7 +189,13 @@ function ReadingPreview(props: PreviewProps) {
       style={{width:zoom(width),maxWidth:"100%",aspectRatio:width / height,objectFit:"contain"}}/>;
   }
   const first = seed ? {text:"",complete:false,plain:false} : firstMarkdownFrame(source, props.openingSize.height, props.scale);
-  const links = props.office ? "report" : "open";
+  // Only a host that owns the source can resolve document-local file links.
+  // Do not resolve targets against a staging directory or shell-open local paths.
+  const linkPress = !props.office && props.onFileLink ? ({url}:{url:string}) => {
+    if (/^https?:\/\//i.test(url)) void openUrl(url).catch(() => {});
+    else if (url && !url.startsWith("#")) props.onFileLink?.(url);
+  } : undefined;
+  const links = props.office || linkPress ? "report" : "open";
   const mode = signal<"first" | "short" | "source" | "formatted">(seed ? "formatted" : "first");
   const shortDocument = signal<ReturnType<typeof TextView.parse> | undefined>(undefined);
   const sections = signal<Section[]>(seed?.sections ?? []);
@@ -449,6 +475,18 @@ function ReadingPreview(props: PreviewProps) {
     const table = node.name === tableBlockName ? tables[id] : undefined;
     if (!table) return null;
     const rows = table.rows ?? [];
+    const frameHeight = () => readingHeight() || props.openingSize.height;
+    // Extremely wide grids keep their two-axis window; a short matrix must
+    // never switch to a single-line spreadsheet merely for having eight columns.
+    const cols = table.head.length;
+    if (rows.length <= inlineTableRows && (cols <= 32 || cols <= 64 && cols * (rows.length + 1) <= 512))
+      return <InlineMarkdownTable table={table} styles={styles()}
+        links={links} onLinkPress={linkPress} scale={props.scale} height={frameHeight()} renderImage={images ? renderImage : undefined}/>;
+    if (cols <= 32) {
+      return <TallMarkdownTable table={table} styles={styles()} links={links} onLinkPress={linkPress} scale={props.scale}
+        label={props.zh ? "表格" : "Table"} height={tallTableViewport(frameHeight() / props.scale) * props.scale}
+        openingWidth={props.openingSize.width - zoom(readingInset * 2)} onActionFocus={props.onActionFocus}/>;
+    }
     function columns(cells: TextViewTable["head"], window?: ColumnWindow) {
       const values: string[] = [];
       for (const cell of cells) {
@@ -459,7 +497,7 @@ function ReadingPreview(props: PreviewProps) {
       return values;
     }
     return <PreviewGrid scale={props.scale} grid={{ headers:columns(table.head), rowCount:rows.length, readRow:(i, window) => columns(rows[i], window) }}
-      label={props.zh ? "表格" : "Table"} height={embeddedGridHeight(rows.length)}
+      label={props.zh ? "表格" : "Table"} height={embeddedGridHeight(rows.length,frameHeight() / props.scale)}
       openingWidth={props.openingSize.width - readingInset * 2} onActionFocus={props.onActionFocus}/>;
   };
   function render(current: ReturnType<typeof mode>) {
@@ -478,7 +516,8 @@ function ReadingPreview(props: PreviewProps) {
         contentStyle={{...stack,paddingTop:(props.headerInset ?? chrome.height) + zoom(space.sm),paddingBottom:zoom(space.reading),paddingHorizontal:zoom(readingInset),alignItems:"center"}}>
         <TextView markdown={document ? undefined : body} document={document}
           options={props.office ? officeOptions : {...markdownOptions,math:false}}
-          links={current === "short" || first.complete ? links : "report"} selectable style={column}
+          links={current === "short" || first.complete ? links : "report"}
+          onLinkPress={current === "short" || first.complete ? linkPress : undefined} selectable style={column}
           styles={styles()} renderCustom={document ? renderCustom : undefined}
           renderImage={images ? renderImage : undefined} onLayout={ready}/>
       </Scroll>;
@@ -500,7 +539,7 @@ function ReadingPreview(props: PreviewProps) {
           style={{height:listPaddingBottom(),pointerEvents:"none"}}/>}>
         {(section,index) => <View testID={`markdown-section-${index()}`} style={{...stack,alignItems:"center",paddingHorizontal:zoom(readingInset),paddingTop:zoom(section().inset)}}
           onLayout={readingPosition || outline().length ? ({bounds}) => recordRow(section(),index(),bounds.size.height) : undefined}>
-          <TextView document={section().document} links={links} selectable style={column}
+          <TextView document={section().document} links={links} onLinkPress={linkPress} selectable style={column}
             styles={styles()} renderCustom={renderCustom} renderImage={images ? renderImage : undefined}/>
         </View>}
       </List>

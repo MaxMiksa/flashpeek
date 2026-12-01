@@ -113,7 +113,7 @@ test("the outline threshold measures wrapped content at the opening width, stric
   assert.equal(documentExceedsTwoViewports(doc(long), {...viewport,width:930}), false);
 });
 
-test("tall embedded tables occupy at most 11 rows in the outline height estimate", () => {
+test("very tall tables reserve a bounded viewport in the outline height estimate", () => {
   const doc = body => ({body, markdown:true, lineNumbers:false});
   const viewport = {width:650, height:320};
   const wrap = table => "# Report\n\n" + table + "\n## Summary\n\nA short paragraph.";

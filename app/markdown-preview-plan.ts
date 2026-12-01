@@ -81,6 +81,16 @@ function isCodeBlock(value: object): value is CodeBlock {
   return "type" in value && value.type === "codeBlock";
 }
 
+// Leave ordinary small tables inside their existing TextView: no extra scroll
+// host, measurement signal or nested rich-text tree for a few short cells.
+function needsTableViewport(table:TextViewTable) {
+  const rows = table.rows ?? [];
+  if (rows.length > 8 || table.head.length > 7) return true;
+  const short = (row:TextViewTable["head"]) => row.every(cell =>
+    cell.content.length <= 1 && cell.content.every(node => node.type === "text" && node.text.length <= 48));
+  return !short(table.head) || !rows.every(short);
+}
+
 function renderCost(value: unknown, longCode?: Set<CodeBlock>) {
   let cost = 0;
   const stack = [value];
@@ -365,10 +375,10 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
     const longCode = new Set<CodeBlock>();
     const cost = renderCost(block, longCode);
     const sourceLine = locator && blockSourceLine(block,locator);
-    if (block.type === "table" && (cost > blockBudget || block.head.length > 7)) {
+    if (block.type === "table" && (cost > blockBudget || needsTableViewport(block))) {
       rich = true;
       const data = tables.push(block) - 1;
-      yield* add({ block:{ type:"custom", name:tableBlockName, data }, cost:sectionBudget, sourceLine });
+      yield* add({ block:{ type:"custom", name:tableBlockName, data }, cost:cost > blockBudget ? sectionBudget : cost, sourceLine });
     } else if (block.type !== "heading" && (cost > blockBudget || (block.type === "codeBlock" && longCode.has(block)))) {
       yield* add({ block: replace([block]), cost: blockBudget, sourceLine });
     } else {

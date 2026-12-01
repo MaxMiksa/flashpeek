@@ -31,7 +31,11 @@ export function sidebarSize(base: Size, rail: number, work: Size): Size {
 }
 export const fontFooterHeight = 60;
 export const gridRowHeight = 30;
-export const embeddedGridHeight = (rows: number) => gridRowHeight * Math.min(rows + 1, 11) + 16;
+export const inlineTableRows = 40;
+export const tallTableViewport = (height:number) => Math.max(240,Math.min(640,Math.round(height * 0.8)));
+export const inlineTableLimit = (height:number) => Math.max(840,height * 1.6);
+export const embeddedGridHeight = (rows:number, viewportHeight:number) =>
+  rows > inlineTableRows ? tallTableViewport(viewportHeight) : (rows + 1) * gridRowHeight + 16;
 
 function estimatedWidth(line: string, em: number, mono: boolean, stopAt: number) {
   if (stopAt <= 0) return 0;
@@ -74,7 +78,7 @@ export function markdownOutlineWidth(rows: readonly { label:string; depth:number
 
 type Block = { width: number; extraWidth: number; row: number; spacing: number; repeat: number; noWrap: boolean };
 
-function documentMetrics(doc: Document, cap: Size) {
+function documentMetrics(doc: Document, cap: Size, viewportHeight = cap.height) {
   const minWidth = Math.min(minimumDocument.width, cap.width);
   const readingWidth = Math.min(760, cap.width);
   const insets = doc.markdown ? 64 : doc.lineNumbers ? 68 : 36;
@@ -92,7 +96,7 @@ function documentMetrics(doc: Document, cap: Size) {
   let fence = "", firstCodeRow = false, tableRows = 0, tableWidth = 0;
   function flushTable() {
     if (!tableRows) return;
-    add(tableWidth, embeddedGridHeight(tableRows - 1), markdownBlockGap, 0, false, 0, true);
+    add(tableWidth, embeddedGridHeight(tableRows - 1,viewportHeight), markdownBlockGap, 0, false, 0, true);
     tableRows = tableWidth = 0;
   }
   function add(width: number, row: number, spacing = 0, extraWidth = 0, prose = false, padding = 0, noWrap = false) {
@@ -189,7 +193,10 @@ function documentMetrics(doc: Document, cap: Size) {
     if (line.includes("[")) line = line.replace(/!?\[([^\[\]]*)\](?:\([^()]*\)|\[[^\[\]]*\])/g, "$1");
     if (tableRows && !heading && !/^ {0,3}(?:>|[-+*][ \t]|\d{1,9}[.)][ \t]|(?:-{3,}|\*{3,}|_{3,})$)/.test(line)) {
       tableRows++;
-      tableWidth = Math.max(tableWidth, estimatedWidth(line, 15, false, extent) + tableGutters(line));
+      // The window can't grow beyond the work area. Once it fits the widest
+      // possible table, or the inline sample ends, skip per-character sizing.
+      if (tableWidth < cap.width && tableRows <= inlineTableRows + 1)
+        tableWidth = Math.max(tableWidth, estimatedWidth(line, 15, false, cap.width) + tableGutters(line));
       continue;
     }
     flushTable();
@@ -226,7 +233,7 @@ function documentMetrics(doc: Document, cap: Size) {
       : 68) + (doc.footer ?? 0);
     for (const block of blocks) {
       const usable = Math.max(1, width - block.extraWidth);
-      // Tables scroll sideways; a wide row doesn't add wrapped lines.
+      // Tables have a dedicated height estimate; their full source width isn't a prose line.
       const rows = block.noWrap || block.width <= usable
         ? 1 : Math.ceil(block.width / (usable * (doc.markdown ? 0.93 : 1)));
       height += (block.spacing + block.row * rows) * block.repeat;
@@ -269,7 +276,7 @@ export function documentExceedsViewports(doc: Document, viewport: Size, pages:nu
   // A capped search is sufficient: sampled nonblank blocks alone provide a
   // lower bound, and every wrap estimate saturates above the requested number of viewport heights.
   const allowance = { ...viewport, height:viewport.height * pages };
-  return documentMetrics(doc, allowance).heightAt(viewport.width) > allowance.height;
+  return documentMetrics(doc, allowance,viewport.height).heightAt(viewport.width) > allowance.height;
 }
 
 export function previewWindowSize(content: Document | (Size & {footer?: number}) | {notice: true} | {panel: Size},
