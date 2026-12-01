@@ -18,11 +18,15 @@ const tree = buildMarkdownOutline([
 
 mount(() => {
   currentWindow().show();
-  if (host.params.scrollSpy) {
+  const lateCode = Boolean(host.params.lateCode);
+  if (host.params.scrollSpy || lateCode) {
     const railWidth = signal(0);
+    const code = lateCode ? "~~~ts\n" + "// Generated ASCII header\n".repeat(1536) + "x".repeat(2049) +
+      "\n# Not an outline entry\nconst message = '代码😀';\n~~~\n\n" : "";
     const body = Array.from({length:host.params.compactSpy ? 6 : 20},(_,index) =>
-      `${index ? "###" : "#"} ${index ? `Section ${index}` : "Beginning: a chapter with a deliberately very long heading"}\n\n` +
-      Array.from({length:host.params.shortSpy ? 1 : 6},(_,paragraph) => `Passage ${index}.${paragraph}. A short line of body text.\n\n`).join("")).join("");
+      `${index ? "###" : "#"} ${lateCode && index === 3 ? "中文标题" : index ? `Section ${index}` : "Beginning: a chapter with a deliberately very long heading"}\n\n` +
+      Array.from({length:host.params.shortSpy || lateCode ? 1 : 6},(_,paragraph) => `Passage ${index}.${paragraph}. A short line of body text.\n\n`).join("") +
+      (index === 2 ? code : "")).join("");
     const inChrome = Boolean(host.params.chromeOutline);
     const action = signal<OutlineAction | null>(null);
     const noop = () => {};

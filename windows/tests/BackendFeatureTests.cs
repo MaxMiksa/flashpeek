@@ -29,6 +29,7 @@ internal static partial class RequestTests
 
     private static void CheckTextChunks(string fixture, string root)
     {
+        CheckLateTextEncoding(fixture, root);
         string path = Path.Combine(fixture, "page.log");
         int limit = PreviewEdit.TextLimit;
         foreach (var codec in new Encoding[] { new UTF8Encoding(false), new UnicodeEncoding(false, true),
@@ -81,6 +82,104 @@ internal static partial class RequestTests
         File.WriteAllText(path, ascii.Insert(limit - 1,"\u007f"),new UTF8Encoding(false));
         using (var r = PreviewRequest.Stage(path,root))
             Require(ReadSessionFile(r,"request.previewreq").ContainsKey("notice"), "late control in a paged head is still rejected");
+    }
+
+    private static void CheckLateTextEncoding(string fixture, string root)
+    {
+        var utf8 = new UTF8Encoding(false);
+        var gbk = Encoding.GetEncoding(936);
+        string path = Path.Combine(fixture, "late.ts");
+        string comments = String.Concat(Enumerable.Repeat("// Copyright and generated source header\r\n", 1200));
+        string code = "const message = \"中文\";\r\n";
+        foreach (var codec in new Encoding[] { utf8, gbk, new UnicodeEncoding(false, false), new UnicodeEncoding(true, false) })
+        {
+            File.WriteAllText(path, comments + code, codec);
+            using (var request = PreviewRequest.Stage(path, root))
+            {
+                var data = ReadSessionFile(request, "request.previewreq");
+                string encoding = (string)data["encoding"];
+                Require((string)data["body"] == (comments + code).Replace("\r\n", "\n") &&
+                    !(bool)data["truncated"] &&
+                    (codec == gbk ? encoding == "gbk" || encoding == "gb18030" :
+                        encoding == (codec == utf8 ? "utf-8" : codec.CodePage == 1200 ? "utf-16le" : "utf-16be")),
+                    "encoding detection includes Chinese code after 48+ KiB of ASCII comments (" + codec.WebName + ")");
+                Require(codec == utf8 ? (string)data["saveMode"] == "manual" :
+                    (string)ObjectAt(data, "readOnly")["readOnlyReason"] == "non-utf8",
+                    "late encoding evidence preserves write-back protection");
+            }
+        }
+
+        foreach (bool bigEndian in new[] { false, true })
+        {
+            var codec = new UnicodeEncoding(bigEndian, false);
+            string header = String.Concat(Enumerable.Repeat("\t\r\n", 700));
+            File.WriteAllText(path, header + "// Generated source\r\n" + code, codec);
+            using (var request = PreviewRequest.Stage(path, root))
+            {
+                var data = ReadSessionFile(request, "request.previewreq");
+                object encoding;
+                Require(data.TryGetValue("encoding", out encoding) && Object.Equals(encoding, bigEndian ? "utf-16be" : "utf-16le"),
+                    "a BOM-less UTF-16 whitespace header identifies the ASCII byte lane");
+            }
+        }
+
+        path = Path.Combine(fixture, "late.log");
+        int limit = PreviewEdit.TextLimit;
+        string ascii = String.Concat(Enumerable.Repeat(new string('x', 79) + "\n", limit / 80));
+        foreach (var codec in new Encoding[] { utf8, gbk, Encoding.GetEncoding(54936) })
+        {
+            string marker = codec == utf8 ? "😀" : codec == gbk ? "中" : "𠀀";
+            int width = codec.GetByteCount(marker);
+            for (int split = 0; split < width; split++)
+            {
+                string head = ascii.Substring(0, limit - split);
+                string rest = marker + "\nEND\n";
+                string context = " (" + codec.WebName + ", " + split + " bytes in head)";
+                File.WriteAllText(path, head + rest, codec);
+                using (var request = PreviewRequest.Stage(path, root))
+                {
+                    var data = ReadSessionFile(request, "request.previewreq");
+                    object body;
+                    Require(data.TryGetValue("body", out body) && (string)body == head &&
+                        (int)ObjectAt(data, "textPaging")["chunkEnd"] == head.Length,
+                        "first non-ASCII code point does not leak into the preview budget" + context);
+                    WriteSessionFile(request, "ready", "");
+                    var next = Chunk(request, 1, "next");
+                    Require((string)next["status"] == "ok" && (string)next["body"] == rest &&
+                        (int)ObjectAt(next, "textPaging")["chunkStart"] == head.Length &&
+                        (int)ObjectAt(next, "textPaging")["chunkEnd"] == head.Length + codec.GetByteCount(rest),
+                        "the first non-ASCII code point survives on the next page" + context);
+                    var offset = Chunk(request, 2, "next", head.Length + 1);
+                    Require((string)offset["status"] == "ok" && (string)offset["body"] == "\nEND\n" &&
+                        (int)ObjectAt(offset, "textPaging")["chunkStart"] == head.Length + width,
+                        "seek inside the first non-ASCII code point rounds forward" + context);
+                    Require((string)Chunk(request, 3, "head")["body"] == head,
+                        "returning to the head preserves its byte projection" + context);
+                }
+            }
+        }
+
+        string line = new string('x', PreviewEdit.ColumnLimit - 1);
+        File.WriteAllText(path, line + "😀" + new string('z', limit) + "\r\n下一行", utf8);
+        using (var request = PreviewRequest.Stage(path, root))
+        {
+            var data = ReadSessionFile(request, "request.previewreq");
+            Require((bool)data["truncated"] && (string)data["body"] == line &&
+                (int)ObjectAt(data, "textPaging")["chunkEnd"] == limit,
+                "long single-line head clips before a surrogate pair without shifting byte offsets");
+            WriteSessionFile(request, "ready", "");
+            var next = Chunk(request, 1, "next");
+            Require((string)next["status"] == "ok" && ((string)next["body"]).EndsWith("\r\n下一行", StringComparison.Ordinal) &&
+                (int)ObjectAt(next, "textPaging")["chunkStart"] == limit, "long line can still be paged to EOF");
+        }
+        string lines = String.Concat(Enumerable.Repeat("record\n", PreviewEdit.LineLimit - 1)) + "last";
+        File.WriteAllText(path, lines + "\n" + new string('z', limit), utf8);
+        using (var request = PreviewRequest.Stage(path, root))
+        {
+            var data = ReadSessionFile(request, "request.previewreq");
+            Require((bool)data["truncated"] && (string)data["body"] == lines &&
+                (int)ObjectAt(data, "textPaging")["chunkEnd"] == limit, "head is still limited to 4,000 lines");
+        }
     }
 
     private static byte[] TinyJpeg(int width = 64, int height = 40)
