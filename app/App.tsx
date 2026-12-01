@@ -12,7 +12,7 @@ import { isOfficeMarkdown, parseTextReply, type TextAction } from "./preview-con
 import { previewPayload, type Item } from "./preview-payload";
 import { activateSessionParts } from "./session-parts";
 import { gridPanel, workbookIndex } from "./worksheet-preview";
-import { fontFooterHeight, minWindow, previewWindowSize, sidebarSize, windowCap } from "./preview-layout";
+import { fontFooterHeight, markdownReadingSize, minWindow, previewWindowSize, sidebarSize, windowCap } from "./preview-layout";
 import { interpolatePreviewFrame, nextZoom, physicalZoomKey, previewFrame as centeredFrame, previewResizeAnchor,
   unscaledVisual, type OpeningPlacement } from "./preview-zoom";
 import { noticeReason, readOnlyLabel } from "./preview-notice";
@@ -25,7 +25,9 @@ import type { ImageViewPosition } from "./ui/ImagePreview";
 import type { MediaViewPosition } from "./ui/MediaPreview";
 import { SearchBar } from "./ui/SearchBar";
 import type { SearchNavigation } from "./ui/SearchBar";
-import { ImagePreview, MarkdownPreview, MediaPreview, OverviewPreview, PdfPreview, PreviewGrid, prepareVisuals } from "./preview-features";
+import { ImagePreview, MarkdownPreview, MediaPreview, OverviewPreview, PdfPreview, PreviewGrid,
+  prepareMarkdownOpening, prepareVisuals } from "./preview-features";
+import type { MarkdownOpening } from "./MarkdownPreview";
 import { readPreferences, writePreferences, type OverviewSort, type PreviewPreferences } from "./preview-preferences";
 import { createWarmStandby, standbyMilliseconds, warmMarker } from "./warm-standby";
 import { chrome, motion, shortcuts, space, type } from "./ui/preview-theme";
@@ -189,6 +191,9 @@ function saveLabel(status: SaveStatus, zh: boolean, manual: boolean) {
 
 function App() {
   const win = currentWindow();
+  // NSH 0.7.2 opens an implicit content window even with defaultVisible:false.
+  // Hide it before the first native show; the IPC host stays available.
+  win.hide();
   const item = signal<Item | null>(null);
   const primingShell = signal(process.env.FLASHPEEK_RESIDENT === "renew");
   // Only a render model, never an active item or a filesystem request. Prepare
@@ -238,6 +243,8 @@ function App() {
   let rootView:ViewRef | undefined;
   let needsKeyTarget = false;
   let openingSize = minWindow;
+  let openingReadingSize = minWindow;
+  let markdownOpening: MarkdownOpening | undefined;
   let openingPlacement: OpeningPlacement | undefined;
   let rootBase = minWindow, sidebar = 0, railBase:typeof minWindow | undefined;
   const railWidth = signal(0), nestedArrowKeys = signal(false);
@@ -489,6 +496,7 @@ function App() {
     sourceWatch?.close();
     sourceWatch = undefined;
     sourceChange = reloadPosition = undefined;
+    markdownOpening = undefined;
     readImagePosition = readMediaPosition = undefined;
     activateSessionParts();
     clearTimeout(timer);
@@ -1069,7 +1077,6 @@ function App() {
       markdownLine = position?.line;
       editorBookmark = undefined;
       const state = win.state();
-      const deferShow = !handoff && !state?.visible && focusOffer?.isFile();
       const screens = displays();
       const preferred = !old ? launchMonitor(monitor ?? (firstWindow ? monitorHint : undefined), screens) : undefined;
       const display = preferred?.display ?? state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
@@ -1082,14 +1089,24 @@ function App() {
       const content = openingContent(next,headerPinned,initialTable);
       const work = preferred?.work ?? display?.visibleBounds;
       const size = previewWindowSize(content, display?.bounds.size, work?.size);
+      const factor = scale();
+      markdownOpening = markdown && !isOfficeMarkdown(next) && !keepSource
+        ? prepareMarkdownOpening(next.body!,size,!!(next.editable || next.sourceChanges),position?.outlineOpen,position?.line)
+        : undefined;
+      const previousRail = sidebar;
+      sidebar = markdownOpening?.width ? (inPlace && previousRail || markdownOpening.width) : 0;
+      const deferShow = !handoff && !state?.visible && focusOffer?.isFile();
+      const frameSize = {width:size.width + sidebar,height:size.height};
       if (!inPlace) rootBase = size;
-      if (!position?.outlineOpen) sidebar = 0;
-      railBase = undefined;
+      railBase = sidebar && !inPlace
+        ? {width:size.width * factor,height:size.height * factor}
+        : sidebar ? railBase : undefined;
       if (!inPlace) windowBase = size;
-      const frame = work && previewFrame(size, old ? state?.bounds : undefined, work, minWindow, scale());
-      openingSize = inPlace ? state?.bounds.size ?? openingSize : frame?.size ?? size;
-      // Resize an empty hidden surface before mounting the new editor/image:
-      // its native children should lay out once, at the new document's size.
+      const frame = work && previewFrame(frameSize, old ? state?.bounds : undefined, work, minWindow, factor);
+      openingSize = inPlace ? state?.bounds.size ?? openingSize : frame?.size ?? frameSize;
+      openingReadingSize = markdownReadingSize(openingSize,sidebar * factor);
+      // Prime a hidden surface, or switch away from/to a Markdown split,
+      // before mounting the new content. Automatic rails never use resizeTo.
       const positionWindow = () => {
         win.set({minSize:{width:Math.min(openingSize.width,minWindow.width),height:Math.min(openingSize.height,minWindow.height)}});
         cancelAnimationFrame(resizeFrame);
@@ -1097,11 +1114,12 @@ function App() {
         openingPlacement = frame && work ? {frame,work,previous:state?.bounds} : undefined;
         if (frame) win.setBounds(frame);
         else {
-          win.setBounds({size});
+          win.setBounds({size:frameSize});
           if (!old) win.center();
         }
       };
-      if (!old) positionWindow();
+      const preposition = !old || !inPlace && (sidebar > 0 || previousRail > 0);
+      if (preposition) positionWindow();
       activateSessionParts(request,next.sessionParts);
       awaitingPresentation = deferShow ? next : undefined;
       batch(() => {
@@ -1131,8 +1149,8 @@ function App() {
           preferencesInitialized = true;
         }
         if (!inPlace) updateVisualZoom(openingSize,scale());
-        item.set(next);
         railWidth.set(sidebar);
+        item.set(next);
         nestedArrowKeys.set(false);
         editorFocused.set(false);
         saveStatus.set("editable");
@@ -1149,7 +1167,7 @@ function App() {
         void syncPin(old.request, false).then(() => mark(old.request, "closed"));
         if (old.supersedes) void syncPin(old.supersedes, false).then(() => mark(old.supersedes!, "closed"));
       }
-      if (old && !inPlace) positionWindow();
+      if (!preposition && !inPlace) positionWindow();
       firstWindow = false;
       needsKeyTarget = !inPlace;
       win.set({title: next.name + " — FlashPeek"});
@@ -1266,8 +1284,6 @@ function App() {
       {when:"notEditing", repeat:true});
   });
   if (!reading && (process.env.FLASHPEEK_RESIDENT === "prewarm" || primingShell())) {
-    // NSH's implicit content window is separate from its hidden IPC host.
-    win.hide();
     const ready = () => { void standby.enter(() => serial === 0 && !item(), false, resident); };
     if (primingShell()) {
       // A real hidden resize initializes the native text surface and its swap
@@ -1490,6 +1506,12 @@ function App() {
           {() => !sourceMode() && markdown ? <View accessibilityElementsHidden={formattedSearch()}
             style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex"}}>
             <MarkdownPreview keyboard={() => ext === "pptx" && !searchOpen()} onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles()}
+              takeOpening={() => {
+                if (item() !== f) return;
+                const opening = markdownOpening;
+                markdownOpening = undefined;
+                return opening;
+              }}
               initialOutlineOpen={restore?.outlineOpen}
               onOutline={outline ? action => {
                 if (item() === f) readOutlineOpen = action?.isOpen;
@@ -1501,7 +1523,7 @@ function App() {
               office={isOfficeMarkdown(f)} workbook={isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name)}
               worksheets={isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name) ? workbookIndex(f) : undefined}
               officeParts={f.officeParts} onOfficeBody={officeSearchBody?.set}
-              openingSize={openingSize} zh={f.zh} onActionFocus={actionFocused.set}
+              openingSize={isOfficeMarkdown(f) ? openingSize : openingReadingSize} zh={f.zh} onActionFocus={actionFocused.set}
               request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides} scale={scale()}
               onReady={plain => { if (item() === f) plainMarkdown.set(plain); painted(f); }}/>
           </View> : null}

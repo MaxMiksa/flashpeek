@@ -2,8 +2,8 @@ import { batch, cleanup, computed, effect, keymap, Image, List, reduceMotion, Sc
 import type { Bounds, ListRef, ScrollEvent, ViewRef } from "nsh";
 import { Button, Editor, TextView } from "nsh/base";
 import type { EditorRef, TextViewCustomNode, TextViewImage, TextViewStyles, TextViewTable } from "nsh/base";
-import { autoOpenOutline, firstMarkdownFrame, inlineLabel, markdownOptions, plainBlockName, plainBlockText,
-  sectionSize, stageMarkdownPreview, tableBlockName, type OutlineEntry, type Section } from "./markdown-preview-plan";
+import { autoOpenOutline, firstMarkdownFrame, hasMarkdownHeadingSyntax, inlineLabel, markdownOptions, plainBlockName, plainBlockText,
+  sectionSize, stageMarkdownPreview, tableBlockName, type MarkdownPlan, type OutlineEntry, type Section } from "./markdown-preview-plan";
 import { markdownLineCount, markdownRowAt, markdownRowLines, placeMarkdownEditor, type MarkdownPositionReader } from "./markdown-reading-position";
 import { activeMarkdownSection, buildMarkdownOutline, markdownAtMeasuredEnd, markdownReadingEdge } from "./markdown-outline-tree";
 import { dirname, join } from "path";
@@ -29,6 +29,45 @@ const outlineJumpQuietMs = 160;
 const column = { width: "100%" } as const;
 const plainViewport = { ...column, minWidth: 0, height: 200 };
 const officeOptions = { ...markdownOptions, links: false, math: false };
+
+type MarkdownStages = ReturnType<typeof stageMarkdownPreview>;
+type FormattedMarkdown = Extract<MarkdownPlan,{kind:"formatted"}>;
+type MarkdownSeed = Pick<FormattedMarkdown,"sections" | "plainBlocks" | "tables"> & {outline?:OutlineEntry[]};
+export type MarkdownOpening = {
+  width: number;
+  stages?: MarkdownStages;
+  seed?: MarkdownSeed;
+};
+
+export function prepareMarkdownOpening(source: string, size: Bounds["size"], trackPosition: boolean,
+    restoreOpen?: boolean, restoreLine?: number): MarkdownOpening {
+  if (restoreOpen === false || !hasMarkdownHeadingSyntax(source)) return {width:0};
+  const options = {...markdownOptions,math:source.includes("$")};
+  const parse:typeof TextView.parse = options.math || source.includes("mermaid") ?
+    (body,opts) => prepareRichMarkdown(TextView.parse(body,opts),false) : TextView.parse;
+  let width = 0;
+  const stages = stageMarkdownPreview(source,parse,options,true,trackPosition,headings => {
+    if (!headings.length || !(restoreOpen || autoOpenOutline(headings.length,headings.length <= 5 &&
+      documentExceedsViewports({body:source,markdown:true,lineNumbers:false},size,3)))) return;
+    width = markdownOutlineWidth(buildMarkdownOutline(headings));
+  });
+  if (stages.next().done) return {width:0};
+  if (!width) return {width,stages};
+  // Build enough of the actual virtual list for the opening viewport. The
+  // continuation appends to these same rows; it never swaps a prefix TextView
+  // for a differently measured document or changes the rail's width.
+  const sections:Section[] = [];
+  let budget = restoreLine ? Infinity : Math.ceil(size.height / 16);
+  for (;;) {
+    const step = stages.next();
+    if (step.done) return step.value.kind === "formatted" ? {width,seed:step.value} : {width:0};
+    if (!step.value) continue;
+    const {section,plainBlocks,tables} = step.value;
+    sections.push(section);
+    budget -= section.document.blocks.length + (section.document.footnotes?.length ?? 0);
+    if (budget <= 0) return {width,stages,seed:{sections,plainBlocks,tables}};
+  }
+}
 
 function LazyMermaid(props:Parameters<typeof import("./ui/MermaidPreview").MermaidPreview>[0]) {
   const renderer = signal<typeof import("./ui/MermaidPreview").MermaidPreview | undefined>(undefined);
@@ -74,6 +113,7 @@ type PreviewProps = { keyboard?:()=>boolean; headerInset?:number; railWidth?:num
   officeParts?:OfficeDirectory; onOfficeBody?:(body:string) => void;
   onOutline?: (action:OutlineAction | null) => void;
   initialOutlineOpen?: boolean;
+  takeOpening?: () => MarkdownOpening | undefined;
   readingPosition?: { line?:number; register:(reader:MarkdownPositionReader) => void };
   onReady: (plain: boolean) => void; onActionFocus: (focused: boolean) => void };
 
@@ -107,6 +147,8 @@ export function MarkdownPreview(props: PreviewProps) {
 
 function ReadingPreview(props: PreviewProps) {
   const source = props.body;
+  const {width:plannedWidth, seed, stages:preparedStages} = props.takeOpening?.() ?? {};
+  const seeded = Boolean(seed);
   const readingPosition = props.readingPosition;
   const targetLine = readingPosition?.line ?? 0;
   const lineCount = readingPosition ? markdownLineCount(source) : 0;
@@ -126,16 +168,16 @@ function ReadingPreview(props: PreviewProps) {
       ? (props.zh ? "文档内嵌图片" : "Embedded image") : image.alt}
       style={{width:zoom(width),maxWidth:"100%",aspectRatio:width / height,objectFit:"contain"}}/>;
   }
-  const first = firstMarkdownFrame(source, props.openingSize.height, props.scale);
+  const first = seed ? {text:"",complete:false,plain:false} : firstMarkdownFrame(source, props.openingSize.height, props.scale);
   const links = props.office ? "report" : "open";
-  const mode = signal<"first" | "short" | "source" | "formatted">("first");
+  const mode = signal<"first" | "short" | "source" | "formatted">(seed ? "formatted" : "first");
   const shortDocument = signal<ReturnType<typeof TextView.parse> | undefined>(undefined);
-  const sections = signal<Section[]>([]);
-  const outline = signal<OutlineEntry[]>([]);
+  const sections = signal<Section[]>(seed?.sections ?? []);
+  const outline = signal<OutlineEntry[]>(seed?.outline ?? []);
   const outlineTree = computed(() => buildMarkdownOutline(outline()));
-  const outlineWidth = computed(() => markdownOutlineWidth(outlineTree()));
+  const outlineWidth = computed(() => plannedWidth || markdownOutlineWidth(outlineTree()));
   const activeSection = signal<number | undefined>(undefined);
-  const open = signal(false);
+  const open = signal(Boolean(plannedWidth));
   const toggle = (value:boolean, restoring = false) => {
     batch(() => {
       open.set(value);
@@ -154,21 +196,21 @@ function ReadingPreview(props: PreviewProps) {
     onOutline({isOpen:open,toggle:() => toggle(!open())});
     return () => onOutline(null);
   });
-  let plainBlocks: Parameters<typeof plainBlockText>[0] = [];
-  let tables: TextViewTable[] = [];
+  let plainBlocks: Parameters<typeof plainBlockText>[0] = seed?.plainBlocks ?? [];
+  let tables: TextViewTable[] = seed?.tables ?? [];
   let list: ListRef | undefined;
   let readingEnd: ViewRef | undefined;
   let plainEditor: EditorRef | undefined;
   let offset = 0, firstOffset = 0;
   let firstScroll: ScrollEvent | undefined;
-  let initialRow: ReturnType<typeof markdownRowAt>;
+  let initialRow = seed && targetLine ? markdownRowAt(markdownRowLines(seed.sections,lineCount),targetLine) : undefined;
   let restoreFrame: number | undefined;
   let restored = !targetLine;
   let restoredAt: { index:number; offset:number } | null = null;
   const rowHeights = new WeakMap<Section,number>();
   const headerInset = () => props.headerInset ?? chrome.height;
   // Only the inline fallback needs an extra row. The main preview's toggle lives in PreviewChrome.
-  const inlineOutline = () => !onOutline && outline().length > 0;
+  const inlineOutline = () => !onOutline && (open() || outline().length > 0);
   const readerTop = () => headerInset() + (inlineOutline() ? chrome.control : 0);
   const listPaddingTop = () => readerTop() + zoom(space.sm);
   const listPaddingBottom = () => zoom(space.reading);
@@ -273,7 +315,7 @@ function ReadingPreview(props: PreviewProps) {
     return firstScroll ? Math.max(0,Math.min(1, offset / Math.max(1,firstScroll.contentSize.height))) *
       markdownLineCount(current === "first" ? first.text : source) : 0;
   });
-  let stages: ReturnType<typeof stageMarkdownPreview> | undefined;
+  let stages = preparedStages;
   function hydrationOptions() {
     return props.office ? {...officeOptions,images:!!images} : {...markdownOptions,math:source.includes("$")};
   }
@@ -282,7 +324,7 @@ function ReadingPreview(props: PreviewProps) {
   let reported: boolean | undefined;
   let frame: number | undefined, readyFrame: number | undefined;
   cleanup(() => { cancelAnimationFrame(frame); cancelAnimationFrame(readyFrame); cancelAnimationFrame(restoreFrame); stages = undefined; });
-  if (targetLine) frame = requestAnimationFrame(hydrate);
+  if (targetLine && !seed) frame = requestAnimationFrame(hydrate);
   function ready({ bounds }: { bounds: Bounds }) {
     const plain = mode() === "source";
     if (bounds.size.width <= 0 || reported === plain) return;
@@ -292,7 +334,7 @@ function ReadingPreview(props: PreviewProps) {
     readyFrame = requestAnimationFrame(() => {
       readyFrame = undefined;
       props.onReady(plain);
-      if (firstPaint && !targetLine) frame = requestAnimationFrame(hydrate);
+      if (firstPaint && !targetLine && (!seeded || stages)) frame = requestAnimationFrame(hydrate);
     });
   }
   function plainReady(event: { bounds:Bounds }) {
@@ -329,7 +371,7 @@ function ReadingPreview(props: PreviewProps) {
       const options = hydrationOptions();
       const rich = !!images || !props.office && (options.math || source.includes("mermaid"));
       stages = stageMarkdownPreview(source, rich ? parseRich : TextView.parse, options,
-        /^(?: {0,3}#{1,6}(?:\s|$)| {0,3}(?:=+|-+)\s*$)/m.test(source),!!readingPosition);
+        hasMarkdownHeadingSyntax(source),!!readingPosition);
     }
     const deadline = Date.now() + 5;
     const append: Section[] = [];
@@ -347,6 +389,7 @@ function ReadingPreview(props: PreviewProps) {
           if (!sections().length && targetLine) { restored = true; mode.set("short"); }
           outline.set(step.value.outline);
           const count = step.value.outline.length;
+          if (plannedWidth !== undefined) return; // The frame and rail were set together before mounting.
           if (props.initialOutlineOpen !== undefined) toggle(props.initialOutlineOpen && count > 0,true);
           else if (autoOpenOutline(count,count > 0 && count <= 5 && documentExceedsViewports(
             {body:source,markdown:true,lineNumbers:false},props.openingSize,3))) toggle(true);
@@ -386,6 +429,12 @@ function ReadingPreview(props: PreviewProps) {
       mode.set("formatted");
     });
   }
+  function fallbackToSource() {
+    cancelAnimationFrame(frame);
+    stages = undefined;
+    if (open()) toggle(false,true);
+    mode.set("source");
+  }
   const renderCustom = (node: TextViewCustomNode) => {
     if (node.name === diagramBlock && typeof node.data === "string") {
       const code = node.data;
@@ -396,7 +445,7 @@ function ReadingPreview(props: PreviewProps) {
     const id = node.data;
     if (node.name === plainBlockName)
       return <PlainBlock scale={props.scale} readText={() => plainBlockText(plainBlocks, id, TextView.plainText)}
-        onFailure={() => { cancelAnimationFrame(frame); mode.set("source"); }}/>;
+        onFailure={fallbackToSource}/>;
     const table = node.name === tableBlockName ? tables[id] : undefined;
     if (!table) return null;
     const rows = table.rows ?? [];
@@ -435,7 +484,7 @@ function ReadingPreview(props: PreviewProps) {
       </Scroll>;
     }
     return <View style={{...viewport,flexDirection:"row"}} selectable onLayout={reported === undefined ? ready : undefined}>
-      <If when={outline().length > 0}>
+      <If when={open() || outline().length > 0}>
         <MarkdownOutline tree={outlineTree()} activeSection={activeSection()} zh={props.zh} onActionFocus={props.onActionFocus}
           open={open()} width={zoom(props.railWidth ?? (open() ? outlineWidth() : 0))} top={readerTop()}
           onJump={jumpToSection}/>
@@ -455,7 +504,7 @@ function ReadingPreview(props: PreviewProps) {
             styles={styles()} renderCustom={renderCustom} renderImage={images ? renderImage : undefined}/>
         </View>}
       </List>
-      <If when={inlineOutline()}>
+      <If when={inlineOutline() && outline().length > 0}>
         <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
           style={{position:"absolute",zIndex:1,top:headerInset(),left:space.xs}}>
           <ChromeButton icon="outline" label={props.zh ? "大纲" : "Outline"} selected={open()} onPress={() => toggle(!open())}/>

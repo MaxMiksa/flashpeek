@@ -22,11 +22,14 @@ export type Section = { document: TextViewDocument; inset: number; sourceLine?: 
 export function autoOpenOutline(headings:number, exceedsThreePages:boolean) {
   return headings > 5 || headings > 0 && exceedsThreePages;
 }
+export function hasMarkdownHeadingSyntax(source: string) {
+  return /^(?: {0,3}#{1,6}(?:[ \t]|$)| {0,3}(?:=+|-+)[ \t\r]*$)/m.test(source);
+}
 export type OutlineEntry = { section: number; label: string; level: number };
 type Parse = (source: string, options: MarkdownOptions) => TextViewDocument;
 type PlainText = (document: TextViewDocument) => string;
 type PlainBlock = TextViewBlock[] | string;
-type Plan = { kind: "source" } | { kind: "short" } | {
+export type MarkdownPlan = { kind: "source" } | { kind: "short" } | {
   kind: "formatted";
   sections: Section[];
   virtualize: boolean;
@@ -259,7 +262,8 @@ function prescan(source: string) {
 }
 
 export function* stageMarkdownPreview(source: string, parse: Parse, options: MarkdownOptions = markdownOptions,
-  outlineWanted = false, trackPosition = false): Generator<Stage | undefined, Plan> {
+  outlineWanted = false, trackPosition = false,
+  onHeadings?: (headings: OutlineEntry[]) => void): Generator<Stage | undefined, MarkdownPlan> {
   const scan = prescan(source);
   const prefix = "PREVIEWBLOCK" + source.length + "X";
   const blocks = source.includes(prefix) ? [] : scan.blocks;
@@ -302,6 +306,22 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
     else document = parse(source, options);
   } catch {
     return { kind: "source" };
+  }
+  // The opening decision needs the parser's real top-level headings, not
+  // heading-like lines in fences, HTML blocks, tables or list items.
+  let headingLabels: Map<TextViewBlock,string> | undefined;
+  if (onHeadings) {
+    headingLabels = new Map();
+    const headings: OutlineEntry[] = [];
+    for (const block of document.blocks) {
+      if (block.type !== "heading") continue;
+      const label = inlineLabel(block.content);
+      if (!label) continue;
+      headingLabels.set(block,label);
+      headings.push({section:headings.length,label,level:block.level});
+    }
+    onHeadings(headings);
+    yield undefined;
   }
   const sections: Section[] = [], tables: TextViewTable[] = [];
   const locator = trackPosition ? markdownSourceLines(source) : undefined;
@@ -353,7 +373,8 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
       yield* add({ block: replace([block]), cost: blockBudget, sourceLine });
     } else {
       rich = true;
-      const label = outlineWanted && block.type === "heading" ? inlineLabel(block.content) : "";
+      const label = outlineWanted && block.type === "heading" ?
+        (headingLabels ? headingLabels.get(block) : inlineLabel(block.content)) : "";
       const heading = label && block.type === "heading" ? { label, level:block.level } : undefined;
       yield* add({ block: longCode.size ? replaceLongCode(block, longCode, replace) : block, cost, sourceLine }, heading);
     }
@@ -376,7 +397,7 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
   return { kind: "formatted", sections, virtualize, plainBlocks, tables, outline };
 }
 
-export function planMarkdownPreview(source: string, parse: Parse, options = markdownOptions, outlineWanted = false, trackPosition = false): Plan {
+export function planMarkdownPreview(source: string, parse: Parse, options = markdownOptions, outlineWanted = false, trackPosition = false): MarkdownPlan {
   const stages = stageMarkdownPreview(source, parse, options, outlineWanted, trackPosition);
   for (;;) {
     const step = stages.next();

@@ -52,8 +52,12 @@ function estimatedWidth(line: string, em: number, mono: boolean, stopAt: number)
 }
 
 export const markdownOutlineGeometry = {
-  indent:space.lg, disclosureWidth:space.lg + space.xs, padding:space.xs, labelRight:space.sm,
+  indent:space.lg, disclosureWidth:space.lg + space.xs, padding:space.xs, labelRight:space.sm, maxShare:0.4,
 };
+
+export function markdownReadingSize(frame: Size, rail: number): Size {
+  return {...frame,width:frame.width - Math.min(rail,frame.width * markdownOutlineGeometry.maxShare)};
+}
 
 export function markdownOutlineWidth(rows: readonly { label:string; depth:number }[]) {
   const {indent,disclosureWidth,padding,labelRight} = markdownOutlineGeometry;

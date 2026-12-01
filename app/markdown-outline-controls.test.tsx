@@ -3,6 +3,17 @@ import { chrome, space } from "./ui/preview-theme";
 
 const hasVisibleFill = (color:string | null | undefined) => !!color && !color.endsWith("00");
 
+test("the first Markdown body uses the final rail width even with late headings", async () => {
+  const app = await open("./test-fixtures/MarkdownOutlinePreview.tsx",{
+    platform:"windows",width:950,height:380,host:{params:{fixedOpening:true}},
+  });
+  await app.waitFor("First paint: 294, pending");
+  await app.waitFor("id:markdown-outline-row-0");
+  expect(app.layout("id:markdown-reading")!.x).toBe(294);
+  expect(app.layout("id:markdown-reading")!.width).toBe(656);
+  expect(app.shows("label:Not a heading")).toBe(false);
+});
+
 test("a chrome-owned outline toggle leaves only compact insets above the rail and document", async () => {
   const app = await open("./test-fixtures/MarkdownOutlinePreview.tsx",{
     platform:"windows",width:650,height:380,reducedMotion:true,host:{params:{scrollSpy:true,chromeOutline:true}},
