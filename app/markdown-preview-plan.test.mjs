@@ -83,7 +83,7 @@ test("a large table remains a single grid, with surrounding formatting and refer
   assert.equal(plan.tables[0].rows.length, 600);
 });
 
-test("even a short wide table is routed to one scrollable grid", () => {
+test("a short wide table reaches the adaptive reader without losing columns", () => {
   const headers = "ABCDEFGH".split("");
   const markdown = `| ${headers.join(" | ")} |\n| ${headers.map(() => "---").join(" | ")} |\n| ${headers.join(" | ")} |`;
   const head = headers.map(value => ({content:[text(value)]}));
