@@ -19,12 +19,22 @@ ComPtr<IMFSample> seekFrame(IMFSourceReader* reader, DWORD video, FrameInfo& fra
     const auto target = frame.positionMs * 10000 + origin;
     PROPVARIANT time{};
     time.vt = VT_I8;
-    // Some sources begin at the first frame after the seek point. Include
-    // preroll, then bracket the target by decoded presentation timestamps.
-    time.hVal.QuadPart = std::max(0LL, target - 2000000LL);
-    if (time.hVal.QuadPart) {
+    constexpr LONGLONG preroll = 2000000;
+    bool canRetry = target > preroll;
+    const auto seek = [&](LONGLONG at) {
+        time.hVal.QuadPart = at;
+        return reader->SetCurrentPosition(GUID_NULL, time);
+    };
+    const auto seekWithPreroll = [&] {
+        canRetry = false;
+        check(seek(target - preroll));
+    };
+    if (canRetry) {
         first.Reset();
-        check(reader->SetCurrentPosition(GUID_NULL, time));
+        // Seeking early can land in the previous GOP even when the target
+        // is just after a keyframe. Let MF pick the keyframe at the target,
+        // or use preroll if the source rejects that position (e.g. EOF).
+        if (FAILED(seek(target))) seekWithPreroll();
     }
     ComPtr<IMFSample> sample;
     for (int i = 0; i < 1200; ++i) {
@@ -38,18 +48,23 @@ ComPtr<IMFSample> seekFrame(IMFSourceReader* reader, DWORD video, FrameInfo& fra
         // output. Only reject a type change once a frame is being retained.
         require(!sample || !(flags & (MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED |
             MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED)));
-        if (decoded) {
-            if (timestamp > target) {
-                if (sample) { frame.next = timestamp - origin; return sample; }
-                if (!time.hVal.QuadPart) { frame.timestamp = timestamp - origin; return decoded; }
-                break;
-            }
+        const bool pastTarget = decoded && timestamp > target;
+        const bool ended = flags & MF_SOURCE_READERF_ENDOFSTREAM;
+        if (pastTarget) {
+            if (sample) { frame.next = timestamp - origin; return sample; }
+            if (!time.hVal.QuadPart) { frame.timestamp = timestamp - origin; return decoded; }
+        } else if (decoded) {
             if (timestamp >= origin && (!sample || timestamp - origin >= frame.timestamp)) {
                 sample = decoded;
                 frame.timestamp = timestamp - origin;
             }
         }
-        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return sample;
+        if (!pastTarget && !ended) continue;
+        if (ended && (sample || !canRetry)) return sample;
+        if (!canRetry) break;
+        // Some sources land after the target. Retry once with preroll,
+        // counting both attempts against the same sample cap.
+        seekWithPreroll();
     }
     throw E_FAIL;
 }

@@ -130,8 +130,26 @@ internal sealed partial class PreviewRequest
             if (playbackLease == null && mediaParts == null)
             {
                 data.Remove("media");
-                // Cleanup retries after the source lease is closed.
-                if (File.Exists(staged)) playbackAsset = staged;
+                // A worker can finish writing a cover/copy just before it fails
+                // or is killed. Do not keep unvalidated bytes for a notice's lifetime.
+                if (mediaCoverLease != null) { mediaCoverLease.Dispose(); mediaCoverLease = null; }
+                string cover = Path.Combine(directory, "media-cover.jpg");
+                if (File.Exists(staged) || File.Exists(poster) || File.Exists(cover))
+                {
+                    playbackAsset = staged; // Dispose retries if a transient lock prevents deletion.
+                    try
+                    {
+                        using (PreviewOverview.PinParents(directory))
+                        using (PreviewOverview.Pin(directory))
+                        {
+                            File.Delete(staged);
+                            File.Delete(poster);
+                            File.Delete(cover);
+                        }
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
             }
         }
     }

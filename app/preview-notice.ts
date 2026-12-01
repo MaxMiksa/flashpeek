@@ -55,6 +55,7 @@ const reasons = {
   "image-codec-unavailable": ["Windows lacks a decoder for this image.", "Windows 缺少此图片所需的解码器。"],
   "invalid-pdf": ["The first page of this PDF couldn’t be displayed.", "无法显示此 PDF 的第一页。"],
   "media-failed": ["This media couldn’t be played or previewed.", "无法播放或预览此媒体。"],
+  "video-track-unavailable": ["Windows couldn’t read a video track. The file may be audio-only or use an unsupported codec. Try opening it in another media player.", "Windows 未能读取视频轨道。文件可能只有音频，或使用了不受支持的编码。请尝试用其他媒体播放器打开。"],
   "invalid-zip": ["This ZIP archive is damaged or incomplete.", "此 ZIP 压缩包已损坏或不完整。"],
   "zip-limit": ["This ZIP catalog is too large to preview.", "此 ZIP 压缩包的目录超出预览上限。"],
   "invalid-archive": ["This archive is damaged or incomplete.", "此压缩包已损坏或不完整。"],
