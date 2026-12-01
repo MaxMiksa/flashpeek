@@ -38,8 +38,10 @@ def run(*args):
     return process.stdout
 
 
-def check_output(exe, mode, src, output, size, orientation):
-    metadata = json.loads(run(exe, mode, src, output))
+def check_output(exe, mode, src, output, size, orientation, *options):
+    metadata = json.loads(run(exe, mode, src, output, *options))
+    if mode == "probe-or-poster":
+        assert metadata["playable"] is True and metadata["cover"] is True, metadata
     if orientation >= 5:
         size = size[::-1]
     assert (metadata["width"], metadata["height"]) == size, (src.name, metadata, size)
@@ -61,6 +63,7 @@ def check_output(exe, mode, src, output, size, orientation):
                 assert max(abs(a - b) for a, b in zip(actual, expected)) <= 28, (
                     src.name, orientation, idx, actual, expected)
     output.unlink()
+    return metadata
 
 
 def video(ffmpeg, image, output):
@@ -89,6 +92,99 @@ def rotate(ffmpeg, ffprobe, src, output, degrees):
     info = json.loads(run(ffprobe, "-v", "error", "-select_streams", "v:0",
                           "-show_entries", "stream_side_data=rotation", "-of", "json", output))
     assert info["streams"][0]["side_data_list"][0]["rotation"] % 360 == degrees
+
+
+def video_frame_matrix(args, root):
+    image = root / "frame-pattern.png"
+    pattern((642, 482)).save(image)
+    plain = root / "frame-pattern.mp4"
+    video(args.ffmpeg, image, plain)
+    output = root / "frame.jpg"
+    for degrees, orientation in ((0, 1), (90, 8), (180, 3), (270, 6)):
+        source = plain
+        if degrees:
+            source = root / f"frame-pattern-{degrees}.mp4"
+            rotate(args.ffmpeg, args.ffprobe, plain, source, degrees)
+        check_output(args.exe, "probe-or-poster", source, output, (642, 482), orientation, "--ext", "mp4", "--cover")
+        frame = check_output(args.exe, "video-frame", source, output, (642, 482), orientation,
+                             "--ext", "mp4", "--position-ms", "453")
+        assert_seek(frame, 4333333, 467)
+    print("H.264 rotation: cover and seek-frame pixels 8/8 (0/90/180/270°)", flush=True)
+
+
+def assert_seek(frame, timestamp, next_ms):
+    # MP4 timescale/edit-list conversion can round up by one 100 ns tick.
+    assert abs(frame["frameTime100ns"] - timestamp) <= 1 and frame["nextPositionMs"] == next_ms, frame
+
+
+def long_gop(args, root):
+    def fixture(seconds, size):
+        source = root / f"gop-{seconds}s.mp4"
+        run(args.ffmpeg, "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=30",
+            "-t", str(seconds + 2), "-c:v", "libx264", "-threads", "4", "-preset", "ultrafast",
+            "-g", str(seconds * 30), "-sc_threshold", "0", "-pix_fmt", "yuv420p", source)
+        data = json.loads(run(args.ffprobe, "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
+                              "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", source))
+        assert [float(f["best_effort_timestamp_time"]) for f in data["frames"]] == [0, seconds], data
+        return source
+
+    def measure(exe, mode, source, *options):
+        output = root / "gop-output.jpg"
+        start = time.perf_counter()
+        proc = subprocess.run([exe, mode, source, output, "--ext", "mp4", *options],
+                              capture_output=True, text=True, timeout=5)
+        millis = (time.perf_counter() - start) * 1000
+        if proc.returncode == 0:
+            data = json.loads(proc.stdout)
+            with Image.open(output) as image:
+                image.load()
+                assert image.format == "JPEG" and image.size == (data["imageWidth"], data["imageHeight"]), data
+            output.unlink()
+        else:
+            assert not output.exists(), (proc.returncode, proc.stderr)
+            data = None
+        return millis, data, proc.returncode
+
+    source = fixture(12, "1920x1080")
+    poster_times, seek_times, baseline_times = [], [], []
+    for trial in range(args.runs):
+        millis, data, code = measure(args.exe, "probe-or-poster", source, "--cover")
+        assert code == 0 and data["playable"] is True and data["cover"] is True, (code, data)
+        assert (data["width"], data["height"], data["imageWidth"], data["imageHeight"]) == (1920, 1080, 1280, 720), data
+        poster_times.append(millis)
+        variants = [(args.exe, seek_times)]
+        if args.baseline:
+            variants.append((args.baseline, baseline_times))
+        if trial % 2:
+            variants.reverse()
+        for exe, times in variants:
+            millis, data, code = measure(exe, "video-frame", source, "--position-ms", "12053")
+            assert code == 0, (exe, code)
+            assert_seek(data, 120333333, 12067)
+            times.append(millis)
+    def timing(values):
+        return f"{statistics.median(values):.1f} ms [{', '.join(f'{v:.1f}' for v in values)}]"
+
+    print(f"1080p/12s GOP poster asset: median {timing(poster_times)}, n={args.runs}", flush=True)
+    before = f"{timing(baseline_times)} -> " if baseline_times else ""
+    print(f"1080p/12s GOP first frame seek: median {before}{timing(seek_times)}, n={args.runs}", flush=True)
+    _, data, code = measure(args.exe, "video-frame", source, "--position-ms", "11853")
+    assert code == 0, code
+    assert_seek(data, 118333333, 11867)  # Do not snap forward to the next IDR.
+    _, data, code = measure(args.exe, "video-frame", source, "--position-ms", "14000")
+    assert code == 0 and abs(data["frameTime100ns"] - 139666667) <= 1 and "nextPositionMs" not in data, (code, data)
+
+    # A fixed 200 ms preroll seeks into the previous GOP (1260 frames,
+    # more than the 1200-read cap) even though an IDR is just before target.
+    source = fixture(42, "640x360")
+    millis, data, code = measure(args.exe, "video-frame", source, "--position-ms", "42053")
+    assert code == 0, code
+    assert_seek(data, 420333333, 42067)
+    before = ""
+    if args.baseline:
+        t, _, exit_code = measure(args.baseline, "video-frame", source, "--position-ms", "42053")
+        before = f"{t:.1f} ms / exit {exit_code} -> "
+    print(f"42s GOP seek just after IDR: {before}{millis:.1f} ms / exit 0", flush=True)
 
 
 def private_peak(exe, src, output):
@@ -153,27 +249,29 @@ def main():
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--ffprobe", default="ffprobe")
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--mf-only", action="store_true", help="skip the JPEG and PNG regressions")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
     with tempfile.TemporaryDirectory(prefix="preview-media-matrix-") as directory:
         root = Path(directory)
-        sizes = [(640, 480), (641, 480), (640, 481), (641, 481),
-                 (2049, 1366), (2048, 1537), (3001, 1999), (4000, 3000)]
-        print(f"JPEG pixel matrix: {jpeg_matrix(args.exe, root, sizes)}/{16 * len(sizes)}", flush=True)
-        print(f"24MP+ JPEG pixel matrix: {jpeg_matrix(args.exe, root, [(6001, 4001)])}/16", flush=True)
+        if not args.mf_only:
+            sizes = [(640, 480), (641, 480), (640, 481), (641, 481),
+                     (2049, 1366), (2048, 1537), (3001, 1999), (4000, 3000)]
+            print(f"JPEG pixel matrix: {jpeg_matrix(args.exe, root, sizes)}/{16 * len(sizes)}", flush=True)
+            print(f"24MP+ JPEG pixel matrix: {jpeg_matrix(args.exe, root, [(6001, 4001)])}/16", flush=True)
 
-        png = root / "alpha.png"
-        image = Image.new("RGBA", (2401, 1601), (20, 104, 230, 128))
-        ImageDraw.Draw(image).rectangle((0, 0, 600, 400), fill=(0, 0, 0, 0))
-        image.save(png)
-        png_preview = root / "preview.png"
-        run(args.exe, "png", png, png_preview)
-        with Image.open(png_preview) as preview:
-            assert preview.mode == "RGBA"
-            assert preview.getpixel((15, 15))[3] == 0
-            assert max(abs(a - b) for a, b in zip(preview.getpixel((700, 500)), (20, 104, 230, 128))) <= 2
-        print("PNG transparency: 1/1", flush=True)
+            png = root / "alpha.png"
+            image = Image.new("RGBA", (2401, 1601), (20, 104, 230, 128))
+            ImageDraw.Draw(image).rectangle((0, 0, 600, 400), fill=(0, 0, 0, 0))
+            image.save(png)
+            png_preview = root / "preview.png"
+            run(args.exe, "png", png, png_preview)
+            with Image.open(png_preview) as preview:
+                assert preview.mode == "RGBA"
+                assert preview.getpixel((15, 15))[3] == 0
+                assert max(abs(a - b) for a, b in zip(preview.getpixel((700, 500)), (20, 104, 230, 128))) <= 2
+            print("PNG transparency: 1/1", flush=True)
 
         for w, h in ((642, 482), (482, 642), (1920, 1080), (3840, 2160)):
             image = root / "pattern.png"
@@ -187,6 +285,8 @@ def main():
                     rotate(args.ffmpeg, args.ffprobe, plain, src, degrees)
                 check_output(args.exe, "poster", src, root / "preview.jpg", (w, h), orientation)
         print("H.264 poster pixel matrix: 16/16", flush=True)
+        video_frame_matrix(args, root)
+        long_gop(args, root)
 
         paths = {"after": args.exe}
         if args.baseline:

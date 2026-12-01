@@ -253,6 +253,8 @@ internal static class MediaWorker
                 if (job.ExitCode == 4) return "too-large";
                 if (job.ExitCode == 5) return "unsupported-type";
                 if (job.ExitCode == 6) return "image-codec-unavailable";
+                if (job.ExitCode == 7 && arguments.StartsWith("probe-or-poster ", StringComparison.Ordinal))
+                    return "video-track-unavailable";
                 if (job.ExitCode == 1460) return "timeout";
                 if (job.ExitCode != 0) return failed;
                 try { result = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(

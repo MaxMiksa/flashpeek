@@ -46,6 +46,8 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
   const pending = props.playbackPending === true;
   const ready = signal(initialCover && !pending), failed = signal(false), nativeVideo = signal(!initialCover);
   const frame = signal<VideoFrame | undefined>(undefined), busy = signal(false);
+  const seekFrame = signal<VideoFrame | undefined>(undefined);
+  const visibleFrame = () => frame() ?? seekFrame();
   const viewport = signal({width:0,height:0});
   const zoomedFit = () => visualCompensation(viewport(),props.media,props.visualZoom);
   let revision = 0, playIntent = 0;
@@ -53,6 +55,7 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
   let audio: AudioPlayer | undefined, video: VideoRef | undefined, live = true;
   let unsub: (() => void)[] = [];
   let pendingSeek = initial.time || undefined, engineLoaded = false;
+  let pendingSeekFrame: {positionMs:number; intent:number} | undefined;
   let timer = initialCover || pending ? undefined : setTimeout(fail, isVideo ? 5000 : 1800);
   function startVideo() {
     if (source() && !nativeVideo()) {
@@ -107,9 +110,11 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
     dispatch({type:"progress",value:currentTime});
   }
   function ended() { if (live && !failed()) dispatch({type:"ended"}); }
-  function seek(seconds: number, stepped?:VideoFrame) {
+  function seek(seconds: number, stepped?:VideoFrame, preview = true) {
     if (!live || !ready() || !Number.isFinite(seconds)) return;
     playIntent++;
+    pendingSeekFrame = undefined;
+    seekFrame.set(undefined);
     frame.set(stepped);
     const next = dispatch({type:"seek",value:seconds});
     try {
@@ -117,13 +122,21 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
       else if (isVideo) video?.seek(next.time);
       else audio?.seek(next.time);
     }
-    catch { fail(); }
+    catch { fail(); return; }
+    if (preview && frameEnabled && !stepped && !next.playing) {
+      // The Windows player seeks while paused but may not repaint until Play.
+      // Use the existing exact-frame lane for pixels, not a brief autoplay.
+      pendingSeekFrame = {positionMs:currentMs(), intent:playIntent};
+      void paintPausedSeek();
+    }
   }
   function togglePlay() {
     if (!live || !ready() || failed()) return;
     const replay = state().ended;
-    if (replay) seek(0);
+    if (replay) seek(0, undefined, false);
     playIntent++;
+    pendingSeekFrame = undefined;
+    seekFrame.set(undefined);
     frame.set(undefined);
     const next = dispatch({type:"toggle"});
     if (isVideo && next.playing) startVideo();
@@ -137,46 +150,74 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
   const canStep = () => frameEnabled && ready() && !failed() && !state().playing && !busy() && state().scrubbing === null;
   const durationMs = props.media.durationMs;
   const currentMs = () => Math.max(0, Math.min(durationMs, Math.floor(state().time * 1000)));
-  const stepTarget = (direction:-1 | 1) => adjacentFrame(currentMs(),durationMs,direction,frame());
+  const stepTarget = (direction:-1 | 1) => adjacentFrame(currentMs(),durationMs,direction,visibleFrame());
+
+  async function fetchFrame(positionMs:number, current:() => boolean, clipboard = false) {
+    const next = ++revision;
+    const reply = await requestOperation(props.request,"video-frame",
+      clipboard ? {revision:next,positionMs,copyToClipboard:true} : {revision:next,positionMs},
+      value => parseVideoFrame(value,next,positionMs,durationMs,clipboard), current);
+    if (reply === "failed" || !current()) throw Error("Video frame unavailable");
+    const info = await lstat(join(dirname(props.request),reply.asset));
+    if (!info.isFile() || !info.size || info.size > 12 * 1024 * 1024 || !current()) throw Error("Invalid video frame");
+    return reply;
+  }
+
+  async function paintPausedSeek() {
+    if (busy() || !pendingSeekFrame) return;
+    busy.set(true);
+    const current = () => live && !failed();
+    try {
+      while (current() && pendingSeekFrame) {
+        const {positionMs,intent} = pendingSeekFrame;
+        pendingSeekFrame = undefined;
+        try {
+          // Let the current mailbox operation finish before submitting the
+          // newest seek; discard its pixels if the transport has moved on.
+          const reply = await fetchFrame(positionMs,current);
+          if (current() && playIntent === intent && !state().playing) seekFrame.set(reply);
+        } catch { /* The native seek still takes effect on resume. */ }
+      }
+    } finally { if (live) busy.set(false); }
+  }
 
   async function videoFrame(direction:-1 | 0 | 1) {
     if (!canStep()) return;
     const copying = direction === 0, intent = playIntent;
-    const current = () => live && !failed() && playIntent === intent && !state().playing;
+    const liveRequest = () => live && !failed();
+    const current = () => liveRequest() && playIntent === intent && !state().playing;
     const position = currentMs();
     busy.set(true);
-    async function fetchFrame(positionMs:number, clipboard = false) {
-      const next = ++revision;
-      const reply = await requestOperation(props.request,"video-frame",
-        clipboard ? {revision:next,positionMs,copyToClipboard:true} : {revision:next,positionMs},
-        value => parseVideoFrame(value,next,positionMs,durationMs,clipboard), current);
-      if (reply === "failed" || !current()) throw Error("Video frame unavailable");
-      const info = await lstat(join(dirname(props.request),reply.asset));
-      if (!info.isFile() || !info.size || info.size > 12 * 1024 * 1024 || !current()) throw Error("Invalid video frame");
-      return reply;
-    }
     try {
       if (copying) {
-        const reply = await fetchFrame(frame()?.positionMs ?? position, true);
+        const reply = await fetchFrame(visibleFrame()?.positionMs ?? position, liveRequest, true);
+        if (!current()) return;
         // Keep the raster mounted (and its lease fresh) even when only copying.
         if (frame()) frame.set(reply);
+        else if (seekFrame()) seekFrame.set(reply);
         props.onFeedback(reply.clipboardStatus === "ok" ? (zh ? "已复制当前帧" : "Frame copied") :
           reply.clipboardStatus === "busy" ? (zh ? "剪贴板正忙，请重试。" : "Clipboard busy. Try again.") :
           (zh ? "无法复制当前帧" : "Couldn’t copy frame"));
       } else {
-        const reference = frame() ?? await fetchFrame(position);
+        const reference = visibleFrame() ?? await fetchFrame(position,liveRequest);
+        if (!current()) return;
         const target = adjacentFrame(position,durationMs,direction,reference);
         if (target === null) {
           props.onFeedback(direction === -1 ? (zh ? "已是第一帧" : "First frame") : (zh ? "已是最后一帧" : "Last frame"));
           return;
         }
-        const reply = await fetchFrame(target);
+        const reply = await fetchFrame(target,liveRequest);
         if (current()) seek(reply.frameTime100ns / 10_000_000, reply);
       }
     } catch {
       if (current()) props.onFeedback(copying ? (zh ? "无法复制当前帧" : "Couldn’t copy frame") :
         (zh ? "无法显示相邻帧" : "Couldn’t display adjacent frame"));
-    } finally { if (live) busy.set(false); }
+    } finally {
+      if (live) {
+        busy.set(false);
+        void paintPausedSeek();
+      }
+    }
   }
 
   effect(() => {
@@ -185,7 +226,7 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
       {when:"always",overFocused:true});
   });
   function skip(direction:-1 | 1) {
-    if (!failed() && !busy()) seek(videoSeekTarget(state().time,state().duration,direction));
+    if (!failed()) seek(videoSeekTarget(state().time,state().duration,direction));
   }
   effect(() => isVideo && props.keyboard() ? keymap.bind({left:() => skip(-1),right:() => skip(1)},
     {when:"notEditing",overFocused:true,repeat:true}) : undefined);
@@ -245,7 +286,7 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
             loaded(event.duration);
           }} onProgress={event => progress(event.currentTime,event.duration)}
           onEnd={ended} onError={fail}/> : <View style={{opacity:0.85}}><Icon name="audio" size={60 * props.scale}/></View>}
-        <If when={frame()}>{sample => <Image src={pathToFileURL(join(dirname(props.request),sample().asset)).href}
+        <If when={visibleFrame()}>{sample => <Image src={pathToFileURL(join(dirname(props.request),sample().asset)).href}
           accessibilityLabel={zh ? "暂停的视频帧" : "Paused video frame"} fadeDuration={0}
           style={{position:"absolute",top:0,left:0,width:"100%",height:"100%",backgroundColor:palette.imageCanvas,
             objectFit:"contain",scale:zoomedFit(),pointerEvents:"none"}}/>}</If>

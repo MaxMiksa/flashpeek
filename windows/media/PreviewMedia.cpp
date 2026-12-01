@@ -1131,6 +1131,11 @@ static int runMedia(int argc, wchar_t** argv) {
         return static_cast<int>(limit);
     } catch (HRESULT hr) {
         std::fprintf(stderr, "FlashPeekMedia error %08lx\n", static_cast<unsigned long>(hr));
+        // MF can omit an unsupported track entirely, so INVALIDSTREAMNUMBER
+        // does not prove the container is audio-only. Never stage it as video.
+        if (combined && videoExtension(posterExt) && (hr == MF_E_INVALIDSTREAMNUMBER ||
+            hr == MF_E_TOPO_CODEC_NOT_FOUND || hr == MF_E_INVALIDMEDIATYPE ||
+            hr == MF_E_UNSUPPORTED_BYTESTREAM_TYPE)) return 7;
         if (hr == STG_E_READFAULT) return static_cast<int>(Limit::Bytes);
     } catch (...) {}
     return 1;
