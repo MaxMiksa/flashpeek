@@ -39,6 +39,7 @@ import { configExtension, hasUnsavedDraft, isNewVersion, launchMonitor,
 import { canParseMarkdownForSearch, markdownOptions } from "./markdown-preview-plan";
 import { placeMarkdownEditor, type MarkdownPositionReader } from "./markdown-reading-position";
 import { allowSourceReload, sourceRefreshAction, watchSourceChange, type SourceChange } from "./source-refresh";
+import type { ChildTarget } from "./ui/child-window";
 import manifest from "./nsh.json";
 
 type DismissAction = "closed" | "open" | "locate";
@@ -1325,6 +1326,16 @@ function App() {
       const sep = f.body !== undefined && !f.textPaging ? delimiter(f) : undefined;
       const svgMode = f.visualSource?.kind === "svg";
       const markdown = !svgMode && !sep && !f.textPaging && isMarkdown(f);
+      const childKind = f.childWindow;
+      let openingChild = false;
+      const openChild = async (target:ChildTarget) => {
+        const current = () => item() === f && !dismissing();
+        if (openingChild || !current()) return;
+        openingChild = true;
+        try { await (await import("./ui/child-window")).openChildWindow(f.request,target,current); }
+        catch { if (current()) showFeedback(f.zh ? "无法在新窗口预览此项" : "Couldn’t preview this item in a new window"); }
+        finally { openingChild = false; }
+      };
       const outline = markdown && !isOfficeMarkdown(f) ? signal<OutlineAction | null>(null) : undefined;
       const svg = f.svgPreview;
       const parsedTable = tableRevision;
@@ -1492,6 +1503,8 @@ function App() {
               return windowBase;
             }}
             overview={f.overview} zh={f.zh} request={f.request} folderPages={f.folderPages}
+            onFolderEntry={childKind === "folder" && f.overview.kind === "folder" ?
+              (index,name) => void openChild({index,name}) : undefined}
             archiveEntry={f.archiveEntry} archiveFormat={f.archiveFormat} archivePages={f.sessionParts?.kind === "archive"}
             search={search} searchOpen={searchOpen()}
             sort={overviewSort()} onSort={changeOverviewSort}
@@ -1514,7 +1527,8 @@ function App() {
           f.image ? imageView() : <>
           {() => !sourceMode() && markdown ? <View accessibilityElementsHidden={formattedSearch()}
             style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex"}}>
-            <MarkdownPreview keyboard={() => ext === "pptx" && !searchOpen()} onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles()}
+            <MarkdownPreview onFileLink={childKind === "markdown" && !isOfficeMarkdown(f) ?
+              href => void openChild({href}) : undefined} keyboard={() => ext === "pptx" && !searchOpen()} onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles()}
               takeOpening={() => {
                 if (item() !== f) return;
                 const opening = markdownOpening;

@@ -92,6 +92,7 @@ internal sealed partial class PreviewRequest
         CheckTextChunk(current);
         CheckVideoFrame(current, cancellation);
         CheckAnimation(current);
+        CheckChildWindow(current);
         CheckArchiveEntry(current, cancellation);
     }
 }

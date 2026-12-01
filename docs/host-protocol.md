@@ -8,7 +8,7 @@ Create a random UUID directory under `%APPDATA%\dev.flashpeek.windows\requests`.
 
 Common fields: `name` (display name, at most 255 characters), `size` (original byte count), `openable` (show Open rather than Locate), and `zh` (use Simplified Chinese instead of English for labels). Send exactly one content form:
 
-- **Text & Markdown**: Include `body` (UTF-8 text, at most 160 KiB of source), `ext` (language hint), and `truncated` (whether a prefix was shown). Omit `image`. An `ext` of `md` or `markdown`, or a matching filename suffix, enables formatted preview. Inline HTML is shown as text and embedded images show alt text without loading. Only HTTP(S) links can open, in the browser and only when clicked.
+- **Text & Markdown**: Include `body` (UTF-8 text, at most 160 KiB of source), `ext` (language hint), and `truncated` (whether a prefix was shown). Omit `image`. An `ext` of `md` or `markdown`, or a matching filename suffix, enables formatted preview. Inline HTML is shown as text and embedded images show alt text without loading. HTTP(S) links open in the browser only when clicked. Local file links require the optional host-mediated child window operation below; the viewer never opens a local path itself.
 - **Office documents (read-only)**: For `.docx`, `.xlsx`, or `.pptx`, send `{ body, bodyFormat: "office-markdown", truncated }` within 160 KiB and omit `editable` and `saveMode`. Extracted text is escaped before adding Markdown structure; images, HTML, and links remain inert. Use a `notice` with `office-legacy`, `office-protected`, `invalid-office`, `office-limit`, or `timeout` when unavailable.
 - **SQLite databases (read-only)**: For `.sqlite`, `.sqlite3`, and `.db`, stage the [table directory and first table](#sqlite-tables), not the database itself.
 - **Jupyter Notebooks (read-only)**: For `.ipynb`, send `notebook: true` and stage the complete, unchanged UTF-8 v4 JSON as `notebook.json` in the UUID directory. Its byte length must match `size`. Above 4 MiB send `notice: { kind: "limit", code: "notebook-limit" }` instead. Do not supply paths, edit/save capabilities, or pre-rendered HTML. A complete small Notebook in the ordinary read-only `body` form uses the same parser.
@@ -21,6 +21,12 @@ Common fields: `name` (display name, at most 255 characters), `size` (original b
 Do not put original file paths or executable commands in the request. Reusing a staged basename for identical bytes enables decoding cache hits; do not reuse a basename for different bytes. Use lowercase UUIDs. The public namespace is `requests/<UUID>/`; leave `requests/windows/` and `requests/cli/` to the bundled brokers.
 
 The Notebook reader keeps the first 200 cells, at most 16 outputs per cell (192 per file), and 8,192 UTF-16 units / 128 lines per text field (128 Ki units per file). Only saved plain text, streams, error names/messages and embedded static PNG/JPEG are eligible. Encoded images are capped at 512 KiB each, 1 MiB total, 2,048 pixels per side, 3 MP each and 6 MP total. Markdown images and links stay inert; widgets, HTML, JavaScript and SVG outputs are ignored. Malformed or non-v4 JSON displays a read-only notice. Deep or structurally excessive JSON is refused before parsing.
+
+### Optional child preview windows
+
+Advertise `childWindow: "markdown"` or `"folder"` only if the host can reauthorize a clicked target against its own source. Watch the parent session for the atomic `child-open.json` command. A Markdown command contains a positive increasing `revision` and the original link destination as `href`. A folder command contains `revision`, the zero-based catalog `index`, and the displayed `name`, not a path. Treat selectors as untrusted.
+
+Verify the source snapshot, resolve only authorized local items, inherit any read-only restriction, and stage a new request for `--new-window`. The bundled host confines Markdown file targets to the source directory tree and declines redirected or online-only targets. Do not shell-execute targets, replace the parent request, or keep the child dependent on the parent window. Atomically write `child-open-result.json` with the same `revision` and `status: "opened" | "failed"`. A host without this capability keeps the previous behavior.
 
 ### SQLite tables
 
