@@ -55,6 +55,8 @@ Download the latest build from [**GitHub Releases**](https://github.com/MaxMiksa
 
 To keep the current page for comparison, click a file in a folder preview or follow a Markdown file link within the document's directory tree. The target opens in a separate preview window; web links still open in the browser.
 
+**Have a path instead?** Copy the full path of one local file or folder from any app and press **`Ctrl+Alt+Shift+P`** to preview it. Explorer’s “Copy as path” quotes are supported. If the shortcut is taken, choose **Preview copied path** from the tray menu. FlashPeek reads the clipboard only on request and leaves it unchanged.
+
 Select multiple local files in File Explorer and press **`Space`** to start at the focused file. Use **`←` / `→`** or the top-bar buttons to cycle through the selected files in view order. Use **`Alt+←` / `Alt+→`** when arrows page or seek within the preview, and save any edits before switching.
 
 > If Space conflicts with another tool, use the FlashPeek tray menu to choose a shortcut such as F8, pause or resume the listener, or reset to Space. File dialogs, search boxes, and rename fields do not trigger previews.
