@@ -1,6 +1,6 @@
 # FlashPeek 同行设计调研
 
-对照的是源码与官方说明，不是新跑分。FlashPeek 基线 `dba8960`、QuickLook `48f37a3`、PowerToys Peek `abe9f4e`。GNOME Sushi `78425ca` 仅作为生命周期设计参照，不做跨操作系统性能排名。已有的 [Windows 历史跑分](benchmarks/windows-2026-11-28-after.md) 与 [WinQuickLook 记录](benchmarks/windows-2026-11-30-winquicklook.md) 使用不同版本、入口或指标，不能拼成排名，更不能当作这些改动的收益。
+对照的是源码与官方说明，不是新跑分。FlashPeek 基线 `dba8960`、QuickLook `48f37a3`、PowerToys Peek `abe9f4e`。GNOME Sushi `78425ca` 仅作为生命周期设计参照，不做跨操作系统性能排名。已有的 [Windows 历史跑分](https://github.com/MaxMiksa/flashpeek/blob/966e8d813d0e90084fcf9127287f45e3784a20c1/docs/benchmarks/windows-2026-11-28-after.md) 与 [WinQuickLook 记录](https://github.com/MaxMiksa/flashpeek/blob/966e8d813d0e90084fcf9127287f45e3784a20c1/docs/benchmarks/windows-2026-11-30-winquicklook.md) 使用不同版本、入口或指标，不能拼成排名，更不能当作这些改动的收益。
 
 ## 功能：优先借鉴什么
 

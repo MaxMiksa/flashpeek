@@ -91,14 +91,26 @@ jobs:
           .\scripts\Test-PreviewCliPipes.ps1 -PackageDir .\dist\FlashPeek
           python .\scripts\test-installer-payload.py .\dist
           if ($LASTEXITCODE -ne 0) { throw 'Installer input validation failed.' }
-      - name: Write release checksums
+      - name: Generate installer update feed and release checksums
         shell: pwsh
         working-directory: dist
         run: |
           if (!(Test-Path -LiteralPath 'FlashPeek-Setup.exe' -PathType Leaf)) {
             throw 'FlashPeek-Setup.exe is missing. Verify Inno Setup 6 (ISCC.exe) is available.'
           }
-          $checksums = foreach ($file in 'FlashPeek.zip', 'FlashPeek-Setup.exe') {
+          $marker = Get-Content -Raw -LiteralPath 'installer-input/install-manifest.json' | ConvertFrom-Json
+          if ($env:GITHUB_REF_NAME -cne "v$($marker.version)") {
+            throw "Release tag must match the installed version ($($marker.version))."
+          }
+          $tag = [Uri]::EscapeDataString($env:GITHUB_REF_NAME)
+          $releaseUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases"
+          @{
+            version = $marker.version
+            installerUrl = "$releaseUrl/download/$tag/FlashPeek-Setup.exe"
+            sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath 'FlashPeek-Setup.exe').Hash.ToLowerInvariant()
+            notes = "$releaseUrl/tag/$tag"
+          } | ConvertTo-Json | Set-Content -LiteralPath flashpeek-update.json -Encoding utf8NoBOM
+          $checksums = foreach ($file in 'FlashPeek.zip', 'FlashPeek-Setup.exe', 'flashpeek-update.json') {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
             "$hash  $file"
           }
@@ -111,6 +123,7 @@ jobs:
             dist/FlashPeek.zip
             dist/FlashPeek-Setup.exe
             dist/SHA256SUMS.txt
+            dist/flashpeek-update.json
           if-no-files-found: error
           overwrite: true
           retention-days: 5
@@ -154,7 +167,7 @@ jobs:
               if length == 0 then "missing"
               elif length == 1 then .[0]
               else error("Multiple releases match this tag") end')
-          assets=(FlashPeek.zip FlashPeek-Setup.exe SHA256SUMS.txt)
+          assets=(FlashPeek.zip FlashPeek-Setup.exe flashpeek-update.json SHA256SUMS.txt)
           case "$state" in
             missing)
               gh release create --draft=true --verify-tag --generate-notes -- "$GITHUB_REF_NAME" "${assets[@]}"

@@ -2,9 +2,9 @@
 
 比较 Preview、QuickLook 和 PowerToys Peek。目标是回答三个不同的问题：**平时占多少、何时看到正确内容、持续使用会不会变慢或吃内存**。不把它们合成一个总分。
 
-第一份可复用基线：[2026-11-28 三方对照及原始记录](benchmarks/windows-2026-11-28.md) · [优化前后实测对照](benchmarks/windows-2026-11-28-after.md)。
+第一份可复用基线：[2026-11-28 三方对照及原始记录](https://github.com/MaxMiksa/flashpeek/blob/966e8d813d0e90084fcf9127287f45e3784a20c1/docs/benchmarks/windows-2026-11-28.md) · [优化前后实测对照](https://github.com/MaxMiksa/flashpeek/blob/966e8d813d0e90084fcf9127287f45e3784a20c1/docs/benchmarks/windows-2026-11-28-after.md)。
 
-同机补测：[WinQuickLook 的资源管理器快捷键、复跑方法及原始数据](benchmarks/windows-2026-11-30-winquicklook.md)；复用同一素材生成器，单列快捷键到窗口标题的读数。
+同机补测：[WinQuickLook 的资源管理器快捷键、复跑方法及原始数据](https://github.com/MaxMiksa/flashpeek/blob/966e8d813d0e90084fcf9127287f45e3784a20c1/docs/benchmarks/windows-2026-11-30-winquicklook.md)；复用同一素材生成器，单列快捷键到窗口标题的读数。
 
 ## 固定场景
 
@@ -35,27 +35,9 @@
 
 默认试验不重启电脑、不清空系统缓存，不改变安全设置。GUI 首帧对照使用同一资源管理器窗口、同一文件夹和同一显示器；竞品各自运行，不同时注册空格。用至少 120 fps 的外部录制或等效的高分辨率方法，同时记录触发和第一帧含有正确正文、图片或视频画面的时刻，空窗和加载动画不算。随机交错产品顺序。不能采集的维度写 **未测**，不能用窗口标题、应用自己的 `ready` 或资源使用量反推屏幕首帧。
 
-## 复跑自动化部分
+## 如何复核历史数据
 
-Windows 11 x64，电源和显示设置保持不变。需要 Python 3.11+、[Python 依赖](../scripts/benchmark/requirements.txt)、Node、FFmpeg，以及 [Preview 构建工具链](../README.md#build-on-windows)。取 [QuickLook 4.5.0 官方便携包](https://github.com/QL-Win/QuickLook/releases/tag/4.5.0)，Peek 使用本机安装的 [官方命令行入口](https://learn.microsoft.com/en-us/windows/powertoys/peek#use-peek-from-the-command-line)。
-
-```powershell
-$bench = Join-Path $PWD '.validation-runtime/benchmark-v1'
-./scripts/benchmark/Prepare.ps1 -Workspace $bench `
-  -HostRepo 'D:/Max/Projects/Dev/external host' -HostRef beba83f `
-  -PreviewRef e27bbbd -QuickLookArchive 'D:/Download/QuickLook-4.5.0.7z' `
-  -NshExe 'D:/Apps/NSH/bin/nsh.exe'
-
-$peek = Join-Path $env:LOCALAPPDATA 'PowerToys/WinUI3Apps/PowerToys.Peek.UI.exe'
-python scripts/benchmark/run.py run --workspace $bench --fixtures "$bench/fixtures" `
-  --preview "$bench/package/Preview/Preview.exe" `
-  --bridge "$bench/bridge/src/interface/workspace_tree/preview-bridge.cjs" `
-  --quicklook "$bench/quicklook/QuickLook.exe" --peek $peek `
-  --preview-listener 'D:/Apps/Preview/PreviewHotkey.exe' `
-  --preview-commit e27bbbd --bridge-commit beba83f --quicklook-version 4.5.0 --peek-version 0.97.2 `
-  --output "$bench/run.jsonl" --trials 5
-python scripts/benchmark/run.py summary "$bench/run.jsonl"
-```
+上方的固定提交保留了当时的工具说明与原始记录。要采集新的数据，只使用下方的 GitHub Actions 手动入口；不在本机复跑历史脚本。
 
 - 试验开始前关闭已有预览窗口；以提交快照构建 Preview，仅改变应用 ID 和临时文件作用域，生产 Preview 不接收这些请求。计时走真实 external host 文件准备流程，不把准备成本挪到计时之前。其已运行的 Node 宿主不计入进程树内存；Explorer 的独立快捷键监听器单独读数。
 - QuickLook 不安装、不设开机项；只在便携配置中关闭自动更新检查，显示任务栏项以便统一观察标题。Peek 使用预先安装的本机版本和直接命令，不启用系统快捷键。已运行的 PowerToys 共享宿主不计入 Peek 专属进程；该设置下不测 Peek 快捷键待机占用。
@@ -73,7 +55,7 @@ python scripts/benchmark/run.py summary "$bench/run.jsonl"
 
 同一台 GitHub 托管 Windows runner 比较两个版本的原生后端；只生成一套合成素材。先各预热一轮，再打乱文件顺序、逐用例交替 A/B 与 B/A。Actions Summary 提供每个用例的 p50/p95、配对差值及可比样本数；**FlashPeek-Benchmark** artifact 保存逐次数据、两版 SHA、素材和可执行文件的 SHA-256、环境信息与 Markdown 报告。超时或不同输出不会当成性能提升。回退预警只作复测提示，不是发版门禁。
 
-该流程计时的是后端进程启动、请求准备及回收，不测资源管理器、托盘、首屏、播放或整条进程树的内存。后者仍使用上面的独立 Windows 桌面基准。旧版必须支持当前的 `RequestTests --inspect` 接口；不兼容的历史版本会在构建或验证阶段明确失败。旧媒体构建脚本使用 C++17 时，临时以 C++20 适配托管 Windows SDK（不修改源代码或 tag）。默认重跑指定旧版，不直接拿另一台机器或过期的 artifact 做对比。
+该流程计时的是后端进程启动、请求准备及回收，不测资源管理器、托盘、首屏、播放或整条进程树的内存。需要桌面数据时，选择下面的托管桌面档。旧版必须支持当前的 `RequestTests --inspect` 接口；不兼容的历史版本会在构建或验证阶段明确失败。旧媒体构建脚本使用 C++17 时，临时以 C++20 适配托管 Windows SDK（不修改源代码或 tag）。默认重跑指定旧版，不直接拿另一台机器或过期的 artifact 做对比。
 
 ### 托管桌面档
 
