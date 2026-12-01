@@ -591,6 +591,32 @@ internal sealed partial class PreviewRequest : IDisposable
         return Encoding.ASCII.GetString(bytes, 0, count);
     }
 
+    private static bool AsciiTextByte(byte value)
+    {
+        return value >= 32 && value <= 126 || value == '\t' || value == '\r' || value == '\n';
+    }
+
+    private static bool IsAscii(char[] chars, int length)
+    {
+        for (int i = 0; i < length; i++)
+            if (chars[i] >= 128) return false;
+        return true;
+    }
+
+    // Resolve one code point at the page seam without projecting it into the
+    // head. A streaming UTF-8 decoder otherwise accepts an incomplete GB lead
+    // as a possible UTF-8 prefix, and legacy detection may see no CJK at all.
+    private static int ProbeTextSeam(Decoder decoder, byte[] bytes, int count, int sample, bool partial,
+        char[] chars, int length)
+    {
+        for (int i = count; i < sample; i++)
+        {
+            int written = decoder.GetChars(bytes, i, 1, chars, length, !partial && i + 1 == sample);
+            if (written != 0) return written;
+        }
+        return 0;
+    }
+
     private bool ReadText(FileStream stream, long size, string path, string ext, string editMode,
         bool readOnly, bool writable, bool redirected,
         PreviewEdit.Version version, Dictionary<string, object> data, out PreviewEdit edit, out TextSession paging)
@@ -598,9 +624,13 @@ internal sealed partial class PreviewRequest : IDisposable
         edit = null;
         paging = null;
         bool fullSvg = ext == "svg" && size <= 2 * 1024 * 1024;
-        var bytes = new byte[(int)Math.Min(size, fullSvg ? size : PreviewEdit.TextLimit)];
-        int count = Read(stream, bytes);
-        bool truncated = size != count || !writable && stream.Length != count;
+        int limit = fullSvg ? (int)size : PreviewEdit.TextLimit;
+        const int seamLookahead = 4; // At most one UTF-8 or GB18030 code point beyond the head.
+        var bytes = new byte[(int)Math.Min(size, (long)limit + (fullSvg ? 0 : seamLookahead))];
+        int sample = Read(stream, bytes), count = Math.Min(sample, limit);
+        long actual = writable ? size : stream.Length;
+        bool partial = size != sample || actual != sample;
+        bool truncated = size != count || actual != count;
         int bom = count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
         Encoding encoding = Utf8;
         string encodingName = "utf-8";
@@ -618,8 +648,8 @@ internal sealed partial class PreviewRequest : IDisposable
             int little = 0, big = 0, pairs = Math.Min(count / 2, 512);
             for (int i = 0; i < pairs * 2; i += 2)
             {
-                if (bytes[i] >= 32 && bytes[i] <= 126 && bytes[i + 1] == 0) little++;
-                if (bytes[i + 1] >= 32 && bytes[i + 1] <= 126 && bytes[i] == 0) big++;
+                if (AsciiTextByte(bytes[i]) && bytes[i + 1] == 0) little++;
+                if (AsciiTextByte(bytes[i + 1]) && bytes[i] == 0) big++;
             }
             if ((little == 0 || big == 0) && Math.Max(little, big) >= Math.Max(2, pairs / 3))
             {
@@ -627,18 +657,28 @@ internal sealed partial class PreviewRequest : IDisposable
                 encoding = new UnicodeEncoding(big != 0, false, true);
             }
         }
-        string body = truncated && size > PreviewEdit.TextLimit && !fullSvg && bom == 0 && encoding == Utf8
+        bool probe = sample > count && bom == 0 && encoding == Utf8 &&
+            (bytes[count] >= 128 || bytes[count - 1] >= 128);
+        string body = truncated && size > PreviewEdit.TextLimit && !fullSvg && bom == 0 && encoding == Utf8 && !probe
             ? PlainPagedHead(bytes, count) : null;
         bool lf = false, crlf = false, cr = false;
         if (body == null)
         {
-            var chars = new char[count - bom];
+            var chars = new char[sample - bom];
             int length;
-            try { length = encoding.GetDecoder().GetChars(bytes, bom, count - bom, chars, 0, !truncated); }
+            try
+            {
+                var decoder = encoding.GetDecoder();
+                length = decoder.GetChars(bytes, bom, count - bom, chars, 0, !truncated);
+                // A UTF-8 decoder can buffer up to three bytes; any larger difference
+                // already implies a complete non-ASCII code point in the head.
+                if (probe && length >= count - (seamLookahead - 1) && IsAscii(chars, length))
+                    ProbeTextSeam(decoder, bytes, count, sample, partial, chars, length);
+            }
             catch (DecoderFallbackException)
             {
                 if (bom != 0 || encoding != Utf8) return false;
-                if (!DecodeChinese(bytes, count, chars, truncated, out length, out encodingName)) return false;
+                if (!DecodeChinese(bytes, count, sample, chars, truncated, partial, out length, out encodingName)) return false;
             }
 
             int write = 0, lines = 1, column = 0;
@@ -709,24 +749,32 @@ internal sealed partial class PreviewRequest : IDisposable
         return true;
     }
 
-    private static bool DecodeChinese(byte[] bytes, int count, char[] chars, bool truncated, out int length, out string name)
+    private static bool HasChineseText(char[] chars, int start, int end)
+    {
+        // Require a printable CJK signal rather than accepting arbitrary high bytes.
+        for (int i = start; i < end; i++)
+            if (chars[i] >= '\u3400' && chars[i] <= '\u9FFF' || chars[i] >= '\u3000' && chars[i] <= '\u303F' ||
+                chars[i] >= '\uFF01' && chars[i] <= '\uFF60' ||
+                chars[i] >= '\uD840' && chars[i] <= '\uD87E' && i + 1 < end && Char.IsLowSurrogate(chars[i + 1])) return true;
+        return false;
+    }
+
+    private static bool DecodeChinese(byte[] bytes, int count, int sample, char[] chars, bool truncated, bool partial,
+        out int length, out string name)
     {
         foreach (int codePage in new[] { 54936, 936 })
         {
             var encoding = Encoding.GetEncoding(codePage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
             try
             {
-                length = encoding.GetDecoder().GetChars(bytes, 0, count, chars, 0, !truncated);
-                // A fallback encoding is not evidence of text by itself: require a printable
-                // CJK signal rather than treating arbitrary high bytes as a legacy text file.
-                for (int i = 0; i < length; i++)
-                    if (chars[i] >= '\u3400' && chars[i] <= '\u9FFF' || chars[i] >= '\u3000' && chars[i] <= '\u303F' ||
-                        chars[i] >= '\uFF01' && chars[i] <= '\uFF60' ||
-                        chars[i] >= '\uD840' && chars[i] <= '\uD87E' && i + 1 < length && Char.IsLowSurrogate(chars[i + 1]))
-                    {
-                        name = codePage == 54936 ? "gb18030" : "gbk";
-                        return true;
-                    }
+                var decoder = encoding.GetDecoder();
+                length = decoder.GetChars(bytes, 0, count, chars, 0, !truncated);
+                if (HasChineseText(chars, 0, length) ||
+                    HasChineseText(chars, length, length + ProbeTextSeam(decoder, bytes, count, sample, partial, chars, length)))
+                {
+                    name = codePage == 54936 ? "gb18030" : "gbk";
+                    return true;
+                }
             }
             catch (DecoderFallbackException) { }
         }

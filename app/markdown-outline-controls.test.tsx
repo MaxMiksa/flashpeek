@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { space } from "./ui/preview-theme";
+import { chrome, space } from "./ui/preview-theme";
 
 const hasVisibleFill = (color:string | null | undefined) => !!color && !color.endsWith("00");
 
@@ -35,6 +35,24 @@ test("Markdown outline folds nested branches independently of document jumps", a
   await app.press("Expand Technical communication");
   await app.press("Writing PR descriptions");
   await app.waitFor("Document: 8");
+});
+
+test("the outline jumps from a large fenced block to the next Unicode heading", async () => {
+  const app = await open("./test-fixtures/MarkdownOutlinePreview.tsx", {
+    platform:"windows",width:650,height:380,reducedMotion:true,host:{params:{lateCode:true}},
+  });
+  await app.waitFor("label:中文标题");
+  expect(app.shows("label:Not an outline entry")).toBe(false);
+  await app.press("label:Section 2");
+  await app.waitUntil(() => (app.layout("id:markdown-section-2")?.height ?? 0) > 200);
+  await app.waitFor("// Generated ASCII header");
+  await app.press("label:中文标题");
+  await app.waitUntil(() => {
+    const heading = app.layout("id:markdown-section-3");
+    const viewport = app.layout("id:markdown-reading");
+    return !!heading && !!viewport && !heading.clipped && Math.abs(heading.y - viewport.y) <= chrome.height + space.md &&
+      app.accessibility("label:中文标题")?.selected === true;
+  });
 });
 
 test("the reading position selects and reveals outline rows, including a folded ancestor", async () => {

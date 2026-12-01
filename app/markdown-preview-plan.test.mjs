@@ -235,6 +235,24 @@ test("a long code line degrades even in a short document, without touching the p
   assert.equal(plainBlockText(plan.plainBlocks, 0, () => assert.fail("use the code as parsed")), code);
 });
 
+test("a late Unicode heading and source line survive a large fenced code block", () => {
+  const code = "// Generated ASCII header\n".repeat(1536) + "x".repeat(2049) +
+    "\n# Not an outline entry\nconst message = '代码😀';\n";
+  const before = heading("Generated source");
+  const after = heading("中文标题", 2);
+  const source = "# Generated source\n\n~~~ts\n" + code + "~~~\n\n## 中文标题\n\n正文\n";
+  const plan = formatted(planMarkdownPreview(source, input => {
+    assert.ok(!input.includes("Not an outline entry"));
+    assert.match(input, /## 中文标题/);
+    return {blocks:[before, paragraph(text(input.match(/PREVIEWBLOCK\d+X0/)[0])), after, paragraph(text("正文"))]};
+  }, undefined, true, true));
+  assert.equal(plainBlockText(plan.plainBlocks, 0, () => assert.fail("use the original code")), code);
+  assert.deepEqual(plan.outline.map(entry => entry.label), ["Generated source", "中文标题"]);
+  const target = plan.sections[plan.outline[1].section];
+  assert.equal(target.document.blocks[0], after);
+  assert.equal(target.sourceLine, source.slice(0, source.indexOf("## 中文标题")).split("\n").length - 1);
+});
+
 test("a long code block inside a small quote leaves the quote's other content formatted", () => {
   const code = { type: "codeBlock", code: "line\n".repeat(1501) };
   const prose = paragraph({ type: "strong", content: [text("Quote")] });
