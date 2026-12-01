@@ -1,0 +1,15 @@
+{
+  "name": "Child window fixture",
+  "id": "dev.flashpeek.test.child-window",
+  "entry": "App.tsx",
+  "theme": "../../preview-theme.json",
+  "capabilities": {
+    "application": true,
+    "homeDir": true,
+    "openUrl": {"schemes":["https"]},
+    "fs": {
+      "read": ["${homeDir}/FlashPeek/child-window-tests"],
+      "write": ["${homeDir}/FlashPeek/child-window-tests"]
+    }
+  }
+}

@@ -25,6 +25,7 @@ internal sealed partial class PreviewRequest : IDisposable
         "ready.tmp", "failed", "open", "locate", "closed", "recycle", "recycle.tmp", "blocked", "save.json", "save.tmp", "save.work",
         "save-result.json", "save-result.tmp", "media.tmp", "visual.gif", "visual.webp", "visual-copy.tmp",
         "navigate.json", "navigate.tmp", "navigate-result.json", "navigate-result.tmp",
+        "child-open.json", "child-open.tmp", "child-open-result.json", "child-open-result.tmp",
         "reload.json", "reload.tmp", "reload-result.json", "reload-result.tmp",
         "source-change-result.json", "source-change-result.tmp",
         "text-chunk.json", "text-chunk.tmp", "text-chunk-result.json", "text-chunk-result.tmp",
@@ -316,7 +317,11 @@ internal sealed partial class PreviewRequest : IDisposable
             request.completeText = data.ContainsKey("body") && !Object.Equals(true, data.ContainsKey("truncated") ? data["truncated"] : null);
             if (failure == null && request.offerParts && (folder || request.pdf != null && request.pdf.Worker != null))
                 request.OfferSessionParts(data, folder);
-            if (archiveName == null) request.AddReplacementCapabilities(data, folder);
+            if (archiveName == null)
+            {
+                request.AddReplacementCapabilities(data, folder);
+                if (failure == null) request.OfferChildWindow(data, ext, worker);
+            }
             staged = request.Publish(data, () => current() && (publish == null || publish()) && current());
             if (staged && request.derivativeKey != null && request.image != null)
                 cache.Remember(root, request.derivativeKey.Value, request.image, data);

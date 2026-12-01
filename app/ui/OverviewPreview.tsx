@@ -61,7 +61,7 @@ function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boole
     {props.packed ? <Text style={meta("packed",props.metaScale)}>{props.row().directory ? "—" : byteLabel(props.row().packed)}</Text> : null}
     <Text style={meta("modified",props.metaScale)}>{props.row().modified ? modified(props.row().modified) : "—"}</Text>
   </>;
-  return props.onOpen ?
+  const render = () => props.onOpen ?
     <Button accessibilityLabel={(props.zh ? "预览 " : "Preview ") + props.row().name} onPress={props.onOpen}
       disabled={props.busy} selected={props.active}
       style={{...rowMetrics(),backgroundColor:props.active ? palette.selected : palette.transparent}}
@@ -71,11 +71,14 @@ function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boole
       accessibilityHint={[labels(),props.row().encrypted ? (props.zh ? "已加密" : "Encrypted") : ""].filter(Boolean).join(" · ") || undefined}>
       {cells()}
     </View>;
+  // A folder's unsorted prefix and final index reuse the same row keys.
+  return folder ? <>{render}</> : render();
 }
 
 type EntryView = {name:string; size:number; ext:string; nested?:Item; body?:string; truncated?:boolean; missingPrefix?:boolean; image?:{src:string;width:number;height:number}};
 
 export function OverviewPreview(props: {headerInset:number; railWidth:number; onSidebar:(width:number) => void; onEntry:(entry?:EntryView) => Bounds["size"] | undefined; overview: Overview; zh: boolean; request:string; folderPages?:FolderPages;
+  onFolderEntry?:(index:number, name:string) => void;
   archiveEntry?:true; archiveFormat?:string; archivePages?:boolean; search:SearchNavigation; searchOpen:boolean;
   sort:OverviewSort | null; onSort:(sort:OverviewSort) => void;
   scale:number; visualZoom:VisualZoom; openingSize:Bounds["size"]; onSpace:(toggle:(() => void) | undefined) => void;
@@ -394,7 +397,8 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
       </Text>}>
       {(value, index) => <Entry row={() => value().row} kind={catalog().kind} zh={zh}
         active={active() === index()} busy={archiveBusy()} scale={props.scale} metaScale={metaScale()} packed={showPacked()} wide={wide()}
-        onOpen={!inner() && props.archiveEntry && value().row.extractable ? () => void openEntry(value().index) : undefined}/>}
+        onOpen={folder && props.onFolderEntry && !value().row.link && !value().row.cloud ?
+          () => props.onFolderEntry?.(value().index,value().row.name) : !inner() && props.archiveEntry && value().row.extractable ? () => void openEntry(value().index) : undefined}/>}
     </List>
     {footnote() ? <Text style={{paddingHorizontal:sp(space.lg),paddingVertical:sp(space.sm),borderTopWidth:1,borderColor:palette.line,
       fontSize:sp(type.chrome),color:palette.fg}}>{footnote()}</Text> : null}

@@ -153,6 +153,9 @@ internal sealed class PreviewCli
             if (reply != "ready") throw new IOException(reply ?? "The preview worker exited before opening the file.");
             if (!Wait) return 0;
             string error = reader.ReadLine();
+            // Independent child windows may still own foreground service threads.
+            if (error == "closed") return 0;
+            if (error != null) throw new IOException(error);
             uint code;
             if (WaitForSingleObject(process, UInt32.MaxValue) != 0 || !GetExitCodeProcess(process, out code))
                 throw new Win32Exception();
@@ -246,7 +249,9 @@ internal sealed class PreviewCli
             options = Parse(args, 1);
             if (options.Target == null || options.Neighbors) return 2;
             options.Target = LocalPath(options.Target);
-            return options.Show(() => { Report("ready"); reported = true; });
+            int result = options.Show(() => { Report("ready"); reported = true; });
+            if (options.Wait) Report("closed");
+            return result;
         }
         catch (Exception error)
         {
@@ -292,56 +297,66 @@ internal sealed class PreviewCli
                 });
             if (request == null) throw new IOException("Could not stage the local file.");
             request.ForceNewWindow = NewWindow;
-            bool retried = false, fallback = false;
-            bool announced = false;
-            Action announce = () => {
-                if (announced) return;
+            return ServePrepared(ref request, ref early, viewer, worker, () => {
                 opened();
-                announced = true;
                 PreviewRequest.SchedulePrune(cli: true);
-            };
-            using (var changed = new AutoResetEvent(false))
-            {
-                for (;;)
-                {
-                    Action wake = () => { try { changed.Set(); } catch (ObjectDisposedException) { } };
-                    request.Watch(wake);
-                    var launched = request;
-                    var firstLaunch = early;
-                    early = null;
-                    if (LaunchAndServe(ref request, viewer, worker, changed, wake, announce, firstLaunch)) return 0;
-                    if (launched != request) { retried = false; fallback = false; }
-                    if (!retried && request.Has("recycle"))
-                    {
-                        var clock = Stopwatch.StartNew();
-                        uint isolated = request.IsolatedPid();
-                        using (var wait = new RecycleWait(isolated == 0 ? request.RecyclePid() : isolated, 0))
-                        {
-                            if (wait.ProcessExit != null) wait.ProcessExit.WaitOne(wait.Remaining(clock.ElapsedMilliseconds));
-                            else Thread.Sleep(wait.Remaining(clock.ElapsedMilliseconds));
-                            if (!wait.Exited(clock.ElapsedMilliseconds)) throw new IOException("FlashPeek did not restart in time.");
-                        }
-                        request.ResetRecycleLaunch();
-                        retried = true;
-                        continue;
-                    }
-                    if (!fallback && request.Has("failed") && request.HasImage)
-                    {
-                        var notice = request.ImageFailure(() => true);
-                        if (notice == null) throw new IOException("Could not prepare the preview.");
-                        request.Dispose();
-                        request = notice;
-                        fallback = true;
-                        continue;
-                    }
-                    throw new IOException("FlashPeek could not display the request.");
-                }
-            }
+            });
         }
         finally
         {
             if (early != null) early.Dispose();
             if (request != null) using (request) request.Cancel();
+        }
+    }
+
+    // Ownership follows the child viewer, never the parent request directory.
+    // Pass the request by ref: reload/recycle may adopt a different snapshot.
+    internal static int ServePrepared(ref PreviewRequest request, ref Process early, string viewer,
+        string worker, Action opened)
+    {
+        bool retried = false, fallback = false;
+        bool announced = false;
+        Action announce = () => {
+            if (announced) return;
+            opened();
+            announced = true;
+        };
+        using (var changed = new AutoResetEvent(false))
+        {
+            for (;;)
+            {
+                Action wake = () => { try { changed.Set(); } catch (ObjectDisposedException) { } };
+                request.Watch(wake);
+                var launched = request;
+                var firstLaunch = early;
+                early = null;
+                if (LaunchAndServe(ref request, viewer, worker, changed, wake, announce, firstLaunch)) return 0;
+                if (launched != request) { retried = false; fallback = false; }
+                if (!retried && request.Has("recycle"))
+                {
+                    var clock = Stopwatch.StartNew();
+                    uint isolated = request.IsolatedPid();
+                    using (var wait = new RecycleWait(isolated == 0 ? request.RecyclePid() : isolated, 0))
+                    {
+                        if (wait.ProcessExit != null) wait.ProcessExit.WaitOne(wait.Remaining(clock.ElapsedMilliseconds));
+                        else Thread.Sleep(wait.Remaining(clock.ElapsedMilliseconds));
+                        if (!wait.Exited(clock.ElapsedMilliseconds)) throw new IOException("FlashPeek did not restart in time.");
+                    }
+                    request.ResetRecycleLaunch();
+                    retried = true;
+                    continue;
+                }
+                if (!fallback && request.Has("failed") && request.HasImage)
+                {
+                    var notice = request.ImageFailure(() => true);
+                    if (notice == null) throw new IOException("Could not prepare the preview.");
+                    request.Dispose();
+                    request = notice;
+                    fallback = true;
+                    continue;
+                }
+                throw new IOException("FlashPeek could not display the request.");
+            }
         }
     }
 

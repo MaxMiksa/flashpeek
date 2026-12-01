@@ -53,6 +53,8 @@ Download the latest build from [**GitHub Releases**](https://github.com/MaxMiksa
 2. Select a local file or folder in File Explorer or on the desktop and press **`Space`**.
 3. Press **`Esc`** (or **`Space`** when not editing) to close, **`←` / `→`** to step through neighboring files, or **`Ctrl+E`** to edit Markdown.
 
+To keep the current page for comparison, click a file in a folder preview or follow a Markdown file link within the document's directory tree. The target opens in a separate preview window; web links still open in the browser.
+
 Select multiple local files in File Explorer and press **`Space`** to start at the focused file. Use **`←` / `→`** or the top-bar buttons to cycle through the selected files in view order. Use **`Alt+←` / `Alt+→`** when arrows page or seek within the preview, and save any edits before switching.
 
 > If Space conflicts with another tool, use the FlashPeek tray menu to choose a shortcut such as F8, pause or resume the listener, or reset to Space. File dialogs, search boxes, and rename fields do not trigger previews.
