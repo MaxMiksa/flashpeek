@@ -11,6 +11,7 @@ import { officeDirectory, type OfficeDirectory } from "./office-directory";
 import type { inertSvg } from "./visual-source";
 import { requireCurrent } from "./load-generation";
 import { checkOfficeAssets } from "./office-assets";
+import { isSqlitePreview, type SqlitePreview } from "./sqlite-preview.ts";
 
 export type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
@@ -21,7 +22,7 @@ export type Item = {
   sessionParts?: PartOffer;
   playbackPending?: true;
   officeParts?: OfficeDirectory;
-  overview?: Overview; media?: Playback; folderPages?: FolderPages; archiveEntry?: true; archiveFormat?: string;
+  overview?: Overview; media?: Playback; sqlite?: SqlitePreview; folderPages?: FolderPages; archiveEntry?: true; archiveFormat?: string;
   editable?: boolean; saveMode?: "manual"; notice?: Notice; noticeDetail?: string;
   readOnlyReason?: ReadOnlyReason; encoding?: string; visualSource?: VisualSource; locatable?: boolean;
   fileActionHost?: number;
@@ -50,7 +51,8 @@ export async function previewPayload(value: unknown, request: string, supersedes
   if (typeof data.name !== "string" || data.name.length > 255 ||
       !validOfficeFields(data) ||
       !Number.isSafeInteger(data.size) || data.size < 0 ||
-      Number(has("notice")) + Number(has("image")) + Number(has("body")) + Number(has("overview")) + Number(has("media")) !== 1 ||
+      Number(has("notice")) + Number(has("image")) + Number(has("body")) + Number(has("overview")) +
+        Number(has("media")) + Number(has("sqlite")) !== 1 ||
       (has("encoding") && (typeof data.encoding !== "string" || !/^[a-z\d-]{1,24}$/i.test(data.encoding))) ||
       (has("locatable") && typeof data.locatable !== "boolean") ||
       (has("navigable") && !isNavigable(data.navigable)) ||
@@ -72,6 +74,8 @@ export async function previewPayload(value: unknown, request: string, supersedes
         !/^(?:zip|rar|7z|tar|gz|tgz|bz2|xz)$/.test(data.archiveFormat))) ||
       (has("notice") ? !isNotice(data.notice) : has("image") ? !isRaster(data) :
         has("overview") ? !isOverview(data.overview) : has("media") ? !isPlayback(data.media, data.size) :
+          has("sqlite") ? nested || !/\.(?:sqlite3?|db)$/i.test(data.name) || !isSqlitePreview(data.sqlite) ||
+            data.editable === true || has("saveMode") :
           typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
   if (data.visualSource?.kind === "svg" && data.visualSource.staged) {
     if (data.body !== "" || data.truncated || data.size > 2 * 1024 * 1024) throw Error("Invalid SVG request");
@@ -91,9 +95,11 @@ export async function previewPayload(value: unknown, request: string, supersedes
   const directory = !nested && data.officeParts !== undefined ? officeDirectory(data) : undefined;
   const sessionParts = nested ? undefined : partOffer(data.sessionParts,request,
     data.media && data.playbackPending === true ? "media" :
-      directory ? "office" : data.overview?.kind === "folder" ? "folder" : data.page !== undefined ? "pdf" : undefined);
+      directory ? "office" : data.sqlite ? "sqlite" : data.overview?.kind === "folder" ? "folder" : data.page !== undefined ? "pdf" : undefined);
   if (has("playbackPending") && (data.playbackPending !== true || !data.media || sessionParts?.kind !== "media" ||
       (data.media.kind === "video" && data.media.cover !== true))) throw Error("Invalid pending playback");
+  if (data.sqlite && data.sqlite.tables.length > 1 && sessionParts?.kind !== "sqlite")
+    throw Error("Missing SQLite table session");
   const explorerSelection = explorerSelectionFrom(data.explorerSelection, request, nested);
   const next: Item = { ...data, request, readOnlyReason, saveMode: manual ? "manual" : undefined,
     sessionParts, officeParts: sessionParts?.kind === "office" ? directory : undefined,

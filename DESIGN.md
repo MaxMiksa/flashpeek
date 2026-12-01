@@ -12,11 +12,14 @@ When a Markdown outline is available, its toggle sits beside the file size in th
 
 For a multi-selection in Explorer, the top bar offers Previous and Next and shows the current position. Arrows wrap in Explorer order, starting at the focused selected item. Where the preview uses arrows for its own content, use Alt+Left/Right or the buttons. Editing retains its keyboard shortcuts; an unsaved draft blocks switching.
 
+SQLite reuses the worksheet table and navigation layout: a neutral table-name rail for multiple tables, a fixed header for column names and declared types, and a status line for read-only and preview limits. Open the first ordinary table by name; request other tables only when selected. The focused rail supports Up/Down and Home/End. Render cells as plain text, using a byte-count placeholder for binary values. Empty tables retain their headers.
+
 ## Motion
 
 - Top overlay: translate vertically, with a short ease-out on reveal and a quicker ease-in on hide. The slide reverses from its current position; the hidden bar does not take input. Its blur and metadata are mounted only while shown or exiting; the effect samples the existing scene, without a separate image decode. A pinned bar needs no pointer tracking.
 - Controls: small hover and pressed color washes, with no movement. The tooltip, Markdown mode icon and pin state update immediately. Focus is indicated by an outline, not by motion.
 - Explorer selection: the two navigation buttons reuse the same washes and focus ring. Position changes with the new preview; a rejected switch keeps the previous position and uses immediate feedback, without a transition.
+- SQLite table selection uses the standard hover and pressed washes and a focused outline. Loading, failure, and the next table replace the grid in place without moving the rail or animating through rows; a new table starts at its first row. The same behavior applies with reduced motion.
 - Outline branches: the chevron changes direction and the affected rows and connectors update together, without a height tween that would move the click target or animate the rest of a dense list. Clicking a title retains the existing document scroll; with reduced motion it jumps directly. The containing rail keeps its existing window resize behavior.
 - File replacement and window sizing happen together, without a loading or resize tween. Markdown preview/editor swaps carry over the visible passage without animating through the document; save feedback is immediate. Dragging and resizing are native. No continuous motion or sound.
 - Reloading the same file keeps the window bounds and restores the reading or viewing position where possible, without animating through the document. External-change warnings reuse the docked save notice; no modal interrupts typing. Updated media keeps its position and stays paused.

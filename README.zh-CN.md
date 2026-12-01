@@ -85,12 +85,15 @@
 | :--- | :--- |
 | **Markdown、表格与代码** | 渲染 Markdown（离线 LaTeX 公式、Mermaid 图表、可折叠大纲）、CSV/TSV 对齐表格、UTF-8 / UTF-16 / GBK / GB18030 纯文本（超过 160 KiB 自动 Head/Tail 分块分页）、源码语法高亮 |
 | **Office 文档（只读）** | 零 Office/WPS 依赖原生解析 `.docx`、`.xlsx`（多工作表、样式与合并单元格）、`.pptx`（幻灯片大纲）；对旧版 `.doc` / `.xls` / `.ppt` 提供轻量文本提取 |
+| **SQLite（只读）** | 浏览 `.sqlite`、`.sqlite3` 和 SQLite `.db` 的数据表；每表最多预览 200 行、16 列，BLOB 仅显示大小 |
 | **PDF** | 多页按需渲染、缩放、页码跳转、可折叠缩略图侧边栏与按页提取可选文本 |
 | **图片、矢量图与字体** | JPEG（最高 50 MP）、PNG、WebP、BMP、GIF、ICO、TIFF、SVG、WIC 支持的 HEIC/AVIF 及相机 RAW 缩略图，支持缩放、拖拽平移、90° 旋转与 `Ctrl+C` 复制；支持在托盘按需开启 `.ttf` / `.otf` 字体预览 |
 | **音频与视频** | 本地播放 MP3、WAV、M4A、FLAC、OGG、AAC、WMA 与 MP4、M4V、MOV、WebM、MKV，支持逐帧步进（`,` / `.`）、复制当前帧、进度条与音量调节 |
 | **文件夹与压缩包（只读）** | 文件夹广度优先分页概览；原生浏览 `.zip`（兼容 Windows OEM/GBK 与 UTF-8 文件名）、`.rar`、`.7z`、`.tar`/`.gz`/`.bz2`/`.xz` 目录，并支持免解压直接预览单个内部文件与一层嵌套压缩包 |
 
 遇到不支持、仅云端占位、被占用或超出体积限制的文件时，FlashPeek 会展示简洁的状态卡片说明原因，并提供一键 **打开** 与 **定位** 操作。
+
+SQLite 预览使用 Windows 内置引擎。若数据库仍依赖日志或 WAL 辅助文件，请关闭写入应用并完成检查点，或导出独立副本；FlashPeek 不会恢复或修改数据库。
 
 <p align="center">
   <img src="assets/screenshots/preview-office.png" alt="零依赖多工作表 Excel 预览" width="760" />

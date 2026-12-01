@@ -85,12 +85,15 @@ Select multiple local files in File Explorer and press **`Space`** to start at t
 | :--- | :--- |
 | **Markdown, Tables & Code** | Rendered Markdown (offline LaTeX math, Mermaid diagrams, collapsible outline), CSV/TSV aligned tables, UTF-8 / UTF-16 / GBK / GB18030 text (Head/Tail & chunked paging for > 160 KiB files), syntax-highlighted source code |
 | **Office (Read-only)** | `.docx`, `.xlsx` (multi-sheet, styles, merged cells), `.pptx` (slide outline) with zero Office/WPS dependency; bounded text extraction for legacy `.doc` / `.xls` / `.ppt` |
+| **SQLite (Read-only)** | Browse tables in `.sqlite`, `.sqlite3`, and SQLite `.db` files; up to 200 rows and 16 columns per table, with BLOB sizes instead of contents |
 | **PDF** | On-demand multi-page rendering, zoom, page jump, collapsible thumbnail sidebar, and per-page selectable text extraction |
 | **Images, Vector & Fonts** | JPEG (up to 50 MP), PNG, WebP, BMP, GIF, ICO, TIFF, SVG, WIC HEIC/AVIF, RAW thumbnails with zoom, pan, 90° rotation, and `Ctrl+C` copy; opt-in `.ttf` / `.otf` font preview |
 | **Audio & Video** | Local playback for MP3, WAV, M4A, FLAC, OGG, AAC, WMA and MP4, M4V, MOV, WebM, MKV with frame stepping (`,` / `.`), frame copy, seek, and volume controls |
 | **Folders & Archives** | Progressive paginated folder overview; read-only inspection for `.zip` (OEM/GBK & UTF-8), `.rar`, `.7z`, `.tar`/`.gz`/`.bz2`/`.xz` with bounded single-entry & nested preview without full extraction |
 
 Unsupported, cloud-only, locked, or oversized files show a clean status card explaining why, with one-click **Open** and **Locate** actions.
+
+SQLite preview uses Windows' built-in SQLite engine. Close the writing app and checkpoint or export a standalone copy if the database still needs its journal or WAL sidecars; FlashPeek never recovers or modifies it.
 
 <p align="center">
   <img src="assets/screenshots/preview-office.png" alt="Zero-dependency multi-sheet Excel preview" width="760" />

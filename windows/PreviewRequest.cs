@@ -128,6 +128,7 @@ internal sealed partial class PreviewRequest : IDisposable
             var playback = MediaWorker.PlaybackKind(ext);
             bool zip = ext == "zip";
             bool archive = PreviewOverview.IsArchive(ext);
+            bool sqlite = archiveName == null && PreviewSqlite.Supports(ext);
             bool office = PreviewOffice.Supports(ext), readingCatalog = false;
             if (cache == null && (mode != null || playback != null || office && (ext == "pptx" || worker != null)))
                 cache = new PreviewImages(pdf);
@@ -143,7 +144,7 @@ internal sealed partial class PreviewRequest : IDisposable
             {
                 if (inaccessible) throw new UnauthorizedAccessException();
                 var attributes = initial;
-                bool binary = mode != null || archive || office || playback != null;
+                bool binary = mode != null || archive || office || sqlite || playback != null;
                 bool unsupported = !binary && !TextExtensions.Contains(ext) && !TextNames.Contains(name);
                 const FileAttributes unsafeLeaf = FileAttributes.Device | FileAttributes.ReparsePoint;
                 bool redirected = (attributes & (Cloud | unsafeLeaf)) == 0 && PreviewEdit.IsRedirected(source);
@@ -193,6 +194,9 @@ internal sealed partial class PreviewRequest : IDisposable
                         }
                         if (!safe) failure = "file-unavailable";
                         else if (unsupported) failure = "unsupported-type";
+                        else if (sqlite)
+                            failure = request.StageSqlite(stream, decoderPath,
+                                linked == null ? null : linked.ResolvedPath, version, data, current);
                         else if (archive)
                         {
                             readingCatalog = !zip;
@@ -264,8 +268,9 @@ internal sealed partial class PreviewRequest : IDisposable
             {
                 if (!(error is IOException || error is UnauthorizedAccessException ||
                       error is System.ComponentModel.Win32Exception || error is InvalidOperationException)) throw;
-                if (strictAccess && !readingCatalog) throw;
-                failure = readingCatalog ? (office ? "invalid-office" : "invalid-archive") : "file-unavailable";
+                if (strictAccess && !readingCatalog && !sqlite) throw;
+                failure = sqlite ? "sqlite-unavailable" :
+                    readingCatalog ? (office ? "invalid-office" : "invalid-archive") : "file-unavailable";
             }
 
             if (!current()) return null;

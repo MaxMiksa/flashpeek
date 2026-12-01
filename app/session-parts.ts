@@ -2,20 +2,21 @@ import { rename, unlink, writeFile } from "fs/promises";
 import { basename, dirname, join } from "path";
 import { boundedJson, notifyRequestChange, optionalStat, requestChanges } from "./request-files.ts";
 
-export type PartOffer = {version:1; session:string; generation:number; kind:"folder" | "pdf" | "office" | "media"};
+export type PartOffer = {version:1; session:string; generation:number; kind:"folder" | "pdf" | "office" | "media" | "sqlite"};
 export type OfficeOperation = "office-slide" | "office-sheet" | "office-doc";
-export type PartOperation = "folder-index" | "folder-stats" | "folder-page" | "pdf-page" | "pdf-thumbnail" | "pdf-text" | OfficeOperation | "media-playback";
+export type PartOperation = "folder-index" | "folder-stats" | "folder-page" | "pdf-page" | "pdf-thumbnail" | "pdf-text" | OfficeOperation | "media-playback" | "sqlite-table";
 const limits = {
   "folder-index": 768*1024, "folder-stats": 768*1024, "folder-page": 768*1024,
   "pdf-page": 4096, "pdf-thumbnail": 4096, "pdf-text": 100*1024,
   "office-slide": 256*1024, "office-sheet": 768*1024, "office-doc": 768*1024, "media-playback": 4096,
+  "sqlite-table": 768*1024,
 } as const;
 
 // Capability data is not authority. Accept it only within a validated read-only
 // snapshot, with the same UUID as its already-authorized staging directory.
 export function partOffer(value:unknown, request:string, kind?:string):PartOffer | undefined {
   const v = value as Partial<PartOffer> | null;
-  if (v?.version !== 1 || (kind !== "folder" && kind !== "pdf" && kind !== "office" && kind !== "media") || kind !== v.kind ||
+  if (v?.version !== 1 || (kind !== "folder" && kind !== "pdf" && kind !== "office" && kind !== "media" && kind !== "sqlite") || kind !== v.kind ||
       !Number.isSafeInteger(v.generation) || v.generation! < 1 || typeof v.session !== "string" ||
       !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v.session) ||
       v.session !== basename(dirname(request))) return;
@@ -98,7 +99,7 @@ export async function requestSessionPart(request:string, op:PartOperation, index
   const changes = requestChanges();
   try {
     await post(lease,op,index,lane,revision);
-    const deadline = Date.now() + (op.startsWith("pdf-") ? 4500 : 15000);
+    const deadline = Date.now() + (op.startsWith("pdf-") || op === "sqlite-table" ? 4500 : 15000);
     while (current() && Date.now() < deadline) {
       if (await optionalStat(reply)) {
         // ReplaceFile can briefly deny opening the previous result on Windows.
