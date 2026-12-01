@@ -107,7 +107,9 @@ def main():
     (a.root / "summary.md").write_text(report, encoding="utf-8")
     if os.getenv("GITHUB_STEP_SUMMARY"):
         Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(report, encoding="utf-8")
-    print(report)
+    # The report is already in the UTF-8 artifact and Actions summary. A
+    # redirected Windows console may not support its delta and dash symbols.
+    print("Desktop comparison complete: summary.md")
 
 
 if __name__ == "__main__":
