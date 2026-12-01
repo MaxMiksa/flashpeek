@@ -141,7 +141,7 @@ internal sealed class PreviewImages : IDisposable
             if (--asset.References != 0) return;
             assets.Remove(asset.Path);
             asset.Pin.Dispose();
-            try { File.Delete(asset.Path); }
+            try { PreviewRequest.RetryTransientCleanup(() => File.Delete(asset.Path)); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         });

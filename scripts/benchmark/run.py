@@ -273,15 +273,18 @@ def original_tray():
 
 
 @contextmanager
-def private_desktop(package, app_id):
+def private_desktop(package, app_id, *, isolated_storage=False):
     """Opt-in companion package. Never signal the production listener."""
     import ctypes as c
     from ctypes import wintypes as w
     from observe_windows import api, user
     if not re.fullmatch(r"dev\.flashpeek\.windows\.bench-[a-f0-9]{32}", app_id):
         raise RuntimeError("Expected a unique isolated package")
-    if package.parent.name != "isolated" or any(name == "flashpeekbenchmark.exe" for _, _, name in processes()):
+    if package.parent.name != "isolated" or (not isolated_storage and
+            any(name == "flashpeekbenchmark.exe" for _, _, name in processes())):
         raise RuntimeError("Expected isolated workspace and no other benchmark")
+    if isolated_storage and (package / "FlashPeekHotkey.exe").exists():
+        raise RuntimeError("A storage-isolated lifecycle run must not carry a listener")
     current = api(user, "GetThreadDesktop", w.HANDLE, w.DWORD)(c.windll.kernel32.GetCurrentThreadId())
     front = api(user, "OpenInputDesktop", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)(0, False, 1)
     name_of = api(user, "GetUserObjectInformationW", w.BOOL, w.HANDLE, c.c_int, w.LPVOID, w.DWORD, c.POINTER(w.DWORD))

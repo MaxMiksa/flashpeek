@@ -10,6 +10,13 @@ import { createWarmStandby, standbyMilliseconds, warmMarker } from "./warm-stand
 
 const source = file => readFile(new URL(file, import.meta.url), "utf8");
 
+test("abandoning a preparing request leaves the receiver available to the next delivery", async () => {
+  const app = await source("./App.tsx");
+  assert.match(app, /const abandon = \(\) => \{ if \(!stale\(\) && !item\(\)\) arm\(\); \}/);
+  assert.match(app, /function receive\([\s\S]*?clearTimeout\(timer\);\s*queued = \{request, ticket:\+\+serial/);
+  assert.match(app, /function arm\([\s\S]*?const ticket = serial;[\s\S]*?if \(ticket === serial && !item\(\)\) Application.quit\(\)/);
+});
+
 test("catalog stacks summary, header and virtual list vertically while keeping the columns aligned", async () => {
   const overview = await source("./ui/OverviewPreview.tsx");
   assert.match(overview, /const column = \{flexDirection:"column",width:"100%"\}/);

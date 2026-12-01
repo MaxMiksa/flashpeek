@@ -480,7 +480,10 @@ function App() {
   }
   function arm(delay = 500) {
     clearTimeout(timer);
-    timer = setTimeout(() => Application.quit(), delay);
+    const ticket = serial;
+    timer = setTimeout(() => {
+      if (ticket === serial && !item()) Application.quit();
+    }, delay);
   }
   function releaseContent() {
     sourceWatch?.close();
@@ -995,7 +998,10 @@ function App() {
       else void mark(request, "closed");
       return true;
     };
-    const abandon = () => { if (!stale() && !item()) Application.quit(); };
+    // The next launcher can be on its way while this preparing request is
+    // cancelled. Keep the hidden receiver available until the idle timer;
+    // receive() clears it before handing off to the next request.
+    const abandon = () => { if (!stale() && !item()) arm(); };
     try {
       const preferences = loadPreferences();
       // Removing the previous idle marker and checking the new staged file
@@ -1158,7 +1164,7 @@ function App() {
           await optionalStat(request).then(info => !info, () => false)) { abandon(); return; }
       if (stale()) return;
       await mark(request, "failed");
-      if (ticket === serial && !item()) Application.quit();
+      if (ticket === serial && !item()) arm();
     }
   }
   Application.on("openFiles", ({ paths }) => { if (paths[0]) void receive(paths[0]); });

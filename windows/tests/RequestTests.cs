@@ -149,6 +149,7 @@ internal static partial class RequestTests
         try
         {
             File.WriteAllText(md, "# 中文 😀\r\n\r\nHello", Encoding.UTF8);
+            CheckTransientRequestCleanup(md, root);
             CheckCli(fixtures, md, worker);
             CatalogTests.Run(fixtures, root);
             CheckSqlite(fixtures, root);
@@ -1252,6 +1253,30 @@ internal static partial class RequestTests
             new FileInfo(Path.Combine(dir, "request.previewreq")).Length == 0,
             "prelaunch sees only a placeholder");
         return dir;
+    }
+
+    private static void CheckTransientRequestCleanup(string file, string root)
+    {
+        using (var request = PreviewRequest.Stage(file, root))
+        {
+            string dir = Path.GetDirectoryName(request.RequestPath);
+            string path = Path.Combine(dir, "ready");
+            File.WriteAllText(path, "dismiss-v1");
+            var reader = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var release = new Thread(() => {
+                try
+                {
+                    SpinWait.SpinUntil(() => !File.Exists(request.RequestPath), 3000);
+                    Thread.Sleep(35); // Model an async marker read that outlives the first cleanup pass.
+                }
+                finally { reader.Dispose(); }
+            });
+            release.Start();
+            try { request.Dispose(); }
+            finally { release.Join(); }
+            Require(!Directory.Exists(dir) && EmptyStaging(root),
+                "closing a request retries transient sharing violations without leaving a lease or a ready marker");
+        }
     }
 
     private static void CheckCancelled(string file, string root, string worker, bool loseFocus)

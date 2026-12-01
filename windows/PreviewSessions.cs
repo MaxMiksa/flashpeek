@@ -136,17 +136,6 @@ internal sealed partial class PreviewRequest
         }
     }
 
-    private static void DeletePlayback(string path)
-    {
-        // Media Foundation can finish releasing its file handle just after the
-        // viewer unmounts the player. Don't leave a completed copy for that race.
-        for (int attempt = 0; ; ++attempt)
-        {
-            try { File.Delete(path); return; }
-            catch (IOException) { if (attempt == 5) throw; Thread.Sleep(25); }
-        }
-    }
-
     private bool LiveSession()
     {
         return Has("ready") && !Has("closed") && !Has("open") && !Has("locate") && !Has("failed") && !Has("cancelled");
