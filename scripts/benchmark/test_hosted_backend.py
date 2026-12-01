@@ -1,6 +1,10 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from hosted_backend import SIDES, outcome, plan, summarize
+from hosted_backend import CASES, SIDES, case_ok, outcome, plan, run_case, summarize
 
 
 class HostedBenchmarkTests(unittest.TestCase):
@@ -32,6 +36,38 @@ class HostedBenchmarkTests(unittest.TestCase):
         self.assertEqual(outcome({"poster": True, "notice": {"code": "media-failed"}}, "image"),
                          "missing:image:media-failed")
         self.assertEqual(outcome({"image": "preview.jpg", "poster": True}, "image"), "image-poster")
+
+    def test_overviews_require_complete_scans_with_matching_counts(self):
+        folder = dict(kind="folder", files=300, folders=12, total=312, bytes=1100, packedBytes=0,
+                      skipped=0, truncated=False, timedOut=False, listLimited=False, entries=[{}] * 12)
+        key = CASES["folder-overview"]
+        full = outcome({"overview": folder}, key)
+        self.assertTrue(case_ok(full))
+        self.assertFalse(case_ok(outcome({"body": "not an overview"}, key)))
+        for change in (dict(truncated=True), dict(timedOut=True), dict(listLimited=True), dict(skipped=1),
+                       dict(entries=[{"partial": True}]), dict(total=0), dict(kind="zip")):
+            with self.subTest(change=change):
+                partial = outcome({"overview": dict(folder, **change)}, key)
+                self.assertFalse(case_ok(partial))
+                rows = [dict(file="folder-overview", trial=1, side=side, outcome=partial, ms=1) for side in SIDES]
+                self.assertEqual(summarize(rows, 1, ["folder-overview"])[0], 0)
+        for changed in (dict(files=299, total=311), dict(bytes=1099), dict(entries=[{}] * 11)):
+            different = outcome({"overview": dict(folder, **changed)}, key)
+            self.assertTrue(case_ok(different))
+            rows = [dict(file="folder-overview", trial=1, side=side, outcome=state, ms=1)
+                    for side, state in zip(SIDES, (full, different))]
+            self.assertEqual(summarize(rows, 1, ["folder-overview"])[0], 0)
+
+    def test_zip_raw_attempt_preserves_flags_and_counts(self):
+        overview = dict(kind="zip", files=2, folders=1, total=3, bytes=20, packedBytes=10,
+                        skipped=0, truncated=False, timedOut=False, listLimited=False, entries=[{}] * 3)
+        with patch("hosted_backend.subprocess.run") as inspect:
+            inspect.return_value = SimpleNamespace(returncode=0, stdout=json.dumps({"overview": overview}).encode())
+            row = run_case(Path("build"), Path("archive.zip"), Path("stage"), CASES["archive.zip"])
+        self.assertTrue(case_ok(row["outcome"]))
+        self.assertEqual(row["overview"], dict({k: v for k, v in overview.items() if k != "entries"},
+                                              entryCount=3, partialEntries=0))
+        self.assertFalse(case_ok(outcome({"overview": dict(overview, entries=[{}] * 2)}, CASES["archive.zip"])))
 
 
 if __name__ == "__main__":

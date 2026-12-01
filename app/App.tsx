@@ -23,6 +23,7 @@ import { SqlitePreview } from "./ui/SqlitePreview";
 import type { OutlineAction } from "./ui/PreviewChrome";
 import type { ImageViewPosition } from "./ui/ImagePreview";
 import type { MediaViewPosition } from "./ui/MediaPreview";
+import type { PdfViewPosition } from "./ui/pdf-reading-position";
 import { SearchBar } from "./ui/SearchBar";
 import type { SearchNavigation } from "./ui/SearchBar";
 import { ImagePreview, MarkdownPreview, MediaPreview, OverviewPreview, PdfPreview, PreviewGrid,
@@ -55,7 +56,7 @@ type ReloadPosition = {
   selections?:Awaited<ReturnType<EditorRef["selections"]>>;
   editorFocused?:boolean; searchFocused?:boolean;
   outlineOpen?:boolean;
-  image?:ImageViewPosition; media?:MediaViewPosition;
+  image?:ImageViewPosition; media?:MediaViewPosition; pdf?:PdfViewPosition;
 };
 const saveDelay = 450;
 const textLimit = 160 * 1024;
@@ -274,6 +275,7 @@ function App() {
   const conflictHasDraft = signal(false);
   let reloadPosition: ReloadPosition | undefined;
   let readImagePosition:(() => ImageViewPosition) | undefined, readMediaPosition:(() => MediaViewPosition) | undefined;
+  let readPdfPosition:(() => PdfViewPosition) | undefined;
   let sourceEditor: EditorRef | undefined;
   let readMarkdownLine: MarkdownPositionReader | undefined, markdownLine: number | undefined;
   let readOutlineOpen: (() => boolean) | undefined;
@@ -497,7 +499,7 @@ function App() {
     sourceWatch = undefined;
     sourceChange = reloadPosition = undefined;
     markdownOpening = undefined;
-    readImagePosition = readMediaPosition = undefined;
+    readImagePosition = readMediaPosition = readPdfPosition = undefined;
     activateSessionParts();
     clearTimeout(timer);
     clearTimeout(updateTimer);
@@ -980,7 +982,7 @@ function App() {
     // A native edit can already be visible while its change event is queued.
     const pendingValue = edit && editable ? editable.value().catch(() => undefined) : undefined;
     const position:ReloadPosition = {editorFocused:editorFocused(),searchFocused:searchOpen() ? searchInputFocused() : undefined,
-      image:readImagePosition?.(),media:readMediaPosition?.(),
+      image:readImagePosition?.(),media:readMediaPosition?.(),pdf:readPdfPosition?.(),
       outlineOpen:active && isMarkdown(active) && !isOfficeMarkdown(active) ? readOutlineOpen?.() ?? false : undefined};
     if (!sourceMode()) position.line = await readMarkdownLine?.().catch(() => undefined);
     if (editor && (sourceMode() || !readMarkdownLine || searchOpen())) {
@@ -1065,7 +1067,7 @@ function App() {
       sourceWatch = sourceChange = undefined;
       sourceAttempt = 0;
       reloadPosition = position;
-      readImagePosition = readMediaPosition = undefined;
+      readImagePosition = readMediaPosition = readPdfPosition = undefined;
       if (next.media?.kind === "video") runnerBudget.account("media",request,next.media.width,next.media.height);
       if (draft) clearTimeout(draft.timer);
       draft = next.editable
@@ -1499,6 +1501,7 @@ function App() {
             playbackPending={f.playbackPending} onActionFocus={actionFocused.set}
             onSpace={toggle => { if (item() === f) mediaSpace = toggle; }}/> :
           f.page !== undefined ? <PdfPreview onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} request={f.request} count={f.pageCount!}
+            initialPosition={restore?.pdf} onPosition={read => { if (item() === f) readPdfPosition = read; }}
             textAvailable={!!(f.pdfText || f.pdfTextPage)} textByPage={f.pdfTextPage === true}
             first={{page:f.page!,image:f.image!,width:f.width!,height:f.height!,imageWidth:f.imageWidth,imageHeight:f.imageHeight}}
             zh={f.zh} onReady={() => painted(f)} onError={() => failed(f)} onActionFocus={actionFocused.set}

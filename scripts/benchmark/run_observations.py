@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import platform
 import random
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -54,6 +53,27 @@ def make_fixtures(root, smoke):
             for file in sorted(root.iterdir())}  # Also warm the fixture file cache.
 
 
+def observe_trial(app, members, fixture, trial, data):
+    if members():
+        raise RuntimeError("Prior request still has live descendants; cannot start a cold trial")
+    row = observe_open(app, fixture, members, TIMEOUT)
+    if row["status"] in ("ready", "degraded"):
+        time.sleep(HOLD_S)
+        row.update(observe_recovery(app, members, TIMEOUT))
+    passed = complete(row)
+    jsonl(data, dict(type="trial", fixture=fixture.name, trial=trial, verified=passed, **row))
+    if not passed:
+        print(f"Incomplete observation for trial {trial}, {fixture.name}; see observations.jsonl", flush=True)
+
+    # Reset only after the last recovery read (and after recording it). Use the
+    # driver command directly: FlashPeek.reset() can terminate live processes.
+    if members():
+        raise RuntimeError("Request still has live descendants after observation; see observations.jsonl")
+    if app.reply(app.issue(action="reset")).get("result") is not True:
+        raise RuntimeError("Benchmark driver failed to clear its derivative cache")
+    return passed
+
+
 def run_cases(out, work, smoke, trials):
     bench = work / "bench"
     package = bench / "isolated" / "FlashPeek"
@@ -65,8 +85,9 @@ def run_cases(out, work, smoke, trials):
     rng = random.Random(SEED)
     all_verified = True
     with (out / "observations.jsonl").open("x", encoding="utf-8") as data:
-        jsonl(data, dict(type="run", schema=1, benchmark="preview-observations", smoke=smoke, trials=trials,
+        jsonl(data, dict(type="run", schema=2, benchmark="preview-observations", smoke=smoke, trials=trials,
                          entry="benchmark-driver/normal-launcher", process_state="cold-no-listener", file_cache="warm",
+                         derivative_cache="empty-per-trial",
                          window_observer="visible-nsh-hwnd", paint_observer="printwindow-client-fixture-colors",
                          memory_scope="job-descendants-excluding-driver", recovery_anchor="first-observed-window-hide",
                          checkpoints_s=RECOVERY_SECONDS, poll_ms=POLL * 1000, timeout_s=TIMEOUT, hold_s=HOLD_S,
@@ -83,18 +104,7 @@ def run_cases(out, work, smoke, trials):
                     order = list(FIXTURES)
                     rng.shuffle(order)
                     for name in order:
-                        if members():
-                            raise RuntimeError("Prior request still has live descendants; cannot start a cold trial")
-                        file = root / name
-                        row = observe_open(app, file, members, TIMEOUT)
-                        if row["status"] in ("ready", "degraded"):
-                            time.sleep(HOLD_S)
-                            row.update(observe_recovery(app, members, TIMEOUT))
-                        passed = complete(row)
-                        all_verified &= passed
-                        jsonl(data, dict(type="trial", fixture=name, trial=trial, verified=passed, **row))
-                        if not passed:
-                            print(f"Incomplete observation for trial {trial}, {name}; see observations.jsonl", flush=True)
+                        all_verified &= observe_trial(app, members, root / name, trial, data)
                 cleaned = app.reply(app.issue(action="audit-cleanup"))
                 remaining = sorted(members())
                 jsonl(data, dict(type="cleanup", remaining_pids=remaining, remaining_sessions=cleaned["remaining"],
@@ -107,25 +117,21 @@ def run_cases(out, work, smoke, trials):
     return all_verified
 
 
-def main(out, nsh, smoke, trials):
-    out.mkdir(parents=True)  # Never overwrite another run.
+def main(out, nsh, source, smoke, trials):
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+    refs = out / "refs.json"
+    if list(out.iterdir()) != [refs] or json.loads(refs.read_text(encoding="utf-8"))["candidate"] != head:
+        raise RuntimeError("Expected a fresh report containing only refs.json for the candidate checkout")
     with tempfile.TemporaryDirectory(prefix="flashpeek-observe-") as scratch:
         work = Path(scratch)
-        source = work / "source"
-        # Build from a disposable mirror. Even generated NSH output stays out of app/.
-        for name in ("app", "assets", "docs", "scripts", "updater", "windows"):
-            shutil.copytree(REPO / name, source / name, ignore=shutil.ignore_patterns(".nsh", "__pycache__"))
-        shutil.copyfile(REPO / "LICENSE", source / "LICENSE")
         ps = ["pwsh", "-NoProfile", "-File"]
         checked([*ps, source / "scripts/Build-Preview.ps1", "-NshExe", nsh,
                  "-OutputDir", work / "package"], out / "build.log")
-        checked([*ps, HERE / "Prepare.ps1", "-Workspace", work / "bench", "-DriverOnly"], out / "prepare.log")
+        checked([*ps, HERE / "Prepare.ps1", "-Workspace", work / "bench", "-SourceDir", source,
+                 "-DriverOnly"], out / "prepare.log")
         checked([*ps, HERE / "Prepare-Isolated.ps1", "-Workspace", work / "bench", "-SourceDir", source,
                  "-PackageDir", work / "package/FlashPeek"], out / "isolation.log")
-        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
-        dirty = subprocess.check_output(["git", "status", "--porcelain", "--", "app", "assets", "updater", "windows"],
-                                        cwd=REPO, text=True)
-        config = dict(preview_commit=head, working_tree_build=bool(dirty), fixture_drive=work.drive,
+        config = dict(preview_commit=head, working_tree_build=False, fixture_drive=work.drive,
                       nsh=subprocess.check_output([str(nsh), "--version"], text=True).strip(),
                       fixtures=make_fixtures(work / "bench/fixtures", smoke))
         (work / "build.json").write_text(json.dumps(config), encoding="utf-8")
@@ -145,11 +151,15 @@ def main(out, nsh, smoke, trials):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--output-dir", type=lambda path: Path(path).resolve(), required=True)
-    cli.add_argument("--nsh", type=Path, default=shutil.which("nsh"))
+    cli.add_argument("--nsh", type=Path)
+    cli.add_argument("--source-dir", type=Path, help="Disposable candidate worktree created by the workflow")
     cli.add_argument("--smoke", action="store_true", help="One round of lightweight PNG and two-page PDF")
     cli.add_argument("--trials", type=int, default=5, help="Rounds of both formats, except in smoke mode")
     cli.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     args = cli.parse_args()
+    if not (os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"):
+        cli.error("Use the observations suite in the manually dispatched FlashPeek Benchmark workflow")
     trials = 1 if args.smoke else args.trials
     if trials < 1:
         cli.error("--trials must be positive")
@@ -161,6 +171,6 @@ if __name__ == "__main__":
                 traceback.print_exc()
                 success = False
         sys.exit(0 if success else 1)
-    if args.nsh is None:
-        cli.error("Pass the path to NSH 0.7.2 via --nsh")
-    main(args.output_dir, args.nsh.resolve(), args.smoke, trials)
+    if args.nsh is None or args.source_dir is None:
+        cli.error("Pass the pinned NSH SDK and the disposable candidate worktree")
+    main(args.output_dir, args.nsh.resolve(), args.source_dir.resolve(), args.smoke, trials)

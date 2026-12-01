@@ -6,6 +6,10 @@ import json
 import math
 from pathlib import Path
 from statistics import median
+if __package__:
+    from .hosted_backend import case_ok
+else:
+    from hosted_backend import case_ok
 
 ROOT = Path(__file__).resolve().parents[2]
 RAW = ROOT / "docs/benchmarks"
@@ -133,7 +137,7 @@ def hosted():
             valid = [(p["baseline"]["ms"], p["candidate"]["ms"]) for p in pairs
                      if p.keys() == {"baseline", "candidate"}
                      and p["baseline"]["outcome"] == p["candidate"]["outcome"]
-                     and valid_hosted_outcome(p["baseline"]["outcome"])
+                     and case_ok(p["baseline"]["outcome"])
                      and number(p["baseline"]["ms"]) and number(p["candidate"]["ms"])]
             baseline, candidate = [list(values) for values in zip(*valid)] if valid else ([], [])
             delta = median(b-a for a, b in valid) if valid else None
@@ -150,11 +154,6 @@ def hosted():
                            raw=relative(folder / "samples.jsonl"), metadata=relative(path),
                            report=relative(folder / "summary.md")))
     return result
-
-
-def valid_hosted_outcome(outcome):
-    return outcome.split(":", 1)[0] in {"body", "image", "media", "poster", "image-poster",
-        "officeSlides", "officeSheets", "visualSource", "textPaging", "overview", "expected-fallback"}
 
 
 def hosted_desktop():

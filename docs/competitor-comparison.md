@@ -2,7 +2,7 @@
 
 Preview 在空闲常驻内存、冷启动首帧速度和开箱即用的本地文档/编辑闭环上优势明显，而 QuickLook、PowerToys Peek、Seer 和 WinQuickLook 则分别代表了插件生态、系统套件集成、商业全能和极简原生的不同路线。
 
-本文基于本仓库文档（[README.md](../README.md)、[windows-2026-11-30-after.md](benchmarks/windows-2026-11-30-after.md)）与各竞品公开资料整理，从**功能**与**性能**两个维度进行横向对比，并逐项分析 Preview 的后续提升方向。
+本文基于本仓库文档（[README.md](../README.md)、[windows-2026-11-30-after.md](https://github.com/MaxMiksa/flashpeek/blob/966e8d813d0e90084fcf9127287f45e3784a20c1/docs/benchmarks/windows-2026-11-30-after.md)）与各竞品公开资料整理，从**功能**与**性能**两个维度进行横向对比，并逐项分析 Preview 的后续提升方向。
 
 ---
 
@@ -28,7 +28,7 @@ Preview 在空闲常驻内存、冷启动首帧速度和开箱即用的本地文
 
 ## 二、性能与资源维度对比
 
-> **数据口径**：`Preview` 最新数值来自 2026-11-30 优化后正式版五轮同机实测（含窗口客户区真实首帧像素观测，见 [2026-11-30 优化后实测](benchmarks/windows-2026-11-30-after.md)）；`QuickLook 4.5.0` 与 `PowerToys Peek 0.97.2` 来自同机同套合成素材实测（见 [2026-11-28 优化后实测](benchmarks/windows-2026-11-28-after.md)）；`Seer (Pro)` 仍为参考；`WinQuickLook 3.11.11` 来自 [同机 Explorer 空格键补测](benchmarks/windows-2026-11-30-winquicklook.md)，时间是可见标题，不是正确内容首帧。不同入口和预览内容不作速度排名。
+> **数据口径**：`Preview` 最新数值来自 2026-11-30 优化后正式版五轮同机实测（含窗口客户区真实首帧像素观测，见 [2026-11-30 优化后实测](https://github.com/MaxMiksa/flashpeek/blob/966e8d813d0e90084fcf9127287f45e3784a20c1/docs/benchmarks/windows-2026-11-30-after.md)）；`QuickLook 4.5.0` 与 `PowerToys Peek 0.97.2` 来自同机同套合成素材实测（见 [2026-11-28 优化后实测](https://github.com/MaxMiksa/flashpeek/blob/966e8d813d0e90084fcf9127287f45e3784a20c1/docs/benchmarks/windows-2026-11-28-after.md)）；`Seer (Pro)` 仍为参考；`WinQuickLook 3.11.11` 来自 [同机 Explorer 空格键补测](https://github.com/MaxMiksa/flashpeek/blob/966e8d813d0e90084fcf9127287f45e3784a20c1/docs/benchmarks/windows-2026-11-30-winquicklook.md)，时间是可见标题，不是正确内容首帧。不同入口和预览内容不作速度排名。
 
 | 对比维度 | Preview（2026-11-30 优化后实测） | QuickLook 4.5.0（同机实测） | PowerToys Peek 0.97.2（同机实测） | Seer / Seer Pro（参考） | WinQuickLook 3.11.11（实测） |
 | :--- | :--- | :--- | :--- | :--- | :--- |

@@ -3,6 +3,28 @@ import {test} from "node:test";
 import {PdfThumbnailQueue} from "./ui/pdf-thumbnail-queue.ts";
 import {legacyPdfText, pdfPartFrame, pdfPartText} from "./ui/pdf-part-reply.ts";
 import {pdfResize} from "./ui/pdf-resize.ts";
+import {pdfReloadPosition} from "./ui/pdf-reading-position.ts";
+
+test("PDF reload waits for the clamped target and layout, then consumes its viewport once", () => {
+  const saved = {page:9,zoom:2,pan:{x:-70,y:90}}, view = {width:400,height:400};
+  const target = {page:3,width:800,height:400}, reload = pdfReloadPosition(saved,3);
+  assert.equal(reload.take({...target,page:1},view,1),undefined);
+  assert.equal(reload.take(target,{width:0,height:0},1),undefined);
+  assert.deepEqual(reload.pending,{...saved,page:3}); // Available to another reload during decode.
+  assert.deepEqual(reload.take(target,view,1),{zoom:2,pan:{x:-70,y:0}});
+  assert.equal(reload.take(target,view,1),undefined);
+});
+
+test("PDF restore uses the new page bounds and visual scale, and cannot replay after cancellation", () => {
+  const view = {width:400,height:400}, page = {...view,page:1};
+  const saved = {page:1,zoom:8,pan:{x:5000,y:-5000}};
+  const reload = pdfReloadPosition(saved,1);
+  assert.deepEqual(reload.take(page,view,0.5),{zoom:5,pan:{x:300,y:-300}});
+  const superseded = pdfReloadPosition(saved,1);
+  superseded.cancel();
+  assert.equal(superseded.take(page,view,1),undefined);
+  assert.equal(pdfReloadPosition(undefined,3).pending,undefined);
+});
 
 test("a PDF resize burst presents only the final viewport after 160 ms, not on first paint", t => {
   t.mock.timers.enable({apis:["setTimeout"]});

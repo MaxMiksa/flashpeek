@@ -1,8 +1,9 @@
-param([Parameter(Mandatory)][string]$NshExe,[Parameter(Mandatory)][string]$Baseline,
-    [Parameter(Mandatory)][string]$Candidate,[Parameter(Mandatory)][string]$Output,
+param([Parameter(Mandatory)][string]$NshExe,[Parameter(Mandatory)][string]$Output,
     [ValidateRange(2,40)][int]$Trials=20)
 $ErrorActionPreference = 'Stop'
-$refs = & (Join-Path $PSScriptRoot 'Resolve-HostedRefs.ps1') -Baseline $Baseline -Candidate $Candidate
+$refs = Get-Content -Raw -LiteralPath (Join-Path $Output 'refs.json') | ConvertFrom-Json -AsHashtable
+if ($refs.baseline -cnotmatch '^[0-9a-f]{40}$' -or $refs.candidate -cnotmatch '^[0-9a-f]{40}$' -or
+    $refs.baseline -eq $refs.candidate) { throw 'Expected distinct resolved baseline and candidate SHAs.' }
 $probe = Join-Path $PSScriptRoot 'probe_hosted_desktop.py'
 & python $probe --root $Output
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -1,4 +1,5 @@
 import io
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import psutil
 from observations import (FIXTURES, RECOVERY_SECONDS, complete, content_matches, observe_open,
                           observe_recovery, request_job, tree_memory)
 from observe_windows import visible_preview_window
+from run_observations import observe_trial
 
 
 def colorref(rgb):
@@ -105,6 +107,33 @@ class PaintTests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_cold_trial_resets_cache_only_after_recording_recovery(self):
+        data = io.StringIO()
+        order = []
+        app = FakeDriver()
+
+        def reset(**command):
+            self.assertEqual(command, {"action": "reset"})
+            self.assertEqual(json.loads(data.getvalue())["memory_after_hide"]["15"], "sampled")
+            order.append("reset")
+            return 1
+
+        def opened(*_):
+            order.append("open")
+            return dict(status="ready")
+
+        def recovered(*_):
+            order.append("recovery")
+            return dict(memory_after_hide={"15": "sampled"})
+
+        with (patch.object(app, "issue", side_effect=reset),
+              patch("run_observations.observe_open", side_effect=opened),
+              patch("run_observations.time.sleep"),
+              patch("run_observations.observe_recovery", side_effect=recovered),
+              patch("run_observations.complete", return_value=True)):
+            self.assertTrue(observe_trial(app, set, Path("paint.png"), 1, data))
+        self.assertEqual(order, ["open", "recovery", "reset"])
+
     def test_tree_totals_missing_counters_and_true_empty_tree(self):
         def memory(pid):
             if pid == 30:

@@ -16,6 +16,7 @@ import { chrome, radius, space, type } from "./preview-theme";
 import { palette } from "./preview-colors";
 import { PdfThumbnailQueue, foregroundPage, nextThumbnail } from "./pdf-thumbnail-queue";
 import { pdfResize } from "./pdf-resize";
+import { pdfPan, pdfReloadPosition, pdfZoom, type PdfViewPosition } from "./pdf-reading-position";
 
 const stack = {width:"100%",flexDirection:"column"} as const;
 
@@ -24,6 +25,7 @@ export function PdfPreview(props: {
   request: string; first: PdfFrame; count: number; zh: boolean; textAvailable: boolean; textByPage: boolean;
   onReady: () => void; onError: () => void; onActionFocus: (focused: boolean) => void;
   onFeedback: (label:string) => void; scale:number; visualZoom:VisualZoom;
+  initialPosition?:PdfViewPosition; onPosition?:(read:() => PdfViewPosition) => void;
 }) {
   const request = props.request, parts = hasSessionParts(request);
   const frame = signal(props.first), busy = signal(false), error = signal(false);
@@ -53,7 +55,22 @@ export function PdfPreview(props: {
   const textStatus = signal<"idle" | "loading" | "ok" | "truncated" | "empty" | "failed" | "invalid" | "timeout">("idle");
   const textIntent = signal(false);
   const zoom = signal(1), viewSize = signal({width:0,height:0}), offset = signal({x:0,y:0});
-  const resize = pdfResize(viewSize.set);
+  const restore = pdfReloadPosition(props.initialPosition,props.count);
+  const compensation = () => visualCompensation(viewSize(),frame(),props.visualZoom);
+  const totalZoom = () => zoom() * compensation();
+  const renderOffset = () => pdfPan(viewSize(),frame(),totalZoom(),offset());
+  props.onPosition?.(() => restore.pending ?? {page:frame().page,zoom:zoom(),pan:renderOffset()});
+
+  // Layout and decode can arrive in either order. Never clamp the bookmark
+  // against a zero-size viewport or the temporary opening page.
+  function applyRestore() {
+    if (!restore.pending) return;
+    const position = restore.take(frame(),viewSize(),compensation());
+    if (!position) return;
+    zoom.set(position.zoom);
+    offset.set(position.pan);
+  }
+  const resize = pdfResize(size => batch(() => { viewSize.set(size); applyRestore(); }));
   const pageInput = signal(String(props.first.page)), inputFocused = signal(false);
   let candidate: PdfFrame | undefined, live = true, revision = 0, firstReady = false;
   let textRevision = 0, turnRevision = 0, targetPage = frame().page;
@@ -169,15 +186,23 @@ export function PdfPreview(props: {
     }
   }
 
+  function showPage(next:PdfFrame) {
+    if (frame() === next) return;
+    batch(() => {
+      frame.set(next);
+      offset.set({x:0,y:0});
+      applyRestore();
+    });
+  }
+
   function finish(next?: PdfFrame) {
     candidate = undefined;
     clearTimeout(decodeTimer);
     batch(() => {
       if (next) {
         remember(next);
-        frame.set(next);
-        offset.set({x:0,y:0});
-      }
+        showPage(next);
+      } else restore.cancel();
       targetPage = frame().page;
       pageInput.set(String(targetPage));
       surfaces.set([frame()]);
@@ -197,7 +222,7 @@ export function PdfPreview(props: {
     // on the next frame, then release the old surface after that commit.
     presentFrame = requestAnimationFrame(() => {
       if (!live || candidate !== next) return;
-      frame.set(next);
+      showPage(next);
       presentFrame = requestAnimationFrame(() => { if (live && candidate === next) finish(next); });
     });
   }
@@ -207,9 +232,10 @@ export function PdfPreview(props: {
     if (page !== null) await jump(page);
   }
 
-  async function jump(page: number) {
+  async function jump(page: number, restoring = false) {
     if (!live || (!parts && busy()) || page === targetPage || !Number.isSafeInteger(page) || page < 1 || page > props.count) return;
     const ticket = ++turnRevision;
+    if (!restoring) restore.cancel();
     targetPage = page;
     queue.cancel();
     if (parts && busy()) {
@@ -352,17 +378,11 @@ export function PdfPreview(props: {
     }
   };
   function zoomBy(factor: number) {
-    const next = Math.max(1, Math.min(5, zoom() * factor));
+    restore.cancel();
+    const next = pdfZoom(zoom() * factor);
     zoom.set(next);
     if (next === 1) offset.set({x:0,y:0});
   }
-  const totalZoom = () => zoom() * visualCompensation(viewSize(),frame(),props.visualZoom);
-  const renderOffset = () => {
-    const size = viewSize(), page = frame(), fit = Math.min(size.width / page.width, size.height / page.height);
-    const x = Math.max(0,(page.width * fit * totalZoom() - size.width) / 2);
-    const y = Math.max(0,(page.height * fit * totalZoom() - size.height) / 2);
-    return {x:Math.min(x,Math.max(-x,offset().x)),y:Math.min(y,Math.max(-y,offset().y))};
-  };
 
   return <View style={{...stack,flex:1,minHeight:0,backgroundColor:palette.imageCanvas}}>
     <View style={{width:"100%",flex:1,minHeight:0,flexDirection:"row"}}>
@@ -417,6 +437,7 @@ export function PdfPreview(props: {
         if (event.modifiers.control) {
           if (delta.y) zoomBy(delta.y > 0 ? 0.8 : 1.25);
         } else if (totalZoom() > 1) {
+          restore.cancel();
           const p = renderOffset();
           offset.set({x:p.x - (event.modifiers.shift ? delta.y : delta.x) * unit,
             y:p.y - (event.modifiers.shift ? 0 : delta.y) * unit});
@@ -449,6 +470,7 @@ export function PdfPreview(props: {
                 props.onReady();
                 remember(frame());
                 loaded.set(true);
+                if (restore.pending && restore.pending.page !== frame().page) void jump(restore.pending.page,true);
                 resumeRail();
                 if (textIntent()) requestText();
               }
