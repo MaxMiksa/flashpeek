@@ -1,25 +1,32 @@
 #pragma once
 #include <windows.h>
+#include <array>
 
 namespace hotkey {
 struct Gesture {
-    bool spaceHeld{}, escapeHeld{};
+    std::array<bool, 256> held{};
     int captured{};
+    bool cancelled{};
+
+    void cancel() { cancelled = true; }
+    void releaseCapture() { captured = 0; }
 
     template <class Capture>
     bool down(int key, Capture capture) {
-        auto& held = key == VK_SPACE ? spaceHeld : escapeHeld;
-        if (!held && !captured && capture()) captured = key;
-        held = true;
+        if (!held[key] && !captured && capture()) {
+            captured = key;
+            cancelled = false;
+        }
+        held[key] = true;
         return captured == key;
     }
 
     template <class Publish>
     bool up(int key, Publish publish) {
-        (key == VK_SPACE ? spaceHeld : escapeHeld) = false;
+        held[key] = false;
         if (captured != key) return false;
-        captured = 0;
-        publish();
+        releaseCapture();
+        if (!cancelled) publish();
         return true;
     }
 };
