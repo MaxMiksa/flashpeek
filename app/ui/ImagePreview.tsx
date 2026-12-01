@@ -132,7 +132,7 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
       }}>
       <If when={broken()}><PreviewStatus name="SVG" size="" reason={zh ? "无法显示图像，请查看源码。" : "The image couldn’t be displayed. View its source."}/></If>
       <If when={phase() === "still" || phase() === "warming" || phase() === "poster"}>
-        <Image src={props.src} fadeDuration={reduceMotion() ? 0 : motion.reveal} style={imageStyle()}
+        <Image src={props.src} fadeDuration={props.animated && !reduceMotion() ? motion.reveal : 0} style={imageStyle()}
           onLoad={ready} onError={() => { void tryAnimation(true); }}/>
       </If>
       <If when={phase() === "warming" || phase() === "playing" || phase() === "animationOnly"}>
