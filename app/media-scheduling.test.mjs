@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, readFile, rm, writeFile, truncate } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile, truncate } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PdfThumbnailQueue, foregroundPage, nextThumbnail } from "./ui/pdf-thumbnail-queue.ts";
@@ -76,7 +76,10 @@ test("deferred animation needs a complete regular bounded asset and a current vi
     assert.equal(await animationAvailable(dir,() => true,false),false);
     assert.equal(await animationAvailable(path,() => true,false),false);
     const staged = animationAvailable(path,() => true,true);
-    await writeFile(path,"animation");
+    // Match the broker: the final name is never visible with zero or partial bytes.
+    const temporary = join(dir,"visual-copy.tmp");
+    await writeFile(temporary,"animation");
+    await rename(temporary,path);
     assert.equal(await staged,true);
     assert.equal(await animationAvailable(path,() => false,true),false);
     await truncate(path,32 * 1024 * 1024 + 1);
