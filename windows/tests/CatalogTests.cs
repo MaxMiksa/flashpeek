@@ -133,6 +133,96 @@ internal static class CatalogTests
         zip[central + 8] |= 1;
         File.WriteAllBytes(damaged, zip);
         Notice(Stage(damaged, root), "failed", "office-protected");
+
+        CheckOfficeWindows(folder, root);
+    }
+
+    // Exercise the two real first-window staging configurations, not just the
+    // compatibility snapshot. External hosts are checked at the payload boundary.
+    private static Dictionary<string, object> OfficeWindow(string path, string root, bool cli)
+    {
+        using (var request = PreviewRequest.Stage(path, root, language:"en", strictAccess:cli,
+            cliActions:cli, sessionParts:true))
+        {
+            var data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(request.RequestPath));
+            Need(!data.ContainsKey("editable") && !data.ContainsKey("saveMode"), "Office never stages a draft");
+            return data;
+        }
+    }
+
+    private static void CheckOfficeWindows(string folder, string root)
+    {
+        string word = Path.Combine(folder,"bounded.docx"), sheet = Path.Combine(folder,"bounded.xlsx"),
+            deck = Path.Combine(folder,"bounded.pptx");
+        string doc = "<w:document xmlns:w='" + W + "'><w:body>";
+        Package(word, "word/document.xml", doc + Paragraph("Visible") +
+            String.Concat(Enumerable.Repeat(Paragraph(new string('测',1500)),80)) + "</w:wrong></w:document>");
+        Notice(Stage(word, root), "failed", "invalid-office"); // v1 used to stop checking XML once output filled.
+        Package(word, "word/document.xml", doc + "<w:p><w:pPr><w:pStyle w:val='Unknown'/></w:pPr>" +
+            "<w:r><w:rPr><w:rFonts w:ascii='AbsentFont'/></w:rPr><w:t>Visible</w:t></w:r></w:p>" +
+            String.Concat(Enumerable.Repeat(Paragraph("Next"),11)) + Paragraph("Deferred") + "</w:body></w:document>",
+            "word/settings.xml", "<w:settings xmlns:w='" + W + "'><w:documentProtection w:edit='readOnly' w:enforcement='1'/></w:settings>");
+        Package(sheet, "xl/workbook.xml", "<workbook xmlns='" + S + "' xmlns:r='" + R +
+            "'><sheets><sheet name='Wide' r:id='r1'/></sheets></workbook>",
+            "xl/_rels/workbook.xml.rels", Relations("r1","worksheet","worksheets/a.xml"),
+            "xl/styles.xml", "<styleSheet xmlns='" + S + "'><fonts><font><b/></font></fonts><cellXfs>" +
+                "<xf fontId='0'/><xf fontId='missing'/></cellXfs></styleSheet>",
+            "xl/worksheets/a.xml", "<worksheet xmlns='" + S + "'><sheetData><row><c s='bad'><v>12345</v></c>" +
+                "<c s='1'><v>67890</v></c>" + String.Concat(Enumerable.Repeat("<c/>",8000)) + "</row>" +
+                "<row r='1048576'><c><v>98765</v></c></row></sheetData><sheetProtection sheet='1'/></worksheet>");
+        var entries = new List<string>();
+        var ids = new StringBuilder();
+        var rels = new List<string>();
+        for (int i = 1; i <= 151; i++)
+        {
+            string id = "s" + i, target = "slides/" + id + ".xml";
+            ids.Append("<p:sldId r:id='" + id + "'/>");
+            rels.AddRange(new[] {id, "slide", target});
+            entries.AddRange(new[] {"ppt/" + target, Slide("Title" + i,"Body" + i)});
+        }
+        entries.AddRange(new[] {"ppt/presentation.xml", "<p:presentation xmlns:p='" + P + "' xmlns:r='" + R +
+            "'><p:sldIdLst>" + ids + "</p:sldIdLst></p:presentation>", "ppt/_rels/presentation.xml.rels", Relations(rels.ToArray())});
+        Package(deck,entries.ToArray());
+        foreach (bool cli in new[] {false,true})
+        {
+            var m = OfficeWindow(word,root,cli);
+            Need(((string)m["body"]).StartsWith("Visible") && !((string)m["body"]).Contains("Deferred") &&
+                (bool)((Dictionary<string,object>)m["officeParts"])["more"], "edit protection and missing style/font preserve first Word section");
+            m = OfficeWindow(sheet,root,cli);
+            var firstSheet = (Dictionary<string,object>)((System.Collections.IList)m["officeSheets"])[0];
+            var hints = ((System.Collections.IEnumerable)firstSheet["cells"]).Cast<Dictionary<string,object>>().ToArray();
+            Need((bool)m["truncated"] && (bool)((Dictionary<string,object>)m["officeParts"])["more"] &&
+                ((string)m["body"]).Contains("12345") && !((string)m["body"]).Contains("98765") &&
+                hints.Length == 2 && hints.All(h => !(bool)h["bold"]), "wide protected grid clips, remains pageable and ignores unresolved styles/fonts");
+            m = OfficeWindow(deck,root,cli);
+            Need((bool)m["truncated"] && (int)((Dictionary<string,object>)m["officeParts"])["count"] == 150 &&
+                ((string)m["body"]).Contains("Slide 1/151") && ((System.Collections.IList)m["officeSlides"]).Count == 1,
+                "151 slides publish one slide and a capped directory");
+        }
+        using (var zip = new ZipArchive(File.Open(sheet,FileMode.Open,FileAccess.ReadWrite),ZipArchiveMode.Update))
+        {
+            zip.GetEntry("xl/styles.xml").Delete();
+            using (var writer = new StreamWriter(zip.CreateEntry("xl/styles.xml").Open()))
+                writer.Write("<styleSheet xmlns='" + S + "'><fonts>");
+        }
+        Notice(Stage(sheet,root), "failed", "invalid-office");
+        foreach (bool cli in new[] {false,true})
+        {
+            var m = OfficeWindow(sheet,root,cli);
+            Need((string)((Dictionary<string,object>)m["notice"])["code"] == "invalid-office" &&
+                !m.ContainsKey("body") && !m.ContainsKey("officeParts"), "malformed style XML is not a missing font");
+        }
+        foreach (string path in new[] {word,sheet,deck})
+        {
+            File.WriteAllBytes(path,new byte[] {0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1});
+            foreach (bool cli in new[] {false,true})
+            {
+                var m = OfficeWindow(path,root,cli);
+                Need((string)((Dictionary<string,object>)m["notice"])["code"] == "office-protected" &&
+                    !m.ContainsKey("body") && !m.ContainsKey("officeParts") && !m.ContainsKey("sessionParts"),
+                    "compound wrapper never publishes content or a part capability");
+            }
+        }
     }
 
     private static void CheckRar(string folder, string root)

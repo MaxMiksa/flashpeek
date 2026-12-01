@@ -35,6 +35,11 @@
 - [Peek](https://github.com/microsoft/PowerToys/blob/abe9f4e/src/modules/peek/Peek.FilePreviewer/Previewers/ShellPreviewHandlerPreviewer/ShellPreviewHandlerPreviewer.cs#L81-L168) 利用进程外 Shell handler 和 CLSID factory 缓存，并在 [关窗时清理](https://github.com/microsoft/PowerToys/blob/abe9f4e/src/modules/peek/Peek.FilePreviewer/Previewers/ShellPreviewHandlerPreviewer/ShellPreviewHandlerPreviewer.cs#L260-L331)。可借鉴有界复用、崩溃和释放的管理，不宜用 Office 依赖替代现有首张幻灯片、表格窗口和首段渐进预览。
 - 若做高保真备选，按已安装/未安装 handler 分组，计入 `prevhost.exe` 开销；同测字体、可编辑草稿和只读边界。
 
+**本机评估（2026-12-01）：保留内置渐进预览，不引入外部 COM。** 核对 32/64 位注册表的扩展名、ProgID、`PreviewHandlers` 和对应 CLSID：DOCX、XLSX、PPTX 均关联 WPS；没有发现 Microsoft Office 预览器。WPS 的三个类仅在 32 位视图注册，`LocalServer32` 均指向已安装的 `wps.exe /… /Preview`，且 `DisableLowILProcessIsolation=1`。这是[独立进程而非标准 prevhost 宿主](https://learn.microsoft.com/en-us/windows/win32/shell/preview-handlers#server-model-options)；仅计 `prevhost.exe` 会漏算 WPS，也不应为保真度放宽隔离。本次未激活 WPS，故无可比首屏耗时或内存数字。
+
+- **可读不等于可编辑。** 加密包（复合文件外壳或 ZIP 加密标志）不给正文和分页能力；仅限制修改、内容本身未加密的文档仍可只读预览。三入口都不从 Office 投影创建草稿或保存回原件。宿主可按[协议](host-protocol.md)提供渐进内容；未协商时仍用有界只读快照。
+- **保真度与上限。** Word 首段保留文本，未知样式退回普通段落；Excel 只显示缓存值，缺少字体/样式不冒用其他样式；PPT 优先首张，使用本地字体，不能生成画面时保留可读文本。内置渐进表格最多 16 张，每窗口 32 行、64 列，每表最多 1,024 个窗口；幻灯片最多 150 张。超过显示范围标记为部分预览，不等同于源文件损坏。已读取的正文若发现 XML 或校验和错误则不发布；未选中的部分不承诺已验证。
+
 ### 归档与文件夹
 
 - [QuickLook](https://github.com/QL-Win/QuickLook/blob/48f37a3/QuickLook.Plugin/QuickLook.Plugin.ArchiveViewer/ArchiveFile/ArchiveInfoPanel.xaml.cs#L75-L153) 与 [Peek](https://github.com/microsoft/PowerToys/blob/abe9f4e/src/modules/peek/Peek.FilePreviewer/Previewers/Archives/ArchivePreviewer.cs#L80-L187) 对压缩 tar 前向枚举、按项检查取消；Peek 也按扩展名缓存图标。

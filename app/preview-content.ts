@@ -154,6 +154,11 @@ export function parseArchiveReply(value: unknown, revision: number) {
 }
 
 const officeName = /\.(?:docx?|xlsx?|pptx?)$/i;
+function boundedOfficeBody(body:unknown) {
+  // Both the opening snapshot and later fragments share the broker's UTF-8 budget.
+  return typeof body === "string" && body.length <= stagedTextLimit &&
+    (body.length * 3 <= stagedTextLimit || new TextEncoder().encode(body).length <= stagedTextLimit);
+}
 export function isOfficeMarkdown(value: unknown) {
   const v = record(value);
   return v?.bodyFormat === "office-markdown";
@@ -168,8 +173,8 @@ export function validOfficeFields(value: unknown, firstSlide = 1) {
         slide.index === index + firstSlide && shortText(slide.title, 160) && shortText(slide.snippet, 240) &&
         (slide.frame === undefined || (/\.pptx$/i.test(v.name as string) && slideFrame(slide.frame))))) return false;
   if (isOfficeMarkdown(v))
-    return officeName.test(v.name) && typeof v.body === "string" && typeof v.truncated === "boolean" &&
-      v.editable === undefined && v.saveMode === undefined;
+    return officeName.test(v.name) && boundedOfficeBody(v.body) && typeof v.truncated === "boolean" &&
+      v.editable === undefined && v.saveMode === undefined && v.visualSource === undefined;
   if (v.bodyFormat !== undefined) return false;
   return !officeName.test(v.name) || (v.body === undefined && v.editable === undefined && v.saveMode === undefined);
 

@@ -19,6 +19,21 @@ const base = {name:"Deck.pptx",size:300,bodyFormat:"office-markdown",truncated:f
 const first = {body:"First",more:true};
 const reply = body => ({body,more:false,assets:{}});
 
+test("Office snapshots and continuations enforce the same UTF-8 and read-only boundary", async () => {
+  const fits = "文".repeat(54613) + "a"; // exactly 160 KiB
+  for (const kind of ["docx","xlsx","pptx"]) {
+    const file = {...base,name:"Protected." + kind,body:fits};
+    const dir = {kind,count:2,names:["One","Two"]};
+    assert.equal((await previewPayload(file,request)).editable,false);
+    assert.equal((await readOfficeFragment(dir,2,reply(fits),request,()=>true)).body,fits);
+    for (const fields of [{body:fits+"a"},{editable:true},{saveMode:"manual"},
+        {body:"",visualSource:{kind:"svg",staged:true}}])
+      await assert.rejects(previewPayload({...file,...fields},request), /Invalid request/);
+    for (const fields of [{body:fits+"a"},{editable:true},{saveMode:"manual"}])
+      await assert.rejects(readOfficeFragment(dir,2,{...reply("Part"),...fields},request,()=>true));
+  }
+});
+
 test("only a top-level validated OOXML snapshot and same-directory offer opt into the Office reader", async () => {
   const accepted = await previewPayload({...base,officeParts:deck,sessionParts:cap},request);
   assert.equal(accepted.officeParts.kind,"pptx");
