@@ -51,6 +51,21 @@
 
 FlashPeek 现有轻量监听、最近请求优先、前台资格判断和内存回收值得保留。优先测快速切换 20 个文件时过期任务、临时文件和整个进程树的释放；不为复制同行架构重写 IPC。
 
+### Windows 快切生命周期回归
+
+在 Windows 上使用 NSH 0.7.2、PowerShell 7、FFmpeg，以及 [benchmark 依赖](../scripts/benchmark/requirements.txt)。从仓库根目录运行，确保下面的三个输出目录尚不存在：
+
+```powershell
+New-Item -ItemType Directory -Force .validation-runtime
+.\scripts\Build-Preview.ps1 -NshExe (Get-Command nsh).Source -OutputDir .validation-runtime\portable
+python -B scripts/benchmark/fixtures.py .validation-runtime/fixtures
+python -B scripts/benchmark/run_switch_lifecycle.py --package-dir .validation-runtime/portable/FlashPeek --fixture-dir .validation-runtime/fixtures --workspace .validation-runtime/lifecycle
+```
+
+默认先打开一份短文本，再以 50–150 ms 间隔投递 20 种格式；可加 `--cold`，并换一个新工作目录，直接从冷启动快切。脚本在不激活的独立桌面使用私有存储及 IPC，不启动全局监听器，也不会操作已安装版本。它走真实解码器与打包渲染器，但不模拟 Explorer 输入、不评估首绘像素，也不探查 NSH 内部线程。
+
+`lifecycle.json` 区分已就绪与被覆盖的请求，记录被终止的解码进程及其退出耗时。最后一个 MP4 必须就绪并正常关闭；Windows Job Object 记录整个进程树在关闭后 0/1/3/15 秒的资源，15 秒时须无存活进程、无请求残留。空协议目录和固定路由锁不是临时产物。仅在失败后才由 Job Object 强制清场。
+
 ## 试验和合并门槛
 
 1. **先固定基线与用例。** 每轮固定原始基线 SHA、比较 SHA、构建工具、依赖、Windows 版本、硬件/电源模式、DPI 和素材校验和。记录进程冷/暖、系统文件缓存冷/暖及入口，不跨机器混成一个数。若主分支变化，在最新主分支上再验证候选。

@@ -23,7 +23,7 @@ internal sealed partial class PreviewRequest : IDisposable
     private static readonly string[] Markers = { "source.txt", "media-cover.jpg", "request.previewreq", "request.tmp", "preparing",
         "focus-offer", "focus-ready", "presented", "ready",
         "ready.tmp", "failed", "open", "locate", "closed", "recycle", "recycle.tmp", "blocked", "save.json", "save.tmp", "save.work",
-        "save-result.json", "save-result.tmp", "media.tmp", "visual.gif", "visual.webp", "visual-copy.tmp", "cancelled",
+        "save-result.json", "save-result.tmp", "media.tmp", "visual.gif", "visual.webp", "visual-copy.tmp",
         "navigate.json", "navigate.tmp", "navigate-result.json", "navigate-result.tmp",
         "reload.json", "reload.tmp", "reload-result.json", "reload-result.tmp",
         "source-change-result.json", "source-change-result.tmp",
@@ -1054,32 +1054,56 @@ internal sealed partial class PreviewRequest : IDisposable
             using (directoryLease ?? AcquireDirectoryLease(directory))
             {
                 directoryLease = null;
-                if (PreviewEdit.IsRedirected(directory)) return;
-                if (partLanes != null || Original == null) CleanPartMarkers();
-                foreach (var marker in Markers) File.Delete(Path.Combine(directory, marker));
-                if (hadPdf || Original == null) foreach (var marker in PdfMarkers) File.Delete(Path.Combine(directory, marker));
-                if (archiveSession != null || Original == null)
-                    foreach (var marker in ArchiveMarkers) File.Delete(Path.Combine(directory, marker));
-                if (archiveSession != null && archiveSession.Asset != null) File.Delete(archiveSession.Asset);
-                if (archiveSession != null && archiveSession.Prefix != null) File.Delete(archiveSession.Prefix);
-                if (archiveSession != null && archiveSession.RetiredPrefix != null) File.Delete(archiveSession.RetiredPrefix);
-                for (int page = 2; page <= folderPageCount + 1; ++page)
-                    File.Delete(Path.Combine(directory, FolderPagePrefix + page + ".json"));
-                if (videoFrame != null || Original == null)
-                    foreach (var item in Directory.EnumerateFiles(directory, "video-frame-*.jpg"))
-                        if (System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(item),
-                            @"\Avideo-frame-[0-9a-f]{32}\.jpg\z")) File.Delete(item);
-                if (Original == null)
-                    foreach (var item in Directory.EnumerateFiles(directory))
-                        if (System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(item),
-                            @"^(folder-page-[0-9]+\.json|archive-item-[0-9a-f]{32}(\.[a-z0-9]+)?(\.head)?)$")) File.Delete(item);
-                if (playbackAsset != null) DeletePlayback(playbackAsset);
-                else if (Original == null) foreach (string ext in PlaybackExtensions) File.Delete(Path.Combine(directory, "media." + ext));
-                if (Original == null) File.Delete(Path.Combine(directory, "media-playback.copy"));
-                Directory.Delete(directory);
+                RetryTransientCleanup(() => {
+                    if (!PreviewEdit.IsRedirected(directory)) DeleteStagingFiles(hadPdf);
+                });
             }
         }
         catch (IOException) { } // Retry abandoned copies on a later session.
         catch (UnauthorizedAccessException) { }
+    }
+
+    // The viewer can still be releasing a read handle or finishing an atomic
+    // marker write. Retry the allowlisted pass while the broker still holds its
+    // lease, never recursively deleting unknown files.
+    internal static void RetryTransientCleanup(Action cleanup)
+    {
+        for (int attempt = 0; ; ++attempt)
+        {
+            try { cleanup(); return; }
+            catch (IOException error)
+            {
+                int code = error.HResult & 0xffff;
+                if (attempt == 5 || (code != 32 && code != 33 && code != 145)) throw;
+                Thread.Sleep(25);
+            }
+        }
+    }
+
+    private void DeleteStagingFiles(bool hadPdf)
+    {
+        if (partLanes != null || Original == null) CleanPartMarkers();
+        foreach (var marker in Markers) File.Delete(Path.Combine(directory, marker));
+        if (hadPdf || Original == null) foreach (var marker in PdfMarkers) File.Delete(Path.Combine(directory, marker));
+        if (archiveSession != null || Original == null)
+            foreach (var marker in ArchiveMarkers) File.Delete(Path.Combine(directory, marker));
+        if (archiveSession != null && archiveSession.Asset != null) File.Delete(archiveSession.Asset);
+        if (archiveSession != null && archiveSession.Prefix != null) File.Delete(archiveSession.Prefix);
+        if (archiveSession != null && archiveSession.RetiredPrefix != null) File.Delete(archiveSession.RetiredPrefix);
+        for (int page = 2; page <= folderPageCount + 1; ++page)
+            File.Delete(Path.Combine(directory, FolderPagePrefix + page + ".json"));
+        if (videoFrame != null || Original == null)
+            foreach (var item in Directory.EnumerateFiles(directory, "video-frame-*.jpg"))
+                if (System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(item),
+                    @"\Avideo-frame-[0-9a-f]{32}\.jpg\z")) File.Delete(item);
+        if (Original == null)
+            foreach (var item in Directory.EnumerateFiles(directory))
+                if (System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(item),
+                    @"^(folder-page-[0-9]+\.json|archive-item-[0-9a-f]{32}(\.[a-z0-9]+)?(\.head)?)$")) File.Delete(item);
+        if (playbackAsset != null) File.Delete(playbackAsset);
+        else if (Original == null) foreach (string ext in PlaybackExtensions) File.Delete(Path.Combine(directory, "media." + ext));
+        if (Original == null) File.Delete(Path.Combine(directory, "media-playback.copy"));
+        File.Delete(Path.Combine(directory, "cancelled"));
+        Directory.Delete(directory);
     }
 }

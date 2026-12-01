@@ -10,6 +10,10 @@ using Microsoft.Win32.SafeHandles;
 
 internal static class MediaWorker
 {
+#if PREVIEW_LIFECYCLE_AUDIT
+    // Compiled only into the isolated lifecycle regression driver.
+    internal static Action<int, bool, bool, int> ObserveExit;
+#endif
     internal const int SourceByteLimit = 32 * 1024 * 1024;
     internal const int PlaybackByteLimit = 128 * 1024 * 1024;
 
@@ -256,7 +260,18 @@ internal static class MediaWorker
                 catch (ArgumentException) { return failed; }
                 return result == null ? failed : null;
             }
-            finally { if (!job.HasExited) Stop(job); }
+            finally
+            {
+                bool running = !job.HasExited;
+#if PREVIEW_LIFECYCLE_AUDIT
+                var observe = ObserveExit;
+                bool superseded = observe != null && !current();
+#endif
+                if (running) Stop(job);
+#if PREVIEW_LIFECYCLE_AUDIT
+                if (observe != null) observe(job.Id, running, superseded, job.ExitCode);
+#endif
+            }
         }
     }
 

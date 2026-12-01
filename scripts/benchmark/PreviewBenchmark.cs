@@ -18,35 +18,43 @@ internal sealed class PreviewBenchmark
         public string file { get; set; }
         public string action { get; set; }
         internal int Generation;
+        internal long SupersededAt;
     }
 
     private readonly string viewer, worker, fixtures, root;
-    private readonly bool comparison, loadingEval;
+    private readonly bool comparison, loadingEval, lifecycle;
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly JavaScriptSerializer replies = new JavaScriptSerializer();
     private readonly BlockingCollection<Command> commands = new BlockingCollection<Command>();
     private PreviewImages cache = new PreviewImages();
     private PreviewRequest active;
     private bool activeParts;
+    private bool closing;
     private readonly List<string> retired = new List<string>();
     private int generation;
+    private readonly AutoResetEvent superseded = new AutoResetEvent(false);
+    private readonly List<object> workerExits = new List<object>();
 
-    private PreviewBenchmark(string viewer, string fixtures, string mode)
+    private PreviewBenchmark(string viewer, string fixtures, string mode, string roaming)
     {
         this.viewer = Path.GetFullPath(viewer);
         comparison = mode == "--comparison";
         loadingEval = mode == "--loading-eval";
+        lifecycle = mode == "--lifecycle";
         this.fixtures = Path.GetFullPath(fixtures);
         worker = Path.Combine(Path.GetDirectoryName(this.viewer), "FlashPeekMedia.exe");
-        root = PreviewRequest.EnsureRoot();
+        root = PreviewRequest.EnsureRoot(roaming: roaming);
     }
 
     private static int Main(string[] args)
     {
         if (args.Length != 2 && !(args.Length == 3 &&
-            (args[2] == "--comparison" || args[2] == "--loading-eval"))) return 2;
+            (args[2] == "--comparison" || args[2] == "--loading-eval")) &&
+            !(args.Length == 4 && args[2] == "--lifecycle" &&
+              String.Equals(args[3], Environment.GetEnvironmentVariable("FLASHPEEK_BENCH_ROAMING"),
+              StringComparison.OrdinalIgnoreCase))) return 2;
         Console.InputEncoding = Console.OutputEncoding = new UTF8Encoding(false);
-        new PreviewBenchmark(args[0], args[1], args.Length == 3 ? args[2] : null).Run();
+        new PreviewBenchmark(args[0], args[1], args.Length >= 3 ? args[2] : null, args.Length == 4 ? args[3] : null).Run();
         return 0;
     }
 
@@ -61,14 +69,22 @@ internal sealed class PreviewBenchmark
         var dispatch = new Thread(Dispatch);
         dispatch.Start();
         var parser = new JavaScriptSerializer();
+        Command previous = null;
         try
         {
             string line;
             while ((line = Console.ReadLine()) != null)
             {
                 var command = parser.Deserialize<Command>(line);
+                if (lifecycle && previous != null)
+                    Interlocked.Exchange(ref previous.SupersededAt, clock.ElapsedTicks);
                 command.Generation = command.action == "inspect-pdf-parts" || command.action == "inspect-office-part" ? Volatile.Read(ref generation)
                     : Interlocked.Increment(ref generation);
+                if (lifecycle)
+                {
+                    previous = command;
+                    superseded.Set();
+                }
                 commands.Add(command);
             }
         }
@@ -78,6 +94,7 @@ internal sealed class PreviewBenchmark
             commands.CompleteAdding();
             dispatch.Join();
             commands.Dispose();
+            superseded.Dispose();
         }
     }
 
@@ -90,7 +107,15 @@ internal sealed class PreviewBenchmark
             {
                 Command command;
                 if (active != null && (active.Has("closed") || active.Has("open") || active.Has("failed")))
+                {
+                    bool closed = lifecycle && closing && active.Has("closed");
                     ClearActive();
+                    if (lifecycle && closing)
+                    {
+                        closing = false;
+                        Send(new { type = "terminal", closed });
+                    }
+                }
                 if (!commands.TryTake(out command, active == null ? Timeout.Infinite : 25))
                 {
                     if (loadingEval && active != null && (activeParts || active.HasPdf))
@@ -167,6 +192,7 @@ internal sealed class PreviewBenchmark
                     else if (command.action == "close" || command.action == "play")
                     {
                         bool dismiss = active != null && active.CanDismiss();
+                        closing = command.action == "close";
                         if (dismiss) active.Launch(viewer, true, command.action == "play");
                         Send(new { command.id, result = dismiss });
                     }
@@ -207,15 +233,26 @@ internal sealed class PreviewBenchmark
         double? readyElapsed = null;
         string result = null;
         double launchAt = -1;
-        var request = PreviewRequest.Stage(file, root, worker, current, begin: candidate => {
-            candidate.ForceNewWindow = comparison;
-            launchAt = clock.Elapsed.TotalMilliseconds - start;
-            candidate.Launch(viewer);
-            launched = true;
-        }, cache: cache, sessionParts: loadingEval);
-        double stagedAt = clock.Elapsed.TotalMilliseconds - start;
+        bool started = current();
+        double stagedAt;
+        PreviewRequest request = null;
+        if (lifecycle)
+        {
+            workerExits.Clear();
+            MediaWorker.ObserveExit = (pid, running, obsolete, exitCode) => workerExits.Add(new {
+                pid, running, obsolete, exitCode, afterSupersededMs = AfterSuperseded(command)
+            });
+        }
         try
         {
+            request = PreviewRequest.Stage(file, root, worker, current, begin: candidate => {
+                candidate.ForceNewWindow = comparison;
+                launchAt = clock.Elapsed.TotalMilliseconds - start;
+                candidate.Launch(viewer);
+                launched = true;
+            }, cache: cache, cancellationSignals: lifecycle ? new WaitHandle[] { superseded } : null,
+                sessionParts: loadingEval || lifecycle);
+            stagedAt = clock.Elapsed.TotalMilliseconds - start;
             if (request != null && (launched || current()))
             {
                 if (!launched) {
@@ -223,10 +260,13 @@ internal sealed class PreviewBenchmark
                     launchAt = clock.Elapsed.TotalMilliseconds - start;
                     request.Launch(viewer);
                 }
-                long deadline = clock.ElapsedMilliseconds + 2200;
+                int timeout = lifecycle ? 5000 : 2200;
+                long deadline = clock.ElapsedMilliseconds + timeout;
                 for (;; Thread.Sleep(15))
                 {
-                    if (request.Has("ready") && !request.Has("closed") && !request.Has("open") && !request.Has("failed"))
+                    if (lifecycle && !current()) break;
+                    if (request.Has("ready") && !request.Has("closed") && !request.Has("open") && !request.Has("failed") &&
+                        (!lifecycle || current()))
                     {
                         ClearActive();
                         active = request;
@@ -256,7 +296,7 @@ internal sealed class PreviewBenchmark
                         request.Dispose();
                         request = fallback;
                         request.Launch(viewer);
-                        deadline = clock.ElapsedMilliseconds + 2200;
+                        deadline = clock.ElapsedMilliseconds + timeout;
                     }
                     if (request.Has("closed") || request.Has("open")) { reason = "closed"; break; }
                     if (!recycled && request.Has("recycle"))
@@ -271,7 +311,7 @@ internal sealed class PreviewBenchmark
                         }
                         recycled = true;
                         request.Launch(viewer);
-                        deadline = clock.ElapsedMilliseconds + 2200;
+                        deadline = clock.ElapsedMilliseconds + timeout;
                     }
                     if (clock.ElapsedMilliseconds >= deadline) { outcome = "timeout"; reason = "no-ready-marker"; break; }
                 }
@@ -280,6 +320,7 @@ internal sealed class PreviewBenchmark
         }
         finally
         {
+            if (lifecycle) MediaWorker.ObserveExit = null;
             if (request != null)
             {
                 if (loadingEval) retired.Add(Path.GetDirectoryName(request.RequestPath));
@@ -288,8 +329,22 @@ internal sealed class PreviewBenchmark
             }
         }
         double elapsedMs = readyElapsed ?? clock.Elapsed.TotalMilliseconds - start;
-        Send(new { command.id, result, elapsedMs, launchAt, stagedAt, parallel = launched,
-            diagnostic = new { outcome, stage = "request", reason, recycled }, notice, content, frontendTrace });
+        var diagnostic = new { outcome, stage = "request", reason, recycled };
+        if (lifecycle)
+            Send(new { command.id, result, elapsedMs, launchAt, stagedAt, parallel = launched,
+                diagnostic, notice, content, frontendTrace, lifecycle = new {
+                    started, cancelledAfterMs = outcome == "cancelled" ? AfterSuperseded(command) : null,
+                    workers = workerExits.ToArray()
+                } });
+        else
+            Send(new { command.id, result, elapsedMs, launchAt, stagedAt, parallel = launched,
+                diagnostic, notice, content, frontendTrace });
+    }
+
+    private double? AfterSuperseded(Command command)
+    {
+        long when = Interlocked.Read(ref command.SupersededAt);
+        return when == 0 ? (double?)null : (clock.ElapsedTicks - when) * 1000.0 / Stopwatch.Frequency;
     }
 
     private static object Describe(Dictionary<string, object> payload, bool loadingEval)

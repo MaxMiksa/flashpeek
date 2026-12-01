@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$PackageDir,[Parameter(Mandatory)][string]$Workspace,[switch]$EnableBenchmarkSpace,[string]$SourceDir)
+param([Parameter(Mandatory)][string]$PackageDir,[Parameter(Mandatory)][string]$Workspace,[switch]$EnableBenchmarkSpace,[string]$SourceDir,[switch]$IsolateStorage)
 $ErrorActionPreference = 'Stop'
 $destination = Join-Path (Resolve-Path -LiteralPath $Workspace).Path 'isolated'
 if (Test-Path -LiteralPath $destination) { throw 'Choose a fresh workspace.' }
@@ -26,6 +26,22 @@ $cpp = Join-Path $destination 'windows/launch/PreviewLauncher.cpp'
 $old = [IO.File]::ReadAllText($cpp)
 $new = $old.Replace('L"nsh.app.dev.flashpeek.windows.v2"', ('L"nsh.app.' + $id + '"'))
 if ($old -ceq $new) { throw 'Missing launcher channel.' }
+if ($IsolateStorage) {
+    # Redirect only this freshly copied launcher, including its request observer.
+    # No Registry / profile override and no production fallback if the variable is absent.
+    $signature = 'std::wstring knownFolder(REFKNOWNFOLDERID id) {'
+    $start = $new.IndexOf($signature)
+    $end = if ($start -ge 0) { $new.IndexOf("`n}", $start) } else { -1 }
+    if ($end -lt 0) { throw 'Missing launcher known-folder helper.' }
+    $new = $new.Substring(0, $start) + @'
+std::wstring knownFolder(REFKNOWNFOLDERID id) {
+    wchar_t path[32768]{};
+    const auto name = IsEqualGUID(id, FOLDERID_RoamingAppData) ? L"FLASHPEEK_BENCH_ROAMING" : L"FLASHPEEK_BENCH_LOCAL";
+    const auto size = GetEnvironmentVariableW(name, path, ARRAYSIZE(path));
+    return size && size < ARRAYSIZE(path) ? std::wstring(path, size) : std::wstring();
+}
+'@ + $new.Substring($end + 2)
+}
 [IO.File]::WriteAllText($cpp,$new)
 $cpp = Join-Path $destination 'windows/hotkey/PreviewHotkey.cpp'
 $testDefines = "#define PREVIEW_TEST_LISTENER 1`r`n"
@@ -71,4 +87,9 @@ bool benchmarkSpace(const KBDLLHOOKSTRUCT& input) {
 [IO.File]::WriteAllText($cpp, $testDefines + $hotkey)
 . (Join-Path $destination 'scripts/PreviewNativeBuild.ps1')
 Build-PreviewNative -OutputFile "$package/FlashPeek.exe" -AppIcon -Sources 'launch/PreviewLauncher.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','shell32.lib','advapi32.lib','ole32.lib','uuid.lib') -Manifest 'launch/PreviewLauncher.manifest'
-Build-PreviewNative -OutputFile "$package/FlashPeekHotkey.exe" -AppIcon -Sources 'hotkey/PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey/PreviewHotkey.manifest'
+if (!$IsolateStorage) {
+    Build-PreviewNative -OutputFile "$package/FlashPeekHotkey.exe" -AppIcon -Sources 'hotkey/PreviewHotkey.cpp' -Subsystem WINDOWS -Libraries @('user32.lib','advapi32.lib','shell32.lib','gdi32.lib') -Manifest 'hotkey/PreviewHotkey.manifest'
+} else {
+    # This suite exercises the broker and renderer, not any global listener.
+    Remove-Item -LiteralPath (Join-Path $package 'FlashPeekHotkey.exe')
+}
