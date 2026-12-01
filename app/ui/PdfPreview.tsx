@@ -15,6 +15,7 @@ import { inlineInput } from "./SearchBar";
 import { chrome, radius, space, type } from "./preview-theme";
 import { palette } from "./preview-colors";
 import { PdfThumbnailQueue, foregroundPage, nextThumbnail } from "./pdf-thumbnail-queue";
+import { pdfResize } from "./pdf-resize";
 
 const stack = {width:"100%",flexDirection:"column"} as const;
 
@@ -52,6 +53,7 @@ export function PdfPreview(props: {
   const textStatus = signal<"idle" | "loading" | "ok" | "truncated" | "empty" | "failed" | "invalid" | "timeout">("idle");
   const textIntent = signal(false);
   const zoom = signal(1), viewSize = signal({width:0,height:0}), offset = signal({x:0,y:0});
+  const resize = pdfResize(viewSize.set);
   const pageInput = signal(String(props.first.page)), inputFocused = signal(false);
   let candidate: PdfFrame | undefined, live = true, revision = 0, firstReady = false;
   let textRevision = 0, turnRevision = 0, targetPage = frame().page;
@@ -66,6 +68,7 @@ export function PdfPreview(props: {
   const zh = props.zh;
   cleanup(() => {
     live = false;
+    resize.cancel();
     queue.cancel();
     if (parts) for (const op of ["pdf-page","pdf-thumbnail","pdf-text"]) cancelSessionPart(request,op);
     if (parts) releaseSessionPart(request,"pdf-thumbnail");
@@ -406,7 +409,8 @@ export function PdfPreview(props: {
           </View> : null}
         </View>
       </If>
-    <View style={{flexDirection:"column",flex:1,minWidth:0,minHeight:0,overflow:"hidden"}} onLayout={({bounds}) => viewSize.set(bounds.size)}
+    <View style={{flexDirection:"column",flex:1,minWidth:0,minHeight:0,overflow:"hidden"}}
+      onLayout={({bounds}) => { if (live) resize.layout(bounds.size); }}
       onWheel={event => {
         if (textOpen() || !event.delta.y && !event.delta.x) return;
         const {delta, deltaMode} = event, unit = deltaMode === "lines" ? 24 : 1;
@@ -430,10 +434,13 @@ export function PdfPreview(props: {
       <Each of={surfaces()} key={entry => entry.image}>
         {entry => <View accessibilityElementsHidden={entry().image !== frame().image}
           style={{position:"absolute",top:0,left:0,right:0,bottom:0,backgroundColor:palette.imageCanvas,
+            flexDirection:"column",alignItems:"center",justifyContent:"center",
             zIndex:entry().image === frame().image ? 1 : 0}}>
+          {/* Keep the decoded page at its last size during the drag; only the clip moves until settle. */}
           <Image src={pathToFileURL(join(assets, entry().image)).href} fadeDuration={0}
             accessibilityLabel={zh ? `PDF 第 ${entry().page} 页` : `PDF page ${entry().page}`}
-            style={{width:"100%",height:"100%",objectFit:"contain",scale:totalZoom(),translate:[renderOffset().x,renderOffset().y]}}
+            style={{width:viewSize().width || "100%",height:viewSize().height || "100%",flexShrink:0,
+              objectFit:"contain",scale:totalZoom(),translate:[renderOffset().x,renderOffset().y]}}
             onLoad={() => {
               if (!live) return;
               if (candidate?.image === entry().image) present(candidate);

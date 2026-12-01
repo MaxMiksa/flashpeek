@@ -2,6 +2,42 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {PdfThumbnailQueue} from "./ui/pdf-thumbnail-queue.ts";
 import {legacyPdfText, pdfPartFrame, pdfPartText} from "./ui/pdf-part-reply.ts";
+import {pdfResize} from "./ui/pdf-resize.ts";
+
+test("a PDF resize burst presents only the final viewport after 160 ms, not on first paint", t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const seen = [], resize = pdfResize(size => seen.push(size));
+  const initial = {width:600,height:800};
+  resize.layout(initial);
+  assert.deepEqual(seen,[initial]);
+  for (let i = 1; i <= 12; i++) {
+    resize.layout({width:600+i,height:800+i});
+    if (i < 12) t.mock.timers.tick(25);
+    assert.deepEqual(seen,[initial]);
+  }
+  t.mock.timers.tick(159);
+  const final = {width:612,height:812};
+  resize.layout(final); // An origin-only layout event must not restart the timer.
+  assert.deepEqual(seen,[initial]);
+  t.mock.timers.tick(1);
+  t.mock.timers.tick(500);
+  assert.deepEqual(seen,[initial,final]);
+});
+
+test("disposing a PDF drops its pending viewport without affecting its replacement", t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const old = [], next = [];
+  const resize = pdfResize(size => old.push(size)), replacement = pdfResize(size => next.push(size));
+  const initial = {width:600,height:800}, pending = {width:630,height:750};
+  resize.layout(initial);
+  resize.layout(pending);
+  t.mock.timers.tick(80);
+  resize.cancel();
+  replacement.layout(pending);
+  t.mock.timers.tick(500);
+  assert.deepEqual(old,[initial]);
+  assert.deepEqual(next,[pending]);
+});
 
 test("first visible PDF tile submits synchronously, and foreground revocation interrupts the native lane", async () => {
   let page = 3, abort, published = false, interrupted = 0;
