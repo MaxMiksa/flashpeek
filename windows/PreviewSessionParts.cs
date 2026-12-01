@@ -27,6 +27,7 @@ internal sealed partial class PreviewRequest
         internal PartLane Lane;
         internal long Revision;
         internal int Index;
+        internal Func<bool> Current;
         internal volatile bool Cancelled;
     }
     private readonly object partsGate = new object();
@@ -105,7 +106,8 @@ internal sealed partial class PreviewRequest
                         if (retain == null && (int)index == -2) RetainPdfThumbnails(new int[0]);
                         continue;
                     }
-                    lane.Pending = new PartJob { Lane = lane, Revision = revision, Index = (int)index };
+                    lane.Pending = new PartJob { Lane = lane, Revision = revision, Index = (int)index,
+                        Current = lane.Operation == ArchivePageOperation ? current : null };
                     if (lane.Operation == "pdf-page")
                         foreach (var lower in partLanes)
                             if (lower != lane && lower.Pending != null) lower.Pending.Cancelled = true;
@@ -147,6 +149,7 @@ internal sealed partial class PreviewRequest
         long checkAgain = 0;
         Func<bool> live = () => {
             if (partsClosed || job.Cancelled) return false;
+            if (!PartHostCurrent(job)) { job.Cancelled = true; return false; }
             if (clock.ElapsedMilliseconds < checkAgain) return true;
             if (!LiveSession()) { job.Cancelled = true; return false; }
             checkAgain = clock.ElapsedMilliseconds + 12;
@@ -168,6 +171,7 @@ internal sealed partial class PreviewRequest
                     }
                     else if (operation == "media-playback") value = RequestMediaPart(operation, job.Index, live);
                     else if (operation == "sqlite-table") value = RequestSqlitePart(job.Index, live);
+                    else if (operation == ArchivePageOperation) value = RequestArchivePage(job.Index, live);
                     else if (operation.StartsWith("pdf-", StringComparison.Ordinal)) value = RequestPdfPart(operation, job.Index, live);
                     else value = RequestFolderPart(Original, directory, operation, job.Index, live);
                 }
@@ -197,11 +201,15 @@ internal sealed partial class PreviewRequest
                     lock (partsGate)
                     {
                         if (partsClosed || job.Revision != job.Lane.Revision || !LiveSession() ||
+                            !PartHostCurrent(job) ||
                             job.Cancelled && reply.status != "cancelled") return;
                         try
                         {
                             if (File.Exists(result)) File.Replace(temp, result, null);
                             else File.Move(temp, result);
+                            var archivePage = value as ArchivePage;
+                            if (archivePage != null && !job.Cancelled && archivePage.entries.Exists(row => row.extractable))
+                                archiveSession.Published[job.Index] = archivePage.entries;
                             return;
                         }
                         catch (IOException e)
@@ -215,6 +223,16 @@ internal sealed partial class PreviewRequest
             }
             finally { File.Delete(temp); }
         }
+    }
+
+    private static bool PartHostCurrent(PartJob job)
+    {
+        if (job.Current == null) return true;
+        // The host can release its runner/process handle while the cancelled
+        // archive worker is unwinding.
+        try { return job.Current(); }
+        catch (InvalidOperationException) { return false; }
+        catch (System.ComponentModel.Win32Exception) { return false; }
     }
 
     private void CloseSessionParts()
@@ -236,7 +254,7 @@ internal sealed partial class PreviewRequest
 
     private void CleanPartMarkers()
     {
-        foreach (var operations in new[] { FolderOperations, PdfOperations, OfficeOperations, MediaOperations, SqliteOperations })
+        foreach (var operations in new[] { FolderOperations, PdfOperations, OfficeOperations, MediaOperations, SqliteOperations, ArchiveOperations })
             foreach (var op in operations)
                 foreach (var suffix in new[] { ".tmp", ".json", ".work", "-result.tmp", "-result.json" })
                     File.Delete(Path.Combine(directory, "part-" + op + suffix));

@@ -11,6 +11,8 @@ internal sealed partial class PreviewRequest
     internal const int ArchiveEntryLimit = 32 * 1024 * 1024;
     private const string ArchiveCommand = "archive-entry.json", ArchiveReply = "archive-entry-result.json";
     private const string ArchiveAssetPrefix = "archive-item-";
+    private const string ArchivePageOperation = "archive-page";
+    private static readonly string[] ArchiveOperations = { ArchivePageOperation };
     private static readonly string[] ArchiveMarkers = { ArchiveCommand, "archive-entry.tmp", ArchiveReply, "archive-entry-result.tmp" };
     private ArchiveSession archiveSession;
     private Action sessionWake;
@@ -22,7 +24,15 @@ internal sealed partial class PreviewRequest
         internal long Revision;
         internal PreviewEdit.Version Version;
         internal List<PreviewOverview.Row> Rows;
+        internal PreviewOverview.Summary First, Index;
+        internal readonly Dictionary<int, List<PreviewOverview.Row>> Published = new Dictionary<int, List<PreviewOverview.Row>>();
         internal PreviewRequest Preview;
+    }
+
+    internal sealed class ArchivePage
+    {
+        public List<PreviewOverview.Row> entries { get; set; }
+        public bool more { get; set; }
     }
 
     internal static bool SafeEntryName(string name)
@@ -46,45 +56,114 @@ internal sealed partial class PreviewRequest
         PreviewEdit.Version version, Dictionary<string, object> data, Func<bool> current, bool catalogOnly)
     {
         PreviewOverview.Summary overview;
-        string failure = null;
+        string failure = ReadArchiveCatalog(stream, decoderPath, ext, current, out overview);
         bool raw = false;
-        if (ext == "zip") overview = PreviewOverview.Zip(stream, current);
-        else if (ext == "rar") failure = PreviewRar.Read(stream, current, out overview);
-        else
+        if ((failure == "archive-unavailable" || failure == "invalid-archive") &&
+            (ext == "gz" || ext == "bz2" || ext == "xz") &&
+            !((string)data["name"]).EndsWith(".tar." + ext, StringComparison.OrdinalIgnoreCase) && RawSignature(stream, ext))
         {
-            if (ext != "tar" || !PreviewTar.TryRead(stream, current, out overview))
-            {
-                using (PreviewOverview.PinParents(decoderPath))
-                    failure = ext == "7z" ? PreviewSevenZip.Read(stream, decoderPath, current, out overview) :
-                        PreviewSevenZip.List(decoderPath, current, true, out overview);
-            }
-            if ((failure == "archive-unavailable" || failure == "invalid-archive") &&
-                (ext == "gz" || ext == "bz2" || ext == "xz") &&
-                !((string)data["name"]).EndsWith(".tar." + ext, StringComparison.OrdinalIgnoreCase) && RawSignature(stream, ext))
-            {
-                string name = Path.GetFileNameWithoutExtension((string)data["name"]);
-                var row = new PreviewOverview.Row { name = PreviewOverview.DisplayName(name), sizeKnown = false };
-                if (stream.Length <= ArchiveEntryLimit && SafeEntryName(name) && worker != null && File.Exists(worker) &&
-                    File.Exists(Path.Combine(Environment.SystemDirectory, "archiveint.dll"))) row.Selector = name;
-                overview = new PreviewOverview.Summary("7z");
-                overview.AddArchive(row);
-                failure = null;
-                raw = true;
-            }
+            string name = Path.GetFileNameWithoutExtension((string)data["name"]);
+            var row = new PreviewOverview.Row { name = PreviewOverview.DisplayName(name), sizeKnown = false };
+            if (stream.Length <= ArchiveEntryLimit && SafeEntryName(name) && worker != null && File.Exists(worker) &&
+                File.Exists(Path.Combine(Environment.SystemDirectory, "archiveint.dll"))) row.Selector = name;
+            overview = new PreviewOverview.Summary("7z");
+            overview.AddArchive(row);
+            failure = null;
+            raw = true;
         }
         if (failure != null) return failure;
         data["overview"] = overview;
         if (ext != "zip" && ext != "rar" && ext != "7z") data["archiveFormat"] = ext;
-        bool decoder = ext != "rar" || File.Exists(Path.Combine(Environment.SystemDirectory, "tar.exe"));
-        foreach (var row in overview.entries)
-            row.extractable = !catalogOnly && !overview.truncated && row.Selector != null && (decoder || row.StoredOffset >= 0);
-        if (overview.entries.Exists(row => row.extractable))
+        bool paged = offerParts && !catalogOnly && overview.listLimited && !overview.timedOut;
+        SetExtractable(overview.entries, ext, !catalogOnly && !overview.truncated);
+        bool extractable = overview.entries.Exists(row => row.extractable) || paged && !overview.truncated;
+        if (extractable) data["archiveEntry"] = true;
+        if (paged || extractable)
         {
-            data["archiveEntry"] = true;
             archiveSession = new ArchiveSession { Format = ext, Worker = worker, Version = version,
-                LinkedPath = linkedPath, Rows = overview.entries, Raw = raw };
+                LinkedPath = linkedPath, Rows = overview.entries, Raw = raw, First = overview };
         }
+        if (paged) OfferSessionParts(data, "archive", ArchiveOperations);
         return null;
+    }
+
+    private static string ReadArchiveCatalog(FileStream source, string path, string ext, Func<bool> current,
+        out PreviewOverview.Summary overview, int rows = PreviewOverview.RowLimit, int prefix = PreviewOverview.RowLimit)
+    {
+        overview = null;
+        if (ext == "zip") overview = PreviewOverview.Zip(source, current, rows);
+        else if (ext == "rar") return PreviewRar.Read(source, current, out overview, rows);
+        else if (ext != "tar" || !PreviewTar.TryRead(source, current, out overview, rows))
+            using (PreviewOverview.PinParents(path))
+                return ext == "7z" ? PreviewSevenZip.Read(source, path, current, out overview, rows) :
+                    PreviewSevenZip.List(path, current, true, out overview, rows, prefix);
+        return null;
+    }
+
+    private static void SetExtractable(List<PreviewOverview.Row> rows, string format, bool allow)
+    {
+        bool decoder = allow && (format != "rar" || File.Exists(Path.Combine(Environment.SystemDirectory, "tar.exe")));
+        foreach (var row in rows)
+            row.extractable = allow && row.Selector != null && (decoder || row.StoredOffset >= 0);
+    }
+
+    internal ArchivePage RequestArchivePage(int page, Func<bool> current)
+    {
+        const int size = PreviewOverview.RowLimit, limit = PreviewOverview.CatalogEntryLimit;
+        var session = archiveSession;
+        if (session == null || !session.First.listLimited || page < 2 || page > limit / size || !current()) return null;
+        var first = session.First;
+        int start = (page - 1) * size;
+        if (!first.ForwardPrefix && start >= first.total) return null;
+        string path;
+        // Reauthorize the immutable source even when serving an already built index.
+        using (var opened = OpenSnapshot(session.Version, session.LinkedPath, out path))
+        {
+            var source = opened is PreviewLinkedFile ? ((PreviewLinkedFile)opened).Stream : (FileStream)opened;
+            var catalog = session.Index;
+            if (catalog == null)
+            {
+                // Keep the existing bounded first pass for ZIP / RAR / 7z.
+                // Forward-only readers stop at this page plus one lookahead;
+                // never unpack members or scan the rest on behalf of the viewer.
+                int rows = first.ForwardPrefix ? page * size : first.total;
+                if (ReadArchiveCatalog(source, path, session.Format, current, out catalog, rows, rows) != null || !current() ||
+                    catalog.kind != first.kind || catalog.timedOut ||
+                    (!first.ForwardPrefix && (catalog.total != first.total || catalog.truncated != first.truncated)))
+                    return null;
+                if (!first.ForwardPrefix) session.Index = catalog;
+            }
+            int count = Math.Min(size, catalog.entries.Count - start);
+            if (count <= 0 || !current()) return null;
+            var entries = catalog.entries.GetRange(start, count);
+            SetExtractable(entries, session.Format, !first.truncated && !catalog.truncated);
+            return new ArchivePage { entries = entries, more = start + count < Math.Min(limit, catalog.total) };
+        }
+    }
+
+    private PreviewOverview.Row PublishedArchiveRow(ArchiveSession session, int index)
+    {
+        if (index < 0) return null;
+        if (index < session.Rows.Count) return session.Rows[index];
+        lock (partsGate)
+        {
+            List<PreviewOverview.Row> page;
+            int slot = index % PreviewOverview.RowLimit;
+            return session.Published.TryGetValue(index / PreviewOverview.RowLimit + 1, out page) && slot < page.Count ?
+                page[slot] : null;
+        }
+    }
+
+    private void CancelArchivePage()
+    {
+        if (archiveSession == null || partLanes == null) return;
+        lock (partsGate)
+        {
+            var lane = Array.Find(partLanes, l => l.Operation == ArchivePageOperation);
+            if (lane == null) return;
+            lane.Pending = null;
+            if (runningPart != null && runningPart.Lane == lane) runningPart.Cancelled = true;
+        }
     }
 
     private static bool RawSignature(FileStream stream, string ext)
@@ -134,9 +213,9 @@ internal sealed partial class PreviewRequest
         Func<bool> current = () => LiveSession() && keepWorking();
         try
         {
-            if (index >= 0 && index < session.Rows.Count && session.Rows[index].extractable)
+            var row = PublishedArchiveRow(session, index);
+            if (row != null && row.extractable)
             {
-                var row = session.Rows[index];
                 string leaf = row.Selector.Substring(row.Selector.LastIndexOf('/') + 1);
                 string suffix = Path.GetExtension(leaf).ToLowerInvariant();
                 if (suffix.Length > 12 || !System.Text.RegularExpressions.Regex.IsMatch(suffix, @"^(\.[a-z0-9]+)?$")) suffix = "";
@@ -257,7 +336,8 @@ internal sealed partial class PreviewRequest
         PreviewOverview.Summary verified;
         // Reconcile the header-only catalog with the extractor's view. It also
         // rules out hardlinks/symlinks and ambiguous or escaped selectors.
-        if (PreviewSevenZip.List(path, current, true, out verified) != null || verified.truncated) return null;
+        if (PreviewSevenZip.List(path, current, true, out verified, PreviewOverview.CatalogEntryLimit,
+            PreviewOverview.CatalogEntryLimit) != null || verified.truncated) return null;
         var row = verified.entries.Find(x => x.Selector == chosen.Selector && x.size == chosen.size);
         return row == null ? null : row.Selector;
     }

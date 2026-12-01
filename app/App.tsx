@@ -1469,7 +1469,8 @@ function App() {
               return windowBase;
             }}
             overview={f.overview} zh={f.zh} request={f.request} folderPages={f.folderPages}
-            archiveEntry={f.archiveEntry} archiveFormat={f.archiveFormat} search={search} searchOpen={searchOpen()}
+            archiveEntry={f.archiveEntry} archiveFormat={f.archiveFormat} archivePages={f.sessionParts?.kind === "archive"}
+            search={search} searchOpen={searchOpen()}
             sort={overviewSort()} onSort={changeOverviewSort}
             scale={scale()} visualZoom={visualZoom()} openingSize={openingSize}
             onSpace={toggle => { if (item() === f) mediaSpace = toggle; }}

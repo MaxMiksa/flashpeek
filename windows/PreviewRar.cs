@@ -8,9 +8,10 @@ internal static class PreviewRar
 {
     private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
-    internal static string Read(Stream source, Func<bool> current, out PreviewOverview.Summary summary)
+    internal static string Read(Stream source, Func<bool> current, out PreviewOverview.Summary summary,
+        int archiveRows = PreviewOverview.RowLimit)
     {
-        summary = new PreviewOverview.Summary("rar");
+        summary = new PreviewOverview.Summary("rar", archiveRows);
         var clock = Stopwatch.StartNew();
         byte[] signature = { 0x52, 0x61, 0x72, 0x21, 0x1a, 7 };
         foreach (byte expected in signature)

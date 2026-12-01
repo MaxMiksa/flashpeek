@@ -31,9 +31,10 @@ internal static class PreviewTar
         return i == end ? value : -1;
     }
 
-    internal static bool TryRead(FileStream source, Func<bool> current, out PreviewOverview.Summary result)
+    internal static bool TryRead(FileStream source, Func<bool> current, out PreviewOverview.Summary result,
+        int archiveRows = PreviewOverview.RowLimit)
     {
-        result = new PreviewOverview.Summary("7z");
+        result = new PreviewOverview.Summary("7z", archiveRows);
         source.Position = 0;
         var block = new byte[512];
         var clock = Stopwatch.StartNew();

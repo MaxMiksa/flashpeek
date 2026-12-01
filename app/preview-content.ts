@@ -99,6 +99,37 @@ export function parseFolderPage(value: unknown, paging: FolderPages, page: numbe
     validOverviewRows(value, true, false, 0, 0) ? value : null;
 }
 
+export const archivePageRows = 500;
+export const archiveCatalogLimit = 50_000;
+export type ArchivePage = {entries:OverviewRow[]; more:boolean};
+
+export function archivePageOffer(overview?:Overview): boolean {
+  return !!overview && overview.kind !== "folder" && overview.entries.length === archivePageRows &&
+    overview.listLimited && overview.total > archivePageRows && !overview.timedOut;
+}
+
+export function parseArchivePage(value:unknown, overview:Overview, page:number, extractable:boolean): ArchivePage | null {
+  const v = record(value);
+  if (!archivePageOffer(overview) || !whole(page,2,archiveCatalogLimit / archivePageRows) || !v ||
+      typeof v.more !== "boolean" || !Array.isArray(v.entries) || !whole(v.entries.length,1,archivePageRows)) return null;
+  const start = (page - 1) * archivePageRows;
+  const end = start + v.entries.length;
+  if (v.more && (v.entries.length !== archivePageRows || end >= archiveCatalogLimit) ||
+      !v.more && end < overview.total ||
+      !overview.truncated && (end !== Math.min(start + archivePageRows,overview.total) || v.more !== (end < overview.total)))
+    return null;
+  const packed = overview.kind === "zip" || overview.kind === "rar";
+  const max = overview.truncated ? Number.MAX_SAFE_INTEGER : overview.bytes;
+  const maxPacked = packed ? overview.truncated ? Number.MAX_SAFE_INTEGER : overview.packedBytes : 0;
+  if (!validOverviewRows(v.entries,false,packed,max,maxPacked) || v.entries.some(e => e.extractable &&
+      (!extractable || overview.truncated || e.link || e.size > 32 * 1024 * 1024 || e.packed > 32 * 1024 * 1024))) return null;
+  return {entries:v.entries,more:v.more};
+}
+
+export function archiveScrollNearEnd(offset:number, viewport:number, content:number): boolean {
+  return offset > 0 && viewport > 0 && content > viewport && content - offset - viewport <= viewport;
+}
+
 export function isVisualSource(value: unknown, body: boolean, raster: boolean): value is VisualSource {
   const v = record(value);
   return !!v && (v.kind === "svg" ? body && !raster && v.asset === undefined && (v.staged === undefined || v.staged === true) :

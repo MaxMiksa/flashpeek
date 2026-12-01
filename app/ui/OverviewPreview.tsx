@@ -1,12 +1,13 @@
 import { workbookIndex } from "../worksheet-preview";
-import { List, Text, View, cleanup, computed, untracked, effect, signal } from "nsh";
+import { List, Text, View, batch, cleanup, computed, untracked, effect, signal } from "nsh";
 import type { Bounds, ListRef } from "nsh/types";
 import { Button, Editor, TextView } from "nsh/base";
 import type { EditorRef } from "nsh/base";
 import { lstat, readFile } from "fs/promises";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
-import { byteLabel, isOfficeMarkdown, parseArchiveReply, parseFolderPage, type FolderPages, type Overview, type OverviewRow } from "../preview-content";
+import { archivePageRows, archiveScrollNearEnd, byteLabel, isOfficeMarkdown, parseArchivePage, parseArchiveReply,
+  parseFolderPage, type FolderPages, type Overview, type OverviewRow } from "../preview-content";
 import { folderPageRows, folderWindowRows, slideFolderWindow, wholeFolderRows } from "../folder-page-window";
 import { hasSessionParts, requestSessionPart, cancelSessionPart } from "../session-parts";
 import { sessionFolderIndex, sessionFolderRows, sessionFolderStats } from "../folder-session-parts";
@@ -75,18 +76,20 @@ function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boole
 type EntryView = {name:string; size:number; ext:string; nested?:Item; body?:string; truncated?:boolean; missingPrefix?:boolean; image?:{src:string;width:number;height:number}};
 
 export function OverviewPreview(props: {headerInset:number; railWidth:number; onSidebar:(width:number) => void; onEntry:(entry?:EntryView) => Bounds["size"] | undefined; overview: Overview; zh: boolean; request:string; folderPages?:FolderPages;
-  archiveEntry?:true; archiveFormat?:string; search:SearchNavigation; searchOpen:boolean;
+  archiveEntry?:true; archiveFormat?:string; archivePages?:boolean; search:SearchNavigation; searchOpen:boolean;
   sort:OverviewSort | null; onSort:(sort:OverviewSort) => void;
   scale:number; visualZoom:VisualZoom; openingSize:Bounds["size"]; onSpace:(toggle:(() => void) | undefined) => void;
   onActionFocus:(focus:boolean) => void; onFeedback:(label:string) => void; onZoomChange:(zoomed:boolean) => void}) {
   const data = props.overview, zh = props.zh, folder = data.kind === "folder";
   const session = folder && hasSessionParts(props.request);
+  const archivePaged = !folder && props.archivePages === true && hasSessionParts(props.request);
+  const archiveMore = signal(archivePaged);
   const paging = signal<FolderPages | undefined>(props.folderPages);
   const stats = signal<Overview | undefined>(undefined);
   const indexFailed = signal(false), statsFailed = signal(false);
   const pages = signal([{number:1, items:data.entries}]);
   const firstPage = () => pages()[0].number, lastPage = () => pages()[pages().length - 1].number;
-  const rows = computed(() => folderWindowRows(pages()));
+  const rows = computed(() => folderWindowRows(pages(), archivePaged ? archivePageRows : folderPageRows));
   const width = signal(props.openingSize.width);
   const loading = signal(false), pageFailed = signal(false), archiveBusy = signal(false);
   const entry = signal<EntryView | undefined>(undefined);
@@ -147,6 +150,7 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
   cleanup(() => {
     live = false; ++statsRevision; cancelAnimationFrame(searchFrame); cancelAnimationFrame(indexFrame);
     if (session) for (const op of ["folder-index","folder-stats","folder-page"]) cancelSessionPart(props.request,op);
+    if (archivePaged) cancelSessionPart(props.request,"archive-page");
   });
   async function loadIndex() {
     indexFailed.set(false);
@@ -160,6 +164,24 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
       paging.set(result.paging);
       if (!loading()) void loadStats();
     } catch { if (live) indexFailed.set(true); }
+  }
+  async function loadArchivePage(manual = false) {
+    if (!live || !archiveMore() || loading() || entry() || archiveBusy()) return;
+    if (!manual && (pageFailed() || props.sort || props.searchOpen)) return;
+    const page = lastPage() + 1;
+    batch(() => { loading.set(true); pageFailed.set(false); });
+    try {
+      const value = await requestSessionPart(props.request,"archive-page",page);
+      if (!live) return;
+      const result = parseArchivePage(value,data,page,props.archiveEntry === true);
+      if (!result) throw Error("Invalid archive page");
+      batch(() => {
+        pages.update(old => [...old,{number:page,items:result.entries}]);
+        archiveMore.set(result.more);
+      });
+      if (manual && !props.searchOpen) reveal(ordered().findIndex(item => item.index === (page - 1) * archivePageRows));
+    } catch { if (live) pageFailed.set(true); }
+    finally { if (live) loading.set(false); }
   }
   async function loadStats() {
     if (!live || !session || !paging() || stats()) return;
@@ -292,6 +314,10 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
       return zh ? `已预览 ${data.entries.length} 项 · 非最终顺序` : `${data.entries.length} entries previewed · Unsorted`;
     if (session && !stats())
       return zh ? `${paging()!.total} 个顶层条目` : `${paging()!.total} top-level entries`;
+    if (archivePaged && !inner() && data.truncated) {
+      const count = Math.max(data.total,rows().length);
+      return (format ?? data.kind).toUpperCase() + (zh ? ` · 至少 ${count} 个条目` : ` · At least ${count} entries`);
+    }
     const counts = !folder
       ? (zh ? `${data.total} 个条目 · ${data.folders} 个文件夹` : `${data.total} entries · ${data.folders} folders`)
       : (zh ? `${data.files} 个文件 · ${data.folders} 个子文件夹` : `${data.files} files · ${data.folders} folders`);
@@ -306,8 +332,9 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
     if (session && !stats()) return statsFailed() ? (zh ? "文件夹统计不可用" : "Folder totals unavailable") :
       (zh ? "正在统计文件夹…" : "Counting folder contents…");
     return [data.timedOut ? (zh ? "扫描超时，统计不完整" : "Scan timed out; totals are partial") :
-      data.truncated ? (zh ? "达到扫描上限，统计不完整" : "Scan limit reached; totals are partial") : "",
-      data.listLimited && !paging() ? (zh ? "仅列出前 500 项" : "First 500 entries listed") : "",
+      data.truncated ? archivePaged && !inner() ? (zh ? "统计不完整" : "Totals are partial") :
+        (zh ? "达到扫描上限，统计不完整" : "Scan limit reached; totals are partial") : "",
+      data.listLimited && !paging() && (!archivePaged || inner()) ? (zh ? "仅列出前 500 项" : "First 500 entries listed") : "",
       data.skipped ? (zh ? `跳过 ${data.skipped} 项` : `${data.skipped} items skipped`) : ""].filter(Boolean).join(" · ");
   };
   return <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
@@ -358,6 +385,9 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
     </View>
     <List each={ordered()} keyExtractor={value => value.key} ref={ref => { list = ref; }}
       estimatedItemSize={sp(32)} role="table" accessibilityLabel={zh ? "条目" : "Entries"} focusable smoothWheel
+      onScroll={archivePaged ? ({offset,size,contentSize}) => {
+        if (archiveScrollNearEnd(offset.y,size.height,contentSize.height)) void loadArchivePage();
+      } : undefined}
       style={stack}
       empty={() => <Text style={{padding:space.lg,fontSize:sp(type.body),color:palette.fg}}>
         {zh ? "没有可显示的条目" : "No entries to show"}
@@ -370,6 +400,18 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
       fontSize:sp(type.chrome),color:palette.fg}}>{footnote()}</Text> : null}
     {indexFailed() || statsFailed() ? <ChromeTextButton scale={props.scale} label={zh ? "重试" : "Retry"}
       onPress={() => { if (indexFailed()) void loadIndex(); else void loadStats(); }}/> : null}
+    {archivePaged && !inner() ? <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",
+      paddingHorizontal:sp(space.lg),borderTopWidth:1,borderColor:palette.line}}>
+      <Text style={{color:palette.fg,fontSize:sp(type.chrome)}}>
+        {pageFailed() ? (zh ? "无法加载更多条目" : "Couldn’t load more entries") :
+          data.truncated ? (zh ? `已加载 ${rows().length} 项` : `${rows().length} entries loaded`) :
+          (props.sort || props.searchOpen) && archiveMore() ? (zh ? `当前范围 · ${rows().length} / ${data.total}` :
+            `Current range · ${rows().length} / ${data.total}`) : `${rows().length} / ${data.total}`}
+      </Text>
+      {archiveMore() ? <ChromeTextButton scale={props.scale} label={loading() ? (zh ? "正在加载…" : "Loading…") :
+        pageFailed() ? (zh ? "重试" : "Retry") : (zh ? "加载更多" : "Load more")}
+        disabled={loading() || archiveBusy()} onPress={() => void loadArchivePage(true)}/> : null}
+    </View> : null}
     {(paging()?.count ?? 0) > 1 ? <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",
       paddingHorizontal:sp(space.lg),borderTopWidth:1,borderColor:palette.line}}>
       <Text style={{color:palette.secondary,fontSize:sp(type.chrome)}}>

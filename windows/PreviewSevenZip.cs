@@ -17,7 +17,8 @@ internal static class PreviewSevenZip
         @"^(?<mode>[-dlcbps?])[rwxstST-]{9}[+@.]? +[0-9]+ +-?[0-9]+ +-?[0-9]+ +(?<size>[0-9]+|[0-9]+,[0-9]+) +(?:(?:\S+(?: [^\d\s]\S*)* +[0-9]{1,2}|[0-9]{1,2} +\S+(?: [^\d\s]\S*)*) +(?:[0-9]{1,2}:[0-9]{2}|[0-9]{4,5})|-- -- ----) (?<name>.+)$",
         RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(30));
 
-    internal static string Read(FileStream source, string path, Func<bool> current, out PreviewOverview.Summary summary)
+    internal static string Read(FileStream source, string path, Func<bool> current, out PreviewOverview.Summary summary,
+        int archiveRows = PreviewOverview.RowLimit)
     {
         summary = null;
         var header = new byte[32];
@@ -36,10 +37,11 @@ internal static class PreviewSevenZip
         if (PreviewRequest.Read(source, catalog) != catalog.Length ||
             PreviewOverview.Crc(catalog, 0, catalog.Length) != BitConverter.ToUInt32(header, 28)) throw new InvalidDataException();
 
-        return List(path, current, false, out summary);
+        return List(path, current, false, out summary, archiveRows);
     }
 
-    internal static string List(string path, Func<bool> current, bool tarFamily, out PreviewOverview.Summary summary)
+    internal static string List(string path, Func<bool> current, bool tarFamily, out PreviewOverview.Summary summary,
+        int archiveRows = PreviewOverview.RowLimit, int prefixRows = PreviewOverview.RowLimit)
     {
         summary = null;
         string system = Environment.SystemDirectory;
@@ -51,6 +53,8 @@ internal static class PreviewSevenZip
         var start = TarStart(tar, "--numeric-owner -tvf \"" + path + "\"");
         var clock = Stopwatch.StartNew();
         int milliseconds = tarFamily ? 2500 : 900;
+        Func<bool> withinBudget = () => current() && clock.ElapsedMilliseconds < milliseconds;
+        int linePrefix = tarFamily && prefixRows < PreviewOverview.CatalogEntryLimit ? prefixRows + 1 : 0;
         try
         {
             using (var job = MakeJob())
@@ -64,23 +68,24 @@ internal static class PreviewSevenZip
                         if (!AssignProcessToJobObject(job, process.Handle) && !process.HasExited)
                             return "archive-unavailable";
                         process.StandardInput.Close();
-                        var output = Drain(process.StandardOutput.BaseStream, OutputLimit, true, tarFamily ? PreviewOverview.RowLimit + 1 : 0);
+                        var output = Drain(process.StandardOutput.BaseStream, OutputLimit, true, linePrefix);
                         var errors = Drain(process.StandardError.BaseStream, ErrorLimit, false);
                         while (!process.HasExited || !output.IsCompleted || !errors.IsCompleted)
                         {
-                            if (!current() || clock.ElapsedMilliseconds >= milliseconds) throw new TimeoutException();
+                            if (!withinBudget()) throw new TimeoutException();
                             if (output.IsFaulted) output.GetAwaiter().GetResult();
                             if (errors.IsFaulted) errors.GetAwaiter().GetResult();
-                            if (tarFamily && output.Status == TaskStatus.RanToCompletion &&
-                                HasCatalogPrefix(output.Result)) break;
+                            if (linePrefix != 0 && output.Status == TaskStatus.RanToCompletion &&
+                                HasCatalogPrefix(output.Result, linePrefix)) break;
                             if (process.HasExited) System.Threading.Thread.Sleep(5);
                             else process.WaitForExit(10);
                         }
                         string listing = output.GetAwaiter().GetResult();
-                        if (tarFamily && HasCatalogPrefix(listing))
+                        if (linePrefix != 0 && HasCatalogPrefix(listing, linePrefix))
                         {
-                            summary = ParseListing(listing, current);
+                            summary = ParseListing(listing, withinBudget, archiveRows);
                             summary.truncated = true;
+                            summary.ForwardPrefix = true;
                             return null;
                         }
                         string diagnostic = errors.GetAwaiter().GetResult();
@@ -95,7 +100,7 @@ internal static class PreviewSevenZip
                                 return "archive-unavailable";
                             return "invalid-archive";
                         }
-                        summary = ParseListing(listing, () => current() && clock.ElapsedMilliseconds < milliseconds);
+                        summary = ParseListing(listing, withinBudget, archiveRows);
                         return null;
                     }
                     finally
@@ -111,11 +116,11 @@ internal static class PreviewSevenZip
         catch (RegexMatchTimeoutException) { return "archive-limit"; }
     }
 
-    private static bool HasCatalogPrefix(string listing)
+    private static bool HasCatalogPrefix(string listing, int linePrefix)
     {
         int lines = 0;
         foreach (char c in listing)
-            if (c == '\n' && ++lines > PreviewOverview.RowLimit) return true;
+            if (c == '\n' && ++lines == linePrefix) return true;
         return false;
     }
 
@@ -130,9 +135,10 @@ internal static class PreviewSevenZip
         return start;
     }
 
-    internal static PreviewOverview.Summary ParseListing(string listing, Func<bool> current)
+    internal static PreviewOverview.Summary ParseListing(string listing, Func<bool> current,
+        int archiveRows = PreviewOverview.RowLimit)
     {
-        var result = new PreviewOverview.Summary("7z");
+        var result = new PreviewOverview.Summary("7z", archiveRows);
         var unique = new Dictionary<string, PreviewOverview.Row>(StringComparer.Ordinal);
         using (var reader = new StringReader(listing))
         for (string line; (line = reader.ReadLine()) != null;)

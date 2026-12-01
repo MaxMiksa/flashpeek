@@ -26,6 +26,7 @@ internal static partial class RequestTests
             CheckSourceChanges(fixture, root, worker);
             CheckExplorerSelection(fixture, root, worker);
             CheckArchiveEntries(fixture, root, worker);
+            CheckLargeArchivePaging(fixture, root);
             CheckCurrentPdfPage(fixture, root, worker);
             CheckTextChunks(fixture, root);
             CheckRawAndFont(fixture, root, worker);
@@ -577,6 +578,169 @@ internal static partial class RequestTests
                         "{\"revision\":3,\"direction\":\"previous\"}", "ok")))
                         Require(back.Original == a, "previous wraps and can retry after failure");
                 }
+            }
+        }
+    }
+
+    private const string ArchiveMailbox = "part-archive-page";
+
+    private static void SendArchivePage(PreviewRequest request, int revision, int index, Func<bool> current, string id = null)
+    {
+        string session = id ?? Path.GetFileName(Path.GetDirectoryName(request.RequestPath));
+        WriteSessionFile(request, ArchiveMailbox + ".json", new JavaScriptSerializer().Serialize(
+            new { session, generation = 1, operation = "archive-page", revision, index }));
+        request.CheckContentActions(current);
+    }
+
+    private static Dictionary<string, object> WaitArchivePage(PreviewRequest request, int revision)
+    {
+        string name = ArchiveMailbox + "-result.json";
+        Dictionary<string, object> reply = null;
+        Require(SpinWait.SpinUntil(() => {
+            try { reply = ReadSessionFile(request, name); return Object.Equals(reply["revision"], revision); }
+            catch (IOException) { return false; }
+        }, 4000), "archive page reply " + revision);
+        return reply;
+    }
+
+    private static void CheckLargeArchivePaging(string fixture, string root)
+    {
+        string file = Path.Combine(fixture, "large-catalog.zip");
+        using (var zip = new ZipArchive(File.Create(file), ZipArchiveMode.Create))
+            for (int n = 0; n < 1002; ++n)
+                using (var stream = zip.CreateEntry(n == 500 ? "../never-extract.txt" : "member-" + n + ".txt").Open())
+                    stream.WriteByte((byte)(n % 256));
+        using (var request = PreviewRequest.Stage(file, root))
+            Require(!ReadSessionFile(request, "request.previewreq").ContainsKey("sessionParts"), "legacy archive retains its 500-row snapshot");
+        using (var request = PreviewRequest.Stage(file, root, sessionParts: true))
+        {
+            var info = ReadSessionFile(request, "request.previewreq");
+            var overview = (Dictionary<string, object>)info["overview"];
+            var slot = Path.GetDirectoryName(request.RequestPath);
+            var offer = (Dictionary<string, object>)info["sessionParts"];
+            Require((string)offer["kind"] == "archive" && (string)offer["session"] == Path.GetFileName(slot) &&
+                (int)overview["total"] == 1002 && ((ArrayList)overview["entries"]).Count == 500 &&
+                (bool)overview["listLimited"] && Directory.GetFiles(slot).Length == 1,
+                "large ZIP publishes only the 500-entry first screen; no eager page files or extraction");
+            Require((string)ExtractEntry(request, 1, 501)["status"] == "invalid", "unpublished ordinal cannot extract");
+            SendArchivePage(request, 99, 2, () => true, Guid.NewGuid().ToString());
+            SendArchivePage(request, 1, 1, () => true);
+            Require((string)WaitArchivePage(request, 1)["status"] == "failed", "no page-one replay");
+            SendArchivePage(request, 2, 2, () => true);
+            var body = (Dictionary<string, object>)WaitArchivePage(request, 2)["value"];
+            var items = ((ArrayList)body["entries"]).Cast<Dictionary<string, object>>().ToArray();
+            Require(items.Length == 500 && (bool)body["more"] && !(bool)items[0]["extractable"] &&
+                (string)items[1]["name"] == "member-501.txt" && (bool)items[1]["extractable"] &&
+                Directory.GetFiles(slot, "archive-item-*").Length == 0, "second page preserves order and traversal guard, without extraction");
+            Require((string)ExtractEntry(request, 2, 500)["status"] == "invalid", "published traversal row cannot extract");
+            var picked = ExtractEntry(request, 3, 501);
+            Require((string)picked["status"] == "ok" &&
+                File.ReadAllBytes(Path.Combine(slot, (string)picked["asset"])).SequenceEqual(new byte[] { 501 % 256 }),
+                "later-page extraction uses only the explicitly selected absolute ordinal");
+            SendArchivePage(request, 3, 3, () => true);
+            body = (Dictionary<string, object>)WaitArchivePage(request, 3)["value"];
+            Require(((ArrayList)body["entries"]).Count == 2 && !(bool)body["more"], "short final page marks end");
+            SendArchivePage(request, 4, 4, () => true);
+            Require((string)WaitArchivePage(request, 4)["status"] == "failed", "page after EOF rejected");
+            SendArchivePage(request, 5, 101, () => true);
+            Require((string)WaitArchivePage(request, 5)["status"] == "failed", "archive page cap enforced");
+            File.SetLastWriteTimeUtc(file, File.GetLastWriteTimeUtc(file).AddMinutes(1));
+            SendArchivePage(request, 6, 2, () => true);
+            Require((string)WaitArchivePage(request, 6)["status"] == "failed", "cached catalog cannot outlive the file snapshot");
+        }
+        foreach (string reason in new[] { "closed", "switched", "cancelled" })
+        {
+            string slot;
+            using (var request = PreviewRequest.Stage(file, root, sessionParts: true))
+            using (var entered = new ManualResetEvent(false))
+            using (var resume = new ManualResetEvent(false))
+            {
+                slot = Path.GetDirectoryName(request.RequestPath);
+                WriteSessionFile(request, "ready", "");
+                int host = Thread.CurrentThread.ManagedThreadId, checks = 0, superseded = 0;
+                SendArchivePage(request, 1, 2, () => {
+                    if (Thread.CurrentThread.ManagedThreadId == host) return true;
+                    if (Interlocked.Increment(ref checks) == 64) { entered.Set(); resume.WaitOne(4000); }
+                    return Volatile.Read(ref superseded) == 0;
+                });
+                try
+                {
+                    Require(entered.WaitOne(4000), "archive index ran in the background");
+                    if (reason == "closed") WriteSessionFile(request, "closed", "");
+                    else if (reason == "switched") Volatile.Write(ref superseded, 1);
+                    else SendArchivePage(request, 2, -1, () => true);
+                    Thread.Sleep(20); // Ensure the worker's bounded live-marker poll is due.
+                }
+                finally { resume.Set(); }
+                Require(SpinWait.SpinUntil(() => {
+                    try { using (File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) return true; }
+                    catch (IOException) { return false; }
+                }, 2000), "cancelled archive index closes its source");
+                Require(checks < 80 && !request.Has(ArchiveMailbox + "-result.json") &&
+                    Directory.GetFiles(slot, "archive-item-*").Length == 0, "index stopped early with no late page: " + reason);
+                if (reason != "closed")
+                {
+                    SendArchivePage(request, 3, 2, () => true);
+                    Require((string)WaitArchivePage(request, 3)["status"] == "ok", "fresh revision works after cancellation");
+                }
+            }
+            Require(!Directory.Exists(slot), "archive page staging cleaned on close");
+        }
+        string limited = Path.Combine(fixture, "oversized-directory.zip");
+        foreach (bool countCap in new[] { true, false })
+        {
+            // Only the EOCD is needed: the guards run before seeking or reading the directory.
+            byte[] eocd = new byte[22];
+            BitConverter.GetBytes(0x06054b50).CopyTo(eocd, 0);
+            BitConverter.GetBytes((ushort)(countCap ? 50001 : 501)).CopyTo(eocd, 8);
+            BitConverter.GetBytes((ushort)(countCap ? 50001 : 501)).CopyTo(eocd, 10);
+            BitConverter.GetBytes(countCap ? 0 : 8 * 1024 * 1024 + 1).CopyTo(eocd, 12);
+            File.WriteAllBytes(limited, eocd);
+            using (var request = PreviewRequest.Stage(limited, root, sessionParts: true))
+            {
+                var payload = ReadSessionFile(request, "request.previewreq");
+                RequireNotice(payload, "limit", "zip-limit");
+                Require(!payload.ContainsKey("sessionParts"), "oversized catalog cannot negotiate pages");
+            }
+        }
+        var split = File.ReadAllBytes(file);
+        int directoryOffset = (int)BitConverter.ToUInt32(split, split.Length - 22 + 16);
+        for (int n = 0; n < 500; ++n)
+            directoryOffset += 46 + BitConverter.ToUInt16(split, directoryOffset + 28) +
+                BitConverter.ToUInt16(split, directoryOffset + 30) + BitConverter.ToUInt16(split, directoryOffset + 32);
+        split[directoryOffset + 34] = 1; // A member after page one claims a different disk.
+        File.WriteAllBytes(limited, split);
+        using (var request = PreviewRequest.Stage(limited, root, sessionParts: true))
+            RequireNotice(ReadSessionFile(request, "request.previewreq"), "failed", "invalid-zip");
+
+        if (File.Exists(Path.Combine(Environment.SystemDirectory, "tar.exe")))
+        {
+            string compressed = Path.Combine(fixture, "forward.tar.gz");
+            using (var gzip = new GZipStream(File.Create(compressed), CompressionMode.Compress))
+            {
+                for (int n = 0; n < 1002; ++n)
+                {
+                    var header = new byte[512];
+                    Action<int, string> field = (offset, value) => Encoding.ASCII.GetBytes(value).CopyTo(header, offset);
+                    field(0, "forward-" + n + ".txt"); field(100, "0000644"); field(108, "0000000"); field(116, "0000000");
+                    field(124, "00000000000"); field(136, "00000000000"); field(148, "        "); header[156] = (byte)'0';
+                    field(257, "ustar\0" + "00");
+                    field(148, Convert.ToString(header.Sum(b => (int)b), 8).PadLeft(6, '0') + "\0 ");
+                    gzip.Write(header, 0, header.Length);
+                }
+                gzip.Write(new byte[1024], 0, 1024);
+            }
+            using (var request = PreviewRequest.Stage(compressed, root, sessionParts: true))
+            {
+                var info = ReadSessionFile(request, "request.previewreq");
+                var overview = (Dictionary<string, object>)info["overview"];
+                Require((int)overview["total"] == 501 && (bool)overview["truncated"] && !info.ContainsKey("archiveEntry"),
+                    "compressed TAR stops at the first screen plus lookahead");
+                var next = request.RequestArchivePage(2, () => true);
+                var last = request.RequestArchivePage(3, () => true);
+                Require(next.entries.Count == 500 && next.more && next.entries[0].name == "forward-500.txt" &&
+                    last.entries.Count == 2 && !last.more && last.entries.TrueForAll(row => !row.extractable),
+                    "streamed TAR grows one bounded prefix at a time and remains catalog-only at EOF");
             }
         }
     }

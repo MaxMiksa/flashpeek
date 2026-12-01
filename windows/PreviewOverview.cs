@@ -59,8 +59,15 @@ internal static class PreviewOverview
         public int skipped { get; set; }
         public List<Row> entries { get; private set; }
         internal int TopCount;
+        internal bool ForwardPrefix;
+        private readonly int archiveRows;
 
-        internal Summary(string kind) { this.kind = kind; entries = new List<Row>(); }
+        internal Summary(string kind, int archiveRows = RowLimit)
+        {
+            this.kind = kind;
+            this.archiveRows = archiveRows;
+            entries = new List<Row>();
+        }
         internal void Add(Row row)
         {
             if (row.directory) ++folders; else ++files;
@@ -70,8 +77,8 @@ internal static class PreviewOverview
         internal void AddArchive(Row row)
         {
             Add(row);
-            if (entries.Count < RowLimit) entries.Add(row);
-            else listLimited = true;
+            if (entries.Count < archiveRows) entries.Add(row);
+            listLimited = total > RowLimit;
         }
     }
 
@@ -295,9 +302,9 @@ internal static class PreviewOverview
         throw new IOException("Directory is not available for local enumeration.");
     }
 
-    internal static Summary Zip(FileStream source, Func<bool> current)
+    internal static Summary Zip(FileStream source, Func<bool> current, int archiveRows = RowLimit)
     {
-        var result = new Summary("zip");
+        var result = new Summary("zip", archiveRows);
         var watch = Stopwatch.StartNew();
         Func<bool> withinBudget = () => current() && watch.ElapsedMilliseconds < 2000;
         // Framework ZipArchive exposes sizes and decoded names, but not encryption bits.

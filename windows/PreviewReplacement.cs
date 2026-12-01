@@ -113,6 +113,7 @@ internal sealed partial class PreviewRequest
             {
                 if (target != null && staging())
                 {
+                    CancelArchivePage();
                     status = "failed";
                     try
                     {

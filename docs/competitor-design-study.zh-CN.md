@@ -38,7 +38,7 @@
 ### 归档与文件夹
 
 - [QuickLook](https://github.com/QL-Win/QuickLook/blob/48f37a3/QuickLook.Plugin/QuickLook.Plugin.ArchiveViewer/ArchiveFile/ArchiveInfoPanel.xaml.cs#L75-L153) 与 [Peek](https://github.com/microsoft/PowerToys/blob/abe9f4e/src/modules/peek/Peek.FilePreviewer/Previewers/Archives/ArchivePreviewer.cs#L80-L187) 对压缩 tar 前向枚举、按项检查取消；Peek 也按扩展名缓存图标。
-- FlashPeek 文件夹先出首屏再索引；归档不是同一机制。保留 500 条首屏、50,000 条目录及 ZIP 中央目录 8 MiB 上限；不要宣称 ZIP 当前在完整读取中央目录前就可见。可比较大归档超过首屏后的按需滚动、早停与索引取消，保持成员验证、跨卷边界与只解压明确选中的内容。
+- FlashPeek 文件夹先出首屏再索引；ZIP 仍须先完整验证中央目录，再显示前 500 项。大归档滚动到列表末段才请求下一批：完整目录在首次翻页时建立可取消的会话索引；前向读取的压缩 TAR 每次只读取到所需页及一个探测条目，关窗或换文件即早停。保持 50,000 条目录与 ZIP 中央目录 8 MiB 上限；跨卷或仅验证前缀的目录只列不解压，其他归档也只解压明确选中且已验证的成员。
 
 ### 音视频
 
