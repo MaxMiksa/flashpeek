@@ -19,6 +19,7 @@ For a multi-selection in Explorer, the top bar offers Previous and Next and show
 - Explorer selection: the two navigation buttons reuse the same washes and focus ring. Position changes with the new preview; a rejected switch keeps the previous position and uses immediate feedback, without a transition.
 - Outline branches: the chevron changes direction and the affected rows and connectors update together, without a height tween that would move the click target or animate the rest of a dense list. Clicking a title retains the existing document scroll; with reduced motion it jumps directly. The containing rail keeps its existing window resize behavior.
 - File replacement and window sizing happen together, without a loading or resize tween. Markdown preview/editor swaps carry over the visible passage without animating through the document; save feedback is immediate. Dragging and resizing are native. No continuous motion or sound.
+- Reloading the same file keeps the window bounds and restores the reading or viewing position where possible, without animating through the document. External-change warnings reuse the docked save notice; no modal interrupts typing. Updated media keeps its position and stays paused.
 - Reduced motion: no slide or fade. The overlay and the controls stay in exactly the same places.
 
 ## Windows app icon

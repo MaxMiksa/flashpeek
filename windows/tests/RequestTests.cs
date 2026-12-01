@@ -593,6 +593,7 @@ internal static partial class RequestTests
             foreach (var source in new[] { wave, video })
             {
                 string asset;
+                using (var wake = new AutoResetEvent(false))
                 using (var request = PreviewRequest.Stage(source, root, worker))
                 {
                     var data = ReadRequest(root);
@@ -604,7 +605,6 @@ internal static partial class RequestTests
                         (int)media["width"] == (isVideo ? 64 : 0) && !data.ContainsKey("path") &&
                         !data.ContainsKey("editable") && File.ReadAllBytes(asset).SequenceEqual(File.ReadAllBytes(source)),
                         "playback request exposes only a bounded read-only staging asset and metadata");
-                    Reject(() => { using (File.OpenWrite(source)) { } }, "same-volume zero-copy playback pins the original stream");
                     Reject(() => { using (File.OpenWrite(asset)) { } }, "hold the staged file read-only for playback");
                     if (isVideo)
                     {
@@ -624,11 +624,32 @@ internal static partial class RequestTests
                         Require((string)ReadSessionFile(request, "video-frame-result.json")["status"] == "invalid",
                             "out-of-range position is rejected before invoking a clipboard worker");
                     }
+                    else
+                    {
+                        byte[] before = File.ReadAllBytes(source), changed = (byte[])before.Clone();
+                        changed[changed.Length - 1] ^= 1;
+                        WriteSessionFile(request, "ready", "");
+                        request.Watch(() => wake.Set());
+                        try
+                        {
+                            File.WriteAllBytes(source, changed);
+                            File.SetLastWriteTimeUtc(source, DateTime.UtcNow.AddSeconds(1));
+                            var result = WaitSourceChange(request, wake, 4000);
+                            Require(result != null && (string)result["status"] == "changed" &&
+                                File.ReadAllBytes(asset).SequenceEqual(before), "changing the original leaves active audio isolated");
+                            using (var next = AcceptReplacement(request, worker, OfferReplacement(request, worker, "reload", "{\"revision\":1}", "ok")))
+                            {
+                                string updated = Path.Combine(Path.GetDirectoryName(next.RequestPath), "media.wav");
+                                Require(File.ReadAllBytes(updated).SequenceEqual(changed), "reload stages the updated audio stream");
+                            }
+                        }
+                        finally { File.WriteAllBytes(source, before); }
+                    }
                 }
                 Require(!File.Exists(asset), "closed playback releases and removes the staging file");
                 using (File.Open(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
             }
-            File.SetAttributes(wave, FileAttributes.ReadOnly); // Forces the same fallback as a cross-volume target.
+            File.SetAttributes(wave, FileAttributes.ReadOnly);
             try
             {
                 using (var request = PreviewRequest.Stage(wave, root, worker))

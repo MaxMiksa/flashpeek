@@ -489,6 +489,7 @@ internal unsafe sealed class PreviewRequestHost
             return false;
         }
         request.CheckSave();
+        request.CheckSourceChange();
         request.CheckContentActions(current, pageSignals);
         return true;
     }

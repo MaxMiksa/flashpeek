@@ -397,6 +397,7 @@ internal sealed class PreviewCli
                     if (ready)
                     {
                         request.CheckSave();
+                        request.CheckSourceChange();
                         if (runner == null || runner.HasExited) throw new IOException("The preview window's process exited unexpectedly.");
                         request.CheckContentActions(() => !runner.HasExited, new WaitHandle[] { changed });
                     }

@@ -15,6 +15,7 @@ export const inlineInput = () => ({fontSize:type.chrome,color:palette.fg,backgro
   borderWidth:1,borderColor:palette.inputEdge,borderRadius:radius.control,height:30,paddingHorizontal:space.sm} as const);
 
 export function SearchBar(props: {zh:boolean; query:string; current:number; count:number;
+  autoFocus?: boolean;
   onQuery:(value:string) => void; onMove:(step:1 | -1) => void; onClose:() => void;
   onInputFocus:(focused:boolean) => void;
   onFocusHandle:(focus:(() => void) | undefined) => void}) {
@@ -36,7 +37,7 @@ export function SearchBar(props: {zh:boolean; query:string; current:number; coun
       ref={ref => {
         input = ref;
         props.onFocusHandle(() => { ref.focus(); ref.setSelection(0, props.query.length); });
-        frame = requestAnimationFrame(() => input?.focus());
+        if (props.autoFocus !== false) frame = requestAnimationFrame(() => input?.focus());
       }}/>
     <Text accessibilityLiveRegion="polite" style={{color:palette.fg,fontSize:type.chrome,fontVariant:["tabular-nums"],
       paddingHorizontal:space.xs}}>{props.query ? String(props.current) + " / " + props.count : ""}</Text>

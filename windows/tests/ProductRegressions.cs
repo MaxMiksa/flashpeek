@@ -8,6 +8,7 @@ using System.Linq;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 
 internal static partial class RequestTests
@@ -22,6 +23,7 @@ internal static partial class RequestTests
             CheckSaveMailbox(fixture, root);
             CheckTopLevel(fixture, root);
             CheckSessionReplacement(fixture, root, worker);
+            CheckSourceChanges(fixture, root, worker);
             CheckExplorerSelection(fixture, root, worker);
             CheckArchiveEntries(fixture, root, worker);
             CheckCurrentPdfPage(fixture, root, worker);
@@ -443,6 +445,83 @@ internal static partial class RequestTests
                 }
             }
             File.WriteAllText(third, "item11.txt");
+        }
+    }
+
+    private static Dictionary<string, object> WaitSourceChange(PreviewRequest request, AutoResetEvent wake, int timeout)
+    {
+        var clock = Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < timeout)
+        {
+            request.CheckSourceChange();
+            if (request.Has("source-change-result.json")) return ReadSessionFile(request, "source-change-result.json");
+            wake.WaitOne((int)Math.Max(0, timeout - clock.ElapsedMilliseconds));
+        }
+        return null;
+    }
+
+    private static void CheckSourceChanges(string fixture, string root, string worker)
+    {
+        string path = Path.Combine(fixture, "live-source.md");
+        File.WriteAllText(path, "# First");
+        using (var wake = new AutoResetEvent(false))
+        using (var request = PreviewRequest.Stage(path, root))
+        {
+            var opening = ReadSessionFile(request, "request.previewreq");
+            Require(Object.Equals(true, opening["sourceChanges"]), "the active source opts into live notification");
+            WriteSessionFile(request, "ready", "");
+            request.Watch(() => wake.Set());
+            Require(Save(request, 1, "# Own save") == "saved" && WaitSourceChange(request, wake, 450) == null,
+                "acknowledged internal save must not be published as an external change");
+
+            string external = path + ".replacement";
+            File.WriteAllText(external, "# Replaced by another program");
+            File.Replace(external, path, null);
+            var result = WaitSourceChange(request, wake, 4000);
+            Require(result != null && (int)result["revision"] == 1 && (string)result["status"] == "changed",
+                "an atomic external replacement wakes the file watcher");
+            Require(Save(request, 2, "# Unsaved draft") == "conflict", "external notification never advances write authority");
+
+            string mailbox = Path.Combine(Path.GetDirectoryName(request.RequestPath), "source-change-result.json");
+            File.Delete(mailbox);
+            File.Delete(path);
+            result = WaitSourceChange(request, wake, 4000);
+            Require(result != null && (int)result["revision"] == 2 && (string)result["status"] == "unavailable",
+                "deletion reports unavailable without dropping the last request");
+            OfferReplacement(request, worker, "reload", "{\"revision\":1}", "failed");
+            File.Delete(mailbox);
+            File.WriteAllText(path, "# Recreated");
+            result = WaitSourceChange(request, wake, 4000);
+            Require(result != null && (int)result["revision"] == 3 && (string)result["status"] == "changed",
+                "reappearance on the same path is reported as a new change");
+            using (var next = AcceptReplacement(request, worker, OfferReplacement(request, worker, "reload", "{\"revision\":2}", "ok")))
+                Require((string)ReadSessionFile(next, "request.previewreq")["body"] == "# Recreated", "reload stages the recovered text");
+        }
+
+        using (var wake = new AutoResetEvent(false))
+        using (var request = PreviewRequest.Stage(path, root, readOnly: true, strictAccess: true, cliActions: true))
+        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            WriteSessionFile(request, "ready", "");
+            request.Watch(() => wake.Set());
+            var result = WaitSourceChange(request, wake, 4000);
+            Require(result != null && (string)result["status"] == "unavailable", "an unreadable source retains its staged snapshot");
+            OfferReplacement(request, worker, "reload", "{\"revision\":1}", "failed");
+        }
+
+        string raster = Path.Combine(fixture, "live-source.png");
+        using (var first = new System.Drawing.Bitmap(8, 6)) first.Save(raster, System.Drawing.Imaging.ImageFormat.Png);
+        using (var wake = new AutoResetEvent(false))
+        using (var request = PreviewRequest.Stage(raster, root, worker, strictAccess: true, readOnly: true, cliActions: true))
+        {
+            WriteSessionFile(request, "ready", "");
+            request.Watch(() => wake.Set());
+            File.Delete(raster);
+            using (var updated = new System.Drawing.Bitmap(10, 6)) updated.Save(raster, System.Drawing.Imaging.ImageFormat.Png);
+            var result = WaitSourceChange(request, wake, 4000);
+            Require(result != null && (string)result["status"] == "changed", "the same protocol detects a read-only CLI image change");
+            using (var next = AcceptReplacement(request, worker, OfferReplacement(request, worker, "reload", "{\"revision\":1}", "ok")))
+                Require(Convert.ToInt32(ReadSessionFile(next, "request.previewreq")["width"]) == 10, "reload stages the new raster, not its cached predecessor");
         }
     }
 
