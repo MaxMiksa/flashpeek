@@ -51,7 +51,7 @@ test("in-place file revisions commit the new content size at current zoom around
   assert.equal(edge.origin.y,work.origin.y);
   assert.equal(edge.size.height,work.size.height);
   const app = await readFile(new URL("./App.tsx", import.meta.url),"utf8");
-  assert.match(app,/windowBase = size;\s*const frame = work && previewFrame\(frameSize, old \? state\?\.bounds : undefined, work, minWindow, factor\)/);
+  assert.match(app,/windowBase = size;\s*const frame = work && previewFrame\(frameSize, old \? state\?\.bounds : undefined, work, minWindow, factor,\s*next\.overview\?\.kind === "folder"\)/);
   assert.match(app,/if \(frame\) win.setBounds\(frame\)/);
 });
 
