@@ -51,7 +51,9 @@ if ($EnableBenchmarkSpace) {
     }
     $hotkey = [IO.File]::ReadAllText($cpp)
     $callback = 'LRESULT CALLBACK keyboard('
-    $releaseGate = '!(input.flags & LLKHF_INJECTED) && (key == VK_SPACE || key == VK_ESCAPE)'
+    $injectedGate = '!(input.flags & LLKHF_INJECTED)'
+    $legacyGate = "$injectedGate && (key == VK_SPACE || key == VK_ESCAPE)"
+    $releaseGate = if ($hotkey.Contains($legacyGate)) { $legacyGate } else { $injectedGate }
     if ([regex]::Matches($hotkey, [regex]::Escape($callback)).Count -ne 1 -or
         [regex]::Matches($hotkey, [regex]::Escape($releaseGate)).Count -ne 1) {
         throw 'This version is not compatible with the isolated desktop benchmark hook.'
@@ -79,8 +81,8 @@ bool benchmarkSpace(const KBDLLHOOKSTRUCT& input) {
 }
 
 '@
-    $hotkey = "#include <cstdlib>`r`n" + $hotkey.Replace($callback, "$helper`r`n$callback").Replace(
-        $releaseGate,'(!(input.flags & LLKHF_INJECTED) || benchmarkSpace(input)) && (key == VK_SPACE || key == VK_ESCAPE)')
+    $testGate = $releaseGate.Replace($injectedGate, "($injectedGate || benchmarkSpace(input))")
+    $hotkey = "#include <cstdlib>`r`n" + $hotkey.Replace($releaseGate, $testGate).Replace($callback, "$helper`r`n$callback")
 } else {
     $hotkey = [IO.File]::ReadAllText($cpp)
 }

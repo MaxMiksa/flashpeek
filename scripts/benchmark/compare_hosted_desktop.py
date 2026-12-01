@@ -9,6 +9,16 @@ from pathlib import Path
 from statistics import median
 
 
+ESC_SAMPLE_MS = 300
+ESC_MAX_LATENESS_MS = 25
+
+
+def timed_escape_sample(row):
+    elapsed = row.get("after_300ms_elapsed_ms")
+    return (row["close_method"] == "viewer-escape" and row.get("after_300ms") is not None
+            and type(elapsed) in (int, float) and ESC_SAMPLE_MS <= elapsed < ESC_SAMPLE_MS + ESC_MAX_LATENESS_MS)
+
+
 def quantiles(values):
     values = sorted(values)
     return median(values), values[math.ceil(.95 * len(values)) - 1] if len(values) >= 20 else None
@@ -34,16 +44,19 @@ def table(root, expected):
         closing[side] = Counter(row["close_method"] for row in rows)
     lines = ["| Fixture / measure | Old p50 / p95 | New p50 / p95 | Paired median Δ |",
              "| --- | ---: | ---: | ---: |"]
+    coverage = []
     def f(v):
         return "—" if v is None else f"{v:.1f}"
     for name in grouped["baseline"]:
         a, b = (grouped[side][name] for side in ("baseline", "candidate"))
+        usable = [sum(timed_escape_sample(row) for row in side) for side in (a, b)]
+        coverage.append(f"{name}: {usable[0]}/{expected} old, {usable[1]}/{expected} new")
         metrics = [("verified screen (ms)", lambda x: x["pixels_verified_ms"])]
         for key in ("private_bytes", "working_set_bytes"):
             metrics.append((f"observed peak {key} (MiB)",
                             lambda x, k=key: x["sampled_peak"][k] / (1 << 20)))
-            if all(row["close_method"] == "viewer-escape" for row in a + b):
-                metrics.append((f"post-Esc sample {key} (MiB)",
+            if usable == [expected, expected]:
+                metrics.append((f"Esc+{ESC_SAMPLE_MS} ms sample {key} (MiB)",
                                 lambda x, k=key: x["after_300ms"][k] / (1 << 20)))
         for label, get in metrics:
             av, bv = [get(x) for x in a], [get(x) for x in b]
@@ -55,7 +68,10 @@ def table(root, expected):
         a, b = (median(r[key] / (1 << 20) for r in idle[side]) for side in ("baseline", "candidate"))
         lines.append(f"| Listener idle {key} (MiB, two blocks) | {a:.1f} / — | {b:.1f} / — | {b-a:+.1f}* |")
     counts = "; ".join(f"{side} {dict(v)}" for side, v in closing.items())
-    lines.extend(["", f"Close methods: {counts}. If any fallback was used for a fixture, its post-close timings are not compared.",
+    lines.extend(["", f"Close methods: {counts}.", "",
+                  f"Usable Esc+{ESC_SAMPLE_MS} ms samples: {'; '.join(coverage)}. "
+                  f"Memory is compared only when every attempt used Esc without fallback and sampling began within "
+                  f"{ESC_MAX_LATENESS_MS} ms after the deadline. Actual offsets and sampling durations are in the raw blocks.",
                   "* Listener idle change is the difference of block medians."])
     return lines
 
@@ -82,8 +98,9 @@ def main():
                 manifest = hashes
             if hashes != manifest or len(hashes) != 2:
                 raise ValueError("Fixture bytes differ between desktop blocks")
-    metadata = dict(schema=1, mode="hosted-desktop-test-space", baseline=a.baseline, candidate=a.candidate,
+    metadata = dict(schema=2, mode="hosted-desktop-test-space", baseline=a.baseline, candidate=a.candidate,
                     trials=a.trials, image=os.getenv("ImageVersion"), cpu=os.getenv("PROCESSOR_IDENTIFIER"),
+                    esc_sample_ms=ESC_SAMPLE_MS, esc_max_lateness_ms=ESC_MAX_LATENESS_MS,
                     fixtures=manifest, block_order=["baseline-1", "candidate-1", "candidate-2", "baseline-2"])
     (a.root / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     report = "\n".join(body) + "\n"

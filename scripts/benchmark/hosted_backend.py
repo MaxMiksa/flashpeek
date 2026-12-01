@@ -21,11 +21,13 @@ CASES = {
     "small.png": "image", "large.png": "image", "large.jpg": "image",
     "oversize.jpg": "image", "orientation.jpg": "image", "document.pdf": "image",
     "document.docx": "body", "workbook.xlsx": "officeSheets", "slides.pptx": "officeSlides",
-    "word97.doc": "body", "archive.zip": "body", "folder-overview": "body",
+    "word97.doc": "body", "archive.zip": "zip", "folder-overview": "folder",
     "video-4k.mp4": "media", "video-4k-poster.mp4": "image", "audio.wav": "media",
     "broken.png": None, "unsupported.bin": None,
 }
 CONTENT = ("body", "image", "media", "poster", "officeSlides", "officeSheets", "visualSource", "textPaging")
+OVERVIEW_COUNTS = ("files", "folders", "total", "skipped", "bytes", "packedBytes")
+OVERVIEW_FLAGS = ("truncated", "timedOut", "listLimited")
 SIDES = ("baseline", "candidate")
 SEED = 60317
 
@@ -39,6 +41,33 @@ def decode(raw):
     raise ValueError("Invalid JSON response")
 
 
+def overview_details(overview):
+    if not isinstance(overview, dict):
+        return None
+    entries = overview.get("entries")
+    valid_rows = isinstance(entries, list) and all(isinstance(row, dict) for row in entries)
+    return {**{key: overview.get(key) for key in ("kind", *OVERVIEW_FLAGS, *OVERVIEW_COUNTS)},
+            "entryCount": len(entries) if isinstance(entries, list) else None,
+            "partialEntries": sum(row.get("partial") is True for row in entries) if valid_rows else None}
+
+
+def overview_outcome(details, kind):
+    counts = (*OVERVIEW_COUNTS, "entryCount", "partialEntries")
+    if (details is None or details["kind"] != kind
+            or any(type(details[k]) is not bool for k in OVERVIEW_FLAGS)
+            or any(type(details[k]) is not int or details[k] < 0 for k in counts)
+            or details["total"] != details["files"] + details["folders"]
+            or not 0 < details["entryCount"] <= details["total"]):
+        return f"invalid-overview:{kind}"
+    # Both synthetic catalogs fit within the listing cap. A folder lists only
+    # top-level rows, whereas the ZIP lists the entire catalog.
+    partial = (any(details[k] for k in OVERVIEW_FLAGS) or details["skipped"] or details["partialEntries"]
+               or (kind == "zip" and details["entryCount"] != details["total"]))
+    state = "incomplete-overview" if partial else "overview"
+    signature = ",".join(f"{k}={int(details[k])}" for k in (*OVERVIEW_FLAGS, *counts))
+    return f"{state}:{kind}:{signature}"
+
+
 def outcome(data, key):
     if not isinstance(data, dict):
         return "invalid-response"
@@ -47,10 +76,11 @@ def outcome(data, key):
     if not code.replace("-", "").isalnum() or not code.isascii():
         code = ""
     if key is None:
-        return "expected-fallback:" + code if code and not any(data.get(k) for k in CONTENT) else "unexpected-response"
-    # An overview can be staged without a body in newer builds.
-    if key == "body" and data.get("overview"):
-        return "overview"
+        return "expected-fallback:" + code if code and not any(data.get(k) for k in (*CONTENT, "overview")) else "unexpected-response"
+    if key in ("folder", "zip"):
+        if "overview" not in data:
+            return "missing:overview" + (":" + code if code else "")
+        return overview_outcome(overview_details(data["overview"]), key)
     if not data.get(key):
         return "missing:" + key + (":" + code if code else "")
     media = data.get("media")
@@ -61,7 +91,9 @@ def outcome(data, key):
 
 
 def case_ok(state):
-    return state.split(":", 1)[0] in {*CONTENT, "image-poster", "expected-fallback", "overview"}
+    # Legacy bare "overview" rows lack evidence that comparable work was done.
+    return (state.startswith(("overview:folder:", "overview:zip:"))
+            or state.split(":", 1)[0] in {*CONTENT, "image-poster", "expected-fallback"})
 
 
 def run_case(build, fixture, staging, key):
@@ -70,14 +102,19 @@ def run_case(build, fixture, staging, key):
         p = subprocess.run([str(build / "RequestTests.exe"), "--inspect", str(fixture), str(staging),
                             str(build / "FlashPeekMedia.exe")], capture_output=True, timeout=15,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        elapsed = (time.perf_counter() - start) * 1000
-        if p.returncode:
-            return "exit:" + str(p.returncode), elapsed
-        return outcome(decode(p.stdout), key), elapsed
     except subprocess.TimeoutExpired:
-        return "timeout", (time.perf_counter() - start) * 1000
+        return dict(outcome="timeout", ms=(time.perf_counter() - start) * 1000)
+    elapsed = (time.perf_counter() - start) * 1000
+    if p.returncode:
+        return dict(outcome="exit:" + str(p.returncode), ms=elapsed)
+    try:
+        data = decode(p.stdout)
     except ValueError:
-        return "invalid-response", (time.perf_counter() - start) * 1000
+        return dict(outcome="invalid-response", ms=elapsed)
+    row = dict(outcome=outcome(data, key), ms=elapsed)
+    if isinstance(data, dict) and "overview" in data:
+        row["overview"] = overview_details(data["overview"])
+    return row
 
 
 def plan(cases, trials):
@@ -141,7 +178,9 @@ def main():
     p.add_argument("--smoke", action="store_true", help="Only validate the harness on text and PNG")
     args = p.parse_args()
     from fixtures import generate
-    args.output.mkdir(parents=True, exist_ok=False)
+    args.output.mkdir(parents=True, exist_ok=True)
+    if any(p.name != "refs.json" for p in args.output.iterdir()):
+        raise ValueError("Choose a fresh report directory")
     # Keep compiled code and generated inputs out of the published report.
     workspace = args.output.parent / (args.output.name + "-work")
     workspace.mkdir()
@@ -152,7 +191,7 @@ def main():
     staging = {k: workspace / k for k in SIDES}
     for d in staging.values():
         d.mkdir()
-    meta = dict(schema=1, mode="hosted-backend", smoke=args.smoke,
+    meta = dict(schema=2, mode="hosted-backend", smoke=args.smoke,
                 baseline=args.baseline_sha, candidate=args.candidate_sha, os=platform.platform(),
                 cpu=os.environ.get("PROCESSOR_IDENTIFIER"), python=platform.python_version(),
                 image=os.environ.get("ImageVersion"), runner=os.environ.get("RUNNER_OS"),
@@ -165,8 +204,8 @@ def main():
     with (args.output / "samples.jsonl").open("x", encoding="utf-8") as raw:
         for trial, name, sides in plan(cases, args.trials + 1):
             for side in sides:
-                result, ms = run_case(builds[side], fixtures / name, staging[side], cases[name])
-                row = dict(side=side, trial=trial - 1, file=name, outcome=result, ms=ms, warmup=trial == 1)
+                result = run_case(builds[side], fixtures / name, staging[side], cases[name])
+                row = dict(side=side, trial=trial - 1, file=name, warmup=trial == 1, **result)
                 rows.append(row)
                 raw.write(json.dumps(row) + "\n")
                 raw.flush()
@@ -174,7 +213,8 @@ def main():
     total = len(cases) * args.trials
     report = ["# FlashPeek Windows backend benchmark", "",
               f"Baseline: `{args.baseline_sha}`; candidate: `{args.candidate_sha}`.", "",
-              f"Comparable pairs: **{comparable}/{total}**. Timed: request worker startup, preview preparation, and cleanup; **not** Explorer, viewer, first pixels, playback, or memory. Hosted runner variance may affect results; slowdown flags are advisory. P95 requires 20 samples. Raw attempts and environment/fixture hashes are in the artifact.", "", *table]
+              f"Comparable pairs: **{comparable}/{total}**. Timed: request worker startup, preview preparation, and cleanup; **not** Explorer, viewer, first pixels, playback, or memory. Hosted runner variance may affect results; slowdown flags are advisory. P95 requires 20 samples.", "",
+              "Overview timings require complete scans with matching counts and listing coverage. [Raw attempts](samples.jsonl) include the completeness flags and counts; see [metadata](metadata.json) for the environment and fixture hashes.", "", *table]
     body = "\n".join(report) + "\n"
     (args.output / "summary.md").write_text(body, encoding="utf-8")
     if os.environ.get("GITHUB_STEP_SUMMARY"):

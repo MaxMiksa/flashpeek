@@ -2,10 +2,11 @@ param(
     [Parameter(Mandatory)][string]$Workspace,
     [string]$Python = 'python',
     [string]$Ffmpeg = 'ffmpeg',
+    [string]$SourceDir = (Join-Path $PSScriptRoot '../..'),
     [switch]$DriverOnly
 )
 $ErrorActionPreference = 'Stop'
-$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+$repo = (Resolve-Path -LiteralPath $SourceDir).Path
 $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Workspace)
 if (Test-Path -LiteralPath $destination) { throw 'Choose a new benchmark workspace.' }
 New-Item -ItemType Directory -Path $destination | Out-Null

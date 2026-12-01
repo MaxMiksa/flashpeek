@@ -4,22 +4,26 @@ on:
   workflow_dispatch:
     inputs:
       baseline:
-        description: Previous version (tag, branch, or commit SHA)
-        required: true
+        description: Previous version (required for backend, desktop, or both; leave blank for observations)
+        required: false
         type: string
       candidate:
         description: New version (tag, branch, or commit SHA); blank = this workflow's commit
         required: false
         type: string
       suite:
-        description: Benchmark scope (desktop covers two synthetic PNG cases)
+        description: Scope (both = backend + desktop; observations = candidate-only PNG/PDF)
         type: choice
         default: both
-        options: [backend, desktop, both]
+        options: [backend, desktop, both, observations]
       trials:
-        description: Paired attempts per fixture (20–40)
+        description: Backend/desktop paired attempts per fixture (20–40)
         default: 20
         type: number
+      observations_smoke:
+        description: Observations only; one lightweight round instead of five full rounds
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -30,7 +34,7 @@ concurrency:
 
 jobs:
   backend:
-    if: inputs.suite != 'desktop'
+    if: inputs.suite == 'backend' || inputs.suite == 'both'
     name: Paired Windows backend benchmark
     runs-on: windows-2025
     timeout-minutes: 45
@@ -47,7 +51,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $ref = if ($env:BENCH_CANDIDATE) { $env:BENCH_CANDIDATE } else { $env:GITHUB_SHA }
-          $refs = & .\scripts\benchmark\Resolve-HostedRefs.ps1 -Baseline $env:BENCH_BASELINE -Candidate $ref
+          if (!$env:BENCH_BASELINE) { throw 'A baseline is required for the backend suite.' }
+          $refs = & .\scripts\benchmark\Resolve-HostedRefs.ps1 -Baseline $env:BENCH_BASELINE -Candidate $ref -Report "$env:RUNNER_TEMP/flashpeek-benchmark-report"
           $a = $refs.baseline
           $b = $refs.candidate
           foreach ($side in 'baseline','candidate') {
@@ -87,44 +92,37 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
   desktop:
-    if: inputs.suite != 'backend'
+    if: inputs.suite == 'desktop' || inputs.suite == 'both'
     name: Paired Windows Explorer desktop benchmark
     runs-on: windows-2025
     timeout-minutes: 45
-    env:
-      NSH_VERSION: '0.7.2'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Download and verify the pinned Windows NSH SDK
-        shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
-          $uri = "https://github.com/longbridge/nsh/releases/download/v$env:NSH_VERSION/nsh-windows-x86_64.zip"
-          Invoke-WebRequest -Uri $uri -OutFile $archive -MaximumRetryCount 3 -TimeoutSec 180
-          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ine 'f22684757c75e744a3ede334ee0f3c395970f81e975349f33295d61734b7d640') {
-            throw 'NSH Windows SDK checksum mismatch.'
-          }
-          $root = Join-Path $env:RUNNER_TEMP 'nsh-sdk'
-          Expand-Archive -LiteralPath $archive -DestinationPath $root
-          $binary = @(Get-ChildItem $root -Recurse -File -Filter 'nsh.exe' | Where-Object { $_.Directory.Name -eq 'bin' })
-          if ($binary.Count -ne 1) { throw 'Expected exactly one NSH SDK bin/nsh.exe.' }
-          "NSH_EXE=$($binary[0].FullName)" >> $env:GITHUB_ENV
-      - name: Run desktop comparison
+      - name: Record the resolved versions
         shell: pwsh
         env:
           BENCH_BASELINE: ${{ inputs.baseline }}
           BENCH_CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          if (!$env:BENCH_BASELINE) { throw 'A baseline is required for the desktop suite.' }
+          $ref = if ($env:BENCH_CANDIDATE) { $env:BENCH_CANDIDATE } else { $env:GITHUB_SHA }
+          & .\scripts\benchmark\Resolve-HostedRefs.ps1 -Baseline $env:BENCH_BASELINE -Candidate $ref -Report "$env:RUNNER_TEMP/flashpeek-desktop-report" | Out-Null
+      - name: Download and verify the pinned Windows NSH SDK
+        shell: pwsh
+        run: .\scripts\benchmark\Get-HostedNsh.ps1
+      - name: Run desktop comparison
+        shell: pwsh
+        env:
           BENCH_TRIALS: ${{ inputs.trials }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:BENCH_TRIALS -notmatch '^(2[0-9]|3[0-9]|40)$') { throw 'Select 20–40 trials.' }
           python -m pip install --disable-pip-version-check -r scripts/benchmark/requirements.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $ref = if ($env:BENCH_CANDIDATE) { $env:BENCH_CANDIDATE } else { $env:GITHUB_SHA }
-          & .\scripts\benchmark\Run-HostedDesktop.ps1 -NshExe $env:NSH_EXE -Baseline $env:BENCH_BASELINE -Candidate $ref -Trials $env:BENCH_TRIALS -Output "$env:RUNNER_TEMP/flashpeek-desktop-report"
+          & .\scripts\benchmark\Run-HostedDesktop.ps1 -NshExe $env:NSH_EXE -Trials $env:BENCH_TRIALS -Output "$env:RUNNER_TEMP/flashpeek-desktop-report"
           exit $LASTEXITCODE
       - name: Upload desktop measurements and screenshots
         if: ${{ !cancelled() }}
@@ -132,5 +130,47 @@ jobs:
         with:
           name: FlashPeek-Benchmark-Desktop
           path: ${{ runner.temp }}/flashpeek-desktop-report
+          if-no-files-found: warn
+          retention-days: 90
+  observations:
+    if: inputs.suite == 'observations'
+    name: Windows PNG/PDF paint and memory recovery
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Record and check out the resolved candidate
+        shell: pwsh
+        env:
+          BENCH_BASELINE: ${{ inputs.baseline }}
+          BENCH_CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          if ($env:BENCH_BASELINE) { throw 'Observations measures only the candidate. Leave baseline blank.' }
+          $ref = if ($env:BENCH_CANDIDATE) { $env:BENCH_CANDIDATE } else { $env:GITHUB_SHA }
+          $refs = & .\scripts\benchmark\Resolve-HostedRefs.ps1 -Candidate $ref -Report "$env:RUNNER_TEMP/flashpeek-observations-report"
+          git worktree add --quiet --detach "$env:RUNNER_TEMP/observations-src" $refs.candidate
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate checkout failed.' }
+      - name: Download and verify the pinned Windows NSH SDK
+        shell: pwsh
+        run: .\scripts\benchmark\Get-HostedNsh.ps1
+      - name: Observe content paint and memory recovery
+        shell: pwsh
+        env:
+          BENCH_OBSERVATIONS_SMOKE: ${{ inputs.observations_smoke }}
+        run: |
+          python -m pip install --disable-pip-version-check -r scripts/benchmark/requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $mode = if ($env:BENCH_OBSERVATIONS_SMOKE -eq 'true') { @('--smoke') } else { @() }
+          python -B scripts/benchmark/run_observations.py --nsh "$env:NSH_EXE" --source-dir "$env:RUNNER_TEMP/observations-src" --output-dir "$env:RUNNER_TEMP/flashpeek-observations-report" @mode
+          exit $LASTEXITCODE
+      - name: Upload observations and diagnostics
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: FlashPeek-Benchmark-Observations
+          path: ${{ runner.temp }}/flashpeek-observations-report
           if-no-files-found: warn
           retention-days: 90

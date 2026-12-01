@@ -18,6 +18,7 @@ import win32process
 
 from explorer_hotkey import explorer, key, select
 from observe_windows import api, session, set_dpi, user
+from compare_hosted_desktop import ESC_SAMPLE_MS
 
 COLORS = [((245, 37, 177), (37, 231, 126)), ((44, 89, 246), (247, 135, 31))]
 
@@ -100,6 +101,36 @@ def send_space(hwnd, tag):
     return start
 
 
+def close_viewer(hwnd, package, row, *, clock=time.perf_counter, sleep=time.sleep):
+    def hidden():
+        return not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd)
+
+    row["close_method"] = "not-sent"
+    if win32gui.GetForegroundWindow() == hwnd:
+        sent = key(win32con.VK_ESCAPE, {hwnd})
+        row["close_method"] = "viewer-escape"
+        # The memory checkpoint is anchored to key-down, not to the hide event.
+        # Do not wait for the window or send a fallback before taking the sample.
+        deadline = sent + ESC_SAMPLE_MS / 1000
+        while (remaining := deadline - clock()) > 0:
+            sleep(remaining)
+        started = clock()
+        row["after_300ms"] = memory(package_processes(package))
+        row["after_300ms_elapsed_ms"] = round((started - sent) * 1000, 3)
+        row["after_300ms_sample_duration_ms"] = round((clock() - started) * 1000, 3)
+        if hidden() or wait_for(hidden, max(0, sent + 1.5 - clock())):
+            return
+    # The HWND can disappear between the final poll and the ownership check.
+    if hidden():
+        return
+    if win32process.GetWindowThreadProcessId(hwnd)[1] not in package_processes(package):
+        raise RuntimeError("Refusing to close a non-test window")
+    win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+    row["close_method"] = "test-window-close"
+    if not wait_for(hidden, 3):
+        raise RuntimeError("Test viewer did not close")
+
+
 def product_probe(root, package, report, release_guard, trials):
     set_dpi(-4)
     sources = root / "fixtures"
@@ -176,22 +207,7 @@ def product_probe(root, package, report, release_guard, trials):
                     image.save(root / f"frame-{i}.png")
                 row = dict(fixture=fixture.name, pixels_verified_ms=round(ms, 1), sampled_peak=peak)
                 report["trials"].append(row)
-                def hidden():
-                    return not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd)
-                closed = time.perf_counter()
-                if win32gui.GetForegroundWindow() == hwnd:
-                    key(win32con.VK_ESCAPE, {hwnd})
-                    row["close_method"] = "viewer-escape"
-                if not row.get("close_method") or not wait_for(hidden, 1.5):
-                    if win32process.GetWindowThreadProcessId(hwnd)[1] not in package_processes(package):
-                        raise RuntimeError("Refusing to close a non-test window")
-                    closed = time.perf_counter()
-                    win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
-                    row["close_method"] = "test-window-close"
-                if not wait_for(hidden, 3):
-                    raise RuntimeError("Test viewer did not close")
-                time.sleep(max(0, closed + .3 - time.perf_counter()))
-                row["after_300ms"] = memory(package_processes(package))
+                close_viewer(hwnd, package, row)
                 if not wait_for(lambda: win32gui.GetForegroundWindow() == window.HWND, 2):
                     win32gui.SetForegroundWindow(window.HWND)
         finally:

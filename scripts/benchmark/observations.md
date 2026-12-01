@@ -1,16 +1,22 @@
 # PNG / PDF 首绘与关窗回收
 
-在 Windows 交互会话中运行，使用 NSH 0.7.2 和本目录的 Python 依赖：
+## 手动启动
 
-~~~powershell
-python -B scripts/benchmark/run_observations.py --smoke --output-dir "$env:TEMP\flashpeek-paint-smoke"
-~~~
+在 GitHub Actions 打开 [FlashPeek Benchmark](https://github.com/MaxMiksa/flashpeek/actions/workflows/benchmark.yml)，
+点 **Run workflow**，选择包含本流程的分支，并设置：
 
-输出目录必须不存在。Smoke 仅测一张透明 PNG 和一份两页 PDF，各一轮；去掉
-`--smoke` 则使用 12 MP 透明 PNG 和 24 页 PDF，可用 `--trials` 设置轮数。
-脚本从工作树的临时副本构建便携包，并在不切换到前台的独立 Win32 桌面测量。
+- **suite**：`observations`，只测候选版本，不同于 `both`（后端＋Explorer 桌面配对对照）。
+- **baseline**：留空。**candidate**：留空则使用所选工作流提交；也可填写兼容当前基准驱动的 tag、分支或 SHA。
+- **observations_smoke**：首次保持勾选，小型透明 PNG 和两页 PDF 各测一轮，仅校验仪器。取消勾选则测 12 MP 透明 PNG 和 24 页 PDF，各五轮。配对套件的 **trials** 不影响此套件。
+
+仅通过手动 `workflow_dispatch` 启动，不在本机运行，也不随推送、PR 或发布触发。
+Windows 托管运行器从候选提交构建便携包（固定 NSH 0.7.2），在不切换到前台的独立 Win32 桌面测量。
 入口是基准驱动经正常启动器发请求，不启动托盘，不模拟 Explorer 空格。
-每轮预览进程冷启动，素材文件缓存预热。
+每轮预览进程冷启动，素材文件缓存预热；驱动的衍生图缓存仅在该轮观测结束后清空，不干预关闭后的内存读数。
+
+下载 `FlashPeek-Benchmark-Observations`：`refs.json` 记录候选 SHA，构建或观测失败时也会保留已生成的日志和数据。
+成功的 smoke 应在 `observations.jsonl` 中包含 PNG、PDF 各一条 `verified: true` 的记录，
+各有 0 / 1 / 3 / 15 秒四个采样点，末尾清理记录无残留进程和会话。
 
 ## 读数口径
 
