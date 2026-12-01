@@ -128,6 +128,7 @@ internal sealed partial class PreviewRequest : IDisposable
             var playback = MediaWorker.PlaybackKind(ext);
             bool zip = ext == "zip";
             bool archive = PreviewOverview.IsArchive(ext);
+            bool graphviz = archiveName == null && IsGraphviz(ext);
             bool sqlite = archiveName == null && PreviewSqlite.Supports(ext);
             bool notebook = archiveName == null && ext == "ipynb";
             bool office = PreviewOffice.Supports(ext), readingCatalog = false;
@@ -145,8 +146,8 @@ internal sealed partial class PreviewRequest : IDisposable
             {
                 if (inaccessible) throw new UnauthorizedAccessException();
                 var attributes = initial;
-                bool binary = mode != null || archive || office || sqlite || notebook || playback != null;
-                bool unsupported = !binary && !TextExtensions.Contains(ext) && !TextNames.Contains(name);
+                bool readOnlyLane = mode != null || archive || office || sqlite || notebook || graphviz || playback != null;
+                bool unsupported = !readOnlyLane && !TextExtensions.Contains(ext) && !TextNames.Contains(name);
                 const FileAttributes unsafeLeaf = FileAttributes.Device | FileAttributes.ReparsePoint;
                 bool redirected = (attributes & (Cloud | unsafeLeaf)) == 0 && PreviewEdit.IsRedirected(source);
                 if ((attributes & Cloud) != 0) failure = "cloud-only";
@@ -165,13 +166,13 @@ internal sealed partial class PreviewRequest : IDisposable
                     failure = "unsupported-type";
                 else
                 {
-                    var editMode = binary || unsupported ? null : PreviewEdit.Mode(name, ext);
+                    var editMode = readOnlyLane || unsupported ? null : PreviewEdit.Mode(name, ext);
                     bool permitEdit = !redirected && !readOnly && editMode != null;
                     bool writable = false;
                     using (var pins = redirected ? null : PreviewOverview.PinParents(source))
                     using (var linked = redirected ? PreviewLinkedFile.TryOpen(source) : null)
                     using (var direct = redirected ? null :
-                        binary ? PreviewLinkedFile.OpenLocal(source, FileAccess.Read, FileShare.Read) :
+                        readOnlyLane ? PreviewLinkedFile.OpenLocal(source, FileAccess.Read, FileShare.Read) :
                             PreviewEdit.OpenText(source, permitEdit, out writable))
                     {
                         if (!current()) return null;
@@ -195,6 +196,7 @@ internal sealed partial class PreviewRequest : IDisposable
                         }
                         if (!safe) failure = "file-unavailable";
                         else if (unsupported) failure = "unsupported-type";
+                        else if (graphviz) failure = StageGraphviz(stream, version.Length, ext, data);
                         else if (notebook)
                         {
                             // Stage the same immutable input as a v1 host. Never use the text/edit lane.
@@ -614,6 +616,18 @@ internal sealed partial class PreviewRequest : IDisposable
         return value >= 32 && value <= 126 || value == '\t' || value == '\r' || value == '\n';
     }
 
+    private static bool DetectUtf16Lane(byte[] bytes, int count, out bool bigEndian)
+    {
+        int little = 0, big = 0, pairs = Math.Min(count / 2, 512);
+        for (int i = 0; i < pairs * 2; i += 2)
+        {
+            if (AsciiTextByte(bytes[i]) && bytes[i + 1] == 0) little++;
+            if (AsciiTextByte(bytes[i + 1]) && bytes[i] == 0) big++;
+        }
+        bigEndian = big != 0;
+        return (little == 0 || big == 0) && Math.Max(little, big) >= Math.Max(2, pairs / 3);
+    }
+
     private static bool IsAscii(char[] chars, int length)
     {
         for (int i = 0; i < length; i++)
@@ -663,16 +677,11 @@ internal sealed partial class PreviewRequest : IDisposable
         else if (bom == 0 && count >= 4 && (truncated || count % 2 == 0))
         {
             // Only infer BOM-less UTF-16 from a consistent ASCII/NUL byte lane.
-            int little = 0, big = 0, pairs = Math.Min(count / 2, 512);
-            for (int i = 0; i < pairs * 2; i += 2)
+            bool bigEndian;
+            if (DetectUtf16Lane(bytes, count, out bigEndian))
             {
-                if (AsciiTextByte(bytes[i]) && bytes[i + 1] == 0) little++;
-                if (AsciiTextByte(bytes[i + 1]) && bytes[i] == 0) big++;
-            }
-            if ((little == 0 || big == 0) && Math.Max(little, big) >= Math.Max(2, pairs / 3))
-            {
-                encodingName = big == 0 ? "utf-16le" : "utf-16be";
-                encoding = new UnicodeEncoding(big != 0, false, true);
+                encodingName = bigEndian ? "utf-16be" : "utf-16le";
+                encoding = new UnicodeEncoding(bigEndian, false, true);
             }
         }
         bool probe = sample > count && bom == 0 && encoding == Utf8 &&

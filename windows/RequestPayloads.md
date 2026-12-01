@@ -16,6 +16,12 @@ When the bundled broker advertises a direction in `navigable`, it means the comm
 
 In addition to `name`, `size`, `zh`, and `openable`, send exactly one content form. These forms are never editable.
 
+## Graphviz source
+
+For top-level `.dot` and `.gv` filenames (case insensitive), send standard text fields `{ body, ext, encoding, truncated }`. The filename identifies Graphviz; do not send a format tag. `ext` is lowercase without the dot, `size` is the original byte length, and `body` is inert decoded source (not SVG). Omit `editable`, `saveMode` and `textPaging`. Do not run a process or resolve anything referenced by the source.
+
+Read at most 64 KiB from the original and keep the decoded source at most 64 KiB when encoded as UTF-8. Accept strict UTF-8 (with or without BOM), UTF-16 with a BOM or a consistent ASCII/NUL byte lane, and BOM-marked UTF-32. Do not include the BOM in `body` or split a character at the boundary. Set `truncated: true` if either byte limit clips the source; show that body as a read-only excerpt and do not parse it. Invalid UTF or binary input uses the existing `invalid-text` notice. External hosts use the same read-only payload as Explorer and CLI.
+
 ## Folder and archive overview
 
 Use `overview: { kind, files, folders, total, bytes, packedBytes, compression, truncated, timedOut, listLimited, skipped, entries }`. Sizes are nonnegative safe integer bytes; counts are nonnegative integers and `total = files + folders`.
