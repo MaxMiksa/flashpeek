@@ -19,6 +19,221 @@ internal static partial class RequestTests
     private static Dictionary<string, object> At(ArrayList items, int index)
     { return (Dictionary<string, object>)items[index]; }
 
+    // Fixture writer only. Use UTF-16 for paths and explicitly NUL-terminated UTF-8 for SQL.
+    private sealed class SqliteFixture : IDisposable
+    {
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        private static extern int sqlite3_open16([MarshalAs(UnmanagedType.LPWStr)] string path, out IntPtr db);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        private static extern int sqlite3_exec(IntPtr db, byte[] sql, IntPtr callback, IntPtr context, IntPtr error);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        private static extern int sqlite3_close(IntPtr db);
+
+        private IntPtr db;
+
+        internal SqliteFixture(string path)
+        {
+            int status = sqlite3_open16(path, out db);
+            if (status == 0) return;
+            Dispose();
+            throw new InvalidOperationException("Cannot open SQLite fixture: " + status + " (" + path + ")");
+        }
+
+        internal void Exec(string sql)
+        {
+            int status = sqlite3_exec(db, Encoding.UTF8.GetBytes(sql + "\0"), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            Require(status == 0, "SQLite fixture SQL failed (" + status + "): " + sql);
+        }
+
+        public void Dispose()
+        {
+            if (db == IntPtr.Zero) return;
+            int status = sqlite3_close(db);
+            db = IntPtr.Zero;
+            Require(status == 0, "SQLite fixture closes: " + status);
+        }
+    }
+
+    private static PreviewRequest StageSqlite(string path, string root, bool cli)
+    {
+        var request = PreviewRequest.Stage(path, root, strictAccess: cli, cliActions: cli, sessionParts: true);
+        Require(request != null, "SQLite request publishes (" + (cli ? "CLI" : "Explorer") + ")");
+        return request;
+    }
+
+    private static Dictionary<string, object> ReadSqliteTablePart(PreviewRequest request,
+        Dictionary<string, object> offer, int revision, int index, string status = "ok")
+    {
+        const string operation = "sqlite-table", result = "part-sqlite-table-result.json";
+        if (request.Has(result)) File.Delete(Path.Combine(Path.GetDirectoryName(request.RequestPath), result));
+        WriteSessionFile(request, "part-sqlite-table.json", new JavaScriptSerializer().Serialize(new {
+            session = offer["session"], generation = offer["generation"], operation, revision, index
+        }));
+        request.CheckContentActions(() => true);
+        Require(System.Threading.SpinWait.SpinUntil(() => request.Has(result), 4000),
+            "SQLite mailbox publishes a response for index " + index);
+        var reply = ReadSessionFile(request, result);
+        Require(Object.Equals(reply["status"], status) && Object.Equals(reply["operation"], operation) &&
+            Object.Equals(reply["session"], offer["session"]) && Object.Equals(reply["generation"], offer["generation"]) &&
+            Object.Equals(reply["revision"], revision) && Object.Equals(reply["index"], index),
+            "SQLite mailbox acknowledges table index " + index + " with " + status + " (got " + reply["status"] + ")");
+        return ObjectAt(reply, "value");
+    }
+
+    private static void CheckSqlite(string fixture, string root)
+    {
+        string sources = Directory.CreateDirectory(Path.Combine(fixture, "sqlite-fixtures")).FullName;
+        string path = Path.Combine(sources, "预览.db");
+        const string firstName = "a\"表", bulkName = "m \"select";
+        string emptyName = "z_empty_" + new string('z', 160);
+        string longText = new string('长', 240), longName = "label_" + new string('n', 160);
+        string longType = "TYPE_" + new string('T', 160);
+        using (var db = new SqliteFixture(path))
+        {
+            db.Exec("PRAGMA journal_mode=DELETE; BEGIN;");
+            db.Exec("CREATE TABLE " + emptyName + " (unused TEXT);");
+            db.Exec("CREATE TABLE \"m \"\"select\" (seq INTEGER PRIMARY KEY, " + longName + " " + longType + ", " +
+                String.Join(", ", Enumerable.Range(1, 16).Select(i => "extra" + i + " TEXT")) + ");");
+            db.Exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<201) " +
+                "INSERT INTO \"m \"\"select\" (seq, " + longName + ") SELECT i, 'bulk' FROM n;");
+            db.Exec("CREATE TABLE \"a\"\"表\" (id INTEGER PRIMARY KEY AUTOINCREMENT, \"数\"\"值\" REAL, " +
+                "derived TEXT GENERATED ALWAYS AS (memo || '!') VIRTUAL, memo TEXT, bytes BLOB, missing TEXT, " +
+                "stored INTEGER GENERATED ALWAYS AS (id % 10) STORED);");
+            db.Exec("INSERT INTO \"a\"\"表\" (id, \"数\"\"值\", memo, bytes) VALUES " +
+                "(9223372036854775807, 1.25, '" + longText + "', zeroblob(257));");
+            db.Exec("CREATE VIEW a_view AS SELECT * FROM \"a\"\"表\"; CREATE VIRTUAL TABLE a_search USING fts4(body); COMMIT;");
+        }
+
+        var original = File.ReadAllBytes(path);
+        var stamp = File.GetLastWriteTimeUtc(path);
+        var attributes = File.GetAttributes(path);
+        foreach (bool cli in new[] { false, true })
+        {
+            // Explorer reads a writable database without modifying it; CLI must also work
+            // when the source has Windows' read-only attribute, without a CLI read-only override.
+            var expectedAttributes = cli ? attributes | FileAttributes.ReadOnly : attributes;
+            File.SetAttributes(path, expectedAttributes);
+            try
+            {
+                using (var request = StageSqlite(path, root, cli))
+                {
+                    var data = ReadSessionFile(request, "request.previewreq");
+                    Require(data.ContainsKey("sqlite") && !data.ContainsKey("notice") && !data.ContainsKey("body") &&
+                        !data.ContainsKey("editable") && !data.ContainsKey("saveMode"), "SQLite stages a read-only preview");
+                    var sqlite = ObjectAt(data, "sqlite");
+                    var tables = (ArrayList)sqlite["tables"];
+                    Require(tables.Count == 3 && Object.Equals(tables[0], firstName) && Object.Equals(tables[1], bulkName) &&
+                        tables[2] is string && ((string)tables[2]).Length <= 120 &&
+                        ((string)tables[2]).StartsWith("z_empty_", StringComparison.Ordinal) &&
+                        Object.Equals(sqlite["tablesLimited"], false),
+                        "SQLite sorts user tables and excludes internal, view, virtual and shadow entries");
+                    var first = ObjectAt(sqlite, "first");
+                    var columns = (ArrayList)first["columns"];
+                    Require(columns.Cast<Dictionary<string, object>>().Select(c => c["name"]).SequenceEqual(
+                        new[] { "id", "数\"值", "memo", "bytes", "missing" }) &&
+                        columns.Cast<Dictionary<string, object>>().Select(c => c["type"]).SequenceEqual(
+                        new[] { "INTEGER", "REAL", "TEXT", "BLOB", "TEXT" }),
+                        "SQLite first table is alphabetical; quoted columns survive and generated columns are excluded");
+                    var row = (ArrayList)((ArrayList)first["rows"]).Cast<object>().Single();
+                    Require(row.Count == 5 && Object.Equals(row[0], "9223372036854775807") &&
+                        Object.Equals(row[1], "1.25") && row[2] is string && ((string)row[2]).Length <= 96 &&
+                        ((string)row[2]).StartsWith("长长", StringComparison.Ordinal) &&
+                        ((string)row[2]).EndsWith("…", StringComparison.Ordinal) &&
+                        Object.Equals(row[3], 257) && row[4] == null &&
+                        Object.Equals(first["rowsLimited"], false) && Object.Equals(first["columnsLimited"], true),
+                        "SQLite preserves numeric strings, bounds Unicode text, and represents blobs by byte count and NULL by null");
+
+                    var offer = ObjectAt(data, "sessionParts");
+                    Require(Object.Equals(offer["version"], 1) && Object.Equals(offer["generation"], 1) &&
+                        Object.Equals(offer["session"], Path.GetFileName(Path.GetDirectoryName(request.RequestPath))) &&
+                        Object.Equals(offer["kind"], "sqlite"),
+                        "SQLite offers the v1 mailbox for its own session");
+                    WriteSessionFile(request, "ready", "");
+                    var bulk = ReadSqliteTablePart(request, offer, 1, 1);
+                    columns = (ArrayList)bulk["columns"];
+                    var rows = (ArrayList)bulk["rows"];
+                    Require(columns.Count == 16 && rows.Count == 200 && Object.Equals(bulk["columnsLimited"], true) &&
+                        Object.Equals(bulk["rowsLimited"], true) && rows.Cast<ArrayList>().All(r => r.Count == 16),
+                        "SQLite clips a wide, long table to 16 columns and 200 rows");
+                    string name = (string)At(columns, 1)["name"], type = (string)At(columns, 1)["type"];
+                    Require(Object.Equals(At(columns, 0)["name"], "seq") && name.Length <= 120 && type.Length <= 120 &&
+                        name.StartsWith("label_", StringComparison.Ordinal) && type.StartsWith("TYPE_", StringComparison.Ordinal) &&
+                        rows.Cast<ArrayList>().All(r => r[0] is string && Object.Equals(r[1], "bulk")),
+                        "SQLite switches to the quoted table's own bounded schema and data");
+
+                    var empty = ReadSqliteTablePart(request, offer, 2, 2);
+                    Require(Object.Equals(At((ArrayList)empty["columns"], 0)["name"], "unused") && ((ArrayList)empty["rows"]).Count == 0 &&
+                        Object.Equals(empty["rowsLimited"], false) && Object.Equals(empty["columnsLimited"], false),
+                        "SQLite empty table still exposes its schema");
+                    var again = ReadSqliteTablePart(request, offer, 3, 0);
+                    var firstRow = (ArrayList)((ArrayList)again["rows"])[0];
+                    Require(Object.Equals(At((ArrayList)again["columns"], 0)["name"], "id") &&
+                        firstRow.Cast<object>().SequenceEqual(row.Cast<object>()),
+                        "SQLite index zero returns to the staged first table");
+                    Require(Directory.GetFileSystemEntries(sources).SequenceEqual(new[] { path }),
+                        "SQLite creates no journal, WAL, SHM or other sidecar during preview");
+                }
+                Require(Directory.GetFileSystemEntries(sources).SequenceEqual(new[] { path }) &&
+                    File.GetLastWriteTimeUtc(path) == stamp && File.GetAttributes(path) == expectedAttributes &&
+                    File.ReadAllBytes(path).SequenceEqual(original), "SQLite leaves source bytes, timestamp and attributes intact");
+            }
+            finally { File.SetAttributes(path, attributes); }
+        }
+
+        foreach (string extension in new[] { ".sqlite", ".sqlite3" })
+        {
+            string copy = Path.Combine(sources, "copy" + extension);
+            File.Copy(path, copy);
+            using (var request = StageSqlite(copy, root, false))
+                Require(ReadSessionFile(request, "request.previewreq").ContainsKey("sqlite"),
+                    "SQLite recognizes " + extension + " with the correct signature");
+        }
+
+        string many = Path.Combine(sources, "many.db");
+        string[] names = Enumerable.Range(100, 129).Select(i => "t" + i).ToArray();
+        using (var db = new SqliteFixture(many))
+            db.Exec("BEGIN;" + String.Concat(names.Reverse().Select(name => "CREATE TABLE " + name + " (n INTEGER);")) + "COMMIT;");
+        using (var request = StageSqlite(many, root, false))
+        {
+            var sqlite = ObjectAt(ReadSessionFile(request, "request.previewreq"), "sqlite");
+            Require(Object.Equals(sqlite["tablesLimited"], true) &&
+                ((ArrayList)sqlite["tables"]).Cast<string>().SequenceEqual(names.Take(128)),
+                "SQLite returns at most the first 128 alphabetically sorted user tables");
+        }
+
+        using (var request = StageSqlite(path, root, false))
+        {
+            var offer = ObjectAt(ReadSessionFile(request, "request.previewreq"), "sessionParts");
+            WriteSessionFile(request, "ready", "");
+            File.SetLastWriteTimeUtc(path, stamp.AddMinutes(-5));
+            Require(ReadSqliteTablePart(request, offer, 1, 1, "failed") == null,
+                "SQLite will not read a part from a changed source snapshot");
+        }
+
+        string other = Path.Combine(sources, "not-sqlite.db"), corrupt = Path.Combine(sources, "corrupt.db");
+        File.WriteAllBytes(other, new byte[] { 0, 1, 0xff, 0, 0xfa, 0x15, 0x83, 0x22, 0, 0, 0x36, 0x19, 0, 0, 0, 0 });
+        byte[] header = new byte[4096];
+        Encoding.ASCII.GetBytes("SQLite format 3\0").CopyTo(header, 0);
+        header[17] = 3; // Invalid page size despite a recognizable SQLite signature.
+        File.WriteAllBytes(corrupt, header);
+        using (var locker = new SqliteFixture(path))
+        {
+            // A SQLite lock leaves the raw header readable, unlike FileShare.None.
+            locker.Exec("BEGIN EXCLUSIVE;");
+            foreach (bool cli in new[] { false, true })
+            {
+                using (var request = StageSqlite(other, root, cli))
+                    RequireNotice(ReadSessionFile(request, "request.previewreq"), "unsupported", "unsupported-type");
+                foreach (string unavailable in new[] { corrupt, path })
+                    using (var request = StageSqlite(unavailable, root, cli))
+                        RequireNotice(ReadSessionFile(request, "request.previewreq"), "failed", "sqlite-unavailable");
+            }
+            locker.Exec("ROLLBACK;");
+        }
+    }
+
     private static Dictionary<string, object> Chunk(PreviewRequest request, int revision, string action, long? offset = null)
     {
         WriteSessionFile(request, "text-chunk.json", "{\"revision\":" + revision + ",\"action\":\"" + action + "\"" +

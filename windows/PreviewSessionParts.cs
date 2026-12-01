@@ -15,6 +15,7 @@ internal sealed partial class PreviewRequest
     private static readonly string[] PdfOperations = { "pdf-page", "pdf-text", "pdf-thumbnail" };
     private static readonly string[] OfficeOperations = { "office-slide", "office-sheet", "office-doc" };
     private static readonly string[] MediaOperations = { "media-playback" };
+    private static readonly string[] SqliteOperations = { "sqlite-table" };
     private sealed class PartLane
     {
         internal string Operation;
@@ -166,6 +167,7 @@ internal sealed partial class PreviewRequest
                         value = RequestOfficePart(operation, job.Index, live);
                     }
                     else if (operation == "media-playback") value = RequestMediaPart(operation, job.Index, live);
+                    else if (operation == "sqlite-table") value = RequestSqlitePart(job.Index, live);
                     else if (operation.StartsWith("pdf-", StringComparison.Ordinal)) value = RequestPdfPart(operation, job.Index, live);
                     else value = RequestFolderPart(Original, directory, operation, job.Index, live);
                 }
@@ -234,7 +236,7 @@ internal sealed partial class PreviewRequest
 
     private void CleanPartMarkers()
     {
-        foreach (var operations in new[] { FolderOperations, PdfOperations, OfficeOperations, MediaOperations })
+        foreach (var operations in new[] { FolderOperations, PdfOperations, OfficeOperations, MediaOperations, SqliteOperations })
             foreach (var op in operations)
                 foreach (var suffix in new[] { ".tmp", ".json", ".work", "-result.tmp", "-result.json" })
                     File.Delete(Path.Combine(directory, "part-" + op + suffix));

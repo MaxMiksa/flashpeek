@@ -19,6 +19,7 @@ import { noticeReason, readOnlyLabel } from "./preview-notice";
 import { boundedJson, notifyRequestChange, optionalStat, publishReady, requestCancelled, requestChanges, requestOperation, saveReply, waitForRequest, writePinned } from "./request-files";
 import { ChromeTextButton, PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
 import { SourceChangeNotice } from "./ui/SourceChangeNotice";
+import { SqlitePreview } from "./ui/SqlitePreview";
 import type { OutlineAction } from "./ui/PreviewChrome";
 import type { ImageViewPosition } from "./ui/ImagePreview";
 import type { MediaViewPosition } from "./ui/MediaPreview";
@@ -123,6 +124,12 @@ function previewFrame(...[base,current,work,minimum,factor]:Parameters<typeof ce
 function openingContent(f:Item, headerPinned:boolean, table?:ReturnType<typeof parseDelimited>):Parameters<typeof previewWindowSize>[0] {
   const header = headerPinned ? chrome.height : 0;
   if (f.notice) return {notice:true};
+  if (f.sqlite) {
+    const table = f.sqlite.first;
+    const panel = gridPanel(table?.columns.length ?? 0,table?.rows.length ?? 0,new Map(),false);
+    return {panel:{width:Math.max(400,panel.width + (f.sqlite.tables.length > 1 ? 152 : 0)),
+      height:Math.max(220,panel.height + chrome.control)}};
+  }
   if (f.overview) return {panel:{width:630,height:Math.min(520,136 + f.overview.entries.length * 32)}};
   if (f.media) return f.media.kind === "audio" ? {panel:{width:460,height:300}} :
     {width:f.media.width,height:f.media.height,footer:96 + header};
@@ -1431,6 +1438,8 @@ function App() {
           <ChromeTextButton label={f.zh ? "尾部" : "Tail"} disabled={chunkBusy() || chunkChanged()} onPress={() => void changeChunk("tail")}/>
         </View>}</If>
         {f.notice ? <PreviewStatus name={f.name} size={sizeLabel(f.size)} reason={noticeReason(f.notice, f.zh)} detail={f.noticeDetail}/> :
+          f.sqlite ? <SqlitePreview content={f.sqlite} request={f.request} zh={f.zh} scale={scale()} headerInset={headerInset()}
+            openingSize={openingSize} onActionFocus={actionFocused.set}/> :
           f.overview ? <OverviewPreview headerInset={headerInset()} railWidth={railWidth()} onSidebar={sidebarChanged}
             onEntry={entry => {
               if (item() !== f) return;

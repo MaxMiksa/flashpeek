@@ -151,6 +151,7 @@ internal static partial class RequestTests
             File.WriteAllText(md, "# 中文 😀\r\n\r\nHello", Encoding.UTF8);
             CheckCli(fixtures, md, worker);
             CatalogTests.Run(fixtures, root);
+            CheckSqlite(fixtures, root);
             using (var request = PreviewRequest.Stage(md, root))
             {
                 var data = ReadRequest(root);

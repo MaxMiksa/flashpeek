@@ -63,6 +63,7 @@ const reasons = {
   "folder-limit": ["The complete folder listing exceeds the temporary index limit.", "完整目录清单超出临时索引上限。"],
   "archive-limit": ["This archive’s entry list exceeds the preview limit.", "此压缩包的条目清单超出预览上限。"],
   "invalid-office": ["This Office document is damaged or isn’t valid Open XML.", "此 Office 文档已损坏，或不是有效的 Open XML 文件。"],
+  "sqlite-unavailable": ["This SQLite database couldn’t be read safely. It may be damaged, locked, or awaiting recovery.", "无法安全读取此 SQLite 数据库。它可能已损坏、被锁定或需要恢复。"],
   "office-protected": ["This Office document is password-protected or uses a legacy binary format.", "此 Office 文档受密码保护，或使用旧版二进制格式。"],
   "office-legacy": ["Couldn’t read text from this file. Try saving a copy as DOCX, XLSX, or PPTX.", "无法读取此文件中的文本。可尝试另存为 DOCX、XLSX 或 PPTX。"],
   "office-limit": ["This Office document exceeds the safe preview limit.", "此 Office 文档超出安全预览上限。"],
