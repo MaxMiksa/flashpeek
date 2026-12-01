@@ -143,6 +143,7 @@ internal unsafe sealed class PreviewRequestHost
     {
         Input deferred = null, lastSpace = null;
         long deferredDue = 0, lastSpaceAt = 0;
+        PreviewRequest.ChildServicesDrained += Wake;
         try
         {
             while (!stop.WaitOne(0))
@@ -187,7 +188,7 @@ internal unsafe sealed class PreviewRequestHost
                 if (active == null && pending == null && recycling == null && deferred == null && comparisons.Count == 0)
                 {
                     // The native listener handles a gesture racing this exit.
-                    if (Volatile.Read(ref shared->Resident) != 0)
+                    if (Volatile.Read(ref shared->Resident) != 0 || PreviewRequest.HasChildServices)
                     {
                         images.ClearIdleCache();
                         if (WaitHandle.WaitAny(signals) == 0) return;
@@ -212,6 +213,7 @@ internal unsafe sealed class PreviewRequestHost
         }
         finally
         {
+            PreviewRequest.ChildServicesDrained -= Wake;
             DismissView = IntPtr.Zero;
             if (pending != null) DropPending();
             if (active != null) active.Dispose();

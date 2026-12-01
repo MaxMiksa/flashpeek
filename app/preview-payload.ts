@@ -30,6 +30,7 @@ export type Item = {
   editable?: boolean; saveMode?: "manual"; notice?: Notice; noticeDetail?: string;
   readOnlyReason?: ReadOnlyReason; encoding?: string; visualSource?: VisualSource; locatable?: boolean;
   fileActionHost?: number;
+  childWindow?: "markdown" | "folder";
   navigable?: Navigable; explorerSelection?: ExplorerSelection; reloadable?: true; supersedes?: string;
   sourceChanges?: true;
   textPaging?: TextPaging; videoFrame?: true; font?: FontSpecimen;
@@ -142,6 +143,9 @@ export async function previewPayload(value: unknown, request: string, supersedes
     throw Error("Missing SQLite table session");
   const explorerSelection = explorerSelectionFrom(data.explorerSelection, request, nested);
   const next: Item = { ...data, request, readOnlyReason, saveMode: manual ? "manual" : undefined,
+    childWindow:!nested && (data.childWindow === "folder" && data.overview?.kind === "folder" ||
+      data.childWindow === "markdown" && typeof data.body === "string" && !isOfficeMarkdown(data) && !data.textPaging)
+      ? data.childWindow : undefined,
     sessionParts, officeParts: sessionParts?.kind === "office" ? directory : undefined,
     zh:data.zh === true, openable:!nested && data.openable === true,
     // Omission keeps the legacy Open/Locate action (and its "open" reply).

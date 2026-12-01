@@ -67,6 +67,7 @@ export async function boundedJson(file: string, maxBytes: number, current = () =
 }
 
 const operations = {
+  "child-open":[22000,256],
   "archive-entry":[12000, 4096], navigate:[9000, 4096], reload:[9000, 4096],
   "text-chunk":[4500, 1024 * 1024], "video-frame":[7000, 4096], "pdf-page":[3800, 1024],
 } as const;

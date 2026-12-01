@@ -65,3 +65,15 @@ Commands share the PDF revision and atomic publication rules. Use a single outst
 - **Archive:** The existing selected entry response may also contain `previewRequest`, a sibling UUID with a complete standard `request.previewreq`. Prefer that nested request for PDF, Office, and local playback; the parent keeps it alive until another entry succeeds or the archive closes. Mark the nested request `ready` in order to use its content operations. It is read-only and can never open the underlying extracted file.
 - **RAW and fonts:** RAW returns a normal raster or `raw-preview-unavailable` with `noticeDetail`. Fonts return a normal raster with `font: { name, family, weight, style, hasCjk }` when enabled, or an unsupported `font-preview-disabled` notice by default. `hasCjk: false` indicates the Chinese specimen is not rendered in the selected font.
 - **Window routing:** `--new-window` requests an independent runner. A presented viewer may atomically publish `pinned` containing its runner's decimal PID and remove it on unpin. `isolated` is launcher-owned and records which runner serves its UUID. Neither marker authorizes any access to the original path.
+
+**Opening a child window (optional).** A source-owning broker may offer
+`childWindow: "folder" | "markdown"`. On an explicit click the viewer sends
+`child-open.json` with `{revision,index,name}` (zero-based catalog index, not
+the sorted display position) or `{revision,href}`. The host publishes
+`child-open-result.json` with the same revision and `status: "opened" | "failed"`.
+This mailbox is not navigation: neither success nor failure supersedes the parent.
+The Windows broker checks a folder row against the live directory identity and
+its prefix/index, or a Markdown destination against the verified source and its
+containing directory tree. It neither follows redirects nor opens targets through
+the shell. Web links and same-document anchors do not enter this mailbox.
+Archive entries retain their existing inline protocol.

@@ -19,7 +19,7 @@ internal sealed partial class PreviewRequest
         using (var pin = PreviewOverview.Pin(source))
         {
             var first = PreviewOverview.FirstFolder(source, current);
-            var lease = new FolderLease(PreviewOverview.DirectoryIdentity(pin), PreviewOverview.DirectoryIdentity(staging));
+            var lease = new FolderLease(PreviewOverview.DirectoryIdentity(pin), PreviewOverview.DirectoryIdentity(staging), first.entries);
             if (Interlocked.CompareExchange(ref folderLease, lease, null) != null)
                 throw new InvalidOperationException("Folder already prepared.");
             if (!current() || Thread.VolatileRead(ref folderReleased) != 0)
@@ -62,8 +62,24 @@ internal sealed partial class PreviewRequest
         private PreviewOverview.Summary stats;
         private Dictionary<string, PreviewOverview.Row> sizes;
 
-        internal FolderLease(PreviewEdit.Version source, PreviewEdit.Version staging)
-        { identity = source; stagingIdentity = staging; }
+        private readonly List<PreviewOverview.Row> prefix;
+        internal FolderLease(PreviewEdit.Version source, PreviewEdit.Version staging, List<PreviewOverview.Row> first)
+        { identity = source; stagingIdentity = staging; prefix = first; }
+
+        internal bool MatchesRow(PreviewEdit.Version folder, int index, string name, Func<bool> current)
+        {
+            if (index < 0 || !Same(identity, folder) || closed) return false;
+            if (index < prefix.Count && Selectable(prefix[index], name)) return true;
+            lock (gate)
+            {
+                if (snapshot == null || index >= snapshot.Total || closed || !current()) return false;
+                var page = snapshot.Page(index / PreviewOverview.RowLimit + 1, current);
+                return Selectable(page[index % PreviewOverview.RowLimit], name);
+            }
+        }
+
+        private static bool Selectable(PreviewOverview.Row row, string name)
+        { return !row.link && !row.cloud && row.name == name; }
 
         private static bool Same(PreviewEdit.Version a, PreviewEdit.Version b)
         {
