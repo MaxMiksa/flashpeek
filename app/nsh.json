@@ -2,7 +2,7 @@
   "name": "FlashPeek",
   "id": "dev.flashpeek.windows.v2",
   "dataDir": "${homeDir}/dev.flashpeek.windows",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "entry": "App.tsx",
   "icon": "../assets/icons/preview-256.png",
   "appearance": "system",
