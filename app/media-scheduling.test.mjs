@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, rm, writeFile, truncate } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile, truncate } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PdfThumbnailQueue, foregroundPage, nextThumbnail } from "./ui/pdf-thumbnail-queue.ts";
@@ -47,6 +47,12 @@ test("a previously rendered visible body wins over a new page render", () => {
   assert.equal(nextThumbnail([2,3,4,5], p => p !== 3, p => p === 3 || p === 5),5);
   assert.equal(nextThumbnail([2,3], () => true, () => false),2);
   assert.equal(nextThumbnail([2,3], () => false, () => true),undefined);
+});
+
+test("the first static image has no fade; animation posters still respect reduced motion", async () => {
+  const view = await readFile(new URL("./ui/ImagePreview.tsx", import.meta.url), "utf8");
+  assert.match(view, /<Image src=\{props\.src\}\s+fadeDuration=\{props\.animated && !reduceMotion\(\) \? motion\.reveal : 0\}/);
+  assert.match(view, /<Image src=\{props\.animated!\}\s+fadeDuration=\{0\}/);
 });
 
 test("still first, transparent surfaces swap only on animation load, and failures never loop", () => {
