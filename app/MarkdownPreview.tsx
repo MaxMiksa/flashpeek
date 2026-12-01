@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, effect, keymap, Image, List, reduceMotion, Scroll, signal, Text, View } from "nsh";
+import { batch, cleanup, computed, effect, keymap, Image, List, openUrl, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import type { Bounds, ListRef, ScrollEvent, ViewRef } from "nsh";
 import { Button, Editor, TextView } from "nsh/base";
 import type { EditorRef, TextViewCustomNode, TextViewImage, TextViewStyles, TextViewTable } from "nsh/base";
@@ -108,6 +108,7 @@ function PlainBlock(props: { readText: () => string; onFailure: () => void; scal
 }
 
 type PreviewProps = { keyboard?:()=>boolean; headerInset?:number; railWidth?:number; onSidebar?:(width:number, restoring?:boolean) => void; body: string; styles: TextViewStyles; office?: boolean; workbook?: boolean; worksheets?:Worksheet[]; zh: boolean;
+  onFileLink?:(url:string) => void;
   openingSize: Bounds["size"]; scale:number; request:string;
   officeImages?:OfficeImage[]; officeSheets?:OfficeSheet[]; officeSlides?:OfficeSlide[];
   officeParts?:OfficeDirectory; onOfficeBody?:(body:string) => void;
@@ -169,7 +170,13 @@ function ReadingPreview(props: PreviewProps) {
       style={{width:zoom(width),maxWidth:"100%",aspectRatio:width / height,objectFit:"contain"}}/>;
   }
   const first = seed ? {text:"",complete:false,plain:false} : firstMarkdownFrame(source, props.openingSize.height, props.scale);
-  const links = props.office ? "report" : "open";
+  // Only a host that owns the source can resolve document-local file links.
+  // Do not resolve targets against a staging directory or shell-open local paths.
+  const linkPress = !props.office && props.onFileLink ? ({url}:{url:string}) => {
+    if (/^https?:\/\//i.test(url)) void openUrl(url).catch(() => {});
+    else if (url && !url.startsWith("#")) props.onFileLink?.(url);
+  } : undefined;
+  const links = props.office || linkPress ? "report" : "open";
   const mode = signal<"first" | "short" | "source" | "formatted">(seed ? "formatted" : "first");
   const shortDocument = signal<ReturnType<typeof TextView.parse> | undefined>(undefined);
   const sections = signal<Section[]>(seed?.sections ?? []);
@@ -478,7 +485,8 @@ function ReadingPreview(props: PreviewProps) {
         contentStyle={{...stack,paddingTop:(props.headerInset ?? chrome.height) + zoom(space.sm),paddingBottom:zoom(space.reading),paddingHorizontal:zoom(readingInset),alignItems:"center"}}>
         <TextView markdown={document ? undefined : body} document={document}
           options={props.office ? officeOptions : {...markdownOptions,math:false}}
-          links={current === "short" || first.complete ? links : "report"} selectable style={column}
+          links={current === "short" || first.complete ? links : "report"}
+          onLinkPress={current === "short" || first.complete ? linkPress : undefined} selectable style={column}
           styles={styles()} renderCustom={document ? renderCustom : undefined}
           renderImage={images ? renderImage : undefined} onLayout={ready}/>
       </Scroll>;
@@ -500,7 +508,7 @@ function ReadingPreview(props: PreviewProps) {
           style={{height:listPaddingBottom(),pointerEvents:"none"}}/>}>
         {(section,index) => <View testID={`markdown-section-${index()}`} style={{...stack,alignItems:"center",paddingHorizontal:zoom(readingInset),paddingTop:zoom(section().inset)}}
           onLayout={readingPosition || outline().length ? ({bounds}) => recordRow(section(),index(),bounds.size.height) : undefined}>
-          <TextView document={section().document} links={links} selectable style={column}
+          <TextView document={section().document} links={links} onLinkPress={linkPress} selectable style={column}
             styles={styles()} renderCustom={renderCustom} renderImage={images ? renderImage : undefined}/>
         </View>}
       </List>
