@@ -32,7 +32,7 @@
 ## Why FlashPeek
 
 - **Instant & lightweight** — Opens in ~38 ms in default *Instant resident* mode. Choose *Low-memory* (≤ 10 MB idle after standby) or opt into *Smart mode*, which prewarms when File Explorer comes to the foreground.
-- **Zero-dependency formats** — Built-in rendering for Markdown (with offline math & Mermaid), code, Office documents, PDF, images, audio/video, folders, and archives — no Office, WPS, or plugin packs required.
+- **Zero-dependency formats** — Built-in rendering for Markdown (with offline math & Mermaid), code, SQLite databases, Jupyter notebooks, Office documents, PDF, images, audio/video, folders, and archives — no Office, WPS, or plugin packs required.
 - **Edit in place, safely** — Press `Ctrl+E` or click editable text to make quick changes without launching a separate editor, with syntax-checked autosave, `Ctrl+S` manual save for code, and on-disk conflict protection.
 - **Consistent everywhere** — File Explorer (`Space`), CLI (`flashpeek`), and external apps via the [host protocol](docs/host-protocol.md) share the exact same viewer, rules, and interactions.
 
@@ -55,7 +55,7 @@ Download the latest build from [**GitHub Releases**](https://github.com/MaxMiksa
 
 Select multiple local files in File Explorer and press **`Space`** to start at the focused file. Use **`←` / `→`** or the top-bar buttons to cycle through the selected files in view order. Use **`Alt+←` / `Alt+→`** when arrows page or seek within the preview, and save any edits before switching.
 
-> If another previewer also binds plain **Space**, exit it or change its shortcut first. FlashPeek never replaces the built-in Explorer preview pane and ignores file dialogs, search boxes, and rename fields.
+> If Space conflicts with another tool, use the FlashPeek tray menu to choose a shortcut such as F8, pause or resume the listener, or reset to Space. File dialogs, search boxes, and rename fields do not trigger previews.
 
 <details>
 <summary>Keyboard shortcuts, tray options &amp; updates</summary>
@@ -63,7 +63,7 @@ Select multiple local files in File Explorer and press **`Space`** to start at t
 | Shortcut | Action |
 | :--- | :--- |
 | `Space` / `Esc` | Open or close preview |
-| `←` / `→` or `Alt+←` / `Alt+→` | Step through neighboring files in the same folder |
+| `←` / `→` or `Alt+←` / `Alt+→` | Cycle within the selection, or step through neighboring files for a single item |
 | `Ctrl+E` | Toggle Markdown Preview / Edit mode |
 | `Ctrl+F` | In-page search (text, Markdown, Office, folders, archives) |
 | `Ctrl+` `+` / `-` / `0` | Scale content and window together |
@@ -86,6 +86,7 @@ Select multiple local files in File Explorer and press **`Space`** to start at t
 | **Markdown, Tables & Code** | Rendered Markdown (offline LaTeX math, Mermaid diagrams, collapsible outline), CSV/TSV aligned tables, UTF-8 / UTF-16 / GBK / GB18030 text (Head/Tail & chunked paging for > 160 KiB files), syntax-highlighted source code |
 | **Office (Read-only)** | `.docx`, `.xlsx` (multi-sheet, styles, merged cells), `.pptx` (slide outline) with zero Office/WPS dependency; bounded text extraction for legacy `.doc` / `.xls` / `.ppt` |
 | **SQLite (Read-only)** | Browse tables in `.sqlite`, `.sqlite3`, and SQLite `.db` files; up to 200 rows and 16 columns per table, with BLOB sizes instead of contents |
+| **Jupyter Notebooks (Read-only)** | Browse Markdown, code, and saved outputs in v4 `.ipynb` files without executing cells |
 | **PDF** | On-demand multi-page rendering, zoom, page jump, collapsible thumbnail sidebar, and per-page selectable text extraction |
 | **Images, Vector & Fonts** | JPEG (up to 50 MP), PNG, WebP, BMP, GIF, ICO, TIFF, SVG, WIC HEIC/AVIF, RAW thumbnails with zoom, pan, 90° rotation, and `Ctrl+C` copy; opt-in `.ttf` / `.otf` font preview |
 | **Audio & Video** | Local playback for MP3, WAV, M4A, FLAC, OGG, AAC, WMA and MP4, M4V, MOV, WebM, MKV with frame stepping (`,` / `.`), frame copy, seek, and volume controls |
@@ -109,7 +110,7 @@ SQLite preview uses Windows' built-in SQLite engine. Close the writing app and c
 
 ## Inline Editing & Safety
 
-Editable UTF-8 files up to 160 KiB can be edited directly across all entry points (unless `--read-only` is passed). If a file changes on disk while you edit, FlashPeek protects your draft and lets you copy or reload instead of overwriting.
+Editable UTF-8 files up to 160 KiB can be edited directly across all entry points (unless `--read-only` is passed). Explorer and CLI automatically reload clean previews, including read-only ones, when the source changes; external hosts can opt into change notifications. If a file changes on disk while you edit, FlashPeek protects your draft and lets you copy or reload instead of overwriting.
 
 - **Markdown reading position** — Switching between Preview and Edit keeps you near the same passage, so you don't have to scroll back to it.
 - **Autosave** — Markdown, plain text, notes, CSV/TSV, and structured configs (`.json`, `.yaml`, `.toml`, `.ini`, etc.). Invalid config syntax is never written to disk.
