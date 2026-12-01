@@ -27,6 +27,7 @@ internal sealed partial class PreviewRequest
                     if (filesOnly && item is DirectoryInfo) continue;
                     var ext = item.Extension.TrimStart('.').ToLowerInvariant();
                     if (!(item is DirectoryInfo) && !TextExtensions.Contains(ext) && !TextNames.Contains(item.Name) &&
+                        !IsGraphviz(ext) &&
                         MediaWorker.Mode(ext) == null && MediaWorker.PlaybackKind(ext) == null &&
                         !PreviewOffice.Supports(ext) && !PreviewOverview.IsArchive(ext)) continue;
                     int order = CompareNames(item.Name, name);

@@ -38,6 +38,29 @@ async function servePart(dir, session, operation, index, value) {
 }
 
 for (const [entry, namespace] of [["Explorer","windows/v2/sessions"], ["CLI","cli/v2/sessions"], ["external host",""]]) {
+  test(entry + ": Graphviz always uses inert DOT source and a locally computed summary", async () => {
+    const request = join("requests",namespace,randomUUID(),"request.previewreq");
+    const body = 'strict digraph { "A" -> B [URL="https://invalid.example"] }';
+    for (const name of ["plan.DOT","plan.gv"]) {
+      const payload = {name,body,size:body.length,ext:"md"};
+      const item = await previewPayload(payload,request);
+      assert.equal(item.editable,false);
+      assert.equal(item.saveMode,undefined);
+      assert.equal(item.ext,"dot");
+      assert.deepEqual(item.graphviz.summary.relations,["A → B"]);
+      for (const extra of [{editable:true},{saveMode:"manual"},{graphviz:{}},{visualSource:{kind:"svg"}}])
+        await assert.rejects(previewPayload({...payload,...extra},request), /Invalid request/);
+      for (const extra of [{truncated:true},{size:65537},{body:"x".repeat(70000)}]) {
+        const limited = await previewPayload({...payload,...extra},request);
+        assert.deepEqual(limited.graphviz.summary,{ok:false,reason:"limit"});
+        assert.ok(limited.body.length <= 4096 && !limited.editable);
+      }
+      const invalid = await previewPayload({...payload,body:"not DOT"},request);
+      assert.deepEqual(invalid.graphviz.summary,{ok:false,reason:"syntax"});
+      assert.equal(invalid.body,"not DOT");
+      assert.equal((await previewPayload({...payload,body:"\u0000"},request)).notice.code,"invalid-text");
+    }
+  });
   test(entry + ": selection scope, reload and save authority are independent", async () => {
     const request = join("requests", namespace, randomUUID(), "request.previewreq");
     const selection = {position:2,count:2};

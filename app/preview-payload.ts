@@ -9,6 +9,7 @@ import { optionalStat } from "./request-files";
 import { partOffer, type PartOffer } from "./session-parts";
 import { officeDirectory, type OfficeDirectory } from "./office-directory";
 import type { inertSvg } from "./visual-source";
+import type { graphvizSource } from "./graphviz.ts";
 import { requireCurrent } from "./load-generation";
 import { checkOfficeAssets } from "./office-assets";
 import { isSqlitePreview, type SqlitePreview } from "./sqlite-preview.ts";
@@ -18,6 +19,7 @@ export type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
   image?: string; width?: number; height?: number; body?: string; ext?: string; truncated?: boolean;
   bodyFormat?: "office-markdown";
+  graphviz?: ReturnType<typeof graphvizSource>["graphviz"];
   notebook?: true; notebookContent?: Notebook;
   imageWidth?: number; imageHeight?: number; poster?: boolean; pageCount?: number; page?: number;
   pdfText?: true; pdfTextPage?: true;
@@ -50,7 +52,10 @@ export async function previewPayload(value: unknown, request: string, supersedes
     data = {...data,media:{...data.media,asset:"media." + ext}};
   }
   const has = (key: keyof Item) => data[key] !== undefined;
+  const dot = typeof data.name === "string" && /\.(?:dot|gv)$/i.test(data.name) && data.overview?.kind !== "folder";
   if (typeof data.name !== "string" || data.name.length > 255 ||
+      has("graphviz") || (dot && ((!has("body") && !has("notice")) || has("visualSource") || has("textPaging") ||
+        has("saveMode") || data.editable === true || (has("truncated") && typeof data.truncated !== "boolean"))) ||
       !validOfficeFields(data) || has("notebookContent") ||
       !Number.isSafeInteger(data.size) || data.size < 0 ||
       Number(has("notice")) + Number(has("image")) + Number(has("body")) + Number(has("overview")) +
@@ -82,6 +87,15 @@ export async function previewPayload(value: unknown, request: string, supersedes
           has("sqlite") ? nested || !/\.(?:sqlite3?|db)$/i.test(data.name) || !isSqlitePreview(data.sqlite) ||
             data.editable === true || has("saveMode") :
           !has("notebook") && (typeof data.body !== "string" || data.body.length > textLimit))) throw Error("Invalid request");
+  if (dot && typeof data.body === "string") {
+    if (/[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f\ufffe\uffff]/.test(data.body)) {
+      data = {...data,body:undefined,notice:{kind:"failed",code:"invalid-text"}};
+    } else {
+      const {graphvizSource} = await import("./graphviz.ts");
+      requireCurrent(current);
+      data = {...data,...graphvizSource(data.body,data.size,!!data.truncated),ext:"dot"};
+    }
+  }
   if (data.notebook || !nested && has("body") && /\.ipynb$/i.test(data.name)) {
     const { parseNotebook, notebookBytes } = await import("./notebook-preview.ts");
     let result:ReturnType<typeof parseNotebook> = {code:"notebook-limit"};
@@ -113,7 +127,7 @@ export async function previewPayload(value: unknown, request: string, supersedes
     data = {...data, body};
   }
   const readOnlyReason = data.notice || data.textPaging ? undefined : readOnlyFrom({...data, encoding:data.encoding?.toLowerCase()});
-  const canEdit = !nested && !data.textPaging && !isOfficeMarkdown(data) && !readOnlyReason && data.visualSource?.kind !== "svg" &&
+  const canEdit = !dot && !nested && !data.textPaging && !isOfficeMarkdown(data) && !readOnlyReason && data.visualSource?.kind !== "svg" &&
     typeof data.body === "string" && !data.truncated;
   const manual = canEdit && data.saveMode === "manual";
   const svg = data.visualSource?.kind === "svg" && !data.truncated ? await import("./visual-source") : undefined;

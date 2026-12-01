@@ -18,6 +18,7 @@ import { interpolatePreviewFrame, nextZoom, physicalZoomKey, previewFrame as cen
 import { noticeReason, readOnlyLabel } from "./preview-notice";
 import { boundedJson, notifyRequestChange, optionalStat, publishReady, requestCancelled, requestChanges, requestOperation, saveReply, waitForRequest, writePinned } from "./request-files";
 import { ChromeTextButton, PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
+import { GraphvizSummary } from "./ui/GraphvizSummary";
 import { SourceChangeNotice } from "./ui/SourceChangeNotice";
 import { SqlitePreview } from "./ui/SqlitePreview";
 import type { OutlineAction } from "./ui/PreviewChrome";
@@ -127,6 +128,7 @@ function previewFrame(...[base,current,work,minimum,factor]:Parameters<typeof ce
 function openingContent(f:Item, headerPinned:boolean, table?:ReturnType<typeof parseDelimited>):Parameters<typeof previewWindowSize>[0] {
   const header = headerPinned ? chrome.height : 0;
   if (f.notice) return {notice:true};
+  if (f.graphviz) return {panel:{width:620,height:Math.min(500,210 + 20 * (f.body?.split("\n",15).length ?? 0))}};
   if (f.notebookContent) return {panel:{width:680,height:f.notebookContent.cells.length ? 540 : 200}};
   if (f.sqlite) {
     const table = f.sqlite.first;
@@ -1322,6 +1324,7 @@ function App() {
         railWidth.set(width);
       };
       const ext = extension(f);
+      const graph = f.graphviz?.summary;
       const sep = f.body !== undefined && !f.textPaging ? delimiter(f) : undefined;
       const svgMode = f.visualSource?.kind === "svg";
       const markdown = !svgMode && !sep && !f.textPaging && isMarkdown(f);
@@ -1389,8 +1392,9 @@ function App() {
           onBlur={() => { if (item() === f) editorFocused.set(false); }}
           defaultValue={!searchOnly && f.editable ? draft?.value ?? f.body ?? "" : undefined}
           value={searchOnly ? plainSearchText() : f.editable ? undefined : viewBody()}
-          language={!searchOnly && highlight() ? ext || f.name : undefined}
-          highlighting={!searchOnly && highlight()}
+          language={!searchOnly && !graph && highlight() ? ext || f.name : undefined}
+          highlighting={!searchOnly && !graph && highlight()}
+          decorations={!searchOnly ? f.graphviz?.decorations : undefined}
           onChange={!searchOnly && f.editable ? event => {
             changed(f,event.value);
             if (draft?.status === "conflict") conflictHasDraft.set(hasUnsavedDraft(draft));
@@ -1553,6 +1557,7 @@ function App() {
           {() => (ordinaryEditor() || sourceEditorMounted()) && f.body !== undefined ?
             <View accessibilityElementsHidden={!textMode()}
               style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:textMode() ? "flex" : "none",paddingTop:searchOpen() || f.textPaging ? space.xs : headerInset() + space.xs}}>
+            {graph ? <GraphvizSummary graph={graph} zh={f.zh} scale={scale()}/> : null}
             {primingShell() && f === emptyShell ? <Text style={{fontSize:13}}>Aa · 文件预览</Text> : textEditor()}
           </View> : null}
           {() => formattedSearch() ? textEditor(true) : null}

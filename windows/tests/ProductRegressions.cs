@@ -20,6 +20,7 @@ internal static partial class RequestTests
         try
         {
             CheckTextAndActions(fixture, root);
+            CheckGraphviz(fixture);
             CheckSaveMailbox(fixture, root);
             CheckTopLevel(fixture, root);
             CheckSessionReplacement(fixture, root, worker);
@@ -36,6 +37,107 @@ internal static partial class RequestTests
             Console.WriteLine("Backend product regressions passed.");
         }
         finally { Directory.Delete(fixture, true); }
+    }
+
+    private static void CheckGraphviz(string workspace)
+    {
+        string fixture = Directory.CreateDirectory(Path.Combine(workspace, "graphviz-" + Guid.NewGuid().ToString("N"))).FullName;
+        string dot = Path.Combine(fixture, "01.DOT"), gv = Path.Combine(fixture, "02.Gv");
+        string root = Path.Combine(fixture, "requests");
+        const int limit = 64 * 1024;
+        const string body = "digraph {\r\n  a -> \"中文😀\" [URL=\"https://example.invalid\"];\r\n}\r\n";
+        var utf8 = new UTF8Encoding(false);
+        var utf16 = new UnicodeEncoding(false, true);
+        try
+        {
+            File.WriteAllText(dot, body, utf8);
+            File.WriteAllText(gv, body, utf8);
+            Require(PreviewRequest.Neighbors(dot, filesOnly: true).next == gv &&
+                PreviewRequest.Neighbors(gv, filesOnly: true).previous == dot, "DOT and GV are navigable neighbors");
+            for (int entry = 0; entry < 3; entry++)
+            {
+                bool cli = entry != 0;
+                foreach (string path in new[] { dot, gv })
+                {
+                    using (var request = PreviewRequest.Stage(path, root, strictAccess: cli, cliActions: cli,
+                        readOnly: entry == 2, sessionParts: true))
+                    {
+                        RequireGraphviz(request, path, body, "utf-8", false);
+                        WriteSessionFile(request, "ready", "");
+                        WriteSessionFile(request, "save.json", "{\"revision\":1,\"body\":\"forged draft\"}");
+                        request.CheckSave();
+                        Require(!request.Has("save-result.json") && File.ReadAllText(path) == body,
+                            "Graphviz never accepts a save command from Explorer or CLI");
+                    }
+                }
+            }
+
+            foreach (var source in new[] {
+                new { encoding = (Encoding)new UTF8Encoding(true), name = "utf-8" },
+                new { encoding = (Encoding)utf16, name = "utf-16le" },
+                new { encoding = (Encoding)new UnicodeEncoding(true, false), name = "utf-16be" },
+                new { encoding = (Encoding)new UTF32Encoding(false, true), name = "utf-32le" },
+                new { encoding = (Encoding)new UTF32Encoding(true, true), name = "utf-32be" }
+            })
+            {
+                File.WriteAllText(dot, body, source.encoding);
+                using (var request = PreviewRequest.Stage(dot, root))
+                    RequireGraphviz(request, dot, body, source.name, false);
+            }
+
+            string exact = "graph {}" + new string(' ', limit - "graph {}".Length);
+            File.WriteAllText(dot, exact, utf8);
+            using (var request = PreviewRequest.Stage(dot, root))
+                RequireGraphviz(request, dot, exact, "utf-8", false);
+
+            string head = exact.Substring(0, limit - 1);
+            File.WriteAllBytes(dot, utf8.GetBytes(head + "😀").Concat(new byte[] { 0xFF }).ToArray());
+            using (var tail = new FileStream(dot, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                // Lock all bytes after the first 64 KiB to catch even one byte of lookahead.
+                tail.Lock(limit, tail.Length - limit);
+                using (var request = PreviewRequest.Stage(dot, root, strictAccess: true, cliActions: true))
+                {
+                    RequireGraphviz(request, dot, head, "utf-8", true);
+                    WriteSessionFile(request, "ready", "");
+                    WriteSessionFile(request, "text-chunk.json", "{\"revision\":1,\"action\":\"tail\"}");
+                    request.CheckTextChunk(() => true);
+                    Require(!request.Has("text-chunk-result.json"), "Graphviz excerpt never grants text paging");
+                }
+            }
+
+            string wide = new string(' ', limit / 2 - 2);
+            File.WriteAllText(dot, wide + "😀", utf16); // Last sampled code unit is a high surrogate.
+            using (var request = PreviewRequest.Stage(dot, root))
+                RequireGraphviz(request, dot, wide, "utf-16le", true);
+            string cjk = new string('中', limit / 3 - 1);
+            File.WriteAllText(dot, cjk + "😀😀", utf16); // Raw UTF-16 is small enough, decoded UTF-8 isn't.
+            using (var request = PreviewRequest.Stage(dot, root))
+                RequireGraphviz(request, dot, cjk + "😀", "utf-16le", true);
+
+            foreach (var invalid in new[] { new byte[] { 0xD0, 0xCF, 0x11, 0xE0 }, new byte[] { 0xF0, 0x9F, 0x98 },
+                new byte[] { 0xFF, 0xFE, 0x3D, 0xD8 }, new byte[] { 0x61, 0, 0x62 } })
+            {
+                File.WriteAllBytes(dot, invalid);
+                using (var request = PreviewRequest.Stage(dot, root, strictAccess: true, cliActions: true))
+                    RequireNotice(ReadSessionFile(request, "request.previewreq"), "failed", "invalid-text");
+            }
+            Console.WriteLine("Graphviz backend regressions passed.");
+        }
+        finally { Directory.Delete(fixture, true); }
+    }
+
+    private static void RequireGraphviz(PreviewRequest request, string path, string body, string encoding, bool truncated)
+    {
+        var data = ReadSessionFile(request, "request.previewreq");
+        Require(Object.Equals(data["name"], Path.GetFileName(path)) &&
+            Object.Equals(data["ext"], Path.GetExtension(path).Substring(1).ToLowerInvariant()) &&
+            Convert.ToInt64(data["size"]) == new FileInfo(path).Length && Object.Equals(data["truncated"], truncated) &&
+            Object.Equals(data["encoding"], encoding) && Object.Equals(data["body"], body),
+            "Graphviz publishes bounded, decoded source in standard body fields");
+        Require(!data.ContainsKey("editable") && !data.ContainsKey("saveMode") && !data.ContainsKey("readOnly") &&
+            !data.ContainsKey("visualSource") && !data.ContainsKey("textPaging") && !data.ContainsKey("sessionParts"),
+            "Graphviz stages a read-only snapshot without nonstandard content or paging fields");
     }
 
     private static void CheckSaveMailbox(string fixture, string root)

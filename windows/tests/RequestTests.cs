@@ -80,6 +80,7 @@ internal static partial class RequestTests
 
     private static void Run(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--graphviz") { CheckGraphviz(args[1]); return; }
         if (args.Length == 2 && args[0] == "--session-protocol") { CheckPartProtocol(args[1]); return; }
         if (args.Length == 4 && args[0] == "--inspect") {
             using (var request = PreviewRequest.Stage(args[1], args[2], args[3]))
