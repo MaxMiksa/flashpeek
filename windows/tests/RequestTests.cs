@@ -153,6 +153,7 @@ internal static partial class RequestTests
             CheckCli(fixtures, md, worker);
             CatalogTests.Run(fixtures, root);
             CheckSqlite(fixtures, root);
+            CheckNotebook(fixtures, root);
             using (var request = PreviewRequest.Stage(md, root))
             {
                 var data = ReadRequest(root);

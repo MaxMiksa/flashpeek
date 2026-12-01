@@ -20,7 +20,7 @@ internal sealed partial class PreviewRequest : IDisposable
     private static readonly HashSet<string> TextNames = new HashSet<string>(
         new[] { "readme", "license", "dockerfile", "makefile", ".gitignore", ".gitattributes", ".env.example" },
         StringComparer.OrdinalIgnoreCase);
-    private static readonly string[] Markers = { "source.txt", "media-cover.jpg", "request.previewreq", "request.tmp", "preparing",
+    private static readonly string[] Markers = { "source.txt", "notebook.json", "media-cover.jpg", "request.previewreq", "request.tmp", "preparing",
         "focus-offer", "focus-ready", "presented", "ready",
         "ready.tmp", "failed", "open", "locate", "closed", "recycle", "recycle.tmp", "blocked", "save.json", "save.tmp", "save.work",
         "save-result.json", "save-result.tmp", "media.tmp", "visual.gif", "visual.webp", "visual-copy.tmp",
@@ -129,6 +129,7 @@ internal sealed partial class PreviewRequest : IDisposable
             bool zip = ext == "zip";
             bool archive = PreviewOverview.IsArchive(ext);
             bool sqlite = archiveName == null && PreviewSqlite.Supports(ext);
+            bool notebook = archiveName == null && ext == "ipynb";
             bool office = PreviewOffice.Supports(ext), readingCatalog = false;
             if (cache == null && (mode != null || playback != null || office && (ext == "pptx" || worker != null)))
                 cache = new PreviewImages(pdf);
@@ -144,7 +145,7 @@ internal sealed partial class PreviewRequest : IDisposable
             {
                 if (inaccessible) throw new UnauthorizedAccessException();
                 var attributes = initial;
-                bool binary = mode != null || archive || office || sqlite || playback != null;
+                bool binary = mode != null || archive || office || sqlite || notebook || playback != null;
                 bool unsupported = !binary && !TextExtensions.Contains(ext) && !TextNames.Contains(name);
                 const FileAttributes unsafeLeaf = FileAttributes.Device | FileAttributes.ReparsePoint;
                 bool redirected = (attributes & (Cloud | unsafeLeaf)) == 0 && PreviewEdit.IsRedirected(source);
@@ -194,6 +195,18 @@ internal sealed partial class PreviewRequest : IDisposable
                         }
                         if (!safe) failure = "file-unavailable";
                         else if (unsupported) failure = "unsupported-type";
+                        else if (notebook)
+                        {
+                            // Stage the same immutable input as a v1 host. Never use the text/edit lane.
+                            failure = version.Length > 4 * 1024 * 1024 ? "notebook-limit" : null;
+                            if (failure == null)
+                            {
+                                using (var target = new FileStream(Path.Combine(request.directory, "notebook.json"),
+                                    FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                                    stream.CopyTo(target);
+                                data["notebook"] = true;
+                            }
+                        }
                         else if (sqlite)
                             failure = request.StageSqlite(stream, decoderPath,
                                 linked == null ? null : linked.ResolvedPath, version, data, current);

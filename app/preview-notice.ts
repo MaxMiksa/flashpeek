@@ -49,6 +49,8 @@ const reasons = {
   "too-large": ["This file is too large to preview.", "文件太大，无法预览。"],
   "too-many-pixels": ["This file’s dimensions exceed the preview limit.", "文件的尺寸超出预览限制。"],
   "invalid-text": ["This file isn’t valid UTF-8 text.", "此文件不是有效的 UTF-8 文本。"],
+  "invalid-notebook": ["This isn’t a valid Jupyter Notebook (v4).", "这不是有效的 Jupyter Notebook（v4）。"],
+  "notebook-limit": ["Preview needs a complete notebook within the 4 MiB and JSON complexity limits.", "需要完整的 Notebook，且不得超过 4 MiB 或 JSON 复杂度上限。"],
   "invalid-image": ["This image couldn’t be decoded.", "无法解码此图片。"],
   "raw-preview-unavailable": ["A preview of this RAW image isn’t available.", "无法预览此 RAW 图像。"],
   "font-preview-disabled": ["Font previews are off by default to keep FlashPeek responsive. To enable them, right-click the FlashPeek tray icon.", "为保持响应速度，字体预览默认关闭。可右键单击 FlashPeek 托盘图标开启。"],

@@ -82,6 +82,43 @@ internal static partial class RequestTests
         return ObjectAt(reply, "value");
     }
 
+    private static void CheckNotebook(string fixture, string root)
+    {
+        string source = Path.Combine(fixture, "实验.IPYNB");
+        foreach (bool cli in new[] { false, true })
+        {
+            foreach (string contents in new[] {
+                "{\"nbformat\":4,\"cells\":[{\"cell_type\":\"markdown\",\"source\":\"# Test\"}," +
+                "{\"cell_type\":\"code\",\"source\":\"42\",\"outputs\":[{\"output_type\":\"display_data\"," +
+                "\"data\":{\"text/html\":\"<script>unused()</script>\",\"image/png\":\"ignored\"}}]}]}",
+                "{broken", "{\"not\":\"a notebook\"}" })
+            {
+                File.WriteAllText(source, contents, Encoding.UTF8);
+                var bytes = File.ReadAllBytes(source);
+                string dir;
+                using (var request = PreviewRequest.Stage(source, root, strictAccess:cli, cliActions:cli))
+                {
+                    dir = Path.GetDirectoryName(request.RequestPath);
+                    var data = ReadSessionFile(request, "request.previewreq");
+                    Require(Object.Equals(data["notebook"], true) && !data.ContainsKey("body") &&
+                        !data.ContainsKey("editable") && !data.ContainsKey("saveMode"), "Notebook uses read-only staging");
+                    Require(File.ReadAllBytes(Path.Combine(dir, "notebook.json")).SequenceEqual(bytes),
+                        "Notebook bytes reach the common parser unchanged, including invalid input");
+                    WriteSessionFile(request,"save.json","{\"revision\":1,\"body\":\"changed\"}");
+                    request.CheckSave();
+                }
+                Require(!File.Exists(Path.Combine(dir, "notebook.json")) && File.ReadAllBytes(source).SequenceEqual(bytes),
+                    "Notebook staging is cleaned up and cannot write back");
+            }
+            using (var file = File.Create(source)) file.SetLength(4 * 1024 * 1024 + 1);
+            using (var request = PreviewRequest.Stage(source, root, strictAccess:cli, cliActions:cli))
+            {
+                RequireNotice(ReadSessionFile(request,"request.previewreq"),"limit","notebook-limit");
+                Require(!request.Has("notebook.json"), "Oversized notebook is never copied");
+            }
+        }
+    }
+
     private static void CheckSqlite(string fixture, string root)
     {
         string sources = Directory.CreateDirectory(Path.Combine(fixture, "sqlite-fixtures")).FullName;

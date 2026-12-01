@@ -26,7 +26,7 @@ import type { MediaViewPosition } from "./ui/MediaPreview";
 import type { PdfViewPosition } from "./ui/pdf-reading-position";
 import { SearchBar } from "./ui/SearchBar";
 import type { SearchNavigation } from "./ui/SearchBar";
-import { ImagePreview, MarkdownPreview, MediaPreview, OverviewPreview, PdfPreview, PreviewGrid,
+import { ImagePreview, MarkdownPreview, MediaPreview, NotebookPreview, OverviewPreview, PdfPreview, PreviewGrid,
   prepareMarkdownOpening, prepareVisuals } from "./preview-features";
 import type { MarkdownOpening } from "./MarkdownPreview";
 import { readPreferences, writePreferences, type OverviewSort, type PreviewPreferences } from "./preview-preferences";
@@ -127,6 +127,7 @@ function previewFrame(...[base,current,work,minimum,factor]:Parameters<typeof ce
 function openingContent(f:Item, headerPinned:boolean, table?:ReturnType<typeof parseDelimited>):Parameters<typeof previewWindowSize>[0] {
   const header = headerPinned ? chrome.height : 0;
   if (f.notice) return {notice:true};
+  if (f.notebookContent) return {panel:{width:680,height:f.notebookContent.cells.length ? 540 : 200}};
   if (f.sqlite) {
     const table = f.sqlite.first;
     const panel = gridPanel(table?.columns.length ?? 0,table?.rows.length ?? 0,new Map(),false);
@@ -1069,6 +1070,9 @@ function App() {
       reloadPosition = position;
       readImagePosition = readMediaPosition = readPdfPosition = undefined;
       if (next.media?.kind === "video") runnerBudget.account("media",request,next.media.width,next.media.height);
+      next.notebookContent?.cells.forEach((cell,i) => cell.outputs.forEach((output,j) => {
+        if (output.kind === "image") runnerBudget.account("image",request + ":cell:" + i + ":" + j,output.width,output.height);
+      }));
       if (draft) clearTimeout(draft.timer);
       draft = next.editable
         ? {item:next, value:next.body!, saved:next.body!, revision:0, status:"editable"}
@@ -1462,6 +1466,7 @@ function App() {
           <ChromeTextButton label={f.zh ? "尾部" : "Tail"} disabled={chunkBusy() || chunkChanged()} onPress={() => void changeChunk("tail")}/>
         </View>}</If>
         {f.notice ? <PreviewStatus name={f.name} size={sizeLabel(f.size)} reason={noticeReason(f.notice, f.zh)} detail={f.noticeDetail}/> :
+          f.notebookContent ? <NotebookPreview book={f.notebookContent} zh={f.zh} scale={scale()} headerInset={headerInset()}/> :
           f.sqlite ? <SqlitePreview content={f.sqlite} request={f.request} zh={f.zh} scale={scale()} headerInset={headerInset()}
             openingSize={openingSize} onActionFocus={actionFocused.set}/> :
           f.overview ? <OverviewPreview headerInset={headerInset()} railWidth={railWidth()} onSidebar={sidebarChanged}
