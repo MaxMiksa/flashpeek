@@ -45,7 +45,8 @@ internal static class Probe {
         & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$runner" $source
         if ($LASTEXITCODE -ne 0) { throw 'Could not compile the headless runner probe.' }
     }
-    $target = Join-Path $fixture ('pipe sample ' + [guid]::NewGuid().ToString('N') + '.txt')
+    $sources = [IO.Directory]::CreateDirectory((Join-Path $fixture 'sources')).FullName
+    $target = Join-Path $sources ('pipe sample ' + [guid]::NewGuid().ToString('N') + '.txt')
     [IO.File]::WriteAllText($target, 'CLI pipe regression')
     $started = Join-Path $fixture 'started'
     $release = Join-Path $fixture 'release'
@@ -60,10 +61,16 @@ internal static class Probe {
         try { if (!$proc.WaitForExit(3500) -or $proc.ExitCode -ne 0) { throw 'Targeted viewer dismissal failed.' } }
         finally { $proc.Dispose() }
     }
+    function Read-TestReceipt([string]$directory, [string]$name) {
+        $receipt = Join-Path $directory $name
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
+        while (!(Test-Path -LiteralPath $receipt) -and $deadline.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 25 }
+        Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+    }
     foreach ($waitMode in $false,$true) {
         $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $entryDir 'FlashPeek.exe'), ('"{0}"' -f $target))
         if ($WithViewer) { $info.Arguments += ' --new-window' }
-        if ($waitMode) { $info.Arguments += ' --wait' }
+        if ($waitMode) { $info.Arguments += ' --wait --read-only' }
         $info.UseShellExecute = $false
         $info.CreateNoWindow = $true
         $info.RedirectStandardOutput = $info.RedirectStandardError = $true
@@ -96,11 +103,38 @@ internal static class Probe {
                 if ($stderr.IsCompleted) { throw "Runner never acknowledged the request: $($stderr.Result)" }
                 throw 'Runner never acknowledged the request.'
             }
+            $document = Get-Content -LiteralPath (Join-Path $session 'request.previewreq') -Raw | ConvertFrom-Json
+            if ($document.body -cne 'CLI pipe regression' -or $document.sourceChanges -ne $true -or
+                $document.reloadable -ne $true -or !$document.navigable.next -or !$document.navigable.previous -or
+                $null -ne $document.explorerSelection -or [bool]$document.editable -ne (!$waitMode) -or $document.saveMode) {
+                throw "Unexpected CLI text capabilities (read-only=$waitMode)."
+            }
             if ($waitMode) {
                 if ($cli.WaitForExit(500)) { throw '--wait returned before the runner closed.' }
                 if ($WithViewer) {
                     Close-TestViewer $session
-                } else { [IO.File]::WriteAllText($release, '') }
+                } else {
+                    [IO.File]::WriteAllText($target, 'External replacement text')
+                    $change = Read-TestReceipt $session 'source-change-result.json'
+                    if ($change.status -cne 'changed' -or $change.revision -ne 1) { throw 'Missing read-only CLI change notification.' }
+
+                    # Navigate through the actual CLI worker, not a Stage call with test-supplied capability flags.
+                    $archive = [IO.Compression.ZipFile]::Open((Join-Path $sources 'z-catalog.zip'), 'Create')
+                    try { foreach ($index in 0..500) { [void]$archive.CreateEntry("row-$index.txt") } }
+                    finally { $archive.Dispose() }
+                    [IO.File]::WriteAllText((Join-Path $session 'navigate.tmp'), '{"revision":1,"direction":"next"}')
+                    [IO.File]::Move((Join-Path $session 'navigate.tmp'), (Join-Path $session 'navigate.json'))
+                    $next = Read-TestReceipt $session 'navigate-result.json'
+                    if ($next.status -cne 'ok' -or $next.revision -ne 1 -or
+                        $next.request -cnotmatch '^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$') { throw 'Invalid CLI navigation reply.' }
+                    $sibling = Join-Path (Split-Path -Parent $session) $next.request
+                    $catalog = Read-TestReceipt $sibling 'request.previewreq'
+                    if ($catalog.name -cne 'z-catalog.zip' -or $catalog.overview.entries.Count -ne 500 -or
+                        $catalog.overview.total -ne 501 -or !$catalog.overview.listLimited -or
+                        $catalog.sessionParts.kind -cne 'archive' -or $catalog.sessionParts.session -cne $next.request -or
+                        $catalog.editable -or $catalog.saveMode -or $catalog.explorerSelection) { throw 'Invalid CLI archive offer.' }
+                    [IO.File]::WriteAllText($release, '')
+                }
             }
             if (!$cli.WaitForExit(3500)) { throw "CLI process did not exit (wait=$waitMode)." }
             if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr), 1500)) {
@@ -130,6 +164,7 @@ internal static class Probe {
         @{ Arg = '--help'; Code = 0; StdOut = '^Usage: flashpeek '; StdErr = '\A\z' }
         @{ Arg = '--version'; Code = 0; StdOut = ('\AFlashPeek ' + [regex]::Escape($version) + '\s*\z'); StdErr = '\A\z' }
         @{ Arg = '--invalid-pipe-test-option'; Code = 2; StdOut = '\A\z'; StdErr = '^flashpeek: Unexpected option' }
+        @{ Arg = '"one.txt" "two.txt"'; Code = 2; StdOut = '\A\z'; StdErr = '^flashpeek: Specify exactly one path' }
     )) {
         $info.Arguments = $case.Arg
         $cli = [Diagnostics.Process]::Start($info)
