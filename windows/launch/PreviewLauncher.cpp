@@ -937,7 +937,11 @@ int launch(int count, wchar_t** args) try {
         return window && sendInstance(window, packet) ? 0 : 1;
     }
     const HWND source = GetForegroundWindow();
-    const bool handoff = !sync && !request.dismiss && !exists(folder + L"presented");
+    // A nested request can finish after the user switches apps. Only its initiating
+    // renderer should hand off focus, not whatever window is foreground later.
+    wchar_t nestedFlag[2]{};
+    const bool nested = arguments.newWindow && GetEnvironmentVariableW(L"FLASHPEEK_NESTED", nestedFlag, 2) == 1 && nestedFlag[0] == L'1';
+    const bool handoff = !nested && !sync && !request.dismiss && !exists(folder + L"presented");
     const bool alreadyRecycling = handoff && exists(folder + L"recycle");
     ActivationWatch activation(runner, source, handoff);
     if (handoff) activation.offerPresentation(folder);

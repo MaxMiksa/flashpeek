@@ -47,8 +47,15 @@ function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boole
   const labels = () => [
     props.row().cloud ? (props.zh ? "云端" : "Cloud") : "",
     props.row().link ? (props.zh ? "链接" : "Link") : "",
-    props.row().partial ? (props.zh ? "部分" : "Partial") : "",
+    !folder && props.row().partial ? (props.zh ? "部分" : "Partial") : "",
   ].filter(Boolean).join(" · ");
+  const sizeLabel = () => {
+    const row = props.row();
+    if (!folder && (row.directory || row.sizeKnown === false)) return "—";
+    if (row.sizeKnown === false) return "";
+    if (folder && row.partial) return row.size > 0 ? "≥ " + byteLabel(row.size) : "";
+    return byteLabel(row.size);
+  };
   const cells = () => <>
     <View style={{flex:1,minWidth:0,flexDirection:"row",alignItems:"center",gap:space.sm * props.metaScale}}>
       <Icon name={props.row().directory ? "folder" : "file"} size={16 * props.metaScale}/>
@@ -56,8 +63,7 @@ function Entry(props: {row: () => OverviewRow; kind: Overview["kind"]; zh: boole
       {props.wide && labels() ? <Text style={{fontSize:type.small * props.metaScale,color:palette.secondary,numberOfLines:1}}>{labels()}</Text> : null}
       {props.wide && props.row().encrypted ? <Icon name="lock" size={14 * props.metaScale}/> : null}
     </View>
-    <Text style={meta("size",props.metaScale)}>{!folder && props.row().directory || props.row().sizeKnown === false ? "—" :
-      byteLabel(props.row().size)}</Text>
+    <Text style={meta("size",props.metaScale)}>{sizeLabel()}</Text>
     {props.packed ? <Text style={meta("packed",props.metaScale)}>{props.row().directory ? "—" : byteLabel(props.row().packed)}</Text> : null}
     <Text style={meta("modified",props.metaScale)}>{props.row().modified ? modified(props.row().modified) : "—"}</Text>
   </>;
@@ -313,10 +319,7 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
   const showPacked = () => packed() && wide();
   const summary = () => {
     const data = catalog(), format = inner() ? entry()?.nested?.archiveFormat : props.archiveFormat;
-    if (session && !paging())
-      return zh ? `已预览 ${data.entries.length} 项 · 非最终顺序` : `${data.entries.length} entries previewed · Unsorted`;
-    if (session && !stats())
-      return zh ? `${paging()!.total} 个顶层条目` : `${paging()!.total} top-level entries`;
+    if (session && !stats()) return "";
     if (archivePaged && !inner() && data.truncated) {
       const count = Math.max(data.total,rows().length);
       return (format ?? data.kind).toUpperCase() + (zh ? ` · 至少 ${count} 个条目` : ` · At least ${count} entries`);
@@ -330,10 +333,11 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
   };
   const footnote = () => {
     const data = catalog();
-    if (session && !paging()) return indexFailed() ? (zh ? "无法加载完整目录" : "Full listing unavailable") :
-      (zh ? "正在整理完整目录…" : "Sorting the full listing…");
-    if (session && !stats()) return statsFailed() ? (zh ? "文件夹统计不可用" : "Folder totals unavailable") :
-      (zh ? "正在统计文件夹…" : "Counting folder contents…");
+    if (session && !stats()) {
+      if (indexFailed()) return zh ? "无法加载完整目录" : "Full listing unavailable";
+      if (statsFailed()) return zh ? "文件夹统计不可用" : "Folder totals unavailable";
+      return "";
+    }
     return [data.timedOut ? (zh ? "扫描超时，统计不完整" : "Scan timed out; totals are partial") :
       data.truncated ? archivePaged && !inner() ? (zh ? "统计不完整" : "Totals are partial") :
         (zh ? "达到扫描上限，统计不完整" : "Scan limit reached; totals are partial") : "",
@@ -393,7 +397,7 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
       } : undefined}
       style={stack}
       empty={() => <Text style={{padding:space.lg,fontSize:sp(type.body),color:palette.fg}}>
-        {zh ? "没有可显示的条目" : "No entries to show"}
+        {session && !paging() ? "" : zh ? "没有可显示的条目" : "No entries to show"}
       </Text>}>
       {(value, index) => <Entry row={() => value().row} kind={catalog().kind} zh={zh}
         active={active() === index()} busy={archiveBusy()} scale={props.scale} metaScale={metaScale()} packed={showPacked()} wide={wide()}

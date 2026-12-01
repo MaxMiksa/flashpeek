@@ -5,10 +5,12 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <cwchar>
+#include <memory>
 #include <string>
 #include "../PreviewIcon.h"
 #include "../ShellIconTheme.h"
 #include "GestureDispatch.h"
+#include "ClipboardPreview.h"
 #include "Preferences.h"
 #include "ShortcutDialog.h"
 #include "TrayMenu.h"
@@ -28,6 +30,8 @@ constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run
 constexpr wchar_t runName[] = L"FlashPeekHotkey";
 constexpr UINT trayCallback = WM_APP + 1, duplicateNotice = WM_APP + 2, iconAppearanceChanged = WM_APP + 3;
 constexpr UINT residencyForegroundChanged = WM_APP + 4;
+constexpr UINT clipboardFinished = WM_APP + 5;
+constexpr int clipboardHotkeyId = 2;
 constexpr UINT foregroundRecheckMs = 200;
 
 struct Handle {
@@ -237,7 +241,8 @@ bool autostart(const std::wstring& exe) {
 struct Tray {
     enum class Action { None, Background, Check, Update };
     enum : UINT { ToggleStartup = 1, ToggleFont, SetInstant, CheckUpdate, Exit, UpdateTimer, IconRetry,
-        SetLowMemory, SetSmart, ResidencyCooldown, ForegroundRecheck, EditShortcut, ToggleShortcut, ResetShortcut };
+        SetLowMemory, SetSmart, ResidencyCooldown, ForegroundRecheck, EditShortcut, ToggleShortcut, ResetShortcut,
+        PreviewClipboard };
     using Mode = residency::Mode;
     const std::wstring& exe;
     const std::wstring& folder;
@@ -254,6 +259,7 @@ struct Tray {
     shell_icon::Theme iconTheme = shell_icon::Theme::Dark;
     DWORD rightButtonTime{};
     bool added{}, version4{}, installed{}, sawRightButton{};
+    bool clipboardRegistered{}, clipboardPending{};
     tray_menu::Popup* activeMenu{};
     hotkey::ShortcutDialog* activeShortcutDialog{};
     Action action = Action::None;
@@ -262,6 +268,7 @@ struct Tray {
     Tray(const std::wstring& exe, const std::wstring& folder, HANDLE stop, bool watchesForeground) :
         exe(exe), folder(folder), stop(stop), watchesForeground(watchesForeground) {}
     ~Tray() {
+        if (clipboardRegistered) UnregisterHotKey(window, clipboardHotkeyId);
         if (added) { auto info = iconData(); Shell_NotifyIconW(NIM_DELETE, &info); }
         if (window) DestroyWindow(window);
         if (icon) DestroyIcon(icon);
@@ -495,6 +502,12 @@ struct Tray {
 
     void syncShortcut() {
         const auto next = preferences::shortcut(preferencesPath);
+        if (window && next.enabled && !clipboardRegistered)
+            clipboardRegistered = !!RegisterHotKey(window, clipboardHotkeyId, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 'P');
+        if (!next.enabled && clipboardRegistered) {
+            UnregisterHotKey(window, clipboardHotkeyId);
+            clipboardRegistered = false;
+        }
         const bool conflict = next.enabled && hotkey::validateShortcut(next.shortcut, occupied) != hotkey::ShortcutError::None;
         if (next.shortcut == shortcutConfig.shortcut && next.enabled == shortcutConfig.enabled && conflict == shortcutConflict)
             return;
@@ -502,6 +515,26 @@ struct Tray {
         shortcutConfig = next;
         shortcutConflict = conflict;
         updateTip();
+    }
+
+    struct ClipboardJob { std::wstring folder; HWND window; DWORD sequence; };
+    static DWORD WINAPI clipboardWorker(void* raw) {
+        std::unique_ptr<ClipboardJob> job(static_cast<ClipboardJob*>(raw));
+        auto result = clipboard_preview::Result::Failed;
+        try { result = clipboard_preview::preview(job->folder, job->sequence); } catch (...) {}
+        PostMessageW(job->window, clipboardFinished, static_cast<WPARAM>(result), 0);
+        return 0;
+    }
+
+    void previewClipboard() {
+        if (clipboardPending) return;
+        // Clipboard owners can delay rendering. Keep them off the keyboard hook thread.
+        auto job = new ClipboardJob{folder, window, GetClipboardSequenceNumber()};
+        if (QueueUserWorkItem(clipboardWorker, job, WT_EXECUTELONGFUNCTION)) clipboardPending = true;
+        else {
+            delete job;
+            balloon(label(L"无法启动预览，请重试。", L"Could not start the preview. Try again."));
+        }
     }
 
     void changeShortcut(UINT command) {
@@ -539,6 +572,10 @@ struct Tray {
         const auto shortcutLabel = shortcutStatus();
         const tray_menu::Rows rows{{
             {0, shortcutLabel.c_str()},
+            {PreviewClipboard, clipboardRegistered ?
+                label(L"预览复制的路径  Ctrl+Alt+Shift+P", L"Preview copied path  Ctrl+Alt+Shift+P") :
+                shortcutConfig.enabled ? label(L"预览复制的路径（快捷键被占用）", L"Preview copied path (shortcut in use)") :
+                    label(L"预览复制的路径", L"Preview copied path"), !clipboardPending},
             {},
             {EditShortcut, label(L"更改预览快捷键…", L"Change preview shortcut…"), true},
             {ToggleShortcut, shortcutConfig.enabled ? label(L"暂停预览快捷键", L"Pause preview shortcut") :
@@ -576,6 +613,7 @@ struct Tray {
         if (selected == SetSmart) changeMode(Mode::Smart);
         if (selected == EditShortcut || selected == ToggleShortcut || selected == ResetShortcut) changeShortcut(selected);
         if (selected == CheckUpdate) { refresh(); start(pending.empty() ? Action::Check : Action::Update); }
+        if (selected == PreviewClipboard) previewClipboard();
         if (selected == Exit) SetEvent(stop);
     }
 
@@ -590,6 +628,17 @@ struct Tray {
             self->added = self->version4 = self->sawRightButton = false;
             self->addIcon(); self->refresh(); self->announce();
             if (residencyWindow) self->updateResidency();
+        } else if (message == WM_HOTKEY && wParam == clipboardHotkeyId && self->clipboardRegistered) {
+            if (!self->activeMenu && !self->activeShortcutDialog) self->previewClipboard();
+        } else if (message == clipboardFinished) {
+            using Result = clipboard_preview::Result;
+            self->clipboardPending = false;
+            if (wParam == static_cast<WPARAM>(Result::Invalid))
+                self->balloon(self->label(L"请先复制一个本机文件或文件夹的完整路径。", L"Copy the full path of one local file or folder first."));
+            else if (wParam == static_cast<WPARAM>(Result::Busy))
+                self->balloon(self->label(L"剪贴板已变化或正忙，请重试。", L"The clipboard changed or is busy. Try again."));
+            else if (wParam == static_cast<WPARAM>(Result::Failed))
+                self->balloon(self->label(L"无法预览，请确认本机路径存在且可以访问。", L"Could not preview. Check that the local path exists and is accessible."));
         } else if (message == WM_TIMER && wParam == UpdateTimer) {
             self->refresh(); self->announce(); self->start(Action::Background);
         } else if (message == WM_TIMER && wParam == IconRetry) {
@@ -662,7 +711,6 @@ struct Tray {
             statePath = data + L"update-state.json";
             preferencesPath = data + L"preferences.json";
         }
-        syncShortcut();
         refresh();
         const auto module = GetModuleHandleW(nullptr);
         WNDCLASSW wc{};
@@ -673,6 +721,7 @@ struct Tray {
         if (RegisterClassW(&wc)) window = CreateWindowExW(WS_EX_TOOLWINDOW, trayClass, L"FlashPeek", WS_POPUP,
             0, 0, 1, 1, nullptr, nullptr, module, this);
         if (window) {
+            syncShortcut();
             selectMode(preferences::mode(preferencesPath));
             addIcon();
             if (installed) SetTimer(window, UpdateTimer, 60 * 60 * 1000, nullptr);

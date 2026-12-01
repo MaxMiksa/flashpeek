@@ -10,6 +10,7 @@ internal sealed partial class PreviewRequest
     // The native launcher writes the owned runner's PID before resuming it.
     // Preserve that binding across in-window navigation and reload.
     internal bool ForceNewWindow { get; set; }
+    internal bool NestedWindow { get; private set; }
     internal uint IsolatedPid() { return Has("isolated") ? ReadRunnerMarker(directory, "isolated") : 0; }
 
     internal void ResetRecycleLaunch()
@@ -30,6 +31,7 @@ internal sealed partial class PreviewRequest
 
     private void InheritWindow(PreviewRequest old)
     {
+        NestedWindow = old.NestedWindow;
         uint pid = old.IsolatedPid();
         if (pid != 0) File.WriteAllText(Path.Combine(directory, "isolated"), pid.ToString(CultureInfo.InvariantCulture), Encoding.ASCII);
         // The pin belongs to the window, not the staged file. The viewer may

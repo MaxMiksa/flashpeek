@@ -118,8 +118,8 @@ function delimiter(f: Item) {
   return ext === "csv" ? "," : ext === "tsv" ? "\t" : undefined;
 }
 
-function previewFrame(...[base,current,work,minimum,factor]:Parameters<typeof centeredFrame>) {
-  const cap = windowCap(work.size);
+function previewFrame(...[base,current,work,minimum,factor,folder]:[...Parameters<typeof centeredFrame>,boolean?]) {
+  const cap = windowCap(work.size,folder);
   const size = {width:Math.min(cap.width,base.width * factor),height:Math.min(cap.height,base.height * factor)};
   return centeredFrame(size,current,work,{
     width:Math.min(minimum.width,cap.width),height:Math.min(minimum.height,cap.height),
@@ -137,6 +137,8 @@ function openingContent(f:Item, headerPinned:boolean, table?:ReturnType<typeof p
     return {panel:{width:Math.max(400,panel.width + (f.sqlite.tables.length > 1 ? 152 : 0)),
       height:Math.max(220,panel.height + chrome.control)}};
   }
+  if (f.overview?.kind === "folder") return {folder:true,panel:{width:630,
+    height:header + 38 + 32 + 32 * Math.max(1,f.overview.entries.length) + 24}};
   if (f.overview) return {panel:{width:630,height:Math.min(520,136 + f.overview.entries.length * 32)}};
   if (f.media) return f.media.kind === "audio" ? {panel:{width:460,height:300}} :
     {width:f.media.width,height:f.media.height,footer:96 + header};
@@ -246,6 +248,8 @@ function App() {
   let updateCheckedAt = -Infinity;
   let viewportHeight = 0;
   let rootView:ViewRef | undefined;
+  let focusDepartures = 0;
+  let childHandoff:Item | undefined;
   let needsKeyTarget = false;
   let openingSize = minWindow;
   let openingReadingSize = minWindow;
@@ -317,8 +321,9 @@ function App() {
       openingPlacement = undefined;
       cancelAnimationFrame(resizeFrame);
       resizeFrame = undefined;
-      const target = sidebarSize({width:windowBase.width * factor,height:windowBase.height * factor},sidebar * factor,work.size);
-      const frame = previewFrame(target,current,work,minWindow,1);
+      const folder = item()?.overview?.kind === "folder";
+      const target = sidebarSize({width:windowBase.width * factor,height:windowBase.height * factor},sidebar * factor,work.size,folder);
+      const frame = previewFrame(target,current,work,minWindow,1,folder);
       railBase = undefined;
       railWidth.set(sidebar);
       win.set({minSize:{width:Math.min(work.size.width, minWindow.width),height:Math.min(work.size.height,minWindow.height)}});
@@ -343,9 +348,10 @@ function App() {
     if (force) railBase = undefined;
     else if (wasClosed && resizeFrame === undefined) railBase = current.size;
     const base = railBase ?? {width:windowBase.width * factor,height:windowBase.height * factor};
-    const size = sidebarSize(base,width * factor,work.size);
+    const folder = item()?.overview?.kind === "folder";
+    const size = sidebarSize(base,width * factor,work.size,folder);
     const from = railWidth();
-    resizeTo(previewFrame(size,current,work,minWindow,1),current,
+    resizeTo(previewFrame(size,current,work,minWindow,1,folder),current,
       t => railWidth.set(from + (width - from) * t));
   }
   function resizeTo(target:ReturnType<typeof previewFrame>, from?:ReturnType<typeof previewFrame>, animate?:(progress:number) => void) {
@@ -882,6 +888,12 @@ function App() {
           break;
         }
       }
+      if (action === "closed" && active && process.env.FLASHPEEK_NESTED === "1" &&
+          process.env.FLASHPEEK_FOCUS_RELAY === "1" && win.state()?.focused) {
+        try { await process.run("FlashPeekFocus.exe", ["--back"], {timeoutMs:350}); }
+        catch { /* The parent may have closed or the user may have switched away. */ }
+        if (item() !== active) return;
+      }
       await hide(action);
     } finally {
       if (item() === active) dismissing.set(false);
@@ -1111,7 +1123,7 @@ function App() {
         ? {width:size.width * factor,height:size.height * factor}
         : sidebar ? railBase : undefined;
       if (!inPlace) windowBase = size;
-      const frame = work && previewFrame(frameSize, old ? state?.bounds : undefined, work, minWindow, factor);
+      const frame = work && previewFrame(frameSize, old ? state?.bounds : undefined, work, minWindow, factor,next.overview?.kind === "folder");
       openingSize = inPlace ? state?.bounds.size ?? openingSize : frame?.size ?? frameSize;
       openingReadingSize = markdownReadingSize(openingSize,sidebar * factor);
       // Prime a hidden surface, or switch away from/to a Markdown split,
@@ -1248,16 +1260,21 @@ function App() {
   }
   win.on("focusChange", ({focused}) => {
     if (focused) { confirmKeyTarget(); void sourceWatch?.check(); }
-    else clearHover();
+    else { ++focusDepartures; clearHover(); }
   });
   effect(() => {
     if (!item() || dismissing()) return;
-    return keymap.bind("escape", () => { if (searchOpen()) closeSearch(); else void dismiss().catch(() => {}); },
+    return keymap.bind("escape", () => { if (searchOpen()) closeSearch(); else if (childHandoff !== item()) void dismiss().catch(() => {}); },
       { when: "always", overFocused: true });
+  });
+  effect(() => {
+    if (!item() || editing() || searchOpen() || dismissing()) return;
+    return keymap.bind("backspace", () => { if (childHandoff !== item()) void dismiss().catch(() => {}); }, {when:"notEditing"});
   });
   effect(() => {
     if (!item() || editing() || dismissing() || actionFocused() || searchOpen()) return;
     return keymap.bind("space", () => {
+      if (childHandoff === item()) return;
       if (mediaSpace) mediaSpace();
       else if (item() && !editing() && !actionFocused()) void dismiss().catch(() => {});
     },
@@ -1335,9 +1352,19 @@ function App() {
         const current = () => item() === f && !dismissing();
         if (openingChild || !current()) return;
         openingChild = true;
-        try { await (await import("./ui/child-window")).openChildWindow(f.request,target,current); }
+        childHandoff = f;
+        const before = focusDepartures;
+        // Retain scroll position, not the row's Space-to-click binding, on return.
+        rootView?.focus();
+        try {
+          const pid = await (await import("./ui/child-window")).openChildWindow(f.request,target,current);
+          if (pid && current() && process.env.FLASHPEEK_FOCUS_RELAY === "1" &&
+              /^(windows|cli)\//.test(f.request.replace(/\\/g, "/").slice(requestPrefix.length))) {
+            await process.run("FlashPeekFocus.exe", [before === focusDepartures ? "--enter" : "--link", String(pid)], {timeoutMs:350});
+          }
+        }
         catch { if (current()) showFeedback(f.zh ? "无法在新窗口预览此项" : "Couldn’t preview this item in a new window"); }
-        finally { openingChild = false; }
+        finally { openingChild = false; if (childHandoff === f) childHandoff = undefined; }
       };
       const outline = markdown && !isOfficeMarkdown(f) ? signal<OutlineAction | null>(null) : undefined;
       const svg = f.svgPreview;

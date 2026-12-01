@@ -1,5 +1,6 @@
 #include "GestureDispatch.h"
 #include "HotkeyShortcut.h"
+#include "ClipboardPreview.h"
 #include "Preferences.h"
 
 #include <cstdio>
@@ -56,6 +57,18 @@ bool bindings() {
     return check(hotkey::validateShortcut(ctrlSpace, occupied) == ShortcutError::InUse &&
         hotkey::validateShortcut(altSpace, occupied) == ShortcutError::None,
         "conflict check did not distinguish the occupied chord");
+}
+
+bool clipboardPaths() {
+    using clipboard_preview::pathFromText;
+    if (!check(pathFromText(L" \r\n\"D:\\项目 文件\\预算.xlsx\"\r\n") == L"D:\\项目 文件\\预算.xlsx" &&
+        pathFromText(L"\"D:\\\"") == L"D:\\" && pathFromText(L"d:/docs/a & b.md") == L"d:/docs/a & b.md",
+        "clipboard path lost quotes, spaces, Unicode or drive root")) return false;
+    for (const auto text : {L"", L"hello", L"D:relative", L"file:///D:/file", L"https://example.org",
+        L"\\\\host\\share", L"\\\\?\\D:\\file", L"D:\\a\nD:\\b", L"\"D:\\a\" \"D:\\b\"",
+        L"D:\\a:stream", L"D:\\*.txt", L"--close", L"\"D:\\a", L"..\\file"})
+        if (!check(pathFromText(text).empty(), "accepted non-path clipboard text")) return false;
+    return true;
 }
 
 bool gestureSafety() {
@@ -134,7 +147,7 @@ int wmain(int argc, wchar_t* argv[]) {
         std::puts("Hotkey restart persistence and reset tests passed.");
     } else {
         const auto fixture = (root / L"hotkey-preference-fixture.json").wstring();
-        if (!bindings() || !gestureSafety() || !stagePreferences(path, fixture)) return 1;
+        if (!bindings() || !clipboardPaths() || !gestureSafety() || !stagePreferences(path, fixture)) return 1;
         std::puts("Hotkey parsing, validation, conflict and preference tests passed.");
     }
     return 0;

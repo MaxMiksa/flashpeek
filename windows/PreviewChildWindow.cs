@@ -67,6 +67,7 @@ internal sealed partial class PreviewRequest
     private sealed class ChildLaunch
     {
         internal volatile int Result;
+        internal uint RunnerPid;
         internal void Start(PreviewRequest child, string worker, Action wake)
         {
             var thread = new Thread(() => {
@@ -74,7 +75,7 @@ internal sealed partial class PreviewRequest
                 try
                 {
                     PreviewCli.ServePrepared(ref child, ref early, Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FlashPeek.exe"),
-                        worker, () => { Result = 1; if (wake != null) wake(); wake = null; });
+                        worker, () => { RunnerPid = child.IsolatedPid(); Result = 1; if (wake != null) wake(); wake = null; });
                 }
                 // The CLR terminates the entire broker on an unhandled thread
                 // exception. A failed child must not take down its parent editor.
@@ -140,7 +141,7 @@ internal sealed partial class PreviewRequest
             }
             int result = pendingChild.Result;
             if (result == 0) return;
-            PublishOperation("child-open", new { revision = childRevision, status = result > 0 ? "opened" : "failed" });
+            PublishOperation("child-open", new { revision = childRevision, status = result > 0 ? "opened" : "failed", runnerPid = pendingChild.RunnerPid });
             pendingChild = null;
         }
     }
@@ -191,7 +192,7 @@ internal sealed partial class PreviewRequest
                 readOnly: readOnlyRequested, language: (bool)metadata["zh"] ? "zh" : "en",
                 strictAccess: true, cliActions: cliActionsRequested, sessionParts: true);
         }
-        if (child != null) child.ForceNewWindow = true;
+        if (child != null) { child.ForceNewWindow = true; child.NestedWindow = true; }
         return child;
     }
 }

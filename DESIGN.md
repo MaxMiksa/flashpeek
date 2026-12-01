@@ -18,6 +18,8 @@ SQLite reuses the worksheet table and navigation layout: a neutral table-name ra
 
 ## Motion
 
+Folder previews render entries immediately. Keep the summary and unknown sizes blank until results arrive; do not cycle through sorting or counting messages. A measured lower bound is marked with ≥, never presented as an exact size. Keep final errors and retry actions visible.
+
 - Archive catalog: scrolling near the end appends rows without moving the visible rows or animating through the list. The existing footer controls show loading and retry in place; sorted and searched views stay on the loaded range until explicitly extended.
 - Top overlay: translate vertically, with a short ease-out on reveal and a quicker ease-in on hide. The slide reverses from its current position; the hidden bar does not take input. Its blur and metadata are mounted only while shown or exiting; the effect samples the existing scene, without a separate image decode. A pinned bar needs no pointer tracking.
 - Controls: small hover and pressed color washes, with no movement. The tooltip, Markdown mode icon and pin state update immediately. Focus is indicated by an outline, not by motion.
