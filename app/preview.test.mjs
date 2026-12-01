@@ -23,6 +23,14 @@ const layoutHooks = registerHooks({
 const { documentExceedsTwoViewports, markdownReadingSize, previewWindowSize } = await import(layoutUrl.href);
 layoutHooks.deregister();
 
+test("folder panels fit the available work height without changing ordinary panels", () => {
+  const screen = {width:1440,height:900}, work = {width:1440,height:860};
+  const panel = {width:630,height:720};
+  assert.equal(previewWindowSize({panel,folder:true},screen,work).height,720);
+  assert.equal(previewWindowSize({panel},screen,work).height,645);
+  assert.equal(previewWindowSize({panel:{...panel,height:3200},folder:true},screen,work).height,828);
+});
+
 test("in-place file revisions commit the new content size at current zoom around the same center", async () => {
   const work = {origin:{x:-1280,y:32},size:{width:1280,height:768}}, minimum = {width:280,height:200};
   const base = content => previewWindowSize(content,work.size,work.size);

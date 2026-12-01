@@ -1049,11 +1049,13 @@ internal sealed partial class PreviewRequest : IDisposable
         bool independent = !dismiss && (ForceNewWindow || HasComparisonWindow(Path.Combine(folder, "FlashPeek.Runner.exe")));
         string command = "\"" + (dismiss ? "--dismiss-preview=" : "") + RequestPath + "\"" +
             (dismiss && space ? " --space" : "") + (independent ? " --new-window" : "");
-        return Process.Start(new ProcessStartInfo(viewer, command)
+        var start = new ProcessStartInfo(viewer, command)
         {
             UseShellExecute = false, CreateNoWindow = true,
             WorkingDirectory = folder
-        });
+        };
+        if (NestedWindow) start.EnvironmentVariables["FLASHPEEK_NESTED"] = "1";
+        return Process.Start(start);
     }
 
     internal static string EnsureRoot(bool cli = false, string roaming = null)

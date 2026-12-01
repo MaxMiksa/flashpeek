@@ -1,0 +1,123 @@
+"""Opt-in real Windows desktop test. Use an idle desktop; requires pywinauto, pywin32 and psutil."""
+import argparse
+import ctypes as ct
+from ctypes import wintypes as wt
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+import psutil
+import win32gui
+import win32process
+from pywinauto import Desktop, mouse
+from pywinauto.keyboard import send_keys
+
+
+class GuiInfo(ct.Structure):
+    _fields_ = [("size", wt.DWORD), ("flags", wt.DWORD)] + [
+        (name, wt.HWND) for name in ("active", "focus", "capture", "menu", "move", "caret")
+    ] + [("rect", wt.RECT)]
+
+
+def until(probe, why, seconds=5):
+    stop = time.monotonic() + seconds
+    while time.monotonic() < stop:
+        result = probe()
+        if result:
+            return result
+        time.sleep(.025)
+    raise AssertionError(why)
+
+
+def run(exe):
+    runner = exe.with_name("FlashPeek.Runner.exe")
+    with tempfile.TemporaryDirectory(prefix="FlashPeek-focus-") as directory:
+        root = Path(directory)
+        token = root.name
+        folder = root / ("B-" + token)
+        folder.mkdir()
+        leaf = folder / ("C-" + token + ".md")
+        leaf.write_text("# Focus test", encoding="utf8")
+        a, b, c = [root / (s + token + ".md") for s in ("A-", "B-", "C-")]
+        a.write_text("[Open B](" + b.name + ")", encoding="utf8")
+        b.write_text("[Open C](" + c.name + ")", encoding="utf8")
+        c.write_text("# Read only", encoding="utf8")
+
+        def windows():
+            found = {}
+            def visit(hwnd, _):
+                if not win32gui.IsWindowVisible(hwnd):
+                    return
+                title = win32gui.GetWindowText(hwnd)
+                if token not in title or not title.endswith(" — FlashPeek"):
+                    return
+                pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+                if Path(psutil.Process(pid).exe()) == runner:
+                    found[hwnd] = title.split(" — FlashPeek")[0]
+            win32gui.EnumWindows(visit, None)
+            return found
+
+        def focused(hwnd):
+            info = GuiInfo()
+            info.size = ct.sizeof(info)
+            ct.windll.user32.GetGUIThreadInfo(0, ct.byref(info))
+            return (win32gui.GetForegroundWindow() == hwnd and info.focus and
+                    ct.windll.user32.GetAncestor(info.focus, 2) == hwnd)
+
+        def receive(path, setup=False):
+            hwnd = until(lambda: next((h for h,n in windows().items() if n == path.name), 0), "missing " + path.name)
+            if setup and not focused(hwnd):
+                # The CLI is launched by the test harness, not by the foreground user.
+                w = Desktop(backend="uia").window(handle=hwnd)
+                w.set_focus()
+                rect = w.rectangle()
+                xy = (rect.left + 36, rect.top + 20)
+                assert ct.windll.user32.GetAncestor(win32gui.WindowFromPoint(xy), 2) == hwnd, "test root covered"
+                mouse.click(coords=xy)
+            until(lambda: focused(hwnd), "visible but no keyboard focus: " + path.name, 2)
+            return hwnd
+
+        def click(hwnd, name):
+            def element():
+                for el in Desktop(backend="uia").window(handle=hwnd).wrapper_object().descendants():
+                    if el.element_info.control_type in ("Button", "Text") and el.element_info.name.endswith(name):
+                        return el
+            rect = until(element, "missing click target " + name).rectangle()
+            xy = (rect.left + 15, (rect.top + rect.bottom) // 2)
+            assert focused(hwnd) and ct.windll.user32.GetAncestor(win32gui.WindowFromPoint(xy), 2) == hwnd, "test window covered"
+            mouse.click(coords=xy)
+
+        def press(hwnd, key):
+            assert focused(hwnd), "will not send keys to another application"
+            send_keys("{" + key + "}")
+
+        try:
+            for paths, labels, key in [
+                ((root, folder, leaf), (folder.name, leaf.name), "SPACE"),
+                ((a, b, c), ("Open B", "Open C"), "ESC"),
+                ((root, folder, leaf), (folder.name, leaf.name), "BACKSPACE"),
+            ]:
+                subprocess.Popen([str(exe), "--new-window", "--read-only", "--", str(paths[0])])
+                first = receive(paths[0], setup=True)
+                click(first, labels[0])
+                second = receive(paths[1])
+                click(second, labels[1])
+                third = receive(paths[2])  # No click or focus API on the new window.
+                for current, parent in [(third, second), (second, first), (first, None)]:
+                    press(current, key)
+                    until(lambda: current not in windows(), "key did not close exactly the active level: " + key)
+                    if parent:
+                        until(lambda: focused(parent), "return missed direct parent: " + key)
+                assert not windows()
+                print(key + ": A -> B -> C -> B -> A, foreground and keyboard target verified", flush=True)
+        finally:
+            for hwnd in windows():
+                win32gui.PostMessage(hwnd, 0x10, 0, 0)  # WM_CLOSE, our own read-only fixtures only.
+            until(lambda: not windows(), "could not close test windows")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("launcher", type=Path)
+    run(parser.parse_args().launcher.resolve())

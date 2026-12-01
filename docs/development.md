@@ -36,6 +36,17 @@ To generate the local git-ignored `test-data/` suite with small/medium/large sam
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Generate-TestDataset.ps1 -Clean
 ```
 
+## Window focus acceptance
+
+For changes to window presentation or dismissal, test the packaged app on a real Windows desktop. Visibility, Z order and request acknowledgement do not prove keyboard ownership.
+
+1. Open folder A → subfolder B → file C; repeat with Markdown links A → B → C. Never click a newly opened window just to give it focus. Check both the foreground HWND and the root of the keyboard-focus HWND after each open and return.
+2. In reading mode, Escape, Backspace or Space should dismiss exactly one level per press. Check C → B → A without losing scroll position or reopening the clicked row. Holding a key must not cascade.
+3. Keep editing, search, dialog and media key meanings and unsaved-change protection. Switch to another app during launch and verify it keeps focus. Close the parent first and verify the child survives and never activates a different preview on its behalf.
+4. Cover cold and warm opens, and separate comparison windows. Record what was actually tested on desktop; headless fixtures do not verify OS focus.
+
+Run `python scripts/test-nested-window-focus.py <packaged FlashPeek.exe>` on an idle Windows desktop for the two three-level keyboard routes. It creates only read-only test previews and checks actual Win32 foreground and keyboard focus without clicking the children.
+
 ## Appearance verification
 
 Headless tests cover both starting appearances and switching an already-open preview without losing an edit. They do not test Windows message delivery, real pixels, or the tray.
