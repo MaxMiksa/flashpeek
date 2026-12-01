@@ -95,6 +95,8 @@
 
 SQLite 预览使用 Windows 内置引擎。若数据库仍依赖日志或 WAL 辅助文件，请关闭写入应用并完成检查点，或导出独立副本；FlashPeek 不会恢复或修改数据库。
 
+**Jupyter Notebook（`.ipynb`，v4）** 以只读方式打开，可查看 Markdown、带语言和执行计数的代码，以及已保存的文本、流、PNG/JPEG 图片和错误摘要。不启动内核，不加载 HTML、脚本或外部图片。文件上限为 4 MiB，最多显示前 200 个单元格；截断或省略内容时会提示。
+
 <p align="center">
   <img src="assets/screenshots/preview-office.png" alt="零依赖多工作表 Excel 预览" width="760" />
 </p>

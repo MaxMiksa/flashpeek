@@ -12,11 +12,13 @@ import type { inertSvg } from "./visual-source";
 import { requireCurrent } from "./load-generation";
 import { checkOfficeAssets } from "./office-assets";
 import { isSqlitePreview, type SqlitePreview } from "./sqlite-preview.ts";
+import type { Notebook } from "./notebook-preview.ts";
 
 export type Item = {
   request: string; name: string; size: number; openable: boolean; zh: boolean;
   image?: string; width?: number; height?: number; body?: string; ext?: string; truncated?: boolean;
   bodyFormat?: "office-markdown";
+  notebook?: true; notebookContent?: Notebook;
   imageWidth?: number; imageHeight?: number; poster?: boolean; pageCount?: number; page?: number;
   pdfText?: true; pdfTextPage?: true;
   sessionParts?: PartOffer;
@@ -49,10 +51,13 @@ export async function previewPayload(value: unknown, request: string, supersedes
   }
   const has = (key: keyof Item) => data[key] !== undefined;
   if (typeof data.name !== "string" || data.name.length > 255 ||
-      !validOfficeFields(data) ||
+      !validOfficeFields(data) || has("notebookContent") ||
       !Number.isSafeInteger(data.size) || data.size < 0 ||
       Number(has("notice")) + Number(has("image")) + Number(has("body")) + Number(has("overview")) +
-        Number(has("media")) + Number(has("sqlite")) !== 1 ||
+        Number(has("media")) + Number(has("sqlite")) + Number(has("notebook")) !== 1 ||
+      (has("notebook") && (data.notebook !== true || nested || !/\.ipynb$/i.test(data.name))) ||
+      ((has("notebook") || has("body") && /\.ipynb$/i.test(data.name)) &&
+        (has("visualSource") || has("textPaging") || has("saveMode") || data.editable === true)) ||
       (has("encoding") && (typeof data.encoding !== "string" || !/^[a-z\d-]{1,24}$/i.test(data.encoding))) ||
       (has("locatable") && typeof data.locatable !== "boolean") ||
       (has("navigable") && !isNavigable(data.navigable)) ||
@@ -76,7 +81,28 @@ export async function previewPayload(value: unknown, request: string, supersedes
         has("overview") ? !isOverview(data.overview) : has("media") ? !isPlayback(data.media, data.size) :
           has("sqlite") ? nested || !/\.(?:sqlite3?|db)$/i.test(data.name) || !isSqlitePreview(data.sqlite) ||
             data.editable === true || has("saveMode") :
-          typeof data.body !== "string" || data.body.length > textLimit)) throw Error("Invalid request");
+          !has("notebook") && (typeof data.body !== "string" || data.body.length > textLimit))) throw Error("Invalid request");
+  if (data.notebook || !nested && has("body") && /\.ipynb$/i.test(data.name)) {
+    const { parseNotebook, notebookBytes } = await import("./notebook-preview.ts");
+    let result:ReturnType<typeof parseNotebook> = {code:"notebook-limit"};
+    if (data.size <= notebookBytes && !data.truncated) {
+      let source = data.body;
+      if (data.notebook) {
+        const path = join(dirname(request),"notebook.json");
+        const info = await lstat(path);
+        if (!info.isFile() || info.size !== data.size) throw Error("Invalid staged notebook");
+        requireCurrent(current);
+        const bytes = await readFile(path);
+        if (bytes.length !== info.size) throw Error("Notebook changed while reading");
+        try { source = new TextDecoder("utf-8",{fatal:true}).decode(bytes); } catch { source = ""; }
+      }
+      requireCurrent(current);
+      result = parseNotebook(source!);
+    }
+    data = {...data,body:undefined,ext:"ipynb",truncated:undefined,notebook:undefined,
+      ...("content" in result ? {notebookContent:result.content} :
+        {notice:{kind:result.code === "notebook-limit" ? "limit" : "failed",code:result.code} as Notice})};
+  }
   if (data.visualSource?.kind === "svg" && data.visualSource.staged) {
     if (data.body !== "" || data.truncated || data.size > 2 * 1024 * 1024) throw Error("Invalid SVG request");
     const path = join(dirname(request), "source.txt");

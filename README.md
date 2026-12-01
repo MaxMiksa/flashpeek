@@ -95,6 +95,8 @@ Unsupported, cloud-only, locked, or oversized files show a clean status card exp
 
 SQLite preview uses Windows' built-in SQLite engine. Close the writing app and checkpoint or export a standalone copy if the database still needs its journal or WAL sidecars; FlashPeek never recovers or modifies it.
 
+**Jupyter Notebooks (`.ipynb`, v4)** open read-only. Read Markdown, code with its language and execution count, and saved text, stream, PNG/JPEG or error output. No kernel starts and no HTML, scripts or external images are loaded. The reader accepts files up to 4 MiB and shows at most 200 cells; it reports clipped or omitted content.
+
 <p align="center">
   <img src="assets/screenshots/preview-office.png" alt="Zero-dependency multi-sheet Excel preview" width="760" />
 </p>

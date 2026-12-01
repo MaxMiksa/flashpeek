@@ -7,9 +7,11 @@ export let OverviewPreview: typeof import("./ui/OverviewPreview").OverviewPrevie
 export let PdfPreview: typeof import("./ui/PdfPreview").PdfPreview;
 export let ImagePreview: typeof import("./ui/ImagePreview").ImagePreview;
 export let PreviewGrid: typeof import("./ui/PreviewGrid").PreviewGrid;
+export let NotebookPreview: typeof import("./ui/NotebookPreview").NotebookPreview;
 
 export async function prepareVisuals(item:Item, markdown = false, grid = false) {
   if (item.notice) return;
+  if (item.notebookContent) { NotebookPreview ??= (await import("./ui/NotebookPreview")).NotebookPreview; return; }
   if (item.overview) OverviewPreview ??= (await import("./ui/OverviewPreview")).OverviewPreview;
   else if (item.media) MediaPreview ??= (await import("./ui/MediaPreview")).MediaPreview;
   else if (item.page !== undefined) PdfPreview ??= (await import("./ui/PdfPreview")).PdfPreview;
