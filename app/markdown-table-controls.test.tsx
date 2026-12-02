@@ -6,11 +6,40 @@ const viewportID = "id:markdown-table-viewport";
 const bottom = (layout: ViewLayout) => layout.y + layout.height;
 const tolerance = 1;
 
-function openTable(scenario: "natural" | "capped" | "tall" | "links" | "zoom" | "zoom-tall" | "wide" | "wide64" | "breaks", height: number,width = 1200) {
+function openTable(scenario: "natural" | "capped" | "tall" | "links" | "zoom" | "zoom-tall" | "wide" | "wide64" | "breaks" | "typography" | "typography-tall", height: number,width = 1200) {
   return open("./test-fixtures/MarkdownTablePreview.tsx", {
     platform: "windows", reducedMotion: true, width, height, host: { params: { scenario, width, height } },
   });
 }
+
+test("compact Markdown tables keep the same typography and tracks when virtualized", async () => {
+  async function measure(scenario: "typography" | "typography-tall") {
+    const app = await openTable(scenario, 540, 720);
+    await app.waitFor(scenario === "typography" ? contentID : "role:columnheader[维度]");
+    await app.waitFor("text:WIDE MAX NOW");
+    const box = (label: string) => app.layout("text:" + label)!;
+    const header = box("维度"), next = box("Windows"), last = box("状态");
+    const first = box("内存占用"), longest = box("流畅度和原生感"), phrase = box("WIDE MAX NOW");
+    for (const [label, weight] of [["维度", 600], ["Windows", 600], ["流畅度和原生感", 400], ["WIDE MAX NOW", 400]] as const) {
+      const style = app.spanStyle("text:" + label);
+      expect(style.fontSize).toBe(15);
+      expect(style.fontWeight).toBe(weight);
+    }
+    // Both the longest Chinese label and the wide English phrase must fit one line.
+    for (const [label, cell] of [["流畅度和原生感", longest], ["WIDE MAX NOW", phrase]] as const) {
+      if (Math.abs(cell.height - first.height) > tolerance)
+        throw new Error(`${scenario}: ${label} is ${cell.height}pt high at ${cell.width}pt wide; one line is ${first.height}pt`);
+    }
+    const labelTrack = next.x - header.x;
+    expect(labelTrack).toBeLessThan(150); // No stretching a seven-character label to fill the window.
+    if (scenario === "typography-tall") expect(app.layout("role:table")!.width).toBeLessThan(350);
+    return {labelTrack, englishTrack:last.x - next.x, cellInsets:labelTrack - first.width,
+      headerPitch:first.y - header.y, rowPitch:longest.y - first.y};
+  }
+  const short = await measure("typography"), tall = await measure("typography-tall");
+  for (const key of ["labelTrack", "englishTrack", "cellInsets", "headerPitch", "rowPitch"] as const)
+    expect(Math.abs(short[key] - tall[key])).toBeLessThanOrEqual(tolerance);
+});
 
 test("only bare break tags in cell text become newlines",async () => {
   const app = await openTable("breaks",850);
@@ -27,8 +56,9 @@ for (const scenario of ["wide","wide64"] as const) {
     const left = app.layout(first)!.x;
     if (scenario === "wide") {
       expect(app.layout("text:Column 2")!.x - left).toBeLessThan(65);
-      const short = app.layout("text:内存")!, phrase = app.layout("text:Long cell with several words")!;
-      if (phrase.height > short.height + 1) throw new Error(JSON.stringify({short,phrase,tracks:app.layout("text:Column 3")!.x - app.layout("text:Column 2")!.x}));
+      // The headless font metrics are not the Windows renderer's. Check the
+      // sizing policy here; the typography test checks wrapping on Windows.
+      expect(app.layout("text:Column 3")!.x - app.layout("text:Column 2")!.x).toBeGreaterThan(215);
     }
     const distance = Math.ceil(app.layout(last)!.x + app.layout(last)!.width - viewport.x - viewport.width + 32);
     expect(app.layout(last)!.x).toBeGreaterThan(viewport.x + viewport.width);

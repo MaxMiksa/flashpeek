@@ -129,7 +129,7 @@ function InlineMarkdownTable(props:{table:TextViewTable; styles:TextViewStyles; 
     height:number; openingWidth:number; scale:number; renderImage?:(image:TextViewImage) => import("nsh").JSX.Element}) {
   const measured = signal(0);
   const width = signal(0);
-  const ideal = computed(() => sampleMarkdownColumns(props.table));
+  const ideal = computed(() => sampleMarkdownColumns(props.table, inlineTableRows));
   const tracks = computed(() => {
     const count = Math.max(props.table.align?.length ?? 0,
       props.table.head.reduce((n,cell) => n + Math.max(1,cell.colspan ?? 1),0));
@@ -144,8 +144,7 @@ function InlineMarkdownTable(props:{table:TextViewTable; styles:TextViewStyles; 
   return <Scroll testID="markdown-table-viewport" scrollable={tall()} bounces={false} style={{...column,height:height()}} contentStyle={stack}
     onLayout={({bounds}) => { if (bounds.size.width > 0) width.set(bounds.size.width); }}>
     <TextView testID="markdown-table-content" document={document} selectable links={props.links} onLinkPress={props.onLinkPress}
-      styles={{...props.styles,tableGrid:[props.styles.tableGrid,tracks()],
-        tableCell:[props.styles.tableCell,{paddingHorizontal:space.sm * props.scale}]}}
+      styles={{...props.styles,tableGrid:[props.styles.tableGrid,tracks()]}}
       renderImage={props.renderImage} style={{...column,flexShrink:0}}
       onLayout={({bounds}) => { if (bounds.size.height > 0) measured.set(Math.ceil(bounds.size.height)); }}/>
   </Scroll>;

@@ -67,9 +67,9 @@ test("a several-word value on an opening row of a tall table gets room for wide 
   ]);
   const ideal = sampleMarkdownColumns({head:[cell("ID"),cell("Result"),cell("Details")],rows});
   const fitted = fitMarkdownColumns(ideal, 800, 1);
-  assert.ok(ideal[1] >= 145 && ideal[1] <= 155);
+  assert.ok(ideal[1] >= 135 && ideal[1] <= 147);
   assert.deepEqual(fitted.slice(0,2), ideal.slice(0,2));
-  assert.ok(fitted[2] > ideal[2]);
+  assert.equal(fitted[2], ideal[2]);
 });
 
 test("a wide grid caps long lines and overflows once columns reach their wrapping floor", () => {
@@ -91,9 +91,9 @@ test("a wide grid keeps short phrases whole rather than squeezing them beside co
   assert.deepEqual(fitMarkdownColumns(ideal, 560, 1), ideal);
 });
 
-test("prose takes spare width, shrinks to fit, then overflows rather than crushing columns", () => {
+test("prose stays at its natural width, shrinks to fit, then overflows rather than crushing columns", () => {
   const ideal = [48, 124, 340];
-  assert.deepEqual(fitMarkdownColumns(ideal, 700, 1), [48,124,528]);
+  assert.deepEqual(fitMarkdownColumns(ideal, 700, 1), ideal);
   assert.deepEqual(fitMarkdownColumns(ideal, 450, 1), [48,124,278]);
   assert.deepEqual(fitMarkdownColumns(ideal, 180, 1), [48,124,240]);
   assert.deepEqual(fitMarkdownColumns(ideal, 900, 2), [96,248,556]);

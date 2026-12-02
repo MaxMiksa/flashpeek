@@ -1,5 +1,5 @@
 import { token } from "nsh";
-import { type } from "./preview-theme";
+import { readingLineHeight, type } from "./preview-theme";
 
 // Read these getters inside JSX bindings or a reactive computation, not
 // when a module or component first runs. NSH tracks tokens and appearance.
@@ -34,7 +34,7 @@ export const palette = {
 };
 
 export const markdownStyles = () => ({
-  root:{fontSize:type.body,lineHeight:24,color:palette.fg},
+  root:{fontSize:type.body,lineHeight:readingLineHeight,color:palette.fg},
   heading1:{fontSize:type.h1,lineHeight:40},
   heading2:{fontSize:type.h2,lineHeight:32},
   heading3:{fontSize:type.h3,lineHeight:26},

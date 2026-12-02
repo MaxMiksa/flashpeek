@@ -1,25 +1,32 @@
 import type { TextViewInline, TextViewTable } from "nsh/base";
-import { space, type } from "./ui/preview-theme.ts";
+import { markdownTable, type } from "./ui/preview-theme.ts";
 
 type Row = TextViewTable["head"];
 const sampleRows = 24, openingRows = 8, maxColumns = 32;
 // Keep ordinary short phrases intact even when the grid already needs
 // horizontal scrolling; only compress cells longer than a short phrase.
 const minColumnWidth = 40, proseFloor = 240, maxLineWidth = 416;
-// The tall renderer uses body type even in headers, two sm insets and a 1 pt
-// divider. Keep a few points for fallback glyphs, shaping and layout rounding.
-const cellChrome = 2 * space.sm + 1 + 3;
+// A small fixed allowance covers rounding and differences in glyph shaping.
+const cellChrome = 2 * markdownTable.paddingX + markdownTable.divider + 3;
 const spanOf = (cell: Row[number]) => Math.min(maxColumns, Math.max(1, Math.floor(cell.colspan || 1)));
 
-// Approximate Segoe UI advances in hundredths of an em, U+0020 through U+007E.
+// Segoe UI regular and semibold advances, rounded to hundredths of an em.
 // No font measurement, layout or per-cell cache on the preview path.
 const asciiAdvance = [
   27,28,39,59,54,82,80,23,30,30,42,68,22,40,22,39, // space to /
   54,54,54,54,54,54,54,54,54,54,22,22,68,68,68,45, // 0 to ?
-  96,64,57,62,70,51,49,69,71,27,36,58,47,90,75,75, // @ to O
+  96,65,57,62,70,51,49,69,71,27,36,58,47,90,75,75, // @ to O
   56,75,60,53,52,69,62,93,59,55,57,30,38,30,68,42, // P to _
   27,51,59,46,59,52,31,59,57,24,24,50,24,86,57,59, // ` to o
   59,59,35,42,34,57,48,72,46,48,45,30,24,30,68,    // p to ~
+];
+const semiboldAdvance = [
+  27,30,44,59,56,84,72,26,33,33,43,69,24,40,24,41,
+  56,40,56,56,58,56,56,54,56,56,24,24,69,69,69,44,
+  95,67,60,62,72,52,50,70,74,29,40,61,49,92,77,76,
+  58,76,62,54,55,70,64,97,62,58,59,33,40,33,69,42,
+  29,52,60,47,60,53,34,60,58,26,26,52,26,89,58,60,
+  60,60,37,43,36,58,51,76,50,51,46,33,28,33,69,
 ];
 const zeroAdvance = /[\p{Mn}\p{Me}\u200B-\u200F\uFEFF]/u;
 
@@ -27,9 +34,9 @@ function glyphAdvance(ch: string, monospace: boolean, bold: boolean) {
   const cp = ch.codePointAt(0)!;
   if (cp === 9) return 4 * (monospace ? 0.56 : 0.27);
   if (cp < 0x7f) {
-    const advance = asciiAdvance[cp - 0x20];
-    // Leave some latitude for the Windows fallback font used by rich cells.
-    return advance === undefined ? 0 : monospace ? 0.56 : advance / 100 * 1.17 * (bold ? 1.04 : 1);
+    const advance = (bold ? semiboldAdvance : asciiAdvance)[cp - 0x20];
+    // Some Windows fallback faces are a little wider than Segoe UI.
+    return advance === undefined ? 0 : monospace ? 0.56 : advance / 100 * 1.11;
   }
   if (zeroAdvance.test(ch)) return 0;
   if (cp === 0xa0) return monospace ? 0.56 : 0.27;
@@ -53,7 +60,7 @@ function longestLine(content: TextViewInline[], header: boolean) {
       if (node.type === "break") { line = 0; continue; }
       if ("content" in node && node.content) {
         const small = node.type === "small" || node.type === "superscript" || node.type === "subscript";
-        visit(node.content, small ? type.small : size, bold || node.type === "strong");
+        visit(node.content, small ? type.chrome : size, bold || node.type === "strong");
         continue;
       }
       const text = "text" in node ? node.text ?? "" : node.type === "code" ? node.code :
@@ -71,7 +78,7 @@ function longestLine(content: TextViewInline[], header: boolean) {
       }
     }
   }
-  visit(content, type.body, header);
+  visit(content, markdownTable.fontSize, header);
   return Math.min(maxLineWidth, longest);
 }
 
@@ -90,7 +97,7 @@ export function markdownRowSlots(row: Row, count: number) {
   return slots;
 }
 
-export function sampleMarkdownColumns(table: TextViewTable) {
+export function sampleMarkdownColumns(table: TextViewTable, rowBudget = sampleRows) {
   let count = 0;
   for (const cell of table.head) {
     count = Math.min(maxColumns, count + spanOf(cell));
@@ -109,21 +116,17 @@ export function sampleMarkdownColumns(table: TextViewTable) {
   const rows = table.rows ?? [], opening = Math.min(rows.length, openingRows);
   for (let i = 0; i < opening; i++) sample(rows[i]);
   // Include the rows seen on open, then sample the rest evenly through the end.
-  const rest = rows.length - opening, spread = Math.min(rest, sampleRows - opening);
+  const rest = rows.length - opening, spread = Math.min(rest, rowBudget - opening);
   for (let i = 0; i < spread; i++) sample(rows[opening + Math.floor(i * (rest - 1) / Math.max(1, spread - 1))]);
   return ideal;
 }
 
-// Work in unscaled points. Keep labels compact, share surplus among prose
-// columns, and stop shrinking at readable widths (the outer Scroll takes over).
+// Work in unscaled points. Stop shrinking at readable widths (the Scroll takes
+// over). Columns never grow past their content estimate just to fill a window.
 export function fitMarkdownColumns(ideal: number[], viewport: number, scale: number) {
   const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
   const min = ideal.map(w => Math.min(w, proseFloor));
   const natural = sum(ideal), floor = sum(min), room = viewport / scale;
   const shrink = Math.max(0, Math.min(1, (room - floor) / (natural - floor || 1)));
-  const weights = ideal.map(w => Math.max(0, w - proseFloor)), totalWeight = sum(weights);
-  // A table of short values can end before the viewport does.
-  const extra = Math.max(0, room - natural);
-  return ideal.map((w, i) => scale * (min[i] + (w - min[i]) * shrink +
-    (totalWeight ? extra * weights[i] / totalWeight : 0)));
+  return ideal.map((w, i) => scale * (min[i] + (w - min[i]) * shrink));
 }

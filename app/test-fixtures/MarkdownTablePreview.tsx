@@ -9,8 +9,8 @@ const statuses = ["已通过", "待复测", "进行中"];
 const longDescription = "在资源管理器中依次打开多份文档，切换预览窗口后检查原来的滚动位置是否保留。回到最后一份文档时，从头读到页尾，确认状态栏不会遮挡正文，关闭窗口后再打开同一文件，仍能看到完整内容。验收说明到此结束。";
 const prose = "用键盘继续浏览并逐段核对中文说明，确认每一项操作都有完整记录。";
 
-function table(rows: string[][]) {
-  return [headers, headers.map(() => "---"), ...rows].map(cells => `| ${cells.join(" | ")} |`).join("\n");
+function table(rows: string[][], labels = headers) {
+  return [labels, labels.map(() => "---"), ...rows].map(cells => `| ${cells.join(" | ")} |`).join("\n");
 }
 
 function naturalRows() {
@@ -26,6 +26,17 @@ mount(() => {
   const openingSize = { width: Number(width ?? 1200), height: Number(height ?? 1500) };
   currentWindow().setBounds({size:openingSize});
   currentWindow().show();
+  if (scenario === "typography" || scenario === "typography-tall") {
+    const rows = [
+      ["内存占用", "OK", "低"],
+      ["流畅度和原生感", "WIDE MAX NOW", "通过"],
+      ["中文输入体验", "IME", "正常"],
+    ];
+    // Repeating only the final row changes the renderer, not the column maxima.
+    const data = scenario === "typography" ? rows : [...rows, ...Array(60).fill(rows[2])];
+    return <MarkdownPreview request="test.previewreq" body={table(data, ["维度", "Windows", "状态"])}
+      styles={{}} zh scale={1} headerInset={0} openingSize={openingSize} onReady={() => {}} onActionFocus={() => {}}/>;
+  }
   if (scenario === "breaks") {
     const body = "Prose<br>literal\n\n| Header | A<br/>B |\n|---|---|\n" +
       "| **Bold<br>line** | Escaped \\<br> and &lt;br&gt; |\n| `code<br>` | <br onclick='x'> |";
