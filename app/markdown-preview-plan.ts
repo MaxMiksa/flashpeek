@@ -1,7 +1,7 @@
 import type { MarkdownOptions, TextViewBlock, TextViewDocument, TextViewFootnote, TextViewInline, TextViewTable } from "nsh/base";
 import { skipHighlighting } from "./load-budget";
 import { markdownTableColumns, markdownTableRowColumns } from "./markdown-table";
-import { markdownBlockGap, markdownHeadingGap } from "./preview-layout";
+import { markdownBlockGap, markdownHeadingGap, markdownListItemGap } from "./preview-layout";
 import { markdownSourceLines } from "./markdown-reading-position";
 
 export const markdownOptions = { html: false, images: false };
@@ -11,14 +11,17 @@ const blockBudget = 384;
 const sectionBudget = 768;
 // Leave room for the editor viewport without charging for its off-screen lines.
 const plainBlockCost = 128;
+const maxSplitDepth = 24;
 // TextView.parse builds each row before padding or trimming it to the header width.
 const tableCellBudget = 8192;
 export const plainBlockName = "preview-plain-block";
 export const tableBlockName = "preview-grid";
 
 type CodeBlock = Extract<TextViewBlock, { type: "codeBlock" }>;
-type Entry = ({ block: TextViewBlock } | { note: TextViewFootnote }) & { cost: number; sourceLine?: number };
-export type Section = { document: TextViewDocument; inset: number; sourceLine?: number };
+type Entry = ({ block: TextViewBlock } | { note: TextViewFootnote } | { noteBody: TextViewBlock[] }) &
+  { cost: number; sourceLine?: number; continued?: boolean };
+type Fragment = { block: TextViewBlock; cost: number; anchor: TextViewBlock; rich: boolean };
+export type Section = { document: TextViewDocument; inset: number; sourceLine?: number; noteContinuation?: boolean };
 export function autoOpenOutline(headings:number, exceedsThreePages:boolean) {
   return headings > 5 || headings > 0 && exceedsThreePages;
 }
@@ -91,7 +94,7 @@ function needsTableViewport(table:TextViewTable) {
   return !short(table.head) || !rows.every(short);
 }
 
-function renderCost(value: unknown, longCode?: Set<CodeBlock>) {
+function renderCost(value: unknown, longCode?: Set<CodeBlock>, limit = blockBudget) {
   let cost = 0;
   const stack = [value];
   while (stack.length > 0) {
@@ -104,7 +107,7 @@ function renderCost(value: unknown, longCode?: Set<CodeBlock>) {
         cost += plainBlockCost;
       } else {
         if (Array.isArray(part)) {
-          if (part.length > blockBudget) return blockBudget + 1;
+          if (part.length > limit) return limit + 1;
           for (const child of part) stack.push(child);
         } else {
           const record = part as Record<string, unknown>;
@@ -113,16 +116,18 @@ function renderCost(value: unknown, longCode?: Set<CodeBlock>) {
         cost++;
       }
     }
-    if (cost > blockBudget) return cost;
+    if (cost > limit) return cost;
   }
   return cost;
 }
 
-function replaceLongCode(block: TextViewBlock, longCode: Set<CodeBlock>,
-  replace: (blocks: TextViewBlock[]) => TextViewBlock): TextViewBlock {
-  const visit = (child: TextViewBlock) => replaceLongCode(child, longCode, replace);
+const plainPlaceholder = (data: number): TextViewBlock => ({ type:"custom", name:plainBlockName, data });
+const storePlain = (plain: PlainBlock[], blocks: TextViewBlock[]) => plainPlaceholder(plain.push(blocks) - 1);
+
+function replaceLongCode(block: TextViewBlock, longCode: Set<CodeBlock>, plain: PlainBlock[]): TextViewBlock {
+  const visit = (child: TextViewBlock) => replaceLongCode(child, longCode, plain);
   switch (block.type) {
-    case "codeBlock": return longCode.has(block) ? replace([block]) : block;
+    case "codeBlock": return longCode.has(block) ? storePlain(plain,[block]) : block;
     case "blockquote":
     case "details": return { ...block, children: block.children.map(visit) };
     case "list": return { ...block, items: block.items.map(item => ({ ...item, children: item.children.map(visit) })) };
@@ -130,10 +135,107 @@ function replaceLongCode(block: TextViewBlock, longCode: Set<CodeBlock>,
   }
 }
 
+function* childBatches(children: TextViewBlock[], plain: PlainBlock[], limit: number, depth: number) {
+  let blocks: TextViewBlock[] = [], cost = 0, anchor: TextViewBlock | undefined;
+  for (const child of children) {
+    for (const fragment of blockFragments(child, plain, limit, depth)) {
+      if (blocks.length && cost + fragment.cost > Math.min(blockBudget, limit)) {
+        yield { blocks, cost, anchor: anchor! };
+        blocks = []; cost = 0; anchor = undefined;
+      }
+      anchor ??= fragment.anchor;
+      blocks.push(fragment.block);
+      cost += fragment.cost;
+    }
+  }
+  if (anchor) yield { blocks, cost, anchor };
+}
+
+// A list item or disclosure has one marker/control, so keep it intact. Its
+// children can use a full section; only an exceptional remainder is plain.
+function atomicChildren(children: TextViewBlock[], plain: PlainBlock[], limit: number, depth: number) {
+  const blocks: TextViewBlock[] = [];
+  let cost = 0;
+  for (let i = 0; i < children.length; i++) {
+    const room = limit - cost - (i + 1 < children.length ? plainBlockCost : 0);
+    const checkpoint = plain.length, kept = blocks.length;
+    let added = 0;
+    for (const fragment of blockFragments(children[i], plain, room, depth)) {
+      added += fragment.cost;
+      if (added > room) {
+        plain.length = checkpoint;
+        blocks.length = kept;
+        blocks.push(storePlain(plain,children.slice(i)));
+        return { blocks, cost:cost + plainBlockCost };
+      }
+      blocks.push(fragment.block);
+    }
+    cost += added;
+  }
+  return { blocks, cost };
+}
+
+function* blockFragments(block: TextViewBlock, plain: PlainBlock[], limit = sectionBudget, depth = 0): Generator<Fragment> {
+  const softLimit = Math.min(blockBudget, limit);
+  const longCode = new Set<CodeBlock>();
+  const cost = renderCost(block, longCode, softLimit);
+  if (cost <= softLimit && !(block.type === "codeBlock" && longCode.has(block))) {
+    yield { block:longCode.size ? replaceLongCode(block, longCode, plain) : block, cost, anchor:block, rich:true };
+  } else if (block.type === "list" && depth < maxSplitDepth && limit >= plainBlockCost) {
+    const overhead = renderCost({ ...block, items:[] });
+    let items: typeof block.items = [], size = overhead, start = 0;
+    const fragment = (): Fragment => ({
+      block:{ ...block, items, ...(block.ordered && start ? {start:(block.start ?? 1) + start} : {}) },
+      cost:size, anchor:block.items[start]?.children[0] ?? block, rich:true,
+    });
+    for (const item of block.items) {
+      const shell = renderCost({ ...item, children:[] });
+      const longCode = new Set<CodeBlock>();
+      let itemCost = renderCost(item, longCode, Math.min(blockBudget, limit - overhead));
+      let value = item;
+      if (itemCost > Math.min(blockBudget, limit - overhead)) {
+        const content = atomicChildren(item.children, plain, limit - overhead - shell, depth + 1);
+        value = { ...item, children:content.blocks };
+        itemCost = content.cost + shell;
+      } else if (longCode.size) {
+        value = { ...item, children:item.children.map(child => replaceLongCode(child, longCode, plain)) };
+      }
+      if (items.length && size + itemCost > softLimit) {
+        yield fragment();
+        start += items.length; items = []; size = overhead;
+      }
+      items.push(value);
+      size += itemCost;
+    }
+    if (items.length) yield fragment();
+  } else if (block.type === "blockquote" && depth < maxSplitDepth && limit >= plainBlockCost) {
+    const {alert, ...quote} = block;
+    const overhead = renderCost({ ...block, children:[] });
+    let first = true;
+    for (const batch of childBatches(block.children, plain, limit - overhead, depth + 1)) {
+      yield { block:{ ...quote, children:batch.blocks, ...(first && alert ? {alert} : {}) },
+        cost:batch.cost + overhead, anchor:batch.anchor, rich:true };
+      first = false;
+    }
+  } else if (block.type === "details" && depth < maxSplitDepth) {
+    const overhead = renderCost({ ...block, children:[] });
+    if (overhead + plainBlockCost <= limit) {
+      const content = atomicChildren(block.children, plain, limit - overhead, depth + 1);
+      yield { block:{ ...block, children:content.blocks }, cost:content.cost + overhead, anchor:block, rich:true };
+      return;
+    }
+    yield { block:storePlain(plain,[block]), cost:plainBlockCost, anchor:block, rich:false };
+  } else {
+    yield { block:storePlain(plain,[block]), cost:plainBlockCost, anchor:block, rich:false };
+  }
+}
+
 // Match TextView 0.7.2's block gap and extra space above headings.
 function sectionInset(previous: Entry | undefined, first: Entry) {
   if (!previous) return 0;
-  if ("note" in first) return "note" in previous ? 4 : markdownBlockGap;
+  if (first.continued) return "noteBody" in first ? 4 :
+    "block" in first && first.block.type === "list" ? markdownListItemGap : 0;
+  if (!("block" in first)) return "block" in previous ? markdownBlockGap : 4;
   if (first.block.type !== "heading") return markdownBlockGap;
   const afterHeading = "block" in previous && previous.block.type === "heading";
   return markdownHeadingGap(first.block.level, afterHeading);
@@ -144,7 +246,8 @@ function sectionDocument(entries: Entry[]): TextViewDocument {
   const footnotes: TextViewFootnote[] = [];
   for (const entry of entries) {
     if ("block" in entry) blocks.push(entry.block);
-    else footnotes.push(entry.note);
+    else if ("note" in entry) footnotes.push(entry.note);
+    else blocks.push(...entry.noteBody);
   }
   return { blocks, footnotes: footnotes.length ? footnotes : undefined };
 }
@@ -268,7 +371,7 @@ function prescan(source: string) {
       previous.textEnd = previous.end;
     } else merged.push(block);
   }
-  return { blocks:merged, offsets, remaining, nonblank, lines:lines.length, hasTable, unsafeTable:oversized.length > 0 };
+  return { blocks:merged, offsets, remaining, lines:lines.length, hasTable, unsafeTable:oversized.length > 0 };
 }
 
 export function* stageMarkdownPreview(source: string, parse: Parse, options: MarkdownOptions = markdownOptions,
@@ -284,10 +387,9 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
   const placeholders = new Map<TextViewBlock, number>();
   try {
     if (blocks.length) {
-      // When almost all content is one raw block there is nothing to format.
-      // Raw HTML block syntax may hide a fence, so keep the parser as arbiter there.
-      if (!scan.unsafeTable && blocks.length === 1 && scan.remaining <= 1 && scan.nonblank - scan.remaining > scan.remaining * 8 &&
-          !/^\s*</m.test(source.slice(0, blocks[0].start))) return { kind: "source" };
+      // Only a code-only file can skip parsing. Even one heading or paragraph
+      // alongside the fence still belongs in the formatted document.
+      if (!scan.unsafeTable && blocks.length === 1 && scan.remaining === 0) return { kind: "source" };
       let end = 0;
       const pieces: string[] = [];
       for (let id = 0; id < blocks.length; id++) {
@@ -341,6 +443,7 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
   function seal(): Stage {
     const {sourceLine} = entries[0];
     const section = { document:sectionDocument(entries), inset:sectionInset(previous, entries[0]),
+      ...("noteBody" in entries[0] ? {noteContinuation:true} : {}),
       ...(sourceLine === undefined ? {} : {sourceLine}) };
     previous = entries.at(-1);
     entries.length = costInSection = 0;
@@ -348,7 +451,8 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
     return { section, plainBlocks, tables };
   }
   function* add(entry: Entry, heading?: Omit<OutlineEntry, "section">) {
-    if (entries.length && (heading || trackPosition && "block" in entries[0] || entries.length >= sectionSize || costInSection + entry.cost > sectionBudget))
+    if (entries.length && (heading || entry.continued || "noteBody" in entries[0] ||
+        trackPosition && "block" in entries[0] || entries.length >= sectionSize || costInSection + entry.cost > sectionBudget))
       yield seal();
     if (heading) outline.push({ section:sections.length, ...heading });
     entries.push(entry);
@@ -356,8 +460,6 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
     costInSection += entry.cost;
     yield undefined;
   }
-  const placeholder = (data: number): TextViewBlock => ({ type: "custom", name: plainBlockName, data });
-  const replace = (raw: TextViewBlock[]) => placeholder(plainBlocks.push(raw) - 1);
   let rich = false;
   for (const block of document.blocks) {
     const id = placeholders.get(block);
@@ -368,38 +470,45 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
         const nextLine = scan.offsets.indexOf(blocks[id].end,sourceLine + 1);
         locator.advance(nextLine >= 0 ? nextLine : scan.lines);
       }
-      yield* add({ block: placeholder(id), cost: plainBlockCost, sourceLine });
+      yield* add({ block:plainPlaceholder(id), cost:plainBlockCost, sourceLine });
       rich ||= scan.unsafeTable;
       continue;
     }
-    const longCode = new Set<CodeBlock>();
-    const cost = renderCost(block, longCode);
-    const sourceLine = locator && blockSourceLine(block,locator);
-    if (block.type === "table" && (cost > blockBudget || needsTableViewport(block))) {
+    if (block.type === "table") {
+      const cost = renderCost(block);
+      if (cost > blockBudget || needsTableViewport(block)) {
+        rich = true;
+        const data = tables.push(block) - 1;
+        yield* add({ block:{ type:"custom", name:tableBlockName, data }, cost:cost > blockBudget ? sectionBudget : cost,
+          sourceLine:locator && blockSourceLine(block,locator) });
+        continue;
+      }
+    }
+    if (block.type === "heading") {
       rich = true;
-      const data = tables.push(block) - 1;
-      yield* add({ block:{ type:"custom", name:tableBlockName, data }, cost:cost > blockBudget ? sectionBudget : cost, sourceLine });
-    } else if (block.type !== "heading" && (cost > blockBudget || (block.type === "codeBlock" && longCode.has(block)))) {
-      yield* add({ block: replace([block]), cost: blockBudget, sourceLine });
-    } else {
-      rich = true;
-      const label = outlineWanted && block.type === "heading" ?
-        (headingLabels ? headingLabels.get(block) : inlineLabel(block.content)) : "";
-      const heading = label && block.type === "heading" ? { label, level:block.level } : undefined;
-      yield* add({ block: longCode.size ? replaceLongCode(block, longCode, replace) : block, cost, sourceLine }, heading);
+      const label = outlineWanted ? (headingLabels ? headingLabels.get(block) : inlineLabel(block.content)) : "";
+      yield* add({ block, cost:renderCost(block), sourceLine:locator && blockSourceLine(block,locator) },
+        label ? { label, level:block.level } : undefined);
+      continue;
+    }
+    let continued = false;
+    for (const fragment of blockFragments(block, plainBlocks)) {
+      rich ||= fragment.rich;
+      yield* add({ block:fragment.block, cost:fragment.rich ? fragment.cost : blockBudget, continued,
+        sourceLine:locator && blockSourceLine(fragment.anchor,locator) });
+      continued = true;
     }
   }
   for (const note of document.footnotes ?? []) {
-    const longCode = new Set<CodeBlock>();
-    const cost = renderCost(note, longCode);
-    if (cost > blockBudget) {
-      // Keep the original label/index; only the content of this note is plain.
-      yield* add({ note: { ...note, children: [replace(note.children)] }, cost: blockBudget });
-    } else {
-      rich = true;
-      const children = longCode.size ? note.children.map(block => replaceLongCode(block, longCode, replace)) : note.children;
-      yield* add({ note: { ...note, children }, cost });
+    rich = true;
+    const shell = renderCost({ ...note, children:[] });
+    let continued = false;
+    for (const batch of childBatches(note.children, plainBlocks, sectionBudget - shell, 0)) {
+      if (continued) yield* add({ noteBody:batch.blocks, cost:batch.cost, continued });
+      else yield* add({ note:{ ...note, children:batch.blocks }, cost:shell + batch.cost });
+      continued = true;
     }
+    if (!continued) yield* add({ note, cost:shell });
   }
   if (!rich && plainBlocks.length) return { kind: "source" };
   if (entries.length) yield seal();

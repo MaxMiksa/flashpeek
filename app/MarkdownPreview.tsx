@@ -561,7 +561,9 @@ function ReadingPreview(props: PreviewProps) {
         {(section,index) => <View testID={`markdown-section-${index()}`} style={{...stack,alignItems:"center",paddingHorizontal:zoom(readingInset),paddingTop:zoom(section().inset)}}
           onLayout={readingPosition || outline().length ? ({bounds}) => recordRow(section(),index(),bounds.size.height) : undefined}>
           <TextView document={section().document} links={links} onLinkPress={linkPress} selectable style={column}
-            styles={styles()} renderCustom={renderCustom} renderImage={images ? renderImage : undefined}/>
+            styles={section().noteContinuation
+              ? {...styles(),root:[styles().root,{color:palette.muted},styles().footnotes,{paddingLeft:zoom(space.md)}]}
+              : styles()} renderCustom={renderCustom} renderImage={images ? renderImage : undefined}/>
         </View>}
       </List>
       <If when={inlineOutline() && outline().length > 0}>

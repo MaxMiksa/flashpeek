@@ -290,24 +290,94 @@ test("740 reading paragraphs stay virtualized, with references and footnotes res
   assert.deepEqual(plan.plainBlocks, []);
 });
 
-test("a large list and footnote degrade independently and short footnotes retain their numbering", () => {
+test("a large task list splits into rich sections without dropping nested items", () => {
   const items = Array.from({ length: 450 }, (_, i) => ({ children: [paragraph(text(`Item ${i}`))] }));
-  const list = { type: "list", items };
-  const longNote = { label: "long", index: 1, children: [paragraph(text("a".repeat(50000)))] };
+  items[0] = { checked: true, children: [
+    paragraph({ type: "strong", content: [text("Parent task")] }),
+    { type: "list", items: [{ checked: false, children: [paragraph(reference)] }] },
+  ] };
+  const markdown = ["- [x] **Parent task**", "  - [ ] [reference][ref]",
+    ...items.slice(1).map((_, i) => `- Item ${i + 1}`), "", "[ref]: https://example.com"].join("\n");
+  const plan = formatted(planFixture(markdown, { blocks: [{ type: "list", items }] }));
+  const fragments = plan.sections.flatMap(section => section.document.blocks);
+  assert.ok(plan.virtualize && plan.sections.length > 1);
+  assert.ok(fragments.every(block => block.type === "list" && block.items.length > 0));
+  assert.deepEqual(fragments.flatMap(block => block.items), items);
+  assert.deepEqual(plan.plainBlocks, []);
+});
+
+test("split ordered lists continue numbering and replace only a pathological item leaf", () => {
+  const start = 17;
+  const badIndex = 70;
+  const oversized = paragraph(text("x".repeat(50000)));
+  const before = paragraph({ type: "strong", content: [text("Before")] });
+  const after = paragraph({ type: "emphasis", content: [text("After")] });
+  const items = Array.from({ length: 140 }, (_, i) => ({ children: [paragraph(text(`Item ${i}`))] }));
+  items[badIndex] = { checked: false, children: [before, oversized, after] };
+  const list = { type: "list", ordered: true, start, loose: true, items };
+  const markdown = items.map((_, i) => {
+    const marker = `${start + i}. `;
+    const indent = " ".repeat(marker.length);
+    return i === badIndex
+      ? `${marker}[ ] **Before**\n\n${indent}${oversized.content[0].text}\n\n${indent}*After*`
+      : `${marker}Item ${i}`;
+  }).join("\n\n");
+  const plan = formatted(planFixture(markdown, { blocks: [list] }));
+  const fragments = plan.sections.flatMap(section => section.document.blocks);
+  assert.ok(plan.virtualize && plan.sections.length > 1);
+  let nextStart = start;
+  for (const block of fragments) {
+    assert.equal(block.type, "list");
+    assert.equal(block.ordered, true);
+    assert.equal(block.loose, true);
+    assert.equal(block.start, nextStart);
+    assert.ok(block.items.length > 0);
+    nextStart += block.items.length;
+  }
+  assert.deepEqual(fragments.flatMap(block => block.items),
+    items.with(badIndex, { checked: false, children: [before, placeholder(0), after] }));
+  assert.deepEqual(plan.plainBlocks, [[oversized]]);
+  assert.deepEqual(items[badIndex].children, [before, oversized, after], "don't mutate the parsed item");
+});
+
+test("a large compound blockquote splits by child, retaining the quote and rich content", () => {
+  const passages = Array.from({ length: 140 }, (_, i) => `Passage ${i}`);
+  const children = [
+    ...passages.map(value => paragraph({ type: "emphasis", content: [text(value)] })),
+    { type: "list", items: [{ children: [paragraph(reference)] }] },
+  ];
+  const quote = { type: "blockquote", children };
+  const markdown = [...passages.map(value => `> *${value}*`), "> - [reference][ref]"].join("\n>\n") +
+    "\n\n[ref]: https://example.com";
+  const plan = formatted(planFixture(markdown, { blocks: [quote] }));
+  const fragments = plan.sections.flatMap(section => section.document.blocks);
+  assert.ok(plan.virtualize && plan.sections.length > 1);
+  assert.ok(fragments.every(block => block.type === "blockquote" && block.children.length > 0));
+  assert.deepEqual(fragments.flatMap(block => block.children), children);
+  assert.deepEqual(plan.plainBlocks, []);
+});
+
+test("an oversized footnote child falls back without replacing its siblings or renumbering any note", () => {
+  const oversized = paragraph(text("a".repeat(50000)));
+  const before = paragraph({ type: "strong", content: [text("Note intro")] });
+  const after = paragraph(text("See the "), reference, text("."));
+  const longNote = { label: "long", index: 1, children: [before, oversized, after] };
   const smallNotes = Array.from({ length: 97 }, (_, i) => ({
     label: `note${i}`, index: i + 2, children: [paragraph(text(`Small note ${i}.`))],
   }));
   const footnotes = [longNote, ...smallNotes];
   const references = paragraph(...footnotes.map(({ label, index }) => ({ type: "footnoteReference", label, index })));
-  const markdown = footnotes.map(({ label }) => `[^${label}]`).join("") + "\n\n" +
-    items.map(item => "- " + item.children[0].content[0].text).join("\n") + "\n\n" +
-    footnotes.map(({ label, children }) => `[^${label}]: ${children[0].content[0].text}`).join("\n\n");
-  const plan = formatted(planFixture(markdown, { blocks: [references, list], footnotes }));
+  const markdown = [footnotes.map(({ label }) => `[^${label}]`).join(""),
+    `[^long]: **Note intro**\n\n    ${oversized.content[0].text}\n\n    See the [reference][ref].`,
+    ...smallNotes.map(({ label, children }) => `[^${label}]: ${children[0].content[0].text}`),
+    "[ref]: https://example.com"].join("\n\n");
+  const plan = formatted(planFixture(markdown, { blocks: [references], footnotes }));
   assert.ok(plan.virtualize);
-  assert.deepEqual(plan.sections.flatMap(section => section.document.blocks), [references, placeholder(0)]);
+  assert.deepEqual(plan.sections.flatMap(section => section.document.blocks), [references]);
   assert.deepEqual(plan.sections.flatMap(section => section.document.footnotes ?? []),
-    [{ ...longNote, children: [placeholder(1)] }, ...smallNotes]);
-  assert.deepEqual(plan.plainBlocks, [[list], longNote.children]);
+    [{ ...longNote, children: [before, placeholder(0), after] }, ...smallNotes]);
+  assert.deepEqual(plan.plainBlocks, [[oversized]]);
+  assert.deepEqual(longNote.children, [before, oversized, after], "don't mutate the parsed footnote");
 });
 
 test("all oversized blocks or an unavailable parse fall back to the original source", () => {
@@ -322,6 +392,35 @@ test("all oversized blocks or an unavailable parse fall back to the original sou
     assert.equal(attempts, 0);
   }
   assert.deepEqual(planMarkdownPreview("prose\n".repeat(750), () => { throw new Error("parse failed"); }), { kind: "source" });
+});
+
+test("one heading or paragraph remains formatted beside a dominating fence", () => {
+  const code = "line\n".repeat(1502);
+  for (const [leadingSource, leadingBlock] of [["# Keep",heading("Keep")], ["**Keep**",paragraph({type:"strong",content:[text("Keep")]})]]) {
+    const plan = formatted(planMarkdownPreview(leadingSource + "\n\n```js\n" + code + "```", input => {
+      assert.ok(!input.includes(code));
+      return { blocks:[leadingBlock,paragraph(text(input.match(/PREVIEWBLOCK\d+X0/)[0]))] };
+    }));
+    assert.deepEqual(plan.sections.flatMap(section => section.document.blocks), [leadingBlock,placeholder(0)]);
+    assert.equal(plainBlockText(plan.plainBlocks,0,() => assert.fail("use the original code")),code);
+  }
+});
+
+test("a long footnote continues as rich content without duplicating its label", () => {
+  const children = Array.from({length:140}, (_, i) => paragraph(text(`Passage ${i}`),reference));
+  const note = {label:"long",index:1,children};
+  const blocks = [paragraph(text("Note"),{type:"footnoteReference",label:"long",index:1})];
+  const source = "Note[^long]\n\n[^long]: " + children.map((_, i) => `Passage ${i} [reference][ref]`).join("\n\n    ") +
+    "\n\n[ref]: https://example.com";
+  const plan = formatted(planFixture(source,{blocks,footnotes:[note]}));
+  const notes = plan.sections.flatMap(section => section.document.footnotes ?? []);
+  const continuations = plan.sections.filter(section => section.noteContinuation);
+  assert.equal(notes.length,1);
+  assert.equal(notes[0].index,1);
+  assert.equal(notes[0].label,"long");
+  assert.ok(continuations.length > 0);
+  assert.deepEqual([...notes[0].children,...continuations.flatMap(section => section.document.blocks)],children);
+  assert.deepEqual(plan.plainBlocks,[]);
 });
 
 test("an unrecognized sentinel falls back to the full parse", () => {

@@ -16,7 +16,7 @@ const sourceRow = 20;
 const layoutBudget = 320;
 // TextView's spacing is based on its default 15pt body, not our heading font overrides.
 export const markdownBlockGap = 11.25;
-const listItemGap = 3.75;
+export const markdownListItemGap = 3.75;
 const listIndent = 21;
 export function markdownHeadingGap(level: number, afterHeading: boolean) {
   return Math.max(markdownBlockGap, defaultHeadingSizes[level - 1] *
@@ -211,7 +211,7 @@ function documentMetrics(doc: Document, cap: Size, viewportHeight = cap.height) 
       const key = prefix[1] + marker;
       const indent = listIndent + Math.floor(prefix[1].length / 2) * listIndent;
       add(estimatedWidth(line.slice(prefix[0].length), 15, false, extent), proseRow,
-        key === listMarker ? listItemGap : markdownBlockGap, indent, true);
+        key === listMarker ? markdownListItemGap : markdownBlockGap, indent, true);
       listMarker = key;
     } else {
       if (paragraph < extent) {
