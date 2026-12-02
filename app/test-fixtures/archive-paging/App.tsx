@@ -6,7 +6,6 @@ import { join } from "path";
 import { notifyRequestChange, optionalStat } from "../../request-files";
 import { activateSessionParts } from "../../session-parts";
 import type { Overview } from "../../preview-content";
-import { unscaledVisual } from "../../preview-zoom";
 import { ChromeTextButton } from "../../ui/PreviewChrome";
 import { OverviewPreview } from "../../ui/OverviewPreview";
 
@@ -64,7 +63,7 @@ function Fixture() {
     <If when={visible()}>
       <OverviewPreview headerInset={0} railWidth={0} onSidebar={noop} onEntry={() => undefined}
         overview={overview} zh={false} request={request} archivePages search={search} searchOpen={false}
-        sort={null} onSort={noop} scale={0.5} visualZoom={unscaledVisual} openingSize={{width:600,height:320}}
+        sort={null} onSort={noop} scale={0.5} openingSize={{width:600,height:320}}
         onSpace={noop} onActionFocus={noop} onFeedback={noop} onZoomChange={noop}/>
     </If>
   </View>;

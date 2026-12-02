@@ -48,6 +48,8 @@ For changes to window presentation or dismissal, test the packaged app on a real
 
 Run `python scripts/test-nested-window-focus.py <packaged FlashPeek.exe>` on an idle Windows desktop to check the three-level keyboard routes, the 80% opening cap, and focus across full-screen entry and restore. It creates only read-only test previews and checks actual Win32 foreground and keyboard focus without clicking the children.
 
+Run `python scripts/test-content-zoom.py --run-desktop <packaged FlashPeek.exe>` on an idle Windows desktop to verify that the actual Markdown text grows, shrinks, and resets while Win32 window bounds and keyboard focus stay fixed. Requires Pillow as well as the desktop focus test dependencies.
+
 ## Appearance verification
 
 Headless tests cover both starting appearances and switching an already-open preview without losing an edit. They do not test Windows message delivery, real pixels, or the tray.

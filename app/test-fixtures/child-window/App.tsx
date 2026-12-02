@@ -4,7 +4,6 @@ import { mkdir, readFile, rmdir, unlink, writeFile } from "fs/promises";
 import { homedir } from "os";
 import { join } from "path";
 import { notifyRequestChange, optionalStat } from "../../request-files";
-import { unscaledVisual } from "../../preview-zoom";
 import { OverviewPreview } from "../../ui/OverviewPreview";
 import { openChildWindow } from "../../ui/child-window";
 import { MarkdownPreview } from "../../MarkdownPreview";
@@ -44,7 +43,7 @@ mount(() => {
           compression:null,truncated:false,timedOut:false,listLimited:false,skipped:0}}
         zh={false} request={request} onFolderEntry={(index,name) => void click({index,name})}
         search={{query:() => "",report:noop,register:noop}} searchOpen={false}
-        sort={{key:"name",asc:true}} onSort={noop} scale={1} visualZoom={unscaledVisual} openingSize={{width:550,height:350}}
+        sort={{key:"name",asc:true}} onSort={noop} scale={1} openingSize={{width:550,height:350}}
         onSpace={noop} onActionFocus={noop} onFeedback={noop} onZoomChange={noop}/>
       <View style={{height:180}}><MarkdownPreview request={request} body={"[Attachment](a.txt) · [Web](https://example.org/) · [Here](#here)"}
         styles={{}} scale={1} zh={false} openingSize={{width:550,height:180}} headerInset={0} onReady={noop}

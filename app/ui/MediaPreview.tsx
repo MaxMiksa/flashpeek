@@ -10,7 +10,6 @@ import { pathToFileURL } from "url";
 import { requestOperation } from "../request-files";
 import { cancelSessionPart } from "../session-parts";
 import { requestPlaybackSource } from "./media-playback-part";
-import { visualCompensation, type VisualZoom } from "../preview-zoom";
 import { noticeReason } from "../preview-notice";
 import { ChromeTextButton, ChromeButton, Icon, PreviewStatus } from "./PreviewChrome";
 import { chrome, radius, space, type } from "./preview-theme";
@@ -30,7 +29,7 @@ function PlayerSlider(props: {label: string; value: number; max: number; step: n
 }
 
 export function MediaPreview(props: {headerInset?:number; media: Playback; src?: string; playbackPending?:true; name: string; size: number; zh: boolean;
-  request:string; frameEnabled?:true; visualZoom:VisualZoom; scale:number; keyboard:() => boolean; onFeedback:(label:string) => void;
+  request:string; frameEnabled?:true; scale:number; keyboard:() => boolean; onFeedback:(label:string) => void;
   initialPosition?:MediaViewPosition; onPosition?:(read:() => MediaViewPosition) => void;
   onCoverReady?:() => void;
   onActionFocus: (focused: boolean) => void; onSpace: (toggle: (() => void) | undefined) => void}) {
@@ -48,8 +47,6 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
   const frame = signal<VideoFrame | undefined>(undefined), busy = signal(false);
   const seekFrame = signal<VideoFrame | undefined>(undefined);
   const visibleFrame = () => frame() ?? seekFrame();
-  const viewport = signal({width:0,height:0});
-  const zoomedFit = () => visualCompensation(viewport(),props.media,props.visualZoom);
   let revision = 0, playIntent = 0;
   const zh = props.zh, isVideo = props.media.kind === "video";
   let audio: AudioPlayer | undefined, video: VideoRef | undefined, live = true;
@@ -274,13 +271,12 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
   return <If when={!failed()} else={<PreviewStatus name={props.name} size={byteLabel(props.size)}
     reason={noticeReason({kind:"failed",code:"media-failed"},zh)}/> }>
     <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",paddingTop:isVideo ? 0 : props.headerInset ?? chrome.height,backgroundColor:palette.imageCanvas}}>
-      <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",alignItems:"center",justifyContent:"center",overflow:"hidden"}}
-        onLayout={({bounds}) => viewport.set(bounds.size)}>
+      <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",alignItems:"center",justifyContent:"center",overflow:"hidden"}}>
         {isVideo && !nativeVideo() ? <Image src={pathToFileURL(join(dirname(props.request),"media-cover.jpg")).href}
           fadeDuration={0} onLoad={() => props.onCoverReady?.()} onError={() => source() ? startVideo() : fail()}
-          style={{width:"100%",height:"100%",objectFit:"contain",scale:zoomedFit()}}/> :
+          style={{width:"100%",height:"100%",objectFit:"contain",scale:props.scale}}/> :
           isVideo && source() ? <Video src={source()!} paused={!state().playing} controls={false} volume={state().volume} muted={state().muted}
-          style={{width:"100%",height:"100%",objectFit:"contain",scale:zoomedFit()}} ref={value => { video = value; }}
+          style={{width:"100%",height:"100%",objectFit:"contain",scale:props.scale}} ref={value => { video = value; }}
           onLoad={event => {
             if (event.size && !validPixels(event.size.width,event.size.height,"video")) { fail(); return; }
             loaded(event.duration);
@@ -289,7 +285,7 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
         <If when={visibleFrame()}>{sample => <Image src={pathToFileURL(join(dirname(props.request),sample().asset)).href}
           accessibilityLabel={zh ? "暂停的视频帧" : "Paused video frame"} fadeDuration={0}
           style={{position:"absolute",top:0,left:0,width:"100%",height:"100%",backgroundColor:palette.imageCanvas,
-            objectFit:"contain",scale:zoomedFit(),pointerEvents:"none"}}/>}</If>
+            objectFit:"contain",scale:props.scale,pointerEvents:"none"}}/>}</If>
       </View>
       <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
         style={{width:"100%",flexDirection:"column",flexShrink:0,paddingHorizontal:space.md,paddingVertical:space.sm,

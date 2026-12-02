@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { adjacentFrame, isFontSpecimen, isTextPaging, parseArchiveReply, parseTextReply, parseVideoFrame,
   validOfficeFields } from "./preview-content.ts";
 import { boundedFormula, diagramBlock, parseMermaid, prepareRichMarkdown, slideSections } from "./markdown-rich.ts";
-import { nextZoom, physicalZoomKey, visualCompensation, zoomBounds } from "./preview-zoom.ts";
+import { nextZoom, physicalZoomKey } from "./preview-zoom.ts";
 import { publishReady, requestOperation, writePinned } from "./request-files.ts";
 import { worksheetViewport } from "./worksheet-preview.ts";
 
@@ -27,18 +27,7 @@ test("worksheet merges render one anchor even when scrolling into the middle of 
   ]);
 });
 
-test("global zoom preserves center, clamps both screen edges and compounds without double-fitting rasters", () => {
-  const bounds = (x,y,width,height) => ({origin:{x,y},size:{width,height}});
-  const work = bounds(-1600,40,1600,960), base = {width:600,height:500}, min = {width:280,height:200};
-  const current = bounds(-1000,240,600,500);
-  assert.deepEqual(zoomBounds(base,current,work,min,1.2),bounds(-1060,190,720,600));
-  assert.deepEqual(zoomBounds(base,current,work,min,2),bounds(-1300,40,1200,960));
-  assert.deepEqual(zoomBounds(base,bounds(-420,0,410,410),work,min,2),bounds(-1200,40,1200,960));
-  assert.deepEqual(zoomBounds({width:300,height:210},current,work,min,.75).size,min);
-  assert.equal(visualCompensation({width:900,height:1000},{width:600,height:300},
-    {factor:2,delta:{width:300,height:500}}),4/3);
-  assert.equal(visualCompensation({width:900,height:1000},{width:200,height:500},
-    {factor:2,delta:{width:300,height:500}}),1);
+test("content zoom steps stay within limits and support physical keypad keys", () => {
   assert.deepEqual([nextZoom(80,-1),nextZoom(195,1),nextZoom(160,0)],[75,200,100]);
   assert.equal(nextZoom(75,1),80);
   assert.deepEqual(["NumpadAdd","NumpadSubtract","Numpad0","Insert"].map(physicalZoomKey),[1,-1,0,undefined]);

@@ -8,14 +8,13 @@ import { motion, space, type } from "./preview-theme";
 import { palette } from "./preview-colors";
 import type { FontSpecimen } from "../preview-content";
 import { fontFooterHeight } from "../preview-layout";
-import { visualCompensation, type VisualZoom } from "../preview-zoom";
 import { animationAvailable, imagePhase, type ImagePhase } from "./image-presentation";
 
 export type ImageViewPosition = {zoom:number; quarter:number; pan:{x:number;y:number}; actual:boolean};
 
 export function ImagePreview(props: {src:string; animated?:string; width:number; height:number;
   pixelWidth?:number; pixelHeight?:number; keyboard:() => boolean; zh:boolean;
-  visualZoom?:VisualZoom; scale?:number; font?:FontSpecimen;
+  scale?:number; font?:FontSpecimen;
   initialPosition?:ImageViewPosition; onPosition?:(read:() => ImageViewPosition) => void;
   onReady:() => void; onError:() => void; onActionFocus:(focus:boolean) => void; onFeedback:(label:string) => void;
   onZoomChange:(zoomed:boolean) => void}) {
@@ -34,8 +33,7 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
   const fit = () => {
     const content = odd() ? {width:props.height,height:props.width} : props;
     const view = size();
-    return Math.max(0.00001, Math.min(view.width / content.width, view.height / content.height)) *
-      (props.visualZoom ? visualCompensation(view, content, props.visualZoom) : 1);
+    return Math.max(0.00001, Math.min(view.width / content.width, view.height / content.height)) * (props.scale ?? 1);
   };
   const scale = () => actual() ? pixelWidth / props.width / (win.state()?.scaleFactor ?? 1) * (props.scale ?? 1) : fit() * zoom();
   const width = () => props.width * scale(), height = () => actual() ?
@@ -43,7 +41,7 @@ export function ImagePreview(props: {src:string; animated?:string; width:number;
   // In fit mode the native surface follows the live window bounds in the same
   // layout pass; do not position a new image using the previous layout event.
   const nativeFit = () => !actual() && zoom() === 1 && quarter() % 4 === 0 &&
-    (props.visualZoom?.factor ?? 1) === 1;
+    (props.scale ?? 1) === 1;
   const overflow = () => ({x:Math.max(0, ((odd() ? height() : width()) - size().width) / 2),
     y:Math.max(0, ((odd() ? width() : height()) - size().height) / 2)});
   const canPan = () => overflow().x > 0.5 || overflow().y > 0.5;

@@ -140,14 +140,14 @@ test("the first rail animates from the opening frame, not a stale hidden frame",
   const work = {origin:{x:-1920,y:0},size:{width:1920,height:1000}};
   const otherWork = {origin:{x:0,y:0},size:{width:1920,height:1000}};
   const minimum = {width:280,height:200};
-  const previous = previewFrame(minimum,undefined,otherWork,minimum,1);
-  const frame = previewFrame({width:900,height:750},undefined,work,minimum,1);
+  const previous = previewFrame(minimum,undefined,otherWork,minimum);
+  const frame = previewFrame({width:900,height:750},undefined,work,minimum);
   const opening = {frame,work,previous};
   const anchor = previewResizeAnchor(opening,{bounds:structuredClone(previous),display:{visibleBounds:otherWork}});
   assert.deepEqual(anchor.frame,frame);
   assert.deepEqual(anchor.work,work);
   const target = previewFrame({width:anchor.frame.size.width + 196,height:anchor.frame.size.height},
-    anchor.frame,anchor.work,minimum,1);
+    anchor.frame,anchor.work,minimum);
   assert.deepEqual(interpolatePreviewFrame(anchor.frame,target,0),frame);
   assert.equal(target.size.height,frame.size.height);
   assert.equal(target.origin.x,frame.origin.x - 98);
@@ -167,8 +167,8 @@ test("small worksheet fits with chrome and rails widen around the existing cente
   const panel = gridPanel(5,17,new Map(),true);
   assert.ok(panel.width >= 4 * 136 + 52 + 24 + 2 && panel.height >= 18 * 30 + 44 + 80);
   assert.deepEqual(previewWindowSize({panel},work.size),panel);
-  const current = previewFrame(panel,undefined,work,{width:280,height:200},1);
-  const target = previewFrame(sidebarSize(panel,108,work.size),current,work,{width:280,height:200},1);
+  const current = previewFrame(panel,undefined,work,{width:280,height:200});
+  const target = previewFrame(sidebarSize(panel,108,work.size),current,work,{width:280,height:200});
   assert.equal(target.origin.x,current.origin.x - 54);
   assert.equal(target.size.width,panel.width + 108);
   assert.deepEqual(previewWindowSize({panel:{width:9999,height:9999}},work.size),{width:1280,height:800});

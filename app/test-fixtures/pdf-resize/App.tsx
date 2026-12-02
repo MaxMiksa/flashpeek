@@ -7,7 +7,6 @@ import { homedir } from "os";
 import { join } from "path";
 import { PdfPreview } from "../../ui/PdfPreview";
 import { ChromeTextButton } from "../../ui/PreviewChrome";
-import { unscaledVisual } from "../../preview-zoom";
 
 mount(() => {
   const file = signal(0), ready = signal(0), error = signal("");
@@ -29,7 +28,7 @@ mount(() => {
       const page = file();
       return page ? <PdfPreview request={join(requests,`test-${page}`,"preview.previewreq")}
         first={{page,image,width:600,height:800}} count={page} zh={false}
-        textAvailable={false} textByPage={false} scale={1} visualZoom={unscaledVisual}
+        textAvailable={false} textByPage={false} scale={1}
         onReady={() => ready.set(page)} onError={() => error.set("Fixture image failed to load")}
         onActionFocus={() => {}} onFeedback={() => {}}/> : null;
     }}

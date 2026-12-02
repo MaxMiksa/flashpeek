@@ -19,7 +19,6 @@ import { ChromeTextButton, Icon, OverviewSortControl, PreviewNotice, PreviewStat
 import { ImagePreview, MediaPreview, PdfPreview, MarkdownPreview, prepareImage, prepareVisuals } from "../preview-features";
 import { canParseMarkdownForSearch, markdownOptions } from "../markdown-preview-plan";
 import { noticeReason } from "../preview-notice";
-import type { VisualZoom } from "../preview-zoom";
 import type { SearchNavigation } from "./SearchBar";
 import { chrome, space, type } from "./preview-theme";
 import { markdownStyles, palette } from "./preview-colors";
@@ -87,7 +86,7 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
   onFolderEntry?:(index:number, name:string) => void;
   archiveEntry?:true; archiveFormat?:string; archivePages?:boolean; search:SearchNavigation; searchOpen:boolean;
   sort:OverviewSort | null; onSort:(sort:OverviewSort) => void;
-  scale:number; visualZoom:VisualZoom; openingSize:Bounds["size"]; onSpace:(toggle:(() => void) | undefined) => void;
+  scale:number; openingSize:Bounds["size"]; onSpace:(toggle:(() => void) | undefined) => void;
   onActionFocus:(focus:boolean) => void; onFeedback:(label:string) => void; onZoomChange:(zoomed:boolean) => void}) {
   const data = props.overview, zh = props.zh, folder = data.kind === "folder";
   const session = folder && hasSessionParts(props.request);
@@ -357,11 +356,11 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
             onPress={() => { entryEditor = undefined; entry.set(undefined); }}/>
           <Text style={{...nameStyle,color:palette.fg,fontSize:sp(type.chrome)}}>{item.name}</Text>
         </View>
-        {inner() ? null : item.nested ? <NestedPreview railWidth={props.railWidth} onSidebar={props.onSidebar} file={item.nested} scale={props.scale} visualZoom={props.visualZoom}
+        {inner() ? null : item.nested ? <NestedPreview railWidth={props.railWidth} onSidebar={props.onSidebar} file={item.nested} scale={props.scale}
           openingSize={childSize()} keyboard={() => !props.searchOpen} onActionFocus={props.onActionFocus}
           onFeedback={props.onFeedback} onSpace={props.onSpace} search={props.search} searchOpen={props.searchOpen}
           onSearchEditor={editor => { entryEditor = editor; }}/> :
-          item.image ? <ImagePreview visualZoom={props.visualZoom} scale={props.scale} {...item.image} zh={zh} keyboard={() => !props.searchOpen}
+          item.image ? <ImagePreview scale={props.scale} {...item.image} zh={zh} keyboard={() => !props.searchOpen}
           onReady={() => {}} onError={() => entry.set({...item,image:undefined})} onFeedback={props.onFeedback}
           onActionFocus={props.onActionFocus} onZoomChange={props.onZoomChange}/> :
           item.body !== undefined ? <View style={{...stack,padding:space.sm}}>
@@ -435,7 +434,7 @@ export function OverviewPreview(props: {headerInset:number; railWidth:number; on
   </View>;
 }
 
-function NestedPreview(props:{railWidth:number; onSidebar:(width:number) => void; file:Item; scale:number; visualZoom:VisualZoom; openingSize:Bounds["size"]; keyboard:() => boolean;
+function NestedPreview(props:{railWidth:number; onSidebar:(width:number) => void; file:Item; scale:number; openingSize:Bounds["size"]; keyboard:() => boolean;
   search:SearchNavigation; searchOpen:boolean; onSearchEditor:(editor:EditorRef | undefined) => void;
   onActionFocus:(focused:boolean) => void; onFeedback:(label:string) => void; onSpace:(toggle:(() => void) | undefined) => void}) {
   const f = props.file;
@@ -443,7 +442,7 @@ function NestedPreview(props:{railWidth:number; onSidebar:(width:number) => void
   if (f.notice) return <PreviewStatus name={f.name} size={byteLabel(f.size)} reason={noticeReason(f.notice,f.zh)} detail={f.noticeDetail}/>;
   if (f.media) return <MediaPreview headerInset={0} media={f.media} name={f.name} size={f.size} zh={f.zh}
     src={pathToFileURL(join(dirname(f.request),f.media.asset)).href} request={f.request} frameEnabled={f.videoFrame}
-    visualZoom={props.visualZoom} scale={props.scale} keyboard={props.keyboard} onActionFocus={props.onActionFocus}
+    scale={props.scale} keyboard={props.keyboard} onActionFocus={props.onActionFocus}
     onSpace={props.onSpace} onFeedback={props.onFeedback}/>;
   if (f.page !== undefined) return <If when={!failed()} else={<PreviewStatus name={f.name} size={byteLabel(f.size)}
     reason={noticeReason({kind:"failed",code:"invalid-pdf"},f.zh)}/>}>
@@ -451,11 +450,11 @@ function NestedPreview(props:{railWidth:number; onSidebar:(width:number) => void
       textAvailable={!!(f.pdfText || f.pdfTextPage)} textByPage={f.pdfTextPage === true}
       first={{page:f.page,image:f.image!,width:f.width!,height:f.height!,imageWidth:f.imageWidth,imageHeight:f.imageHeight}}
       zh={f.zh} onReady={() => {}} onError={() => failed.set(true)} onActionFocus={props.onActionFocus}
-      scale={props.scale} visualZoom={props.visualZoom} onFeedback={props.onFeedback}/>
+      scale={props.scale} onFeedback={props.onFeedback}/>
   </If>;
   if (f.image) return <ImagePreview src={pathToFileURL(join(dirname(dirname(f.request)),f.image)).href}
     font={f.font} width={f.width!} height={f.height!} pixelWidth={f.imageWidth} pixelHeight={f.imageHeight}
-    zh={f.zh} keyboard={props.keyboard} visualZoom={props.visualZoom} scale={props.scale}
+    zh={f.zh} keyboard={props.keyboard} scale={props.scale}
     onFeedback={props.onFeedback} onActionFocus={props.onActionFocus} onZoomChange={() => {}}
     onReady={() => {}} onError={() => props.onFeedback(f.zh ? "无法显示图像" : "Couldn’t display the image")}/>;
   let searchText:string | undefined;

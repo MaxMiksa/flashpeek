@@ -30,14 +30,14 @@ test("opening panels stay within 80% of the display and inside the work area", (
   assert.deepEqual(previewWindowSize({panel},screen,{width:900,height:680}),{width:900,height:680});
 });
 
-test("in-place file revisions commit the new content size at current zoom around the same center", async () => {
+test("file switches use the new natural size around the same center", async () => {
   const work = {origin:{x:-1280,y:32},size:{width:1280,height:768}}, minimum = {width:280,height:200};
   const base = content => previewWindowSize(content,work.size,work.size);
-  const current = previewFrame(base({body:"small text",markdown:false,lineNumbers:false}),undefined,work,minimum,1.3);
+  const current = previewFrame(base({body:"small text",markdown:false,lineNumbers:false}),undefined,work,minimum);
   const picture = base({width:500,height:900});
-  const target = previewFrame(picture,current,work,minimum,1.3);
+  const target = previewFrame(picture,current,work,minimum);
   assert.notDeepEqual(current.size, target.size);
-  assert.equal(target.size.height,Math.min(work.size.height,Math.round(picture.height * 1.3)));
+  assert.equal(target.size.height,picture.height);
   assert.deepEqual(interpolatePreviewFrame(current,target,0),current);
   assert.deepEqual(interpolatePreviewFrame(current,target,1),target);
   const mid = interpolatePreviewFrame(current,target,0.5);
@@ -45,12 +45,12 @@ test("in-place file revisions commit the new content size at current zoom around
     assert.ok(Math.abs(rect.origin.x + rect.size.width / 2 - current.origin.x - current.size.width / 2) <= 1);
     assert.ok(Math.abs(rect.origin.y + rect.size.height / 2 - current.origin.y - current.size.height / 2) <= 1);
   }
-  const edge = previewFrame(base({panel:{width:630,height:520}}),{...current,origin:work.origin},work,minimum,2);
+  const edge = previewFrame({width:630,height:900},{...current,origin:work.origin},work,minimum);
   assert.equal(edge.origin.x,work.origin.x);
   assert.equal(edge.origin.y,work.origin.y);
   assert.equal(edge.size.height,work.size.height);
   const app = await readFile(new URL("./App.tsx", import.meta.url),"utf8");
-  assert.match(app,/windowBase = size;\s*const frame = work && openingFrame\(\{width:size.width \+ sidebar,height:size.height\},\s*old \? state\?\.bounds : undefined,work,minWindow,factor,cap\)/);
+  assert.match(app,/windowBase = size;\s*const frame = work && openingFrame\(\{width:size.width \+ sidebar,height:size.height\},\s*old \? state\?\.bounds : undefined,work,minWindow,cap\)/);
   assert.match(app,/if \(frame\) win.setBounds\(frame\)/);
 });
 

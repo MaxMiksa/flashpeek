@@ -8,7 +8,6 @@ import { join } from "path";
 import { PdfPreview } from "../../ui/PdfPreview";
 import type { PdfViewPosition } from "../../ui/pdf-reading-position";
 import { ChromeTextButton } from "../../ui/PreviewChrome";
-import { unscaledVisual } from "../../preview-zoom";
 import { notifyRequestChange, optionalStat } from "../../request-files";
 
 mount(() => {
@@ -61,7 +60,7 @@ mount(() => {
       const f = file();
       return f ? <PdfPreview request={request} count={f.count} initialPosition={f.position} onPosition={r => { read = r; }}
         first={{page:f.first,image:image(1),width:f.first === 1 ? 100 : 800,height:800}}
-        zh={false} textAvailable={false} textByPage={false} scale={1} visualZoom={unscaledVisual}
+        zh={false} textAvailable={false} textByPage={false} scale={1}
         onReady={() => {}} onError={() => status.set("Decode failed")} onActionFocus={() => {}} onFeedback={() => {}}/> : null;
     }}
   </View>;

@@ -14,7 +14,7 @@ import { activateSessionParts } from "./session-parts";
 import { gridPanel, workbookIndex } from "./worksheet-preview";
 import { fontFooterHeight, markdownReadingSize, minWindow, previewWindowSize, sidebarSize, windowCap } from "./preview-layout";
 import { interpolatePreviewFrame, nextZoom, physicalZoomKey, previewFrame as centeredFrame, previewResizeAnchor,
-  unscaledVisual, type OpeningPlacement } from "./preview-zoom";
+  type OpeningPlacement } from "./preview-zoom";
 import { noticeReason, readOnlyLabel } from "./preview-notice";
 import { boundedJson, notifyRequestChange, optionalStat, publishReady, requestCancelled, requestChanges, requestOperation, saveReply, waitForRequest, writePinned } from "./request-files";
 import { ChromeTextButton, PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
@@ -119,11 +119,11 @@ function delimiter(f: Item) {
   return ext === "csv" ? "," : ext === "tsv" ? "\t" : undefined;
 }
 
-function openingFrame(...[base,current,work,minimum,factor,cap]:[...Parameters<typeof centeredFrame>,typeof minWindow]) {
-  const size = {width:Math.min(cap.width,base.width * factor),height:Math.min(cap.height,base.height * factor)};
+function openingFrame(...[base,current,work,minimum,cap]:[...Parameters<typeof centeredFrame>,typeof minWindow]) {
+  const size = {width:Math.min(cap.width,base.width),height:Math.min(cap.height,base.height)};
   return centeredFrame(size,current,work,{
     width:Math.min(minimum.width,cap.width),height:Math.min(minimum.height,cap.height),
-  },1);
+  });
 }
 
 function openingContent(f:Item, headerPinned:boolean, table?:ReturnType<typeof parseDelimited>):Parameters<typeof previewWindowSize>[0] {
@@ -208,10 +208,9 @@ function App() {
   const emptyShell: Item = {request:"",name:"",size:0,openable:false,locatable:false,zh:false,body:""};
   const saveStatus = signal<SaveStatus>("editable");
   const pinned = signal(false);
-  const zoom = signal(100), visualZoom = signal(unscaledVisual);
+  const zoom = signal(100);
   const scale = () => zoom() / 100;
   const fullScreen = computed(() => win.state()?.mode === "fullScreen");
-  const activeVisualZoom = computed(() => fullScreen() ? {...unscaledVisual,factor:scale()} : visualZoom());
   const scaled = (points:number) => points * scale();
   const chunk = signal<Item["textPaging"]>(undefined), chunkBusy = signal(false), chunkChanged = signal(false);
   let chunkRevision = 0;
@@ -327,30 +326,9 @@ function App() {
   }
   function setZoom(direction:-1 | 0 | 1) {
     if (!item() || dismissing()) return;
-    const percent = nextZoom(zoom(), direction), factor = percent / 100;
-    const state = win.state();
-    const anchor = previewResizeAnchor(openingPlacement,state);
-    if (state?.mode === "fullScreen") {
-      const size = state.placement.bounds.size;
-      updateVisualZoom({...size,width:Math.max(1,size.width - sidebar * factor)},factor);
-    } else if (percent !== zoom() && anchor) {
-      const {frame:current,work} = anchor;
-      openingPlacement = undefined;
-      cancelAnimationFrame(resizeFrame);
-      resizeFrame = undefined;
-      const target = sidebarSize({width:windowBase.width * factor,height:windowBase.height * factor},sidebar * factor,work.size);
-      const frame = centeredFrame(target,current,work,minWindow,1);
-      railBase = undefined;
-      railWidth.set(sidebar);
-      win.set({minSize:{width:Math.min(work.size.width, minWindow.width),height:Math.min(work.size.height,minWindow.height)}});
-      win.setBounds(frame);
-      updateVisualZoom({...frame.size,width:Math.max(1,frame.size.width - sidebar * factor)},factor);
-    } else if (!anchor) updateVisualZoom(windowBase,factor);
+    const percent = nextZoom(zoom(), direction);
     zoom.set(percent);
     showFeedback(`${percent}%`);
-  }
-  function updateVisualZoom(size:typeof minWindow, factor:number) {
-    visualZoom.set({factor,delta:{width:size.width - windowBase.width,height:size.height - windowBase.height}});
   }
   function setSidebar(width:number, force = false) {
     if (!force && sidebar === width) return;
@@ -362,16 +340,15 @@ function App() {
     openingPlacement = undefined;
     if (!anchor) { railWidth.set(width); return; }
     const {frame:current,work} = anchor;
-    const factor = scale();
     if (force) railBase = undefined;
     else if (wasClosed && resizeFrame === undefined) railBase = current.size;
-    const base = railBase ?? {width:windowBase.width * factor,height:windowBase.height * factor};
+    const base = railBase ?? windowBase;
     // A late automatic rail also respects the opening cap. Don't shrink a
     // preview that was already resized larger by the user.
     const cap = anchor.cap ?? windowCap(state?.display?.bounds.size ?? work.size,work.size);
     const limit = {width:Math.max(cap.width,current.size.width),height:Math.max(cap.height,current.size.height)};
     const from = railWidth();
-    resizeTo(openingFrame({width:base.width + width * factor,height:base.height},current,work,minWindow,1,limit),current,
+    resizeTo(openingFrame({width:base.width + width,height:base.height},current,work,minWindow,limit),current,
       t => railWidth.set(from + (width - from) * t));
   }
   function resizeTo(target:ReturnType<typeof centeredFrame>, from?:ReturnType<typeof centeredFrame>, animate?:(progress:number) => void) {
@@ -561,7 +538,6 @@ function App() {
       saveStatus.set("editable");
       dismissing.set(false);
       zoom.set(100);
-      visualZoom.set(unscaledVisual);
       pinned.set(false);
     });
   }
@@ -1156,12 +1132,10 @@ function App() {
       const cap = windowCap(screen,work?.size);
       const frameSize = sidebarSize(size,sidebar,cap);
       if (!inPlace) rootBase = size;
-      railBase = sidebar && !inPlace
-        ? {width:size.width * factor,height:size.height * factor}
-        : sidebar ? railBase : undefined;
+      railBase = sidebar ? (inPlace ? railBase : size) : undefined;
       if (!inPlace) windowBase = size;
       const frame = work && openingFrame({width:size.width + sidebar,height:size.height},
-        old ? state?.bounds : undefined,work,minWindow,factor,cap);
+        old ? state?.bounds : undefined,work,minWindow,cap);
       const keepFullScreen = !!old && state?.mode === "fullScreen";
       openingSize = inPlace || keepFullScreen ? state?.bounds.size ?? openingSize : frame?.size ?? frameSize;
       openingReadingSize = markdownReadingSize(openingSize,sidebar * factor);
@@ -1209,7 +1183,6 @@ function App() {
           } else if (!preferencesInitialized) autoHide.set(!settings.fallback);
           preferencesInitialized = true;
         }
-        if (!inPlace) updateVisualZoom(keepFullScreen ? state.placement.bounds.size : openingSize,scale());
         railWidth.set(sidebar);
         item.set(next);
         nestedArrowKeys.set(false);
@@ -1379,7 +1352,7 @@ function App() {
         if (!restoring) { setSidebar(width); return; }
         sidebar = width;
         const size = win.state()?.bounds.size;
-        railBase = width && size ? {...size,width:Math.max(1,size.width - width * scale())} : undefined;
+        railBase = width && size ? {...size,width:Math.max(1,size.width - width)} : undefined;
         railWidth.set(width);
       };
       const ext = extension(f);
@@ -1506,7 +1479,7 @@ function App() {
           ? pathToFileURL(join(dirname(f.request), f.visualSource.asset)).href : undefined,
       } : svg;
       const imageView = () => <ImagePreview {...visual()!} zh={f.zh} keyboard={() => !searchOpen()}
-        visualZoom={activeVisualZoom()} font={f.font} scale={scale()}
+        font={f.font} scale={scale()}
         initialPosition={restore?.image} onPosition={read => { if (item() === f) readImagePosition = read; }}
         onReady={() => painted(f)} onError={() => f.image ? failed(f) : painted(f)}
         onFeedback={showFeedback} onActionFocus={actionFocused.set} onZoomChange={imageZoomed.set}/>;
@@ -1585,11 +1558,11 @@ function App() {
             archiveEntry={f.archiveEntry} archiveFormat={f.archiveFormat} archivePages={f.sessionParts?.kind === "archive"}
             search={search} searchOpen={searchOpen()}
             sort={overviewSort()} onSort={changeOverviewSort}
-            scale={scale()} visualZoom={activeVisualZoom()} openingSize={openingSize}
+            scale={scale()} openingSize={openingSize}
             onSpace={toggle => { if (item() === f) mediaSpace = toggle; }}
             onActionFocus={actionFocused.set} onFeedback={showFeedback} onZoomChange={imageZoomed.set}/> :
           f.media ? <MediaPreview headerInset={headerInset()} media={f.media} name={f.name} size={f.size} zh={f.zh}
-            request={f.request} frameEnabled={f.videoFrame} visualZoom={activeVisualZoom()} scale={scale()}
+            request={f.request} frameEnabled={f.videoFrame} scale={scale()}
             initialPosition={restore?.media} onPosition={read => { if (item() === f) readMediaPosition = read; }}
             keyboard={() => !searchOpen()} onFeedback={showFeedback} onCoverReady={() => painted(f)}
             src={f.playbackPending ? undefined : pathToFileURL(join(dirname(f.request), f.media.asset)).href}
@@ -1600,7 +1573,7 @@ function App() {
             textAvailable={!!(f.pdfText || f.pdfTextPage)} textByPage={f.pdfTextPage === true}
             first={{page:f.page!,image:f.image!,width:f.width!,height:f.height!,imageWidth:f.imageWidth,imageHeight:f.imageHeight}}
             zh={f.zh} onReady={() => painted(f)} onError={() => failed(f)} onActionFocus={actionFocused.set}
-            onFeedback={showFeedback} scale={scale()} visualZoom={activeVisualZoom()}/> :
+            onFeedback={showFeedback} scale={scale()}/> :
           f.image ? imageView() : <>
           {() => !sourceMode() && markdown ? <View accessibilityElementsHidden={formattedSearch()}
             style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex"}}>

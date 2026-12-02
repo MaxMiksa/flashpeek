@@ -9,7 +9,6 @@ import { hasSessionParts, requestSessionPart, cancelSessionPart, releaseSessionP
 import { legacyPdfText, pdfPartFrame, pdfPartText } from "./pdf-part-reply";
 import { optionalStat, requestChanges, requestOperation } from "../request-files";
 import { runnerBudget } from "../load-budget";
-import { visualCompensation, type VisualZoom } from "../preview-zoom";
 import { ChromeButton } from "./PreviewChrome";
 import { inlineInput } from "./SearchBar";
 import { chrome, radius, space, type } from "./preview-theme";
@@ -24,7 +23,7 @@ export function PdfPreview(props: {
   onSidebar?:(width:number) => void; railWidth?:number; headerInset?:number;
   request: string; first: PdfFrame; count: number; zh: boolean; textAvailable: boolean; textByPage: boolean;
   onReady: () => void; onError: () => void; onActionFocus: (focused: boolean) => void;
-  onFeedback: (label:string) => void; scale:number; visualZoom:VisualZoom;
+  onFeedback: (label:string) => void; scale:number;
   initialPosition?:PdfViewPosition; onPosition?:(read:() => PdfViewPosition) => void;
 }) {
   const request = props.request, parts = hasSessionParts(request);
@@ -56,8 +55,7 @@ export function PdfPreview(props: {
   const textIntent = signal(false);
   const zoom = signal(1), viewSize = signal({width:0,height:0}), offset = signal({x:0,y:0});
   const restore = pdfReloadPosition(props.initialPosition,props.count);
-  const compensation = () => visualCompensation(viewSize(),frame(),props.visualZoom);
-  const totalZoom = () => zoom() * compensation();
+  const totalZoom = () => zoom() * props.scale;
   const renderOffset = () => pdfPan(viewSize(),frame(),totalZoom(),offset());
   props.onPosition?.(() => restore.pending ?? {page:frame().page,zoom:zoom(),pan:renderOffset()});
 
@@ -65,7 +63,7 @@ export function PdfPreview(props: {
   // against a zero-size viewport or the temporary opening page.
   function applyRestore() {
     if (!restore.pending) return;
-    const position = restore.take(frame(),viewSize(),compensation());
+    const position = restore.take(frame(),viewSize(),props.scale);
     if (!position) return;
     zoom.set(position.zoom);
     offset.set(position.pan);
