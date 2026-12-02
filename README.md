@@ -70,7 +70,8 @@ Select multiple local files in File Explorer and press **`Space`** to start at t
 | `←` / `→` or `Alt+←` / `Alt+→` | Cycle within the selection, or step through neighboring files for a single item |
 | `Ctrl+E` | Toggle Markdown Preview / Edit mode |
 | `Ctrl+F` | In-page search (text, Markdown, Office, folders, archives) |
-| `Ctrl+` `+` / `-` / `0` | Scale content and window together |
+| `Alt+Enter` | Toggle full screen (also available beside Close) |
+| `Ctrl+` `+` / `-` / `0` | Zoom in / out / reset (in full screen, changes content only) |
 | `Ctrl+Shift+O` | Open or locate the original file |
 | `Ctrl+Shift+T` | Pin window always on top (new previews open side-by-side) |
 | `Ctrl+Shift+H` | Pin or auto-hide the top bar |

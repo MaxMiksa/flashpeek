@@ -81,11 +81,11 @@ function isCodeBlock(value: object): value is CodeBlock {
   return "type" in value && value.type === "codeBlock";
 }
 
-// Leave ordinary small tables inside their existing TextView: no extra scroll
-// host, measurement signal or nested rich-text tree for a few short cells.
+// Multi-column tables share the content-aware track policy even when short.
+// A small single-column table has no tracks to balance.
 function needsTableViewport(table:TextViewTable) {
   const rows = table.rows ?? [];
-  if (rows.length > 8 || table.head.length > 7) return true;
+  if (rows.length > 8 || table.head.length > 1) return true;
   const short = (row:TextViewTable["head"]) => row.every(cell =>
     cell.content.length <= 1 && cell.content.every(node => node.type === "text" && node.text.length <= 48));
   return !short(table.head) || !rows.every(short);

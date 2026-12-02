@@ -22,13 +22,12 @@ export function markdownHeadingGap(level: number, afterHeading: boolean) {
   return Math.max(markdownBlockGap, defaultHeadingSizes[level - 1] *
     (afterHeading ? 0.6 : defaultHeadingSpace[level - 1]));
 }
-export function windowCap(work:Size, folder = false):Size {
-  return {width:Math.max(1,Math.floor(work.width * 3 / 4)),
-    height:Math.max(1, Math.floor(folder ? work.height - 32 : work.height * 3 / 4))};
+export function windowCap(screen:Size = fallbackScreen, work:Size = screen):Size {
+  return {width:Math.max(1,Math.floor(Math.min(screen.width * 0.8,work.width))),
+    height:Math.max(1,Math.floor(Math.min(screen.height * 0.8,work.height)))};
 }
-export function sidebarSize(base: Size, rail: number, work: Size, folder = false): Size {
-  const cap = windowCap(work,folder);
-  return {width:Math.min(cap.width,base.width + rail),height:Math.min(cap.height,base.height)};
+export function sidebarSize(base: Size, rail: number, work: Size): Size {
+  return {width:Math.min(work.width,base.width + rail),height:Math.min(work.height,base.height)};
 }
 export const fontFooterHeight = 60;
 export const gridRowHeight = 30;
@@ -280,9 +279,9 @@ export function documentExceedsViewports(doc: Document, viewport: Size, pages:nu
   return documentMetrics(doc, allowance,viewport.height).heightAt(viewport.width) > allowance.height;
 }
 
-export function previewWindowSize(content: Document | (Size & {footer?: number}) | {notice: true} | {panel: Size; folder?:boolean},
-    screen = fallbackScreen, work = screen): Size {
-  const cap = windowCap({width:Math.min(screen.width,work.width),height:Math.min(screen.height,work.height)}, "panel" in content && content.folder);
+export function previewWindowSize(content: Document | (Size & {footer?: number}) | {notice: true} | {panel: Size},
+    screen?:Size, work?:Size): Size {
+  const cap = windowCap(screen,work);
   if ("notice" in content) return {width:Math.min(420, cap.width),height:Math.min(minWindow.height, cap.height)};
   if ("body" in content) return layoutDocument(content, cap);
   if ("panel" in content) return {width:Math.min(content.panel.width, cap.width),

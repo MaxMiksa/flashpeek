@@ -131,7 +131,7 @@ test("closing hides and drops the active document before publishing its terminal
   for (const statement of ["draft = undefined","tableRevision = undefined","resetChrome()","item.set(null)",
     'viewBody.set("")',"chunk.set(undefined)","cancelAnimationFrame(resizeFrame)"])
     assert.ok(release.includes(statement), statement);
-  assert.match(app,/win.hide\(\);\s*win.set\(\{level:"normal"\}\);\s*releaseContent\(\);[\s\S]*?mark\(request, action\)[\s\S]*?closing === serial\) await standby.enter/);
+  assert.match(app,/win.hide\(\);\s*if \(fullScreen\(\)\) win.setMode\("normal"\);\s*win.set\(\{level:"normal"\}\);\s*releaseContent\(\);[\s\S]*?mark\(request, action\)[\s\S]*?closing === serial\) await standby.enter/);
   assert.match(app,/ticket:\+\+serial, wake:standby.cancel\(\)[\s\S]*?if \(ticket === serial\) await load\(request, ticket, undefined, monitor, wake\)/);
   assert.match(app,/await Promise\.all\(\[waitForRequest\([^.]*?\), wake\]\);[\s\S]*?if \(stale\(\)\) return;[\s\S]*?await readFile\(request/);
 });
@@ -171,8 +171,8 @@ test("small worksheet fits with chrome and rails widen around the existing cente
   const target = previewFrame(sidebarSize(panel,108,work.size),current,work,{width:280,height:200},1);
   assert.equal(target.origin.x,current.origin.x - 54);
   assert.equal(target.size.width,panel.width + 108);
-  assert.deepEqual(previewWindowSize({panel:{width:9999,height:9999}},work.size),{width:1200,height:750});
-  assert.equal(sidebarSize(panel,9999,work.size).width,1200);
+  assert.deepEqual(previewWindowSize({panel:{width:9999,height:9999}},work.size),{width:1280,height:800});
+  assert.equal(sidebarSize(panel,9999,work.size).width,1600);
 });
 
 test("idle handoff never authorizes closing an open, dirty or newly requested document", async () => {

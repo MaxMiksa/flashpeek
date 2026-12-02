@@ -1,3 +1,4 @@
+import { readingStyles } from "./markdown-reading-styles";
 import { batch, cleanup, computed, effect, keymap, Image, List, openUrl, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import type { Bounds, ListRef, ScrollEvent, ViewRef } from "nsh";
 import { Button, Editor, TextView } from "nsh/base";
@@ -9,6 +10,8 @@ import { activeMarkdownSection, buildMarkdownOutline, markdownAtMeasuredEnd, mar
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
 import { diagramBlock, prepareRichMarkdown, slideSections } from "./markdown-rich";
+import { hasTableBreak, parseMarkdownTables } from "./markdown-table-breaks";
+import { fitMarkdownColumns, sampleMarkdownColumns } from "./markdown-column-widths";
 import type { OfficeImage, OfficeSheet, OfficeSlide } from "./preview-content";
 import type { OfficeDirectory } from "./office-directory";
 import { OfficeSessionPreview } from "./ui/OfficeSessionPreview";
@@ -45,7 +48,7 @@ export function prepareMarkdownOpening(source: string, size: Bounds["size"], tra
   if (restoreOpen === false || !hasMarkdownHeadingSyntax(source)) return {width:0};
   const options = {...markdownOptions,math:source.includes("$")};
   const parse:typeof TextView.parse = options.math || source.includes("mermaid") ?
-    (body,opts) => prepareRichMarkdown(TextView.parse(body,opts),false) : TextView.parse;
+    (body,opts) => prepareRichMarkdown(parseMarkdownTables(body,opts),false) : parseMarkdownTables;
   let width = 0;
   const stages = stageMarkdownPreview(source,parse,options,true,trackPosition,headings => {
     if (!headings.length || !(restoreOpen || autoOpenOutline(headings.length,headings.length <= 5 &&
@@ -119,19 +122,30 @@ type PreviewProps = { keyboard?:()=>boolean; headerInset?:number; railWidth?:num
   readingPosition?: { line?:number; register:(reader:MarkdownPositionReader) => void };
   onReady: (plain: boolean) => void; onActionFocus: (focused: boolean) => void };
 
-// NSH's rich table measures content-derived column widths and wraps each row.
-// Measure the finished grid once per reflow, not every cell in JS. A fitting
-// table leaves wheel input to the document; only an unusually tall one scrolls.
+// Keep NSH's rich cells, but override its minmax(rem, auto) tracks: auto
+// otherwise gives a short label spare room that the prose beside it needs.
 function InlineMarkdownTable(props:{table:TextViewTable; styles:TextViewStyles; links:"open" | "report";
     onLinkPress?:(event:{url:string}) => void;
-    height:number; scale:number; renderImage?:(image:TextViewImage) => import("nsh").JSX.Element}) {
+    height:number; openingWidth:number; scale:number; renderImage?:(image:TextViewImage) => import("nsh").JSX.Element}) {
   const measured = signal(0);
+  const width = signal(0);
+  const ideal = computed(() => sampleMarkdownColumns(props.table));
+  const tracks = computed(() => {
+    const count = Math.max(props.table.align?.length ?? 0,
+      props.table.head.reduce((n,cell) => n + Math.max(1,cell.colspan ?? 1),0));
+    if (ideal().length !== count) return {}; // Keep native tracks if the bounded estimator truncated a wide grid.
+    const columns = fitMarkdownColumns(ideal(),Math.max(0,(width() || props.openingWidth) - 1),props.scale);
+    return {width:1 + columns.reduce((a,b) => a+b,0),minWidth:0,gridTemplateColumns:columns.map(w => w.toFixed(3) + "px").join(" ")};
+  });
   const document = {blocks:[{...props.table,type:"table" as const}]};
   const tall = () => measured() > inlineTableLimit(props.height / props.scale) * props.scale;
   const height = () => tall() ? tallTableViewport(props.height / props.scale) * props.scale :
     measured() || embeddedGridHeight(props.table.rows?.length ?? 0,props.height / props.scale) * props.scale;
-  return <Scroll testID="markdown-table-viewport" scrollable={tall()} style={{...column,height:height()}} contentStyle={stack}>
-    <TextView testID="markdown-table-content" document={document} selectable links={props.links} onLinkPress={props.onLinkPress} styles={props.styles}
+  return <Scroll testID="markdown-table-viewport" scrollable={tall()} bounces={false} style={{...column,height:height()}} contentStyle={stack}
+    onLayout={({bounds}) => { if (bounds.size.width > 0) width.set(bounds.size.width); }}>
+    <TextView testID="markdown-table-content" document={document} selectable links={props.links} onLinkPress={props.onLinkPress}
+      styles={{...props.styles,tableGrid:[props.styles.tableGrid,tracks()],
+        tableCell:[props.styles.tableCell,{paddingHorizontal:space.sm * props.scale}]}}
       renderImage={props.renderImage} style={{...column,flexShrink:0}}
       onLayout={({bounds}) => { if (bounds.size.height > 0) measured.set(Math.ceil(bounds.size.height)); }}/>
   </Scroll>;
@@ -189,6 +203,11 @@ function ReadingPreview(props: PreviewProps) {
       style={{width:zoom(width),maxWidth:"100%",aspectRatio:width / height,objectFit:"contain"}}/>;
   }
   const first = seed ? {text:"",complete:false,plain:false} : firstMarkdownFrame(source, props.openingSize.height, props.scale);
+  let firstDocument: ReturnType<typeof TextView.parse> | undefined;
+  if (!targetLine && !first.plain && hasTableBreak(first.text)) {
+    try { firstDocument = parseMarkdownTables(first.text, props.office ? officeOptions : {...markdownOptions,math:false}); }
+    catch { first.plain = true; }
+  }
   // Only a host that owns the source can resolve document-local file links.
   // Do not resolve targets against a staging directory or shell-open local paths.
   const linkPress = !props.office && props.onFileLink ? ({url}:{url:string}) => {
@@ -346,7 +365,7 @@ function ReadingPreview(props: PreviewProps) {
     return props.office ? {...officeOptions,images:!!images} : {...markdownOptions,math:source.includes("$")};
   }
   const parseRich:typeof TextView.parse = (body, options) =>
-    prepareRichMarkdown(TextView.parse(body, options), !!props.office, resolveImage);
+    prepareRichMarkdown(parseMarkdownTables(body, options), !!props.office, resolveImage);
   let reported: boolean | undefined;
   let frame: number | undefined, readyFrame: number | undefined;
   cleanup(() => { cancelAnimationFrame(frame); cancelAnimationFrame(readyFrame); cancelAnimationFrame(restoreFrame); stages = undefined; });
@@ -396,7 +415,7 @@ function ReadingPreview(props: PreviewProps) {
     if (!stages) {
       const options = hydrationOptions();
       const rich = !!images || !props.office && (options.math || source.includes("mermaid"));
-      stages = stageMarkdownPreview(source, rich ? parseRich : TextView.parse, options,
+      stages = stageMarkdownPreview(source, rich ? parseRich : parseMarkdownTables, options,
         hasMarkdownHeadingSyntax(source),!!readingPosition);
     }
     const deadline = Date.now() + 5;
@@ -426,7 +445,8 @@ function ReadingPreview(props: PreviewProps) {
           if (!first.complete || rich) {
             firstOffset = offset;
             try {
-              batch(() => { shortDocument.set(rich ? parseRich(source, options) : undefined); mode.set("short"); });
+              batch(() => { shortDocument.set(rich ? parseRich(source, options) :
+                hasTableBreak(source) ? parseMarkdownTables(source,options) : undefined); mode.set("short"); });
             } catch { mode.set("source"); }
           }
         }
@@ -481,6 +501,7 @@ function ReadingPreview(props: PreviewProps) {
     const cols = table.head.length;
     if (rows.length <= inlineTableRows && (cols <= 32 || cols <= 64 && cols * (rows.length + 1) <= 512))
       return <InlineMarkdownTable table={table} styles={styles()}
+        openingWidth={props.openingSize.width - zoom(readingInset * 2)}
         links={links} onLinkPress={linkPress} scale={props.scale} height={frameHeight()} renderImage={images ? renderImage : undefined}/>;
     if (cols <= 32) {
       return <TallMarkdownTable table={table} styles={styles()} links={links} onLinkPress={linkPress} scale={props.scale}
@@ -510,7 +531,7 @@ function ReadingPreview(props: PreviewProps) {
           readOnly softWrap highlighting={false} activeLine={false} scrollBeyondLastLine={false}/>
       </View>;
     if (current === "first" || current === "short") {
-      const document = current === "short" ? shortDocument() : undefined;
+      const document = current === "short" ? shortDocument() : firstDocument;
       const body = current === "short" ? source : first.text;
       return <Scroll style={viewport} contentOffset={{y:firstOffset}} onScroll={e => { offset = e.offset.y; firstScroll = e; }}
         contentStyle={{...stack,paddingTop:(props.headerInset ?? chrome.height) + zoom(space.sm),paddingBottom:zoom(space.reading),paddingHorizontal:zoom(readingInset),alignItems:"center"}}>
@@ -590,16 +611,6 @@ function WorkbookPreview(props: { headerInset?:number; sheets: Worksheet[]; zh: 
   </View>;
 }
 
-function readingStyles(styles:TextViewStyles, scale:number):TextViewStyles {
-  const n = (size:number) => size * scale;
-  return {...styles, root:{...styles.root,fontSize:n(15),lineHeight:n(24)},
-    heading1:{fontSize:n(32),lineHeight:n(40)},heading2:{fontSize:n(24),lineHeight:n(32)},
-    heading3:{fontSize:n(19),lineHeight:n(26)},heading4:{fontSize:n(16),lineHeight:n(24)},
-    heading5:{fontSize:n(15),lineHeight:n(22)},heading6:{fontSize:n(14),lineHeight:n(21)},
-    code:{...styles.code,fontSize:n(13)},
-    codeBlock:{...styles.codeBlock,padding:n(space.sm)},
-    codeBlockCode:{fontSize:n(13),lineHeight:n(20)}};
-}
 
 function SlidesPreview(props:PreviewProps & {slides:OfficeSlide[]}) {
   const sections = slideSections(props.body), selected = signal(props.slides[0].index);

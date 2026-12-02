@@ -8,6 +8,7 @@ import tempfile
 import time
 
 import psutil
+import win32api
 import win32gui
 import win32process
 from pywinauto import Desktop, mouse
@@ -92,6 +93,26 @@ def run(exe):
             assert focused(hwnd), "will not send keys to another application"
             send_keys("{" + key + "}")
 
+        def fullscreen():
+            wide = root / ("Wide-" + token + ".md")
+            columns = 12
+            wide.write_text("|" + " Column |" * columns + "\n|" + " --- |" * columns + "\n" +
+                            ("|" + " Long cell with several words |" * columns + "\n") * 100, encoding="utf8")
+            subprocess.Popen([str(exe), "--new-window", "--read-only", "--lang", "en", "--", str(wide)])
+            window = receive(wide, setup=True)
+            bounds = win32gui.GetWindowRect(window)
+            monitor = win32api.GetMonitorInfo(win32api.MonitorFromWindow(window, 2))["Monitor"]
+            assert bounds[2] - bounds[0] <= (monitor[2] - monitor[0]) * .8 + 2, "opening width exceeded 80%"
+            assert bounds[3] - bounds[1] <= (monitor[3] - monitor[1]) * .8 + 2, "opening height exceeded 80%"
+            assert focused(window), "will not send Alt+Enter to another application"
+            send_keys("%{ENTER}")
+            until(lambda: win32gui.GetWindowRect(window) == monitor and focused(window), "Alt+Enter did not focus full screen")
+            click(window, "Exit full screen")
+            until(lambda: win32gui.GetWindowRect(window) == bounds and focused(window), "full-screen button did not restore frame/focus")
+            press(window, "ESC")
+            until(lambda: window not in windows(), "Escape did not dismiss restored window")
+            print("Alt+Enter: opening cap, full-screen bounds, restore button and keyboard focus verified", flush=True)
+
         try:
             for paths, labels, key in [
                 ((root, folder, leaf), (folder.name, leaf.name), "SPACE"),
@@ -111,6 +132,7 @@ def run(exe):
                         until(lambda: focused(parent), "return missed direct parent: " + key)
                 assert not windows()
                 print(key + ": A -> B -> C -> B -> A, foreground and keyboard target verified", flush=True)
+            fullscreen()
         finally:
             for hwnd in windows():
                 win32gui.PostMessage(hwnd, 0x10, 0, 0)  # WM_CLOSE, our own read-only fixtures only.

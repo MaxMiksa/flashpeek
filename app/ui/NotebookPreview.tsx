@@ -1,10 +1,22 @@
-import { Image, List, Text, View } from "nsh";
+import { computed, Image, List, Text, View } from "nsh";
 import { TextView } from "nsh/base";
 import type { Notebook, NotebookOutput } from "../notebook-preview";
 import { markdownStyles, palette } from "./preview-colors";
 import { space, type } from "./preview-theme";
+import { hasTableBreak, parseMarkdownTables } from "../markdown-table-breaks";
+import { readingStyles } from "../markdown-reading-styles";
+import { canParseMarkdownForSearch } from "../markdown-preview-plan";
 
 const markdown = {html:false,images:false,links:false,math:false,mdx:false};
+
+function NotebookMarkdown(props:{source:string; scale:number}) {
+  // List slots are recycled. Parse by source only, never on zoom/theme changes.
+  const safe = computed(() => canParseMarkdownForSearch(props.source));
+  const document = computed(() => safe() && hasTableBreak(props.source) ? parseMarkdownTables(props.source,markdown) : undefined);
+  return <>{() => safe() ? <TextView markdown={document() ? undefined : props.source} document={document()}
+    options={markdown} links="report" selectable styles={readingStyles(markdownStyles(),props.scale)}/> :
+    <Text style={{fontSize:type.body * props.scale,color:palette.fg}}>{props.source}</Text>}</>;
+}
 
 export function NotebookPreview(props:{book:Notebook; zh:boolean; scale:number; headerInset:number}) {
   const {book,zh} = props;
@@ -29,8 +41,7 @@ export function NotebookPreview(props:{book:Notebook; zh:boolean; scale:number; 
       {cell => <View selectable style={{padding:space.md,gap:space.sm,borderBottomWidth:1,borderColor:palette.line}}>
         <Text style={{color:palette.secondary,fontSize:n(type.chrome)}}>{cell().kind === "markdown" ? "Markdown" :
           [zh ? "代码" : "Code",book.language || (zh ? "未知语言" : "Unknown language"),`In [${cell().count ?? " "}]`].join(" · ")}</Text>
-        {cell().kind === "markdown" ? <TextView markdown={cell().source} options={markdown} links="report" selectable
-          styles={{...markdownStyles(),root:{fontSize:n(type.body),lineHeight:n(24),color:palette.fg}}}/> :
+        {cell().kind === "markdown" ? <NotebookMarkdown source={cell().source} scale={props.scale}/> :
           <Text style={{padding:space.sm,color:palette.fg,backgroundColor:palette.codeBlock,
             fontSize:n(type.body),fontFamily:"Consolas"}}>{cell().source}</Text>}
         {cell().outputs.map(output)}

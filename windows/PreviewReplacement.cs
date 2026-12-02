@@ -117,12 +117,17 @@ internal sealed partial class PreviewRequest
                     status = "failed";
                     try
                     {
-                        using (PreviewOverview.PinParents(target))
+                        // Only a reload of an already verified alias uses Stage's read-only
+                        // linked lease. Direct sources and navigation still forbid reparse parents.
+                        string expectedLink = reload && !String.Equals(Original, sourceWatchPath, StringComparison.Ordinal)
+                            ? sourceWatchPath : null;
+                        using (expectedLink == null ? PreviewOverview.PinParents(target) : null)
                             candidate = Stage(target, Path.GetDirectoryName(directory), worker, current: staging,
                                 cache: cache, cancellationSignals: cancellationSignals, readOnly: readOnlyRequested,
                                 strictAccess: strictAccessRequested, cliActions: cliActionsRequested,
                                 language: (bool)metadata["zh"] ? "zh" : "en", sessionParts: offerParts,
-                                explorerSelection: ExplorerSelection, switchingSelection: !reload && ExplorerSelection != null);
+                                explorerSelection: ExplorerSelection, switchingSelection: !reload && ExplorerSelection != null,
+                                expectedLinkedPath: expectedLink);
                     }
                     catch (IOException) { }
                     catch (UnauthorizedAccessException) { }

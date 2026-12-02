@@ -38,6 +38,7 @@ import { configExtension, hasUnsavedDraft, isNewVersion, launchMonitor,
   delimitedRevision, matchesExplorerReplacement, navigationKeys, type parseDelimited, replacementReply,
   type Direction, type Navigable } from "./preview-interaction";
 import { canParseMarkdownForSearch, markdownOptions } from "./markdown-preview-plan";
+import { parseMarkdownTables } from "./markdown-table-breaks";
 import { placeMarkdownEditor, type MarkdownPositionReader } from "./markdown-reading-position";
 import { allowSourceReload, sourceRefreshAction, watchSourceChange, type SourceChange } from "./source-refresh";
 import type { ChildTarget } from "./ui/child-window";
@@ -118,8 +119,7 @@ function delimiter(f: Item) {
   return ext === "csv" ? "," : ext === "tsv" ? "\t" : undefined;
 }
 
-function previewFrame(...[base,current,work,minimum,factor,folder]:[...Parameters<typeof centeredFrame>,boolean?]) {
-  const cap = windowCap(work.size,folder);
+function openingFrame(...[base,current,work,minimum,factor,cap]:[...Parameters<typeof centeredFrame>,typeof minWindow]) {
   const size = {width:Math.min(cap.width,base.width * factor),height:Math.min(cap.height,base.height * factor)};
   return centeredFrame(size,current,work,{
     width:Math.min(minimum.width,cap.width),height:Math.min(minimum.height,cap.height),
@@ -137,7 +137,7 @@ function openingContent(f:Item, headerPinned:boolean, table?:ReturnType<typeof p
     return {panel:{width:Math.max(400,panel.width + (f.sqlite.tables.length > 1 ? 152 : 0)),
       height:Math.max(220,panel.height + chrome.control)}};
   }
-  if (f.overview?.kind === "folder") return {folder:true,panel:{width:630,
+  if (f.overview?.kind === "folder") return {panel:{width:630,
     height:header + 38 + 32 + 32 * Math.max(1,f.overview.entries.length) + 24}};
   if (f.overview) return {panel:{width:630,height:Math.min(520,136 + f.overview.entries.length * 32)}};
   if (f.media) return f.media.kind === "audio" ? {panel:{width:460,height:300}} :
@@ -210,6 +210,8 @@ function App() {
   const pinned = signal(false);
   const zoom = signal(100), visualZoom = signal(unscaledVisual);
   const scale = () => zoom() / 100;
+  const fullScreen = computed(() => win.state()?.mode === "fullScreen");
+  const activeVisualZoom = computed(() => fullScreen() ? {...unscaledVisual,factor:scale()} : visualZoom());
   const scaled = (points:number) => points * scale();
   const chunk = signal<Item["textPaging"]>(undefined), chunkBusy = signal(false), chunkChanged = signal(false);
   let chunkRevision = 0;
@@ -279,7 +281,9 @@ function App() {
   let draft: Draft | undefined;
   let sourceWatch: ReturnType<typeof watchSourceChange> | undefined;
   let sourceChange: SourceChange | undefined, sourceAttempt = 0, sourceDecision = 0;
-  const sourceUnavailable = signal(false), sourceReloadFailed = signal(false), keepingDraft = signal(false);
+  const sourceUnavailable = signal(false), sourceReloadFailed = signal(false);
+  const sourceReloading = signal<"manual" | "automatic" | false>(false);
+  const keepingDraft = signal(false);
   const conflictHasDraft = signal(false);
   let reloadPosition: ReloadPosition | undefined;
   let readImagePosition:(() => ImageViewPosition) | undefined, readMediaPosition:(() => MediaViewPosition) | undefined;
@@ -312,18 +316,30 @@ function App() {
     const f = item();
     if (f && (!enabled || paintedRequest === f.request)) void syncPin(f.request, enabled);
   }
+  function toggleFullScreen() {
+    if (!item() || dismissing()) return;
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = undefined;
+    openingPlacement = undefined;
+    railBase = undefined;
+    railWidth.set(sidebar);
+    win.setMode(fullScreen() ? "normal" : "fullScreen");
+  }
   function setZoom(direction:-1 | 0 | 1) {
     if (!item() || dismissing()) return;
     const percent = nextZoom(zoom(), direction), factor = percent / 100;
-    const anchor = previewResizeAnchor(openingPlacement,win.state());
-    if (percent !== zoom() && anchor) {
+    const state = win.state();
+    const anchor = previewResizeAnchor(openingPlacement,state);
+    if (state?.mode === "fullScreen") {
+      const size = state.placement.bounds.size;
+      updateVisualZoom({...size,width:Math.max(1,size.width - sidebar * factor)},factor);
+    } else if (percent !== zoom() && anchor) {
       const {frame:current,work} = anchor;
       openingPlacement = undefined;
       cancelAnimationFrame(resizeFrame);
       resizeFrame = undefined;
-      const folder = item()?.overview?.kind === "folder";
-      const target = sidebarSize({width:windowBase.width * factor,height:windowBase.height * factor},sidebar * factor,work.size,folder);
-      const frame = previewFrame(target,current,work,minWindow,1,folder);
+      const target = sidebarSize({width:windowBase.width * factor,height:windowBase.height * factor},sidebar * factor,work.size);
+      const frame = centeredFrame(target,current,work,minWindow,1);
       railBase = undefined;
       railWidth.set(sidebar);
       win.set({minSize:{width:Math.min(work.size.width, minWindow.width),height:Math.min(work.size.height,minWindow.height)}});
@@ -340,7 +356,9 @@ function App() {
     if (!force && sidebar === width) return;
     const wasClosed = !sidebar;
     sidebar = width;
-    const anchor = previewResizeAnchor(openingPlacement,win.state());
+    const state = win.state();
+    if (state?.mode === "fullScreen") { railWidth.set(width); return; }
+    const anchor = previewResizeAnchor(openingPlacement,state);
     openingPlacement = undefined;
     if (!anchor) { railWidth.set(width); return; }
     const {frame:current,work} = anchor;
@@ -348,13 +366,15 @@ function App() {
     if (force) railBase = undefined;
     else if (wasClosed && resizeFrame === undefined) railBase = current.size;
     const base = railBase ?? {width:windowBase.width * factor,height:windowBase.height * factor};
-    const folder = item()?.overview?.kind === "folder";
-    const size = sidebarSize(base,width * factor,work.size,folder);
+    // A late automatic rail also respects the opening cap. Don't shrink a
+    // preview that was already resized larger by the user.
+    const cap = anchor.cap ?? windowCap(state?.display?.bounds.size ?? work.size,work.size);
+    const limit = {width:Math.max(cap.width,current.size.width),height:Math.max(cap.height,current.size.height)};
     const from = railWidth();
-    resizeTo(previewFrame(size,current,work,minWindow,1,folder),current,
+    resizeTo(openingFrame({width:base.width + width * factor,height:base.height},current,work,minWindow,1,limit),current,
       t => railWidth.set(from + (width - from) * t));
   }
-  function resizeTo(target:ReturnType<typeof previewFrame>, from?:ReturnType<typeof previewFrame>, animate?:(progress:number) => void) {
+  function resizeTo(target:ReturnType<typeof centeredFrame>, from?:ReturnType<typeof centeredFrame>, animate?:(progress:number) => void) {
     cancelAnimationFrame(resizeFrame);
     resizeFrame = undefined;
     if (!from || reduceMotion() ||
@@ -533,6 +553,7 @@ function App() {
       viewBody.set("");
       sourceMode.set(false);
       sourceEditorMounted.set(false);
+      sourceReloading.set(false);
       plainMarkdown.set(false);
       chunk.set(undefined);
       chunkBusy.set(false);
@@ -562,6 +583,7 @@ function App() {
     const pending = queued, request = item()?.request, supersedes = item()?.supersedes;
     queued = undefined;
     win.hide();
+    if (fullScreen()) win.setMode("normal");
     win.set({level:"normal"});
     releaseContent();
     if (pending) void mark(pending.request, "closed");
@@ -686,8 +708,12 @@ function App() {
   }
   async function reloadFile() {
     const f = item(), edit = draft;
-    if (!f || dismissing() || edit?.pending) return;
+    if (!f || dismissing() || sourceReloading()) return;
     if (f.reloadable) {
+      if (reading || replacing || queued || edit?.pending) {
+        showFeedback(f.zh ? "正在处理当前预览，请稍后再试" : "Preview is busy. Try again in a moment.");
+        return;
+      }
       await replace({from:f,reload:true,edit,value:edit?.value,discard:hasUnsavedDraft(edit),decision:sourceDecision});
       return;
     }
@@ -733,6 +759,7 @@ function App() {
       : !hasUnsavedDraft(draft));
     if (!allowed()) return;
     replacing = true;
+    if (reload) sourceReloading.set(change.automatic === undefined ? "manual" : "automatic");
     const ticket = serial;
     const current = () => ticket === serial && item() === from && !recycle;
     const revision = ++replacementRevision;
@@ -748,10 +775,18 @@ function App() {
         await load(request, ticket, {from, allowed, reload, direction:reload ? undefined : change.direction});
       }
     } catch { result = "failed"; }
-    finally { replacing = false; }
+    finally {
+      replacing = false;
+      if (reload) sourceReloading.set(false);
+    }
     if (!current()) return;
     if (reload) {
-      if (allowed()) sourceReloadFailed.set(true);
+      if (allowed()) {
+        batch(() => {
+          if (result === "unavailable") sourceUnavailable.set(true);
+          sourceReloadFailed.set(true);
+        });
+      }
       else if (change.automatic === sourceAttempt) sourceAttempt = 0;
       reconsiderSource(from);
       return;
@@ -1109,7 +1144,8 @@ function App() {
         ? settings.value?.pinHeader ?? (!preferencesInitialized ? settings.fallback : !autoHide()) : !autoHide();
       const content = openingContent(next,headerPinned,initialTable);
       const work = preferred?.work ?? display?.visibleBounds;
-      const size = previewWindowSize(content, display?.bounds.size, work?.size);
+      const screen = display?.bounds.size;
+      const size = previewWindowSize(content,screen,work?.size);
       const factor = scale();
       markdownOpening = markdown && !isOfficeMarkdown(next) && !keepSource
         ? prepareMarkdownOpening(next.body!,size,!!(next.editable || next.sourceChanges),position?.outlineOpen,position?.line)
@@ -1117,22 +1153,26 @@ function App() {
       const previousRail = sidebar;
       sidebar = markdownOpening?.width ? (inPlace && previousRail || markdownOpening.width) : 0;
       const deferShow = !handoff && !state?.visible && focusOffer?.isFile();
-      const frameSize = {width:size.width + sidebar,height:size.height};
+      const cap = windowCap(screen,work?.size);
+      const frameSize = sidebarSize(size,sidebar,cap);
       if (!inPlace) rootBase = size;
       railBase = sidebar && !inPlace
         ? {width:size.width * factor,height:size.height * factor}
         : sidebar ? railBase : undefined;
       if (!inPlace) windowBase = size;
-      const frame = work && previewFrame(frameSize, old ? state?.bounds : undefined, work, minWindow, factor,next.overview?.kind === "folder");
-      openingSize = inPlace ? state?.bounds.size ?? openingSize : frame?.size ?? frameSize;
+      const frame = work && openingFrame({width:size.width + sidebar,height:size.height},
+        old ? state?.bounds : undefined,work,minWindow,factor,cap);
+      const keepFullScreen = !!old && state?.mode === "fullScreen";
+      openingSize = inPlace || keepFullScreen ? state?.bounds.size ?? openingSize : frame?.size ?? frameSize;
       openingReadingSize = markdownReadingSize(openingSize,sidebar * factor);
       // Prime a hidden surface, or switch away from/to a Markdown split,
       // before mounting the new content. Automatic rails never use resizeTo.
       const positionWindow = () => {
+        if (keepFullScreen) return;
         win.set({minSize:{width:Math.min(openingSize.width,minWindow.width),height:Math.min(openingSize.height,minWindow.height)}});
         cancelAnimationFrame(resizeFrame);
         resizeFrame = undefined;
-        openingPlacement = frame && work ? {frame,work,previous:state?.bounds} : undefined;
+        openingPlacement = frame && work ? {frame,work,previous:state?.bounds,cap} : undefined;
         if (frame) win.setBounds(frame);
         else {
           win.setBounds({size:frameSize});
@@ -1169,7 +1209,7 @@ function App() {
           } else if (!preferencesInitialized) autoHide.set(!settings.fallback);
           preferencesInitialized = true;
         }
-        if (!inPlace) updateVisualZoom(openingSize,scale());
+        if (!inPlace) updateVisualZoom(keepFullScreen ? state.placement.bounds.size : openingSize,scale());
         railWidth.set(sidebar);
         item.set(next);
         nestedArrowKeys.set(false);
@@ -1288,6 +1328,7 @@ function App() {
       [shortcuts.file.key]: openFile,
       [shortcuts.autoHide.key]: toggleAutoHide,
       [shortcuts.pin.key]: togglePin,
+      [shortcuts.fullScreen.key]: toggleFullScreen,
       "mod+plus": () => setZoom(1),
       "mod+shift+plus": () => setZoom(1),
       "mod+minus": () => setZoom(-1),
@@ -1378,7 +1419,7 @@ function App() {
         const body = officeSearchBody ? officeSearchBody() : viewBody();
         let text = body;
         try {
-          if (markdown && canParseMarkdownForSearch(body)) text = TextView.plainText(TextView.parse(body,
+          if (markdown && canParseMarkdownForSearch(body)) text = TextView.plainText(parseMarkdownTables(body,
             isOfficeMarkdown(f) ? {...markdownOptions,links:false,math:false} : markdownOptions)) || body;
         } catch { /* Keep the staged source searchable if formatting fails. */ }
         return text;
@@ -1391,9 +1432,10 @@ function App() {
       let restoreSearchFocus = restore?.searchFocused;
       const notice = () => {
         const status = saveStatus();
-        if (f.editable && status === "conflict" || sourceUnavailable() || sourceReloadFailed())
+        if (f.editable && status === "conflict" || sourceUnavailable() || sourceReloadFailed() || sourceReloading() === "manual")
           return <SourceChangeNotice zh={f.zh} draft={f.editable === true && status === "conflict" && conflictHasDraft()}
-            kept={keepingDraft()} unavailable={sourceUnavailable()} failed={sourceReloadFailed()} onKeep={keepDraft}
+            kept={keepingDraft()} unavailable={sourceUnavailable()} failed={sourceReloadFailed()} loading={!!sourceReloading()}
+            onKeep={keepDraft}
             onReload={() => void reloadFile().catch(() => {})} onCopy={() => void copyDraft()} onActionFocus={actionFocused.set}/>;
         if (f.editable && (status !== "editable" && (status !== "saved" || showSaved()) ||
             status === "editable" && f.saveMode === "manual" && editing())) {
@@ -1464,7 +1506,7 @@ function App() {
           ? pathToFileURL(join(dirname(f.request), f.visualSource.asset)).href : undefined,
       } : svg;
       const imageView = () => <ImagePreview {...visual()!} zh={f.zh} keyboard={() => !searchOpen()}
-        visualZoom={visualZoom()} font={f.font} scale={scale()}
+        visualZoom={activeVisualZoom()} font={f.font} scale={scale()}
         initialPosition={restore?.image} onPosition={read => { if (item() === f) readImagePosition = read; }}
         onReady={() => painted(f)} onError={() => f.image ? failed(f) : painted(f)}
         onFeedback={showFeedback} onActionFocus={actionFocused.set} onZoomChange={imageZoomed.set}/>;
@@ -1482,6 +1524,7 @@ function App() {
           pinned={pinned()} update={update()} onUpdate={() => void offerUpdate().catch(() => {})}
           onActionFocus={actionFocused.set} onPin={togglePin} onLocate={locateFile}
           onToggleAutoHide={toggleAutoHide} onToggleSource={toggleSourceMode}
+          fullScreen={fullScreen()} onToggleFullScreen={toggleFullScreen}
           onFileAction={openFile} onClose={() => { void dismiss().catch(() => {}); }}/>
         </View>
         {searchOpen() ? <View style={{width:"100%",flexDirection:"column",paddingTop:autoHide() ? chrome.height : 0}}>
@@ -1522,13 +1565,16 @@ function App() {
                   n.imageWidth ?? raster.width ?? 0,n.imageHeight ?? raster.height ?? 0);
               }
               nestedArrowKeys.set(entry?.nested?.media?.kind === "video" || entry?.ext === "pptx" && !!entry.nested?.officeSlides?.length);
-              const work = win.state()?.display?.visibleBounds.size;
+              const display = win.state()?.display;
+              const work = display?.visibleBounds.size;
+              const screen = display?.bounds.size;
               const content = entry?.nested ? openingContent(entry.nested,true) : entry?.image ??
                 (entry?.body !== undefined ? {body:entry.body,markdown:false,lineNumbers:false} : {notice:true as const});
               const toolbar = chrome.control + 1;
               const header = entry?.image ? chrome.height : 0;
               const extra = toolbar + header;
-              const base = previewWindowSize(content,work,work && {...work,height:Math.max(1,work.height - extra * 4 / 3)});
+              const cap = windowCap(screen,work);
+              const base = previewWindowSize(content,screen,{...cap,height:Math.max(1,cap.height - extra)});
               windowBase = entry ? {width:base.width,height:base.height + extra} : rootBase;
               setSidebar(0,true);
               return windowBase;
@@ -1539,11 +1585,11 @@ function App() {
             archiveEntry={f.archiveEntry} archiveFormat={f.archiveFormat} archivePages={f.sessionParts?.kind === "archive"}
             search={search} searchOpen={searchOpen()}
             sort={overviewSort()} onSort={changeOverviewSort}
-            scale={scale()} visualZoom={visualZoom()} openingSize={openingSize}
+            scale={scale()} visualZoom={activeVisualZoom()} openingSize={openingSize}
             onSpace={toggle => { if (item() === f) mediaSpace = toggle; }}
             onActionFocus={actionFocused.set} onFeedback={showFeedback} onZoomChange={imageZoomed.set}/> :
           f.media ? <MediaPreview headerInset={headerInset()} media={f.media} name={f.name} size={f.size} zh={f.zh}
-            request={f.request} frameEnabled={f.videoFrame} visualZoom={visualZoom()} scale={scale()}
+            request={f.request} frameEnabled={f.videoFrame} visualZoom={activeVisualZoom()} scale={scale()}
             initialPosition={restore?.media} onPosition={read => { if (item() === f) readMediaPosition = read; }}
             keyboard={() => !searchOpen()} onFeedback={showFeedback} onCoverReady={() => painted(f)}
             src={f.playbackPending ? undefined : pathToFileURL(join(dirname(f.request), f.media.asset)).href}
@@ -1554,7 +1600,7 @@ function App() {
             textAvailable={!!(f.pdfText || f.pdfTextPage)} textByPage={f.pdfTextPage === true}
             first={{page:f.page!,image:f.image!,width:f.width!,height:f.height!,imageWidth:f.imageWidth,imageHeight:f.imageHeight}}
             zh={f.zh} onReady={() => painted(f)} onError={() => failed(f)} onActionFocus={actionFocused.set}
-            onFeedback={showFeedback} scale={scale()} visualZoom={visualZoom()}/> :
+            onFeedback={showFeedback} scale={scale()} visualZoom={activeVisualZoom()}/> :
           f.image ? imageView() : <>
           {() => !sourceMode() && markdown ? <View accessibilityElementsHidden={formattedSearch()}
             style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex"}}>

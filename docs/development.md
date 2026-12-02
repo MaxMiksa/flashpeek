@@ -44,8 +44,9 @@ For changes to window presentation or dismissal, test the packaged app on a real
 2. In reading mode, Escape, Backspace or Space should dismiss exactly one level per press. Check C → B → A without losing scroll position or reopening the clicked row. Holding a key must not cascade.
 3. Keep editing, search, dialog and media key meanings and unsaved-change protection. Switch to another app during launch and verify it keeps focus. Close the parent first and verify the child survives and never activates a different preview on its behalf.
 4. Cover cold and warm opens, and separate comparison windows. Record what was actually tested on desktop; headless fixtures do not verify OS focus.
+5. Open a large Markdown preview, check the opening width and height cap, enter full screen with Alt+Enter, then restore with the toolbar button. Verify the foreground and keyboard-focus HWNDs as well as the restored frame.
 
-Run `python scripts/test-nested-window-focus.py <packaged FlashPeek.exe>` on an idle Windows desktop for the two three-level keyboard routes. It creates only read-only test previews and checks actual Win32 foreground and keyboard focus without clicking the children.
+Run `python scripts/test-nested-window-focus.py <packaged FlashPeek.exe>` on an idle Windows desktop to check the three-level keyboard routes, the 80% opening cap, and focus across full-screen entry and restore. It creates only read-only test previews and checks actual Win32 foreground and keyboard focus without clicking the children.
 
 ## Appearance verification
 

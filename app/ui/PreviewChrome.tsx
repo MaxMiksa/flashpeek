@@ -20,6 +20,8 @@ const icons = {
   ascending: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
   descending: '<path d="M12 5v14m-6-6 6 6 6-6"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  fullScreen: '<path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3"/>',
+  windowed: '<path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3m8 0v-3a2 2 0 0 1 2-2h3"/>',
   outline: '<path d="M4 6h16M8 12h12M8 18h12"/>',
   text: '<path d="M4 7V4h16v3M12 4v16m-4 0h8"/>',
   play: '<path d="m9 5 10 7-10 7Z"/>',
@@ -55,7 +57,7 @@ export function Icon(props: { name: IconName; size?: number }) {
 }
 
 const controlStyle = {
-  width:chrome.control, height:chrome.control, padding:0, borderRadius:radius.control,
+  width:chrome.control, height:chrome.control, padding:0, borderRadius:radius.control, flexShrink:1,
   alignItems:"center", justifyContent:"center",
 } as const;
 const hoverStyle = () => ({backgroundColor:palette.hover});
@@ -124,6 +126,7 @@ export function PreviewChrome(props: {
   visible: boolean;
   autoHide: boolean; switchable: boolean; source: boolean; sourceLabel?: string; pinned:boolean; update:string;
   outline?: OutlineAction | null;
+  fullScreen?: boolean; onToggleFullScreen?: () => void;
   explorerSelection?: ExplorerSelection; onNavigate?: (direction: Direction) => void;
   onActionFocus: (focused: boolean) => void;
   onToggleAutoHide: () => void; onFileAction: () => void; onToggleSource: () => void; onClose: () => void;
@@ -137,8 +140,12 @@ export function PreviewChrome(props: {
     : (props.zh ? "自动隐藏顶部栏" : "Auto-hide top bar");
   const scrim = () => props.image && !props.visible;
   const right = space.sm;
-  const actionSpace = () => (3 + Number(legacyAction()) + Number(Boolean(props.locatable && props.openable)) +
-    Number(props.switchable) + Number(Boolean(props.update)) + (props.explorerSelection ? 2 : 0)) * (chrome.control + space.xs);
+  const actionCount = () => 3 + Number(Boolean(props.onToggleFullScreen)) + Number(legacyAction()) +
+    Number(Boolean(props.locatable && props.openable)) + Number(props.switchable) + Number(Boolean(props.update)) +
+    (props.explorerSelection ? 2 : 0);
+  const actionGap = () => Math.max(0,Math.min(space.xs,Math.floor((windowSize().width - 2 * right -
+    actionCount() * chrome.control) / (actionCount() - 1))));
+  const actionSpace = () => Math.min(windowSize().width - right,actionCount() * chrome.control + actionCount() * actionGap());
   const titleWidth = () => windowSize().width - right - actionSpace();
   const compactTitle = () => props.explorerSelection ? titleWidth() < 6 * chrome.control :
     Boolean(props.outline) && titleWidth() < 4 * chrome.control;
@@ -157,7 +164,7 @@ export function PreviewChrome(props: {
     }
   });
   return <>
-    <View desktop={{windowDrag:!props.visible}} accessibilityElementsHidden
+    <View desktop={{windowDrag:!props.fullScreen && !props.visible}} accessibilityElementsHidden
       style={{position:"absolute",top:0,left:0,right:right + actionSpace(),height:12,zIndex:2,
         pointerEvents:props.visible ? "none" : "auto"}}/>
     <View accessibilityElementsHidden={!props.visible}
@@ -173,7 +180,7 @@ export function PreviewChrome(props: {
           backgroundImage:!props.autoHide ? undefined : "linear-gradient(180deg, " + palette.frosted + ", " + palette.frostedFade + ")",
           backdropFilter:!props.autoHide ? undefined : `blur(${chrome.blur}px)`,
           borderBottomWidth:1,borderColor:palette.glassEdge}}/>
-        <View desktop={{windowDrag:props.visible}}
+        <View desktop={{windowDrag:!props.fullScreen && props.visible}}
           style={{position:"absolute",top:0,bottom:0,left:0,right:right + actionSpace(),
             flexDirection:"row",alignItems:"center",paddingLeft:compactTitle() ? space.xs : space.lg,
             gap:compactTitle() ? Math.max(0, Math.min(space.xs, (titleWidth() - chrome.control - space.xs) / 2)) : space.md}}>
@@ -198,7 +205,7 @@ export function PreviewChrome(props: {
     </View>
     <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
       style={{position:"absolute",zIndex:3,top:(chrome.height - chrome.control) / 2,right,
-        flexDirection:"row",gap:space.xs,pointerEvents:"box-none"}}>
+        maxWidth:Math.max(1,windowSize().width - 2 * right),flexDirection:"row",gap:actionGap(),pointerEvents:"box-none"}}>
       <If when={props.explorerSelection}>
         <ChromeButton label={props.zh ? "上一个选中文件" : "Previous selected file"} icon="previous"
           shortcut="Alt+←" scrim={scrim()} onPress={() => props.onNavigate?.("previous")}/>
@@ -218,6 +225,9 @@ export function PreviewChrome(props: {
       <ChromeButton label={props.pinned ? (props.zh ? "取消窗口置顶" : "Unpin window") : (props.zh ? "窗口置顶" : "Always on top")}
         icon={props.pinned ? "pin" : "unpin"} selected={props.pinned} shortcut={shortcuts.pin.label}
         scrim={scrim()} onPress={props.onPin}/>
+      {props.onToggleFullScreen ? <ChromeButton icon={props.fullScreen ? "windowed" : "fullScreen"}
+        label={props.fullScreen ? (props.zh ? "退出全屏" : "Exit full screen") : (props.zh ? "进入全屏" : "Enter full screen")}
+        shortcut={shortcuts.fullScreen.label} scrim={scrim()} onPress={props.onToggleFullScreen}/> : null}
       {/* The frameless host keeps native resize/close shortcuts without drawing a second caption button. */}
       <ChromeButton label={props.zh ? "关闭" : "Close"} icon="close" shortcut="Esc / Alt+F4"
         scrim={scrim()} onPress={props.onClose}/>

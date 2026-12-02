@@ -52,7 +52,7 @@ export function TallMarkdownTable(props: Props) {
             paddingHorizontal:space.sm * props.scale, paddingVertical:space.xs * props.scale,
             borderRightWidth:1, borderBottomWidth:1, borderColor:palette.line,
           }}>
-            {() => plain() !== undefined ? <Text style={[props.styles.root,cellStyle()]}>{plain()}</Text> :
+            {() => plain() !== undefined ? <Text style={[props.styles.root,{width:"100%",minWidth:0},cellStyle()]}>{plain()}</Text> :
               <TextView document={document()} links={props.links} onLinkPress={props.onLinkPress} selectable style={{width:"100%"}}
                 styles={{...props.styles, paragraph:[props.styles.paragraph,cellStyle()]}}/>}
           </View>;
@@ -61,15 +61,19 @@ export function TallMarkdownTable(props: Props) {
     </View>;
   }
 
-  return <Scroll horizontal role="table" accessibilityLabel={props.label} focusable
+  return <Scroll horizontal bounces={false} scrollable={tableWidth() > (measured() || props.openingWidth) - 2 + 0.5}
+    role="table" accessibilityLabel={props.label} focusable
     ref={ref => { horizontal = ref; }} onScroll={({offset}) => { x = offset.x; }}
     onLayout={({bounds}) => { if (bounds.size.width > 0) measured.set(bounds.size.width); }}
     onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
     captureKeys={["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","PageUp","PageDown","Home","End"]}
     onKeyDown={({key,defaultPrevented}) => {
       if (!defaultPrevented) return;
-      if (key === "ArrowLeft" || key === "ArrowRight")
-        horizontal?.scrollTo({x:Math.max(0, x + (key === "ArrowLeft" ? -1 : 1) * line() * 2)});
+      if (key === "ArrowLeft" || key === "ArrowRight") {
+        const max = Math.max(0,tableWidth() - (measured() || props.openingWidth) + 2);
+        const next = Math.min(max,Math.max(0,x + (key === "ArrowLeft" ? -1 : 1) * line() * 2));
+        if (Math.abs(next-x) > 0.5) horizontal?.scrollTo({x:next,animated:false});
+      }
       else if (key === "End") vertical?.scrollToEnd({animated:false});
       else {
         const delta = key === "PageDown" ? page : key === "PageUp" ? -page :

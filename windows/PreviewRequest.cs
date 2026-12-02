@@ -90,7 +90,7 @@ internal sealed partial class PreviewRequest : IDisposable
         PreviewImages cache = null, WaitHandle[] cancellationSignals = null,
         bool readOnly = false, string language = null, bool strictAccess = false, bool cliActions = false,
         string preferencesPath = null, string archiveName = null, bool sessionParts = false,
-        ShellPreviewSelection explorerSelection = null, bool switchingSelection = false)
+        ShellPreviewSelection explorerSelection = null, bool switchingSelection = false, string expectedLinkedPath = null)
     {
         current = current ?? (() => true);
         if (!current() || !IsLocalPath(source)) return null;
@@ -151,6 +151,7 @@ internal sealed partial class PreviewRequest : IDisposable
                 bool unsupported = !readOnlyLane && !TextExtensions.Contains(ext) && !TextNames.Contains(name);
                 const FileAttributes unsafeLeaf = FileAttributes.Device | FileAttributes.ReparsePoint;
                 bool redirected = (attributes & (Cloud | unsafeLeaf)) == 0 && PreviewEdit.IsRedirected(source);
+                if (expectedLinkedPath != null && (!redirected || folder)) return null;
                 if ((attributes & Cloud) != 0) failure = "cloud-only";
                 else if ((attributes & unsafeLeaf) != 0 || (folder && redirected)) failure = "file-unavailable";
                 else if (folder)
@@ -177,6 +178,10 @@ internal sealed partial class PreviewRequest : IDisposable
                             PreviewEdit.OpenText(source, permitEdit, out writable))
                     {
                         if (!current()) return null;
+                        // Authorize the exact pinned handle used below, not a preflight open
+                        // of the alias: even an intermediate junction can be retargeted.
+                        if (expectedLinkedPath != null && (linked == null ||
+                            !String.Equals(linked.ResolvedPath, expectedLinkedPath, StringComparison.Ordinal))) return null;
                         var stream = linked != null ? linked.Stream : direct;
                         string decoderPath = linked != null ? linked.ResolvedPath : source;
                         var version = linked != null ? linked.Version : default(PreviewEdit.Version);

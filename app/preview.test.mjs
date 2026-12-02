@@ -23,12 +23,11 @@ const layoutHooks = registerHooks({
 const { documentExceedsTwoViewports, markdownReadingSize, previewWindowSize } = await import(layoutUrl.href);
 layoutHooks.deregister();
 
-test("folder panels fit the available work height without changing ordinary panels", () => {
+test("opening panels stay within 80% of the display and inside the work area", () => {
   const screen = {width:1440,height:900}, work = {width:1440,height:860};
-  const panel = {width:630,height:720};
-  assert.equal(previewWindowSize({panel,folder:true},screen,work).height,720);
-  assert.equal(previewWindowSize({panel},screen,work).height,645);
-  assert.equal(previewWindowSize({panel:{...panel,height:3200},folder:true},screen,work).height,828);
+  const panel = {width:2000,height:3200};
+  assert.deepEqual(previewWindowSize({panel},screen,work),{width:1152,height:720});
+  assert.deepEqual(previewWindowSize({panel},screen,{width:900,height:680}),{width:900,height:680});
 });
 
 test("in-place file revisions commit the new content size at current zoom around the same center", async () => {
@@ -38,7 +37,7 @@ test("in-place file revisions commit the new content size at current zoom around
   const picture = base({width:500,height:900});
   const target = previewFrame(picture,current,work,minimum,1.3);
   assert.notDeepEqual(current.size, target.size);
-  assert.equal(target.size.height,Math.round(picture.height * 1.3));
+  assert.equal(target.size.height,Math.min(work.size.height,Math.round(picture.height * 1.3)));
   assert.deepEqual(interpolatePreviewFrame(current,target,0),current);
   assert.deepEqual(interpolatePreviewFrame(current,target,1),target);
   const mid = interpolatePreviewFrame(current,target,0.5);
@@ -51,7 +50,7 @@ test("in-place file revisions commit the new content size at current zoom around
   assert.equal(edge.origin.y,work.origin.y);
   assert.equal(edge.size.height,work.size.height);
   const app = await readFile(new URL("./App.tsx", import.meta.url),"utf8");
-  assert.match(app,/windowBase = size;\s*const frame = work && previewFrame\(frameSize, old \? state\?\.bounds : undefined, work, minWindow, factor,\s*next\.overview\?\.kind === "folder"\)/);
+  assert.match(app,/windowBase = size;\s*const frame = work && openingFrame\(\{width:size.width \+ sidebar,height:size.height\},\s*old \? state\?\.bounds : undefined,work,minWindow,factor,cap\)/);
   assert.match(app,/if \(frame\) win.setBounds\(frame\)/);
 });
 
@@ -80,14 +79,14 @@ test("opening width trades near-cap wrapping for height without stretching short
   const paragraph = "字".repeat(53);
   const compact = previewWindowSize(markdown("# Hello\n\nA short note."), work);
   assert.deepEqual(compact,{width:400,height:220});
-  const nearCap = Array(8).fill(paragraph).join("\n\n");
+  const nearCap = Array(9).fill(paragraph).join("\n\n");
   const size = previewWindowSize(markdown(nearCap), work);
   assert.ok(size.width > 760 && size.width <= 920);
   assert.ok(size.height <= 420);
   const long = previewWindowSize(markdown(Array(65).fill(paragraph).join("\n\n")), work);
   assert.ok(long.width > 760 && long.width < 920);
-  assert.equal(long.height, 675);
-  assert.deepEqual(previewWindowSize({panel:{width:800,height:800}},work,{width:900,height:600}),{width:675,height:450});
+  assert.equal(long.height, 720);
+  assert.deepEqual(previewWindowSize({panel:{width:800,height:800}},work,{width:900,height:600}),{width:800,height:600});
 });
 
 test("opening Markdown leaves room for chrome, list starts, and heading gaps without an extra outline row", () => {
@@ -95,7 +94,7 @@ test("opening Markdown leaves room for chrome, list starts, and heading gaps wit
     "## Details\n- Alpha\n- Beta\n- Last line";
   const markdown = {body,markdown:true,lineNumbers:false};
   assert.deepEqual(previewWindowSize(markdown,{width:1920,height:1080}),{width:400,height:445});
-  assert.deepEqual(previewWindowSize(markdown,{width:1920,height:540}),{width:400,height:405});
+  assert.deepEqual(previewWindowSize(markdown,{width:1920,height:540}),{width:400,height:432});
 });
 
 test("source previews keep internal blank lines and size for wrapping with or without a gutter", () => {
@@ -106,7 +105,7 @@ test("source previews keep internal blank lines and size for wrapping with or wi
     assert.deepEqual(previewWindowSize(text,work),{width:400,height:448});
     assert.deepEqual(previewWindowSize({...text,body:body.replaceAll("\n","\r\n") + "\r\n"},work),
       {width:400,height:448});
-    assert.equal(previewWindowSize({...text,body:("字".repeat(180) + "\n").repeat(30)},work).height,600);
+    assert.equal(previewWindowSize({...text,body:("字".repeat(180) + "\n").repeat(30)},work).height,640);
   }
 });
 
@@ -210,7 +209,7 @@ test("folder overview accepts bounded rows and reports partial totals independen
   assert.equal(isOverview({...folder, total:5001, files:5000}), false);
   assert.equal(isOverview({...folder, entries:[{...row, name:"../../one.txt"}]}), false);
   assert.equal(isOverview({...folder, entries:[{...row, encrypted:true}]}), false);
-  assert.deepEqual(previewWindowSize({panel:{width:630,height:520}}, {width:800,height:600}), {width:600,height:450});
+  assert.deepEqual(previewWindowSize({panel:{width:630,height:520}}, {width:800,height:600}), {width:630,height:480});
 });
 
 test("ZIP uses inert entry paths and checks catalog size, encryption and ratios", () => {
@@ -346,7 +345,7 @@ test("notices accept only known kinds and localize unknown codes by kind", () =>
   assert.equal(noticeReason({kind:"limit", code:"cloud-only"}, false), "Download this cloud file before previewing it.");
   assert.equal(noticeReason({kind:"limit", code:"constructor"}, false), noticeReason({kind:"limit"}, false));
   assert.deepEqual(previewWindowSize({notice:true}), {width:420,height:200});
-  assert.deepEqual(previewWindowSize({notice:true}, {width:360,height:240}), {width:270,height:180});
+  assert.deepEqual(previewWindowSize({notice:true}, {width:360,height:240}), {width:288,height:192});
 });
 
 test("the atlas is sanitized in full and cannot mix paged source with its visual", async () => {

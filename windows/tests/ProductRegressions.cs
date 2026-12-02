@@ -25,6 +25,7 @@ internal static partial class RequestTests
             CheckTopLevel(fixture, root);
             CheckSessionReplacement(fixture, root, worker);
             CheckSourceChanges(fixture, root, worker);
+            CheckLinkedReload(fixture, root, worker);
             CheckExplorerSelection(fixture, root, worker);
             CheckArchiveEntries(fixture, root, worker);
             CheckLargeArchivePaging(fixture, root);
@@ -625,6 +626,56 @@ internal static partial class RequestTests
             Require(result != null && (string)result["status"] == "changed", "the same protocol detects a read-only CLI image change");
             using (var next = AcceptReplacement(request, worker, OfferReplacement(request, worker, "reload", "{\"revision\":1}", "ok")))
                 Require(Convert.ToInt32(ReadSessionFile(next, "request.previewreq")["width"]) == 10, "reload stages the new raster, not its cached predecessor");
+        }
+    }
+
+    private static void CheckLinkedReload(string fixture, string root, string worker)
+    {
+        var target = Directory.CreateDirectory(Path.Combine(fixture, "reload-source")).FullName;
+        var other = Directory.CreateDirectory(Path.Combine(fixture, "other-source")).FullName;
+        string alias = Path.Combine(fixture, "linked-reload"), original = Path.Combine(alias, "note.md");
+        string path = Path.Combine(target, "note.md");
+        File.WriteAllText(path, "# Old");
+        File.WriteAllText(Path.Combine(other, "note.md"), "# Different target");
+        CreateJunction(alias, target);
+        try
+        {
+            using (var wake = new AutoResetEvent(false))
+            using (var first = PreviewRequest.Stage(original, root))
+            {
+                WriteSessionFile(first, "ready", "");
+                first.Watch(() => wake.Set());
+                File.WriteAllText(path + ".new", "# Updated");
+                File.Replace(path + ".new", path, null);
+                var change = WaitSourceChange(first, wake, 4000);
+                Require(change != null && (string)change["status"] == "changed", "the linked source notifies an atomic save");
+                using (var next = AcceptReplacement(first, worker, OfferReplacement(first, worker, "reload", "{\"revision\":1}", "ok")))
+                {
+                    var data = ReadSessionFile(next, "request.previewreq");
+                    Require(next.Original == original && (string)data["body"] == "# Updated" &&
+                        (string)data["readOnlyReason"] == "directory-link" && !data.ContainsKey("editable") &&
+                        !data.ContainsKey("saveMode"), "linked reload keeps the alias and read-only preview");
+                    WriteSessionFile(next, "save.json", "{\"revision\":1,\"body\":\"must not write\"}");
+                    next.CheckSave();
+                    Require(!next.Has("save-result.json") && File.ReadAllText(path) == "# Updated", "linked reload grants no save authority");
+
+                    Directory.Delete(alias); // Remove only the junction.
+                    CreateJunction(alias, other);
+                    Require(OfferReplacement(next, worker, "reload", "{\"revision\":1}", "failed") == null &&
+                        !next.AwaitingReplacement, "a retargeted junction cannot publish a different file");
+                    Directory.Delete(alias);
+                    Directory.CreateDirectory(alias);
+                    File.WriteAllText(original, "# Now an ordinary path");
+                    Require(OfferReplacement(next, worker, "reload", "{\"revision\":2}", "failed") == null &&
+                        !next.AwaitingReplacement && (string)ReadSessionFile(next, "request.previewreq")["body"] == "# Updated",
+                        "removing the link cannot upgrade access or replace the last preview");
+                }
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(alias) && (File.GetAttributes(alias) & FileAttributes.ReparsePoint) != 0)
+                Directory.Delete(alias);
         }
     }
 

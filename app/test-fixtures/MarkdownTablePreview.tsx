@@ -1,5 +1,6 @@
 import { host, mount, signal, Text, View } from "nsh";
 import { currentWindow } from "nsh/desktop";
+import { Button } from "nsh/base";
 import { MarkdownPreview } from "../MarkdownPreview";
 
 const headers = ["编号", "功能", "负责人", "验收说明", "优先级", "阶段", "复测人", "状态"];
@@ -21,9 +22,35 @@ function naturalRows() {
 }
 
 mount(() => {
-  currentWindow().show();
   const { scenario, width, height } = host.params;
   const openingSize = { width: Number(width ?? 1200), height: Number(height ?? 1500) };
+  currentWindow().setBounds({size:openingSize});
+  currentWindow().show();
+  if (scenario === "breaks") {
+    const body = "Prose<br>literal\n\n| Header | A<br/>B |\n|---|---|\n" +
+      "| **Bold<br>line** | Escaped \\<br> and &lt;br&gt; |\n| `code<br>` | <br onclick='x'> |";
+    return <MarkdownPreview request="test.previewreq" body={body} styles={{}} zh scale={1} headerInset={0}
+      openingSize={openingSize} onReady={() => {}} onActionFocus={() => {}}/>;
+  }
+  if (scenario === "wide" || scenario === "wide64") {
+    const cols = scenario === "wide" ? 8 : 64;
+    const line = (v:string[]) => "|" + v.join("|") + "|";
+    const labels = Array.from({length:cols},(_,i) => i ? (cols === 64 && i < 63 ? String(i+1) : `Column ${i+1}`) : "维度");
+    const values = Array.from({length:cols},(_,i) => i ? (cols === 64 ? "Y" :
+      i === 1 ? "Long cell with several words" : "long cell with several words") : "内存");
+    return <MarkdownPreview request="test.previewreq" body={[line(labels),line(labels.map(() => "---")),line(values)].join("\n")}
+      styles={{}} zh scale={1} headerInset={0} openingSize={openingSize} onReady={() => {}} onActionFocus={() => {}}/>;
+  }
+  if (scenario === "zoom" || scenario === "zoom-tall") {
+    const scale = signal(1);
+    const body = scenario === "zoom-tall" ? "| Header | Value |\n|---|---|\n" +
+      Array.from({length:60}, (_,i) => `| Row${i} | **Rich${i}** |`).join("\n") :
+      "Prose\n\n| Header | Value |\n|---|---|\n| Row0 | Top<BR />Bottom |\n\nSee note[^1].\n\n[^1]: Footnote";
+    return <View style={{flex:1}}><Button onPress={() => scale.set(1.5)}><Text>Larger</Text></Button>
+      <Button onPress={() => scale.set(0.8)}><Text>Smaller</Text></Button>
+      <MarkdownPreview request="test.previewreq" body={body} styles={{}} zh scale={scale()}
+        headerInset={0} openingSize={openingSize} onReady={() => {}} onActionFocus={() => {}}/></View>;
+  }
   if (scenario === "links") {
     const last = signal("");
     const rows = naturalRows();
@@ -33,7 +60,7 @@ mount(() => {
       headerInset={0} openingSize={openingSize} onReady={() => {}} onActionFocus={() => {}} onFileLink={last.set}/></View>;
   }
   const rows = scenario === "capped" ? Array.from({ length: 3 }, (_, index) => [
-    `长文${index + 1}`, "核对说明", "小林", prose.repeat(40), "高", "验收", "小陈", "待复测",
+    `长文${index + 1}`, "核对说明", "小林", prose.repeat(48), "高", "验收", "小陈", "待复测",
   ]) : scenario === "tall" ? Array.from({ length: 64 }, (_, index) => [
     `虚拟记录${String(index + 1).padStart(2, "0")}`, "浏览行", "小林", "核对当前记录。", "普通", "验收", "小陈", "已通过",
   ]) : naturalRows();

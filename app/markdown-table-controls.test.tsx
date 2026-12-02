@@ -6,10 +6,72 @@ const viewportID = "id:markdown-table-viewport";
 const bottom = (layout: ViewLayout) => layout.y + layout.height;
 const tolerance = 1;
 
-function openTable(scenario: "natural" | "capped" | "tall" | "links", height: number) {
-  const width = 1200;
+function openTable(scenario: "natural" | "capped" | "tall" | "links" | "zoom" | "zoom-tall" | "wide" | "wide64" | "breaks", height: number,width = 1200) {
   return open("./test-fixtures/MarkdownTablePreview.tsx", {
     platform: "windows", reducedMotion: true, width, height, host: { params: { scenario, width, height } },
+  });
+}
+
+test("only bare break tags in cell text become newlines",async () => {
+  const app = await openTable("breaks",850);
+  await app.waitFor(contentID);
+  for (const text of ["Prose<br>literal","A\nB","Bold\nline","Escaped <br> and <br>","code<br>","<br onclick='x'>"])
+    expect(app.texts().includes(text)).toBe(true);
+});
+
+for (const scenario of ["wide","wide64"] as const) {
+  test(`${scenario}: a short overflowing rich table scrolls to its last column and back`,async () => {
+    const app = await openTable(scenario,500,560);
+    const {viewport} = await tableLayout(app);
+    const first = "text:维度", last = scenario === "wide" ? "text:Column 8" : "text:Column 64";
+    const left = app.layout(first)!.x;
+    if (scenario === "wide") {
+      expect(app.layout("text:Column 2")!.x - left).toBeLessThan(65);
+      const short = app.layout("text:内存")!, phrase = app.layout("text:Long cell with several words")!;
+      if (phrase.height > short.height + 1) throw new Error(JSON.stringify({short,phrase,tracks:app.layout("text:Column 3")!.x - app.layout("text:Column 2")!.x}));
+    }
+    const distance = Math.ceil(app.layout(last)!.x + app.layout(last)!.width - viewport.x - viewport.width + 32);
+    expect(app.layout(last)!.x).toBeGreaterThan(viewport.x + viewport.width);
+    // The headless driver rejects a no-op at the boundary; some native hosts accept it.
+    await app.scroll(first,-250).catch(error => { if (!String(error).includes("at 0 of")) throw error; });
+    expect(app.layout(first)!.x).toBe(left);
+    const before = await app.screenshot().catch(() => undefined);
+    const sameImage = (a:Uint8Array,b:Uint8Array) => a.length === b.length && a.every((v,i) => v === b[i]);
+    await app.scroll(first,distance);
+    if (before) {
+      // The Windows driver's layout is the unscrolled layout even as its
+      // native compositor moves the grid. Compare the settled window pixels.
+      await app.wait(1100);
+      expect(sameImage(before,await app.screenshot())).toBe(false);
+    } else {
+      await app.waitUntil(() => (app.layout(last)?.x ?? Infinity) < viewport.x + viewport.width);
+      expect(app.layout(first)!.x).toBeLessThan(left);
+    }
+    await app.scroll(last,-distance);
+    if (before) {
+      await app.wait(1100);
+      expect(sameImage(before,await app.screenshot())).toBe(true);
+    } else await app.waitUntil(() => Math.abs(app.layout(first)!.x-left) < tolerance);
+  });
+}
+
+for (const scenario of ["zoom","zoom-tall"] as const) {
+  test(`${scenario}: already mounted headers and cells grow and shrink with the reading scale`,async () => {
+    const app = await openTable(scenario,1000);
+    await app.waitFor(scenario === "zoom" ? contentID : "role:columnheader[Header]");
+    const labels = scenario === "zoom" ? ["Header","Row0","Prose","Footnote"] : ["Header","Row0","Rich0"];
+    const heights = () => labels.map(label => app.layout("text:" + label)?.height ?? 0);
+    const initial = heights();
+    expect(initial.every(h => h > 0)).toBe(true);
+    if (scenario === "zoom") {
+      const split = app.texts().find(s => s.includes("Top") && s.includes("Bottom"));
+      expect(split).toBe("Top\nBottom");
+      expect(app.layout("text:" + split)!.height).toBeGreaterThan(initial[1] * 1.5);
+    }
+    await app.press("Larger");
+    await app.waitUntil(() => heights().every((h,i) => h > initial[i] + 2));
+    await app.press("Smaller");
+    await app.waitUntil(() => heights().every((h,i) => h > 0 && h < initial[i] - 1));
   });
 }
 

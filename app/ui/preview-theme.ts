@@ -10,4 +10,5 @@ export const shortcuts = {
   file: { key: "mod+shift+o", label: "Ctrl+Shift+O" },
   autoHide: { key: "mod+shift+h", label: "Ctrl+Shift+H" },
   pin: { key: "mod+shift+t", label: "Ctrl+Shift+T" },
+  fullScreen: { key: "alt+enter", label: "Alt+Enter" },
 } as const;
