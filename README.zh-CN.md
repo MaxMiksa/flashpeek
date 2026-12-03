@@ -24,7 +24,11 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/hero-markdown.png" alt="FlashPeek 渲染 Markdown 表格、Mermaid 流程图与数学公式" width="780" />
+  <a href="assets/videos/flashpeek-promo.mp4">
+    <img src="assets/videos/flashpeek-promo-poster.jpg" alt="观看 FlashPeek 27 秒产品宣传片" width="780" />
+  </a>
+  <br />
+  <sub>▶ <a href="assets/videos/flashpeek-promo.mp4">观看 27 秒产品宣传片</a>（1080p · 60 fps · 8.3 MB）</sub>
 </p>
 
 ---
@@ -36,11 +40,40 @@
 - **看完就地改，安全保存** — 按 `Ctrl+E` 或点击正文即可直接修改，不必另开编辑器；文档/配置支持语法校验自动保存，代码文件支持 `Ctrl+S` 手动保存，并内置外部修改冲突保护。
 - **多入口体验一致** — 资源管理器/桌面（`Space`）、命令行 CLI（`flashpeek`）与外部[宿主协议](docs/host-protocol.md)共享同一套预览、编辑与安全规则。
 
+<p align="center">
+  <img src="assets/screenshots/hero-markdown.png" alt="FlashPeek 渲染 Markdown 表格、Mermaid 流程图与数学公式" width="780" />
+</p>
+
 ---
 
 ## 快速开始
 
-前往 [**GitHub Releases**](https://github.com/MaxMiksa/flashpeek/releases/latest) 下载最新版本：
+### 一行命令安装（PowerShell）
+
+```powershell
+irm https://raw.githubusercontent.com/MaxMiksa/flashpeek/main/install.ps1 | iex
+```
+
+自动校验最新 GitHub Release 的 SHA-256 并静默安装到当前用户目录，配置 `flashpeek` 到 `PATH`（当前终端立即可用），同时开启全局 **Space** 预览与托盘监听。
+
+<details>
+<summary>CMD 一行命令与自定义安装选项</summary>
+
+- **命令提示符（CMD）**：
+  ```cmd
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MaxMiksa/flashpeek/main/install.ps1 | iex"
+  ```
+- **自定义选项**（执行 `irm ... | iex` 前设置环境变量，或下载 `install.ps1` 后传参）：
+  - `FLASHPEEK_VERSION` / `-Version` — 安装指定版本（如 `0.2.6`）
+  - `FLASHPEEK_INSTALL_DIR` / `-InstallDir` — 自定义安装目录
+  - `FLASHPEEK_NO_HOTKEY=1` / `-NoHotkey` — 不开启全局空格预览与开机自启
+  - `FLASHPEEK_NO_PATH=1` / `-NoPath` — 不修改 `PATH`
+
+</details>
+
+### 手动下载
+
+也可以前往 [**GitHub Releases**](https://github.com/MaxMiksa/flashpeek/releases/latest) 手动下载：
 
 | 版本 | 适用场景 | 说明 |
 | :--- | :--- | :--- |

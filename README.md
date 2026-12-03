@@ -24,7 +24,11 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/hero-markdown.png" alt="FlashPeek rendering Markdown with tables, Mermaid flowchart, and LaTeX math" width="780" />
+  <a href="assets/videos/flashpeek-promo.mp4">
+    <img src="assets/videos/flashpeek-promo-poster.jpg" alt="Watch the 27s FlashPeek product film" width="780" />
+  </a>
+  <br />
+  <sub>▶ <a href="assets/videos/flashpeek-promo.mp4">Watch the 27s Product Film</a> (1080p · 60 fps · 8.3 MB)</sub>
 </p>
 
 ---
@@ -36,11 +40,40 @@
 - **Edit in place, safely** — Press `Ctrl+E` or click editable text to make quick changes without launching a separate editor, with syntax-checked autosave, `Ctrl+S` manual save for code, and on-disk conflict protection.
 - **Consistent everywhere** — File Explorer (`Space`), CLI (`flashpeek`), and external apps via the [host protocol](docs/host-protocol.md) share the exact same viewer, rules, and interactions.
 
+<p align="center">
+  <img src="assets/screenshots/hero-markdown.png" alt="FlashPeek rendering Markdown with tables, Mermaid flowchart, and LaTeX math" width="780" />
+</p>
+
 ---
 
 ## Quick Start
 
-Download the latest build from [**GitHub Releases**](https://github.com/MaxMiksa/flashpeek/releases/latest):
+### One-line install (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/MaxMiksa/flashpeek/main/install.ps1 | iex
+```
+
+Verifies SHA-256 against the latest GitHub Release, installs FlashPeek for your user account, adds `flashpeek` to `PATH` (including the current shell), and starts global **Space** preview.
+
+<details>
+<summary>CMD one-liner &amp; custom install options</summary>
+
+- **Command Prompt (CMD)**:
+  ```cmd
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MaxMiksa/flashpeek/main/install.ps1 | iex"
+  ```
+- **Custom options** (via environment variables before `irm ... | iex`, or parameters on a downloaded `install.ps1`):
+  - `FLASHPEEK_VERSION` / `-Version` — install a specific version (e.g. `0.2.6`)
+  - `FLASHPEEK_INSTALL_DIR` / `-InstallDir` — choose a custom folder
+  - `FLASHPEEK_NO_HOTKEY=1` / `-NoHotkey` — skip global Space preview &amp; sign-in startup
+  - `FLASHPEEK_NO_PATH=1` / `-NoPath` — do not modify `PATH`
+
+</details>
+
+### Manual download
+
+Or download the latest build from [**GitHub Releases**](https://github.com/MaxMiksa/flashpeek/releases/latest):
 
 | Package | Best for | Notes |
 | :--- | :--- | :--- |
