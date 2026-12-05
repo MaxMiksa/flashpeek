@@ -8,7 +8,7 @@
 <h1 align="center">FlashPeek</h1>
 
 <p align="center">
-  <strong>A fast, zero-dependency file previewer for Windows with in-place editing.</strong>
+  <strong>Press <code>Space</code> to preview any file on Windows in milliseconds — ultra-low memory, zero-dependency formats, and real-time in-place editing.</strong>
 </p>
 
 <p align="center">
@@ -25,20 +25,23 @@
 
 <p align="center">
   <a href="assets/videos/flashpeek-promo.mp4">
-    <img src="assets/videos/flashpeek-promo-poster.jpg" alt="Watch the 27s FlashPeek product film" width="780" />
+    <img src="assets/videos/flashpeek-promo-poster.jpg" alt="Watch the 66s FlashPeek product film" width="780" />
   </a>
   <br />
-  <sub>▶ <a href="assets/videos/flashpeek-promo.mp4">Watch the 27s Product Film</a> (1080p · 60 fps · 8.3 MB)</sub>
+  <sub>▶ <a href="assets/videos/flashpeek-promo.mp4">Watch the 66s Product Film</a> (1080p · 20 fps · 9.0 MB) · Music: "Chill Wave" by Kevin MacLeod (CC BY 4.0)</sub>
 </p>
 
 ---
 
 ## Why FlashPeek
 
-- **Instant & lightweight** — Opens in ~38 ms in default *Instant resident* mode. Choose *Low-memory* (≤ 10 MB idle after standby) or opt into *Smart mode*, which prewarms when File Explorer comes to the foreground.
-- **Zero-dependency formats** — Built-in rendering for Markdown (with offline math & Mermaid), code, SQLite databases, Jupyter notebooks, Office documents, PDF, images, audio/video, folders, and archives — no Office, WPS, or plugin packs required.
-- **Edit in place, safely** — Press `Ctrl+E` or click editable text to make quick changes without launching a separate editor, with syntax-checked autosave, `Ctrl+S` manual save for code, and on-disk conflict protection.
-- **Consistent everywhere** — File Explorer (`Space`), CLI (`flashpeek`), and external apps via the [host protocol](docs/host-protocol.md) share the exact same viewer, rules, and interactions.
+| Pillar | What Makes It Different |
+| :--- | :--- |
+| **One-Key Instant Launch** | Press **`Space`** on any file or folder in File Explorer or on the desktop — or invoke the exact same viewer from CLI (`flashpeek`) and external apps via the [host protocol](docs/host-protocol.md). |
+| **38 ms Speed** | Opens small text in **38 ms**, 32 MiB logs in **42 ms**, Markdown in **139 ms**, and 12 MP PNGs in **147 ms** (warm prewarmed; up to **12–23× faster** than typical Windows previewers) — zero sluggishness even on huge files. |
+| **9.4 MB Ultra-Low Memory** | **Smart mode** stays at **9.4 MB WS / 1.6 MB private** idle in the background and prewarms automatically when File Explorer comes to focus. Even default **Instant resident** mode now idles at just **27.1 MB private** (**59.7 MB WS**) on NSH 0.8.1. |
+| **All Formats, Zero Dependencies** | Built-in rendering for Markdown (offline LaTeX & Mermaid), code, CSV/TSV, Office (`.docx`/`.xlsx`/`.pptx`), PDF, SQLite, Jupyter Notebooks, images/RAW/SVG/fonts, audio/video, folders, and archives — **no Office, WPS, or plugin packs required**. |
+| **Real-Time In-Place Editing** | Press **`Ctrl+E`** or click editable text to fix typos, notes, or configs on the spot without launching a heavy editor — with syntax-checked **autosave**, **`Ctrl+S`** manual save for code, and on-disk conflict protection. |
 
 <p align="center">
   <img src="assets/screenshots/hero-markdown.png" alt="FlashPeek rendering Markdown with tables, Mermaid flowchart, and LaTeX math" width="780" />
@@ -185,16 +188,18 @@ Measured on the same Windows 11 machine against QuickLook 4.5.0, PowerToys Peek 
 
 | Metric / Capability | FlashPeek | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Idle memory** | **78 MB** *(Low-mem: **9.5 MB**)* | 115.9 MB | 104.7 MB (+ host) | 129.8 MB |
+| **Idle memory** | **27.1 MB private / 59.7 MB WS** *(Low-mem / Smart: **9.4 MB WS**)* | 115.9 MB | 104.7 MB (+ host) | 129.8 MB |
 | **Small text open** | **38 ms** | 475 ms | 876 ms | —* |
+| **Long Markdown open / memory** | **139 ms / 79 MB** *(warm prewarmed)* | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
+| **12 MP PNG open / memory** | **147 ms / 102 MB** *(warm prewarmed)* | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
 | **32 MiB log open** | **42 ms** *(Head/Tail)* | 880 ms | 849 ms | 564 ms |
 | **PDF first page** | **192 ms** | 648 ms | 853 ms | —* |
-| **4K video open / memory** | **244 ms / 261 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
+| **4K video open / memory** | **244 ms / 115 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
 | **Direct editing & save** | **Yes** *(autosave + `Ctrl+S`)* | No | No | No |
 | **Office & Archives** | **Built-in, zero dependency** | Plugins / handlers | System handlers / none | System handlers / none |
 | **Entry points** | Explorer, CLI, Host Protocol | Explorer + file managers | Explorer (`Ctrl/Shift+Space`) | Explorer |
 
-<sub>*Tested from an unpackaged source build where some formats hit a file-association icon error before rendering. See the full methodology, raw numbers, and feature matrix in <a href="docs/competitor-comparison.md">Competitor Comparison</a>, <a href="docs/preview-performance.md">Performance Strategy</a>, and <a href="docs/windows-preview-benchmark.md">Windows Benchmark</a>.</sub>
+<sub>*Tested from an unpackaged source build where some formats hit a file-association icon error before rendering. See the full methodology, raw numbers, and feature matrix in <a href="docs/competitor-comparison.md">Competitor Comparison</a>, <a href="docs/preview-performance.md">Performance Strategy</a>, <a href="docs/benchmarks/windows-2026-12-05-nsh-0.8.1.md">NSH 0.8.1 Benchmark</a>, and <a href="docs/windows-preview-benchmark.md">Windows Benchmark</a>.</sub>
 
 ---
 
@@ -218,7 +223,7 @@ Any third-party desktop application can integrate with FlashPeek using either th
 
 ## Build from Source & License
 
-Building from source requires [NSH 0.7.2 for Windows x64](https://github.com/longbridge/nsh/releases/tag/v0.7.2) and Visual Studio C++ x64 Build Tools (no local Rust toolchain required for standard builds). See [**docs/development.md**](docs/development.md) for build, test, and dataset generation instructions.
+Building from source requires [NSH 0.8.1 for Windows x64](https://github.com/longbridge/nsh/releases/tag/v0.8.1) and Visual Studio C++ x64 Build Tools (no local Rust toolchain required for standard builds). See [**docs/development.md**](docs/development.md) for build, test, and dataset generation instructions.
 
 FlashPeek is released under the [MIT License](LICENSE). Distributions include notices for NSH's prebuilt runner (Apache-2.0) and [bundled configuration parsers](docs/CONFIG-PARSER-LICENSES.txt).
 

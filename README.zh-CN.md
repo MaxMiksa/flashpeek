@@ -8,7 +8,7 @@
 <h1 align="center">FlashPeek</h1>
 
 <p align="center">
-  <strong>极速、零依赖、支持原地编辑的 Windows 文件与文件夹预览工具。</strong>
+  <strong>按下 <code>Space</code>，毫秒级预览任意 Windows 文件 —— 极低内存、全格式零依赖、支持实时编辑与安全保存。</strong>
 </p>
 
 <p align="center">
@@ -25,20 +25,23 @@
 
 <p align="center">
   <a href="assets/videos/flashpeek-promo.mp4">
-    <img src="assets/videos/flashpeek-promo-poster.jpg" alt="观看 FlashPeek 27 秒产品宣传片" width="780" />
+    <img src="assets/videos/flashpeek-promo-poster.jpg" alt="观看 FlashPeek 66 秒产品宣传片" width="780" />
   </a>
   <br />
-  <sub>▶ <a href="assets/videos/flashpeek-promo.mp4">观看 27 秒产品宣传片</a>（1080p · 60 fps · 8.3 MB）</sub>
+  <sub>▶ <a href="assets/videos/flashpeek-promo.mp4">观看 66 秒产品宣传片</a>（1080p · 20 fps · 9.0 MB）· 配乐："Chill Wave" by Kevin MacLeod (CC BY 4.0)</sub>
 </p>
 
 ---
 
 ## 核心亮点
 
-- **极速且轻量** — 默认「极速常驻」模式下约 38 ms 弹出；也可在托盘选择「低内存模式」（空闲 ≤ 10 MB）或「智能模式」（资源管理器到前台时开始预热）。
-- **全格式零依赖** — 内置 Markdown（支持离线数学公式与 Mermaid）、代码、SQLite、Jupyter Notebook、Office、PDF、图片、音视频、文件夹与压缩包预览，无需安装 Office/WPS 或任何第三方插件。
-- **看完就地改，安全保存** — 按 `Ctrl+E` 或点击正文即可直接修改，不必另开编辑器；文档/配置支持语法校验自动保存，代码文件支持 `Ctrl+S` 手动保存，并内置外部修改冲突保护。
-- **多入口体验一致** — 资源管理器/桌面（`Space`）、命令行 CLI（`flashpeek`）与外部[宿主协议](docs/host-protocol.md)共享同一套预览、编辑与安全规则。
+| 核心能力 | 为什么是 FlashPeek |
+| :--- | :--- |
+| **空格一键即启** | 在资源管理器或桌面选中任意文件/文件夹按 **`Space`** 即开；终端 CLI（`flashpeek`）与外部[宿主协议](docs/host-protocol.md)共享完全一致的预览、编辑与安全规则。 |
+| **38 ms 极致速度** | 小文本 **38 ms** 秒开，32 MiB 大日志 **42 ms**，长 Markdown **139 ms**、12MP 大图 **147 ms**（智能预热态，比常见 Windows 预览工具快 **12–23 倍**），超大文件同样丝滑不卡顿。 |
+| **9.4 MB 极低内存** | **智能模式**日常以 **9.4 MB 工作集 / 1.6 MB 私有**静默待机，切回资源管理器时自动毫秒级预热；即便默认**极速常驻模式**，在 NSH 0.8.1 下待机私有内存也已降至 **27.1 MB**（工作集 **59.7 MB**）。 |
+| **全格式零依赖** | 原生内置 Markdown（离线数学公式与 Mermaid）、代码、表格、Office（`.docx`/`.xlsx`/`.pptx`）、PDF、SQLite、Jupyter Notebook、图片/RAW/SVG/字体、音视频、文件夹与压缩包 —— **无需安装 Office、WPS 或任何插件包**。 |
+| **实时编辑与安全保存** | 按 **`Ctrl+E`** 或点击正文即可就地改完就走，不必另开编辑器；文档与配置支持语法校验**自动保存**，源码支持 **`Ctrl+S`** 手动保存，并内置磁盘外部修改冲突保护。 |
 
 <p align="center">
   <img src="assets/screenshots/hero-markdown.png" alt="FlashPeek 渲染 Markdown 表格、Mermaid 流程图与数学公式" width="780" />
@@ -185,16 +188,18 @@ SQLite 预览使用 Windows 内置引擎。若数据库仍依赖日志或 WAL �
 
 | 指标 / 能力 | FlashPeek | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
 | :--- | :--- | :--- | :--- | :--- |
-| **空闲内存** | **78 MB** *（低内存模式：**9.5 MB**）* | 115.9 MB | 104.7 MB（+ 宿主） | 129.8 MB |
+| **空闲内存** | **27.1 MB 私有 / 59.7 MB 工作集** *（低内存 / 智能模式：**9.4 MB 工作集**）* | 115.9 MB | 104.7 MB（+ 宿主） | 129.8 MB |
 | **小文本打开** | **38 ms** | 475 ms | 876 ms | —* |
+| **长 Markdown 打开 / 内存** | **139 ms / 79 MB** *（预热热启动）* | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
+| **12MP PNG 打开 / 内存** | **147 ms / 102 MB** *（预热热启动）* | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
 | **32 MiB 日志打开** | **42 ms** *（Head/Tail 分块）* | 880 ms | 849 ms | 564 ms |
 | **PDF 首页渲染** | **192 ms** | 648 ms | 853 ms | —* |
-| **4K 视频打开 / 内存** | **244 ms / 261 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
+| **4K 视频打开 / 内存** | **244 ms / 115 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
 | **直接编辑与保存** | **支持** *（自动保存 + `Ctrl+S`）* | 不支持 | 不支持 | 不支持 |
 | **Office 与压缩包** | **内置零依赖** | 依赖插件 / 系统组件 | 依赖系统组件 / 无 | 依赖系统组件 / 无 |
 | **触发入口** | 资源管理器、CLI、宿主协议 | 资源管理器 + 第三方管理器 | 资源管理器（`Ctrl/Shift+Space`） | 资源管理器 |
 
-<sub>*基于未打包源码构建测试，部分格式在渲染前因文件关联图标错误未弹出窗口。完整功能对比、测试口径与原始数据见 <a href="docs/competitor-comparison.md">竞品详细对比</a>、<a href="docs/preview-performance.md">性能与加载策略</a> 与 <a href="docs/windows-preview-benchmark.md">Windows 基准测试</a>。</sub>
+<sub>*基于未打包源码构建测试，部分格式在渲染前因文件关联图标错误未弹出窗口。完整功能对比、测试口径与原始数据见 <a href="docs/competitor-comparison.md">竞品详细对比</a>、<a href="docs/preview-performance.md">性能与加载策略</a>、<a href="docs/benchmarks/windows-2026-12-05-nsh-0.8.1.md">NSH 0.8.1 升级实测</a> 与 <a href="docs/windows-preview-benchmark.md">Windows 基准测试</a>。</sub>
 
 ---
 
@@ -218,7 +223,7 @@ flashpeek --close                    # 关闭当前活动预览窗口
 
 ## 本地构建与开源协议
 
-本地构建仅需 [NSH 0.7.2 (Windows x64)](https://github.com/longbridge/nsh/releases/tag/v0.7.2) 与 Visual Studio C++ x64 生成工具（标准构建无需本地 Rust 环境）。完整构建、测试与数据集生成步骤见 [**docs/development.md**](docs/development.md)。
+本地构建仅需 [NSH 0.8.1 (Windows x64)](https://github.com/longbridge/nsh/releases/tag/v0.8.1) 与 Visual Studio C++ x64 生成工具（标准构建无需本地 Rust 环境）。完整构建、测试与数据集生成步骤见 [**docs/development.md**](docs/development.md)。
 
 FlashPeek 源码采用 [MIT 协议](LICENSE)开源。发行包中附带 NSH 预构建运行器（Apache-2.0）与[内置配置解析器](docs/CONFIG-PARSER-LICENSES.txt)的开源许可声明。
 
