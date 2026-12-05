@@ -308,7 +308,11 @@ internal sealed class PreviewCli
         finally
         {
             if (early != null) early.Dispose();
-            if (request != null) using (request) request.Cancel();
+            if (request != null)
+            {
+                try { request.Cancel(); }
+                finally { request.Retire(); }
+            }
         }
     }
 
@@ -353,7 +357,7 @@ internal sealed class PreviewCli
                 {
                     var notice = request.ImageFailure(() => true);
                     if (notice == null) throw new IOException("Could not prepare the preview.");
-                    request.Dispose();
+                    request.Retire();
                     request = notice;
                     fallback = true;
                     continue;
@@ -380,18 +384,17 @@ internal sealed class PreviewCli
                         var recycled = request.TakeRecyclingReplacement(() => true);
                         if (recycled != null)
                         {
-                            request.Dispose();
+                            request.Retire();
                             request = recycled;
                             return false;
                         }
                     }
                     if (ready && runner != null && !runner.HasExited)
                     {
-                        var next = request.CheckReplacement(worker, wake, () => !runner.HasExited,
-                            cancellationSignals: new WaitHandle[] { changed });
+                        var next = request.CheckReplacement(worker, wake, () => !runner.HasExited, backgroundAuthority: 0);
                         if (next != null)
                         {
-                            request.Dispose();
+                            request.Retire();
                             request = next;
                         }
                     }

@@ -16,7 +16,7 @@ internal unsafe sealed class PreviewRequestHost
     private readonly WaitHandle[] signals;
     private readonly WaitHandle[] pageSignals;
     private readonly ShellSelection selection = new ShellSelection();
-    private readonly PreviewImages images = new PreviewImages();
+    private readonly PreviewImages images = new PreviewImages(deferReclamation: true);
     private readonly Shared* shared;
     private PreviewRequest pending, active;
     private readonly List<PreviewRequest> comparisons = new List<PreviewRequest>();
@@ -216,9 +216,12 @@ internal unsafe sealed class PreviewRequestHost
             PreviewRequest.ChildServicesDrained -= Wake;
             DismissView = IntPtr.Zero;
             if (pending != null) DropPending();
-            if (active != null) active.Dispose();
-            foreach (var comparison in comparisons) comparison.Dispose();
+            if (active != null) active.Retire();
+            foreach (var comparison in comparisons) comparison.Retire();
             if (recycling != null) recycling.Dispose();
+            // Part jobs may still be unwinding with a callback into the mapped
+            // listener state. Keep it and the shared cache alive until they drain.
+            PreviewRequest.DrainRetirements();
             images.Dispose();
             selection.Dispose();
         }
@@ -296,7 +299,7 @@ internal unsafe sealed class PreviewRequestHost
                 if (request != null)
                 {
                     try { request.Cancel(); }
-                    finally { request.Dispose(); }
+                    finally { request.Retire(); }
                 }
                 if (!fileTarget && input.Scan != NoReplay && Current(input) && !HasModifiers() && view.StillFocused())
                 {
@@ -399,7 +402,7 @@ internal unsafe sealed class PreviewRequestHost
             if (active != null)
             {
                 if (pending.IsolatedPid() != 0) comparisons.Add(active);
-                else active.Dispose();
+                else active.Retire();
             }
             active = pending;
             activeSelection = active.Original;
@@ -424,7 +427,7 @@ internal unsafe sealed class PreviewRequestHost
             if (notice != null)
             {
                 try { SetPending(notice, input, false); }
-                catch { notice.Dispose(); throw; }
+                catch { notice.Retire(); throw; }
             }
         }
         else if (pending.Has("failed") || pending.Has("blocked") || pending.Has("closed") ||
@@ -459,7 +462,7 @@ internal unsafe sealed class PreviewRequestHost
         pendingComparison = comparison;
         var retired = request;
         request = null;
-        retired.Dispose();
+        retired.Retire();
         return true;
     }
 
@@ -467,10 +470,10 @@ internal unsafe sealed class PreviewRequestHost
     {
         int generation = Volatile.Read(ref shared->Sequence);
         Func<bool> current = () => !stop.WaitOne(0) && generation == Volatile.Read(ref shared->Sequence);
-        var next = request.CheckReplacement(mediaWorker, Wake, () => current() && pending == null, images, signals);
+        var next = request.CheckReplacement(mediaWorker, Wake, () => current() && pending == null, images, generation);
         if (next != null)
         {
-            request.Dispose();
+            request.Retire();
             request = next;
             Wake();
         }
@@ -487,7 +490,8 @@ internal unsafe sealed class PreviewRequestHost
         {
             var ended = request;
             request = null;
-            using (ended) if (fileAction) ended.HandleFileAction();
+            try { if (fileAction) ended.HandleFileAction(); }
+            finally { ended.Retire(); }
             return false;
         }
         request.CheckSave();
@@ -504,7 +508,7 @@ internal unsafe sealed class PreviewRequestHost
         try { request.Cancel(); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        finally { request.Dispose(); }
+        finally { request.Retire(); }
     }
 
     private static bool Expected(Exception error)

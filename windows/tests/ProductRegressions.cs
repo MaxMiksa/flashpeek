@@ -24,6 +24,7 @@ internal static partial class RequestTests
             CheckSaveMailbox(fixture, root);
             CheckTopLevel(fixture, root);
             CheckSessionReplacement(fixture, root, worker);
+            CheckBackgroundReplacement(fixture, root, worker);
             CheckSourceChanges(fixture, root, worker);
             CheckLinkedReload(fixture, root, worker);
             CheckLinkedIdentityReplacement(fixture, root, worker);
@@ -490,6 +491,53 @@ internal static partial class RequestTests
         Require(adopted != null && !request.AwaitingReplacement && Path.GetFileName(Path.GetDirectoryName(adopted.RequestPath)) == id,
             "acknowledgement transfers the successor lease to the active session");
         return adopted;
+    }
+
+    private static void CheckBackgroundReplacement(string workspace, string root, string worker)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(workspace, "async-navigation")).FullName;
+        string first = Path.Combine(folder, "1.txt"), second = Path.Combine(folder, "2.md");
+        File.WriteAllText(first, "original");
+        File.WriteAllText(second, "# next");
+        foreach (string outcome in new[] { "adopted", "superseded", "closed" })
+        using (var wake = new AutoResetEvent(false))
+        {
+            var request = PreviewRequest.Stage(first, root);
+            try
+            {
+                WriteSessionFile(request, "ready", "");
+                WriteSessionFile(request, "navigate.json", "{\"revision\":1,\"direction\":\"next\"}");
+                Require(request.CheckReplacement(worker, () => wake.Set(), () => true, backgroundAuthority: 1) == null &&
+                    request.AwaitingReplacement && !request.Has("navigate-result.json"),
+                    "the service can continue while replacement preparation is outstanding");
+                if (outcome == "closed")
+                {
+                    WriteSessionFile(request, "closed", "");
+                    request.Retire();
+                    request = null;
+                    continue;
+                }
+                Require(wake.WaitOne(10000), "prepared replacement wakes the service loop");
+                int authority = outcome == "superseded" ? 2 : 1;
+                Require(request.CheckReplacement(worker, () => wake.Set(), () => true, backgroundAuthority: authority) == null,
+                    "a prepared candidate never adopts itself");
+                if (outcome == "superseded")
+                    Require(!request.Has("navigate-result.json"), "a newer Explorer gesture vetoes stale preparation");
+                else
+                {
+                    var reply = ReadSessionFile(request, "navigate-result.json");
+                    Require(Object.Equals(reply["status"], "ok"), "the current authority publishes the staged sibling");
+                    using (var adopted = AcceptReplacement(request, worker, (string)reply["request"]))
+                        Require(adopted.Original == second, "background navigation preserves the authorized target");
+                }
+            }
+            finally
+            {
+                if (request != null) request.Dispose();
+                PreviewRequest.DrainRetirements();
+                Require(EmptyStaging(root), "retirement cleans the old request and any unadopted candidate");
+            }
+        }
     }
 
     private static void CheckSessionReplacement(string fixture, string root, string worker)

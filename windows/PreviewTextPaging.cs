@@ -10,8 +10,8 @@ internal sealed partial class PreviewRequest
     private TextSession textPaging;
     private sealed class TextSession
     {
-        internal string Encoding, Head;
-        internal int Bom;
+        internal string Encoding;
+        internal int Bom, HeadEnd;
         internal long Size, Start, End, Revision;
         internal PreviewEdit.Version Version;
 
@@ -75,6 +75,45 @@ internal sealed partial class PreviewRequest
             int at = Bom, width;
             while (at < count && (width = Complete(bytes, at, count)) != 0) at += width;
             return at;
+        }
+
+        // A paged head is a contiguous slice of source, not a projection:
+        // preserve CR/LF and stop at the first line/column that cannot fit.
+        // Still validate the full decoded sample, including its hidden suffix.
+        internal string BoundedHead(char[] chars, int length, byte[] bytes, int count, out int end)
+        {
+            int shown = length, lines = 1, column = 0;
+            for (int i = 0; i < length; ++i)
+            {
+                char c = chars[i];
+                if (c == '\r' || c == '\n')
+                {
+                    if (lines == PreviewEdit.LineLimit && i < shown) shown = i;
+                    if (c == '\r' && i + 1 < length && chars[i + 1] == '\n') ++i;
+                    ++lines;
+                    column = 0;
+                }
+                else
+                {
+                    if (Char.IsControl(c) && c != '\t' || c == '\uFFFE' || c == '\uFFFF')
+                    { end = 0; return null; }
+                    if (++column > PreviewEdit.ColumnLimit && i < shown)
+                        shown = Char.IsLowSurrogate(c) ? i - 1 : i;
+                }
+            }
+            if (shown == length) end = Prefix(bytes, count);
+            else
+            {
+                // Count original encoded characters, not re-encoded bytes:
+                // legacy codecs can have multiple representations of a scalar.
+                end = Bom;
+                for (int i = 0; i < shown; ++i)
+                {
+                    end += Complete(bytes, end, count);
+                    if (Char.IsHighSurrogate(chars[i])) ++i;
+                }
+            }
+            return new string(chars, 0, shown);
         }
 
         internal long Align(Stream input, long target, Func<bool> current)
@@ -171,7 +210,7 @@ internal sealed partial class PreviewRequest
                 try
                 {
                     string ignored;
-                    using (var opened = OpenSnapshot(session.Version, out ignored))
+                    using (var opened = OpenSnapshot(session.Version, out ignored, reportBusy: true))
                     {
                         var stream = opened is PreviewLinkedFile ? ((PreviewLinkedFile)opened).Stream : (FileStream)opened;
                         if (backward)
@@ -180,7 +219,8 @@ internal sealed partial class PreviewRequest
                             start = Math.Max(0, end - PreviewEdit.TextLimit);
                         }
                         start = session.Align(stream, start, current);
-                        if (!backward) end = start + Math.Min(PreviewEdit.TextLimit, session.Size - start);
+                        if (!backward) end = mode == "head" ? session.HeadEnd :
+                            start + Math.Min(PreviewEdit.TextLimit, session.Size - start);
                         if (start == end) reply["status"] = "end";
                         else
                         {
@@ -196,7 +236,6 @@ internal sealed partial class PreviewRequest
                                 if (Char.IsControl(c) && c != '\t' && c != '\r' && c != '\n' || c == '\uFFFE' || c == '\uFFFF')
                                     throw new DecoderFallbackException();
                             end = start + at;
-                            if (mode == "head") body = session.Head;
                             reply["status"] = "ok";
                             reply["body"] = body;
                             reply["encoding"] = session.Encoding;
@@ -206,8 +245,11 @@ internal sealed partial class PreviewRequest
                 }
                 catch (DecoderFallbackException) { reply["status"] = "invalid-text"; }
                 catch (TimeoutException) { reply["status"] = "timeout"; }
-                catch (IOException) { reply["status"] = "changed"; }
-                catch (UnauthorizedAccessException) { reply["status"] = "changed"; }
+                catch (SnapshotChangedException) { reply["status"] = "changed"; }
+                catch (FileNotFoundException) { reply["status"] = "changed"; }
+                catch (DirectoryNotFoundException) { reply["status"] = "changed"; }
+                catch (IOException ex) { reply["status"] = PreviewEdit.IsSharingViolation(ex) ? "busy" : "unavailable"; }
+                catch (UnauthorizedAccessException) { reply["status"] = "unavailable"; }
             }
             if (!keepWorking() || !LiveSession()) return;
             PublishOperation("text-chunk", reply);

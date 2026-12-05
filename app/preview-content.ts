@@ -239,8 +239,8 @@ export function isTextPaging(value:unknown, total:unknown): value is TextPaging 
 export function parseTextReply(value:unknown, revision:number, total:number, action:TextAction) {
   const v = record(value);
   if (!v || v.revision !== revision) return null;
-  if (v.status === "end" || v.status === "changed" || v.status === "invalid" ||
-      v.status === "invalid-text" || v.status === "timeout") return {status:v.status} as const;
+  if (v.status === "end" || v.status === "changed" || v.status === "busy" || v.status === "invalid" ||
+      v.status === "unavailable" || v.status === "invalid-text" || v.status === "timeout") return {status:v.status} as const;
   if (v.status !== "ok" || typeof v.body !== "string" || v.body.length > stagedTextLimit ||
       typeof v.encoding !== "string" || !/^[a-z\d-]{1,24}$/i.test(v.encoding) ||
       !isTextPaging(v.textPaging,total) || v.textPaging.mode !== (action === "head" || action === "tail" ? action : "chunk"))

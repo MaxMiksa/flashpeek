@@ -34,7 +34,7 @@ import { readPreferences, writePreferences, type OverviewSort, type PreviewPrefe
 import { createWarmStandby, standbyMilliseconds, warmMarker } from "./warm-standby";
 import { chrome, motion, shortcuts, space, type } from "./ui/preview-theme";
 import { markdownStyles, palette } from "./ui/preview-colors";
-import { configExtension, hasUnsavedDraft, isNewVersion, launchMonitor,
+import { configExtension, createNavigationIntent, hasUnsavedDraft, isNewVersion, launchMonitor,
   delimitedRevision, matchesExplorerReplacement, navigationKeys, type parseDelimited, replacementReply,
   type Direction, type Navigable } from "./preview-interaction";
 import { canParseMarkdownForSearch, markdownOptions } from "./markdown-preview-plan";
@@ -264,6 +264,7 @@ function App() {
   let queued: {request: string; monitor?:string; ticket: number; wake:Promise<void>} | undefined;
   let reading = false;
   let replacing = false, replacementRevision = 0;
+  const navigation = createNavigationIntent();
   let recycle = "";
   const runnerPid = readRunnerPid();
   const standbyMs = standbyMilliseconds(process.env.FLASHPEEK_WARM_STANDBY_MS);
@@ -296,6 +297,7 @@ function App() {
   const editorFocused = signal(false);
   const editing = () => Boolean(item()?.editable && (sourceMode() || editorFocused()));
   let paintedRequest = "";
+  let navigationReady = "";
   let awaitingPresentation: Item | undefined;
   const dismissing = signal(false);
   let pinWrite = Promise.resolve();
@@ -394,6 +396,8 @@ function App() {
       } else if (response.status === "changed") {
         chunkChanged.set(true);
         showFeedback(f.zh ? "文件已变更，请重新打开预览。" : "File changed. Reopen the preview.");
+      } else if (response.status === "busy") {
+        showFeedback(f.zh ? "文件正被其他程序占用，请重试。" : "Another program is using the file. Try again.");
       } else if (response.status === "end") {
         showFeedback(f.zh ? "没有更多内容" : "No more content");
       } else throw Error("Text chunk unavailable");
@@ -521,6 +525,8 @@ function App() {
     editorBookmark = undefined;
     tableRevision = undefined;
     paintedRequest = "";
+    navigationReady = "";
+    navigation.clear();
     awaitingPresentation = undefined;
     needsKeyTarget = false;
     batch(() => {
@@ -719,10 +725,19 @@ function App() {
     const from = item();
     if (!from?.navigable?.[direction] || dismissing() || (!fromButton && (editing() || searchInputFocused()))) return;
     if (hasUnsavedDraft(draft)) {
+      navigation.clear();
       showFeedback(from.zh ? "请先保存修改，再切换文件" : "Save your changes before switching files");
       return;
     }
-    void replace({from, direction});
+    navigation.press(direction);
+    drainNavigation();
+  }
+  function drainNavigation() {
+    const from = item();
+    if (!from || dismissing() || recycle || childHandoff === from) { navigation.clear(); return; }
+    const direction = navigation.take(from.navigable,
+      replacing || reading || !!queued || navigationReady !== from.request, hasUnsavedDraft(draft));
+    if (direction) void replace({from, direction});
   }
   async function replace(change: Replacement) {
     const {from} = change;
@@ -754,6 +769,8 @@ function App() {
     finally {
       replacing = false;
       if (reload) sourceReloading.set(false);
+      // Mark failure or adopt the successor before trying the merged target.
+      void Promise.resolve().then(drainNavigation);
     }
     if (!current()) return;
     if (reload) {
@@ -767,6 +784,8 @@ function App() {
       reconsiderSource(from);
       return;
     }
+    if (allowed()) navigation.failed(change.direction);
+    else navigation.clear();
     const zh = from.zh;
     showFeedback(!allowed() ? (zh ? "已保留未保存的修改" : "Unsaved changes kept") :
       result === "unavailable" ? (zh ? "该方向没有可预览的文件" : "No file to preview in that direction.") :
@@ -797,6 +816,7 @@ function App() {
     const edit = draft;
     if (!edit || edit.item !== f || edit.value === value) return;
     edit.value = value;
+    if (hasUnsavedDraft(edit)) navigation.clear();
     if (!edit.pending && edit.status !== "conflict")
       setStatus(edit, value === edit.saved ? "saved" : edit.item.saveMode === "manual" ? "dirty" : "saving");
     if (!edit.pending && !dismissing()) schedule(edit);
@@ -876,6 +896,7 @@ function App() {
   async function dismiss(action: DismissAction = "closed") {
     if (dismissing()) return;
     const active = item();
+    navigation.clear();
     dismissing.set(true);
     try {
       const edit = draft;
@@ -954,10 +975,12 @@ function App() {
       if (item() !== f) return;
       await mark(f.request, "ready");
       if (item() === f) {
+        navigationReady = request;
         if (f.sourceChanges) sourceWatch = watchSourceChange(f.request, change => reconsiderSource(f,change));
         await syncPin(f.request, pinned());
       }
       if (f.supersedes) { await syncPin(f.supersedes, false); await mark(f.supersedes, "closed"); }
+      drainNavigation();
     })();
   }
   function failed(f: Item) {
@@ -985,6 +1008,7 @@ function App() {
       return;
     }
     if (queued) void mark(queued.request, "closed");
+    navigation.clear();
     clearTimeout(timer);
     queued = {request, ticket:++serial, wake:standby.cancel(), monitor};
     notifyRequestChange(); // Don't leave an obsolete preparing read asleep on its fallback tick.
@@ -1001,6 +1025,7 @@ function App() {
       }
     } finally {
       reading = false;
+      drainNavigation();
     }
   }
   async function captureReloadPosition(): Promise<ReloadPosition> {
@@ -1024,6 +1049,15 @@ function App() {
       reconsiderSource(edit.item);
     }
     return position;
+  }
+  async function navigationDraftIsCurrent(from:Item) {
+    const edit = draft, editor = sourceEditor, before = edit?.value;
+    if (!edit || !editor || hasUnsavedDraft(edit)) return !hasUnsavedDraft(edit);
+    // A native edit might be visible before its change event reaches JS.
+    const value = await editor.value().catch(() => undefined);
+    if (item() !== from || draft !== edit || sourceEditor !== editor || value === undefined) return false;
+    if (edit.value === before && value !== before) changed(from, value);
+    return !hasUnsavedDraft(edit);
   }
   async function load(request: string, ticket: number,
       handoff?: {from:Item; allowed:() => boolean; reload:boolean; direction?:Direction; steps?:number},
@@ -1068,12 +1102,15 @@ function App() {
         throw Error("Invalid reload payload");
       const inPlace = handoff?.reload === true;
       const position = inPlace ? await captureReloadPosition() : undefined;
+      const cleanNavigation = !handoff?.direction || await navigationDraftIsCurrent(handoff.from);
       if (stale()) return;
-      if (handoff ? !handoff.allowed() : dismissing() || hasUnsavedDraft(draft)) {
+      if (!cleanNavigation || (handoff ? !handoff.allowed() : dismissing() || hasUnsavedDraft(draft))) {
+        if (!cleanNavigation) navigation.clear();
         void mark(request, "blocked");
         return;
       }
       const old = item();
+      if (!handoff) navigation.clear();
       if (next.image && !runnerBudget.reserve(join(dirname(dirname(request)), next.image),
         next.imageWidth ?? next.width!, next.imageHeight ?? next.height!, next.page !== undefined ? "pdf-body" : "image")) {
         if (inPlace) { void mark(request, "blocked"); return; }

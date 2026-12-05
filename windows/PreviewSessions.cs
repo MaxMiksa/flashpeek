@@ -153,7 +153,7 @@ internal sealed partial class PreviewRequest
 
     private bool LiveSession()
     {
-        return Has("ready") && !Has("closed") && !Has("open") && !Has("locate") && !Has("failed") && !Has("cancelled");
+        return !retiring && Has("ready") && !Has("closed") && !Has("open") && !Has("locate") && !Has("failed") && !Has("cancelled");
     }
 
     // Generic host protocol: one in-flight revision, no original path in either
@@ -238,11 +238,13 @@ internal sealed partial class PreviewRequest
         return OpenSnapshot(session.Version, out decoderPath);
     }
 
-    private IDisposable OpenSnapshot(PreviewEdit.Version expected, out string decoderPath)
+    private sealed class SnapshotChangedException : IOException { }
+
+    private IDisposable OpenSnapshot(PreviewEdit.Version expected, out string decoderPath, bool reportBusy = false)
     {
         if (linkedSource != null)
         {
-            var linked = PreviewLinkedFile.TryOpen(Original, linkedSource);
+            var linked = PreviewLinkedFile.TryOpen(Original, linkedSource, reportBusy: reportBusy);
             if (linked != null)
             {
                 if (linked.Version.Equals(expected))
@@ -252,11 +254,11 @@ internal sealed partial class PreviewRequest
                 }
                 linked.Dispose();
             }
-            throw new IOException();
+            throw new SnapshotChangedException();
         }
 
         decoderPath = Original;
-        if (PreviewEdit.IsRedirected(Original)) throw new IOException();
+        if (PreviewEdit.IsRedirected(Original)) throw new SnapshotChangedException();
         var source = PreviewLinkedFile.OpenLocal(Original, FileAccess.Read, FileShare.Read);
         PreviewEdit.Version version;
         try
@@ -265,7 +267,7 @@ internal sealed partial class PreviewRequest
         }
         catch { source.Dispose(); throw; }
         source.Dispose();
-        throw new IOException();
+        throw new SnapshotChangedException();
     }
 
     private void CheckPdfText()

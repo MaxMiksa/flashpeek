@@ -55,6 +55,31 @@ export function hasUnsavedDraft(draft?: {value:string; saved:string; pending?:un
   return !!draft && (!!draft.pending || draft.value !== draft.saved);
 }
 
+// One relative target, not a queue of key events. Each step is still the v1
+// host operation, so even an external host never receives an unchecked path.
+export function createNavigationIntent() {
+  let remaining = 0;
+  return {
+    press(direction: Direction) {
+      remaining = Math.max(-4095, Math.min(4095, remaining + (direction === "next" ? 1 : -1)));
+    },
+    take(flags: Navigable | undefined, busy: boolean, protectedDraft: boolean): Direction | undefined {
+      if (protectedDraft) remaining = 0;
+      if (busy || !remaining) return;
+      const direction = remaining > 0 ? "next" : "previous";
+      if (!flags?.[direction]) { remaining = 0; return; }
+      remaining += direction === "next" ? -1 : 1;
+      return direction;
+    },
+    failed(direction: Direction) {
+      // If the dispatched step did not move, cancel out one opposite press.
+      // Do not retry further steps past a failed or unavailable neighbor.
+      remaining = direction === "next" ? Math.min(0, remaining + 1) : Math.max(0, remaining - 1);
+    },
+    clear() { remaining = 0; },
+  };
+}
+
 export function canReloadDraft(draft: {value:string; status:string; pending?:unknown} | undefined, confirmed: string | undefined) {
   return !!draft && !draft.pending && draft.status === "conflict" && draft.value === confirmed;
 }

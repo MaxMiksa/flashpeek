@@ -14,7 +14,7 @@ internal sealed partial class PreviewRequest : IDisposable
     internal const string LeaseDirectoryName = "leases";
     private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly HashSet<string> TextExtensions = new HashSet<string>(
-        ("txt text md markdown rst adoc org log csv tsv json jsonc yaml yml toml ini xml sql css scss less " +
+        ("txt text md markdown rst adoc org log csv tsv json jsonc jsonl yaml yml toml ini xml sql css scss less " +
          "c h cpp hpp cs java go rs swift kt vue svelte js mjs cjs ts tsx jsx py ps1 psm1 sh bash zsh " +
          "bat cmd html htm svg reg vbs lua pl rb php").Split(' '), StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> TextNames = new HashSet<string>(
@@ -699,7 +699,10 @@ internal sealed partial class PreviewRequest : IDisposable
         }
         bool probe = sample > count && bom == 0 && encoding == Utf8 &&
             (bytes[count] >= 128 || bytes[count - 1] >= 128);
-        string body = truncated && size > PreviewEdit.TextLimit && !fullSvg && bom == 0 && encoding == Utf8 && !probe
+        bool paged = size > PreviewEdit.TextLimit && !fullSvg;
+        var page = paged ? new TextSession { Encoding = encodingName, Bom = bom, Size = size, Version = version } : null;
+        int headEnd = count;
+        string body = paged && bom == 0 && encoding == Utf8 && !probe
             ? PlainPagedHead(bytes, count) : null;
         bool lf = false, crlf = false, cr = false;
         if (body == null)
@@ -721,46 +724,59 @@ internal sealed partial class PreviewRequest : IDisposable
                 if (!DecodeChinese(bytes, count, sample, chars, truncated, partial, out length, out encodingName)) return false;
             }
 
-            int write = 0, lines = 1, column = 0;
-            for (int i = 0; i < length; i++)
+            if (paged)
             {
-                char c = chars[i];
-                if (c == '\r' || c == '\n')
-                {
-                    if (c == '\n') lf = true;
-                    else if (i + 1 < length && chars[i + 1] == '\n') { crlf = true; i++; }
-                    else cr = true;
-                    if (fullSvg || lines < PreviewEdit.LineLimit) chars[write++] = '\n';
-                    else truncated = true;
-                    lines++;
-                    column = 0;
-                }
-                else
-                {
-                    if (Char.IsControl(c) && c != '\t' || c == '\uFFFE' || c == '\uFFFF') return false;
-                    if (fullSvg || lines <= PreviewEdit.LineLimit && column < PreviewEdit.ColumnLimit)
-                        chars[write++] = c;
-                    else if (lines <= PreviewEdit.LineLimit && column == PreviewEdit.ColumnLimit)
-                    {
-                        if (Char.IsHighSurrogate(chars[write - 1])) write--;
-                        truncated = true;
-                    }
-                    column++;
-                }
+                page.Encoding = encodingName; // DecodeChinese may have selected a legacy codec.
+                body = page.BoundedHead(chars, length, bytes, count, out headEnd);
+                if (body == null) return false;
             }
-            body = new string(chars, 0, write);
+            else
+            {
+                int write = 0, lines = 1, column = 0;
+                for (int i = 0; i < length; i++)
+                {
+                    char c = chars[i];
+                    if (c == '\r' || c == '\n')
+                    {
+                        if (c == '\n') lf = true;
+                        else if (i + 1 < length && chars[i + 1] == '\n') { crlf = true; i++; }
+                        else cr = true;
+                        if (fullSvg || lines < PreviewEdit.LineLimit) chars[write++] = '\n';
+                        else truncated = true;
+                        lines++;
+                        column = 0;
+                    }
+                    else
+                    {
+                        if (Char.IsControl(c) && c != '\t' || c == '\uFFFE' || c == '\uFFFF') return false;
+                        if (fullSvg || lines <= PreviewEdit.LineLimit && column < PreviewEdit.ColumnLimit)
+                            chars[write++] = c;
+                        else if (lines <= PreviewEdit.LineLimit && column == PreviewEdit.ColumnLimit)
+                        {
+                            if (Char.IsHighSurrogate(chars[write - 1])) write--;
+                            truncated = true;
+                        }
+                        column++;
+                    }
+                }
+                body = new string(chars, 0, write);
+            }
+        }
+        if (paged)
+        {
+            // OpenText can stage a read-only head alongside a writer. Do not offer
+            // a cursor for a short read or a detectably different snapshot.
+            PreviewEdit.Version after;
+            if (headEnd <= bom || sample != bytes.Length || !redirected &&
+                (!PreviewEdit.IsLocalHandle(stream, path, out after) || !after.Equals(version))) throw new IOException();
+            paging = page;
+            paging.End = paging.HeadEnd = headEnd;
+            data["textPaging"] = paging.Page("head", 0, headEnd);
         }
         data["ext"] = ext;
         data["truncated"] = truncated;
         data["body"] = body;
         data["encoding"] = encodingName;
-        if (size > PreviewEdit.TextLimit && !fullSvg)
-        {
-            paging = new TextSession { Encoding = encodingName, Bom = bom, Size = size, Version = version,
-                Head = (string)data["body"] };
-            paging.End = paging.Prefix(bytes, count);
-            data["textPaging"] = paging.Page("head", 0, paging.End);
-        }
         if (fullSvg && !truncated)
         {
             if (size > PreviewEdit.TextLimit)
@@ -1120,6 +1136,7 @@ internal sealed partial class PreviewRequest : IDisposable
 
     public void Dispose()
     {
+        DrainReplacementPreparation();
         CloseSessionParts();
         DropReplacement();
         var session = pdf;

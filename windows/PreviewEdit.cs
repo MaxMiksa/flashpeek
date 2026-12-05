@@ -63,6 +63,11 @@ internal sealed class PreviewEdit
         return PreviewLinkedFile.OpenLocal(path, FileAccess.Read, Shared);
     }
 
+    internal static bool IsSharingViolation(IOException error)
+    {
+        return error.HResult == unchecked((int)0x80070020) || error.HResult == unchecked((int)0x80070021);
+    }
+
     internal static PreviewEdit TryCreate(string path, Version version, byte[] bytes, bool bom, bool crlf)
     {
         if (version.Links != 1 || (version.Attributes & FileAttributes.ReadOnly) != 0 ||

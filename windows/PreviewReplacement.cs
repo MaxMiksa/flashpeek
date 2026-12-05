@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 internal sealed partial class PreviewRequest
@@ -11,7 +12,9 @@ internal sealed partial class PreviewRequest
     private long navigationRevision, reloadRevision;
     private PreviewRequest replacement;
     private Stopwatch replacementAge;
-    internal bool AwaitingReplacement { get { return replacement != null; } }
+    private ReplacementPreparation preparation;
+    private volatile bool retiring;
+    internal bool AwaitingReplacement { get { return replacement != null || preparation != null; } }
     internal ShellPreviewSelection ExplorerSelection { get; private set; }
 
     internal PreviewRequest TakeRecyclingReplacement(Func<bool> current)
@@ -40,20 +43,91 @@ internal sealed partial class PreviewRequest
 
     private bool Finished()
     {
-        return Has("open") || Has("locate") || Has("closed") || Has("failed") || Has("cancelled");
+        return retiring || Has("open") || Has("locate") || Has("closed") || Has("failed") || Has("cancelled");
     }
 
-    private void DropReplacement()
+    private void DropReplacement(bool background = false)
     {
         var abandoned = replacement;
         replacement = null;
-        if (abandoned != null) abandoned.Dispose();
+        if (abandoned == null) return;
+        if (background) abandoned.Retire();
+        else abandoned.Dispose();
+    }
+
+    private sealed class ReplacementPreparation
+    {
+        internal readonly int Authority;
+        internal readonly string Operation;
+        internal readonly long Revision;
+        internal volatile bool Cancelled;
+        internal Task<PreparedReplacement> Work;
+        internal ReplacementPreparation(int authority, string operation, long revision)
+        { Authority = authority; Operation = operation; Revision = revision; }
+    }
+
+    private sealed class PreparedReplacement
+    {
+        internal string Status = "invalid";
+        internal PreviewRequest Request;
+        internal int Steps;
+    }
+
+    private static readonly Queue<Action> retirements = new Queue<Action>();
+    private static Thread retirementWorker;
+
+    internal void Retire()
+    {
+        retiring = true;
+        EnqueueRetirement(Dispose);
+    }
+
+    private static void EnqueueRetirement(Action cleanup)
+    {
+        lock (retirements)
+        {
+            retirements.Enqueue(cleanup);
+            if (retirementWorker != null) return;
+            // Finish teardown even if the CLI has already reported "closed".
+            retirementWorker = new Thread(() => {
+                for (;;)
+                {
+                    Action work;
+                    lock (retirements)
+                    {
+                        if (retirements.Count == 0) { retirementWorker = null; return; }
+                        work = retirements.Dequeue();
+                    }
+                    try { work(); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }) { Name = "FlashPeek request cleanup" };
+            retirementWorker.Start();
+        }
+    }
+
+    internal static void DrainRetirements()
+    {
+        Thread worker;
+        lock (retirements) worker = retirementWorker;
+        if (worker != null) worker.Join();
+    }
+
+    private void DrainReplacementPreparation()
+    {
+        var job = preparation;
+        if (job == null) return;
+        preparation = null;
+        job.Cancelled = true;
+        var result = job.Work.GetAwaiter().GetResult();
+        if (result.Request != null) result.Request.Dispose();
     }
 
     // A fresh staging UUID is the next snapshot. The previous request owns it until
     // the viewer acknowledges it; merely writing a reply never retires the old draft.
     internal PreviewRequest CheckReplacement(string worker, Action wake, Func<bool> current,
-        PreviewImages cache = null, WaitHandle[] cancellationSignals = null)
+        PreviewImages cache = null, int? backgroundAuthority = null)
     {
         if (replacement != null)
         {
@@ -66,8 +140,19 @@ internal sealed partial class PreviewRequest
                 return adopted;
             }
             if (Finished() || replacement.Has("failed") || replacement.Has("blocked") ||
-                replacementAge.ElapsedMilliseconds >= 15000) DropReplacement();
+                replacementAge.ElapsedMilliseconds >= 15000) DropReplacement(backgroundAuthority.HasValue);
             else return null;
+        }
+        if (preparation != null)
+        {
+            var job = preparation;
+            if (job.Authority != backgroundAuthority || !current() || Finished()) job.Cancelled = true;
+            if (!job.Work.IsCompleted) return null;
+            preparation = null;
+            var result = job.Work.GetAwaiter().GetResult();
+            if (job.Cancelled) { if (result.Request != null) result.Request.Retire(); }
+            else CompleteReplacement(result, job.Operation, job.Revision, wake, current, true);
+            return null;
         }
         if (!Has("ready") || Finished() || !current()) return null;
         bool reload = Has("reload.json");
@@ -84,90 +169,133 @@ internal sealed partial class PreviewRequest
             if (reload) reloadRevision = revision;
             else navigationRevision = revision;
 
-            object direction;
-            string status = "invalid";
-            int steps = 0;
-            Func<bool> active = () => current() && !Finished();
-            var deadline = Stopwatch.StartNew();
-            Func<bool> staging = () => active() && deadline.ElapsedMilliseconds < 8000;
-            PreviewRequest candidate = null;
-            try
+            if (backgroundAuthority.HasValue)
             {
-                if (reload && command.Count == 1 && (edit != null || canReloadSource))
+                var job = new ReplacementPreparation(backgroundAuthority.Value, operation, revision);
+                job.Work = Task.Run(() => PrepareReplacement(command, reload, worker, cache, () => !job.Cancelled));
+                preparation = job;
+                // Wake after task completion is observable to the service loop.
+                job.Work.ContinueWith(_ => wake(), TaskScheduler.Default);
+            }
+            else CompleteReplacement(PrepareReplacement(command, reload, worker, cache, current),
+                operation, revision, wake, current, false);
+        }
+        catch (IOException) { DropReplacement(backgroundAuthority.HasValue); }
+        catch (UnauthorizedAccessException) { DropReplacement(backgroundAuthority.HasValue); }
+        return null;
+    }
+
+    private PreparedReplacement PrepareReplacement(Dictionary<string, object> command, bool reload, string worker,
+        PreviewImages cache, Func<bool> current)
+    {
+        var result = new PreparedReplacement();
+        var deadline = Stopwatch.StartNew();
+        Func<bool> staging = () => current() && !Finished() && deadline.ElapsedMilliseconds < 8000;
+        object direction;
+        try
+        {
+            if (reload && command.Count == 1 && (edit != null || canReloadSource))
+            {
+                CancelArchivePage();
+                result.Status = "failed";
+                result.Request = StageReplacement(Original, worker, staging, cache, reload: true);
+                if (result.Request == null && linkedSource != null && staging() && !ReadSourceVersion().HasValue)
+                    result.Status = "unavailable";
+            }
+            else if (!reload && command.Count == 2 && command.TryGetValue("direction", out direction) &&
+                (Object.Equals(direction, "previous") || Object.Equals(direction, "next")))
+            {
+                result.Status = "failed";
+                bool previous = Object.Equals(direction, "previous");
+                using (var linked = linkedSource == null ? null :
+                    PreviewLinkedFile.TryOpenDirectory(Path.GetDirectoryName(Original), linkedSource.Parent))
                 {
-                    CancelArchivePage();
-                    status = "failed";
-                    candidate = StageReplacement(Original, worker, staging, cache, cancellationSignals, reload: true);
-                    if (candidate == null && linkedSource != null && staging() && !ReadSourceVersion().HasValue)
-                        status = "unavailable";
-                }
-                else if (!reload && command.Count == 2 && command.TryGetValue("direction", out direction) &&
-                    (Object.Equals(direction, "previous") || Object.Equals(direction, "next")))
-                {
-                    status = "failed";
-                    bool previous = Object.Equals(direction, "previous");
-                    using (var linked = linkedSource == null ? null :
-                        PreviewLinkedFile.TryOpenDirectory(Path.GetDirectoryName(Original), linkedSource.Parent))
+                    if (linkedSource == null || linked != null)
                     {
-                        if (linkedSource == null || linked != null)
+                        if (ExplorerSelection != null)
                         {
-                            if (ExplorerSelection != null)
+                            CancelArchivePage();
+                            int index = ExplorerSelection.IndexOf(Original);
+                            for (result.Steps = 1; result.Steps < ExplorerSelection.Count && staging(); ++result.Steps)
                             {
-                                CancelArchivePage();
-                                int index = ExplorerSelection.IndexOf(Original);
-                                for (steps = 1; steps < ExplorerSelection.Count && staging(); ++steps)
-                                {
-                                    var target = ExplorerSelection.Adjacent(index, previous, steps);
-                                    var scope = linked != null && String.Equals(Path.GetDirectoryName(target),
-                                        Path.GetDirectoryName(Original), StringComparison.OrdinalIgnoreCase) ? linked.Identity : null;
-                                    candidate = StageReplacement(target, worker, staging, cache, cancellationSignals, scope: scope);
-                                    if (candidate != null) break;
-                                }
+                                var target = ExplorerSelection.Adjacent(index, previous, result.Steps);
+                                var scope = linked != null && String.Equals(Path.GetDirectoryName(target),
+                                    Path.GetDirectoryName(Original), StringComparison.OrdinalIgnoreCase) ? linked.Identity : null;
+                                result.Request = StageReplacement(target, worker, staging, cache, scope: scope);
+                                if (result.Request != null) break;
                             }
-                            else
+                        }
+                        else
+                        {
+                            var adjacent = FindAdjacent(staging, linked);
+                            if (adjacent != null)
                             {
-                                var adjacent = FindAdjacent(staging, linked);
-                                if (adjacent != null)
+                                var target = previous ? adjacent.previous : adjacent.next;
+                                if (target == null) result.Status = "unavailable";
+                                else
                                 {
-                                    var target = previous ? adjacent.previous : adjacent.next;
-                                    if (target == null) status = "unavailable";
-                                    else
-                                    {
-                                        CancelArchivePage();
-                                        candidate = StageReplacement(target, worker, staging, cache, cancellationSignals,
-                                            scope: linked == null ? null : linked.Identity);
-                                    }
+                                    CancelArchivePage();
+                                    result.Request = StageReplacement(target, worker, staging, cache,
+                                        scope: linked == null ? null : linked.Identity);
                                 }
                             }
                         }
                     }
                 }
-                if (candidate != null && (!reload || (canReloadSource
-                    ? candidate.canReloadSource && !candidate.HasPreviewNotice
-                    : candidate.completeText)))
-                {
-                    candidate.InheritWindow(this);
-                    candidate.Watch(wake);
-                    replacementAge = Stopwatch.StartNew();
-                    replacement = candidate;
-                    candidate = null;
-                    status = "ok";
-                }
-                if (!active()) { DropReplacement(); return null; }
-                string id = replacement == null ? null : Path.GetFileName(replacement.directory);
-                using (PreviewOverview.PinParents(directory))
-                using (PreviewOverview.Pin(directory))
-                    PublishReplacement(operation, revision, status, id, steps);
             }
-            finally { if (candidate != null) candidate.Dispose(); }
         }
-        catch (IOException) { DropReplacement(); }
-        catch (UnauthorizedAccessException) { DropReplacement(); }
-        return null;
+        catch (Exception error)
+        {
+            if (!(error is IOException || error is UnauthorizedAccessException || error is ArgumentException ||
+                error is InvalidOperationException || error is NotSupportedException ||
+                error is System.ComponentModel.Win32Exception || error is System.Runtime.InteropServices.COMException)) throw;
+            result.Status = "failed";
+        }
+        if (result.Request != null && reload && (canReloadSource
+            ? !result.Request.canReloadSource || result.Request.HasPreviewNotice : !result.Request.completeText))
+        {
+            result.Request.Dispose();
+            result.Request = null;
+        }
+        return result;
+    }
+
+    private void CompleteReplacement(PreparedReplacement result, string operation, long revision, Action wake,
+        Func<bool> current, bool background)
+    {
+        var candidate = result.Request;
+        try
+        {
+            if (!current() || Finished()) return;
+            if (candidate != null)
+            {
+                candidate.InheritWindow(this);
+                candidate.Watch(wake);
+                replacementAge = Stopwatch.StartNew();
+                replacement = candidate;
+                candidate = null;
+                result.Status = "ok";
+            }
+            if (!current() || Finished()) { DropReplacement(background); return; }
+            string id = replacement == null ? null : Path.GetFileName(replacement.directory);
+            using (PreviewOverview.PinParents(directory))
+            using (PreviewOverview.Pin(directory))
+                PublishReplacement(operation, revision, result.Status, id, result.Steps);
+        }
+        catch (IOException) { DropReplacement(background); }
+        catch (UnauthorizedAccessException) { DropReplacement(background); }
+        finally
+        {
+            if (candidate != null)
+            {
+                if (background) candidate.Retire();
+                else candidate.Dispose();
+            }
+        }
     }
 
     private PreviewRequest StageReplacement(string target, string worker, Func<bool> staging,
-        PreviewImages cache, WaitHandle[] signals, bool reload = false, PreviewLinkedFile.DirectoryIdentity scope = null)
+        PreviewImages cache, bool reload = false, PreviewLinkedFile.DirectoryIdentity scope = null)
     {
         if (!staging()) return null;
         bool switchingSelection = !reload && ExplorerSelection != null;
@@ -177,7 +305,7 @@ internal sealed partial class PreviewRequest
             // snapshot cannot silently acquire that capability on reload.
             using (scope == null && !switchingSelection && linkedSource == null ? PreviewOverview.PinParents(target) : null)
                 return Stage(target, Path.GetDirectoryName(directory), worker, current: staging,
-                    cache: cache, cancellationSignals: signals, readOnly: readOnlyRequested,
+                    cache: cache, readOnly: readOnlyRequested,
                     strictAccess: strictAccessRequested, cliActions: cliActionsRequested,
                     language: (bool)metadata["zh"] ? "zh" : "en", sessionParts: offerParts,
                     explorerSelection: ExplorerSelection, switchingSelection: switchingSelection,

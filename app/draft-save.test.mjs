@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {stripTypeScriptTypes} from "node:module";
 import {test} from "node:test";
+import {createNavigationIntent, hasUnsavedDraft} from "./preview-interaction.ts";
 
 // Exercise the App's draft handlers with deferred host receipts, not a second
 // implementation of the state machine or timing-dependent sleeps.
@@ -11,12 +12,13 @@ function section(first, last) {
   assert.ok(start >= 0 && end > start);
   return source.slice(start, end);
 }
-const start = new Function("return " + stripTypeScriptTypes(`function start(saveMode,extension,initial = "first") {
+const start = new Function("createNavigationIntent", "hasUnsavedDraft", "return " + stripTypeScriptTypes(`function start(saveMode,extension,initial = "first") {
   const active = {saveMode,name:"example.ts",ext:"ts"};
   const edit = {item:active,value:initial,saved:"original",status:"dirty"};
   const textLimit = 160 * 1024, saveDelay = 450;
   let draft = edit, closing = false, editorBookmark, nextTimer;
   const opened = [], sent = [], hidden = [];
+  const navigation = createNavigationIntent();
   const dismissing = Object.assign(() => closing, {set(value) { closing = value; }});
   const item = () => active, sourceMode = () => true, configExtension = () => extension;
   const setStatus = (edit,status) => { edit.status = status; };
@@ -30,7 +32,7 @@ const start = new Function("return " + stripTypeScriptTypes(`function start(save
   ${section("  function saveExplicit(", "  async function presentWithLauncher(")}
   return {edit, sent, hidden, opened, dismiss, press:() => saveExplicit(edit),
     change:value => changed(active,value), switchDraft:() => { draft = undefined; }, timer:() => nextTimer};
-}`))();
+}`))(createNavigationIntent, hasUnsavedDraft);
 
 test("Ctrl+S preserves the latest explicitly requested manual snapshot, not later typing", async () => {
   assert.match(source, /keymap\.bind\("mod\+s", \(\) => \{ if \(draft && !dismissing\(\)\) void saveExplicit\(draft\);/);

@@ -282,6 +282,8 @@ internal static partial class RequestTests
     private static void CheckTextChunks(string fixture, string root)
     {
         CheckLateTextEncoding(fixture, root);
+        CheckContiguousTextPages(fixture, root);
+        CheckTextPageSharing(fixture, root);
         string path = Path.Combine(fixture, "page.log");
         int limit = PreviewEdit.TextLimit;
         foreach (var codec in new Encoding[] { new UTF8Encoding(false), new UnicodeEncoding(false, true),
@@ -290,7 +292,9 @@ internal static partial class RequestTests
             string marker = codec.CodePage == 54936 ? "中文" : "";
             string prefix = marker + new string('x',
                 (limit - codec.GetPreamble().Length - codec.GetByteCount(marker)) / codec.GetByteCount("x") - 1);
-            string text = prefix + "😀终" + new string('中', limit / 2) + "\r\nlast 行😀";
+            var boundedLines = new StringBuilder(prefix);
+            for (int i = 1024; i < boundedLines.Length; i += 1024) boundedLines[i] = '\n';
+            string text = boundedLines.ToString() + "😀终" + new string('中', limit / 2) + "\r\nlast 行😀";
             File.WriteAllText(path, text, codec);
             using (var request = PreviewRequest.Stage(path, root))
             {
@@ -333,7 +337,92 @@ internal static partial class RequestTests
         }
         File.WriteAllText(path, ascii.Insert(limit - 1,"\u007f"),new UTF8Encoding(false));
         using (var r = PreviewRequest.Stage(path,root))
+        {
             Require(ReadSessionFile(r,"request.previewreq").ContainsKey("notice"), "late control in a paged head is still rejected");
+            WriteSessionFile(r, "ready", "");
+            WriteSessionFile(r, "text-chunk.json", "{\"revision\":1,\"action\":\"tail\"}");
+            r.CheckTextChunk(() => true);
+            Require(!r.Has("text-chunk-result.json"), "rejected head cannot serve a later page");
+        }
+    }
+
+    private static void CheckContiguousTextPages(string fixture, string root)
+    {
+        string record = "{\"message\":\"" + new string('x', PreviewEdit.ColumnLimit - 13) +
+            "😀中文" + new string('y', PreviewEdit.ColumnLimit) + "\"}\r\n";
+        foreach (bool dense in new[] { false, true })
+        foreach (var codec in new Encoding[] { new UTF8Encoding(true), new UnicodeEncoding(true, true), Encoding.GetEncoding(54936) })
+        {
+            string path = Path.Combine(fixture, dense ? "dense.log" : "records.jsonl");
+            string source = String.Concat(Enumerable.Repeat(dense ? "中😀\r\n" : record, dense ? 50000 : 28));
+            File.WriteAllText(path, source, codec);
+            var bytes = File.ReadAllBytes(path);
+            using (var request = PreviewRequest.Stage(path, root))
+            {
+                var page = ReadSessionFile(request, "request.previewreq");
+                string first = (string)page["body"];
+                int cursor = 0, revision = 0, bom = codec.GetPreamble().Length;
+                WriteSessionFile(request, "ready", "");
+                while (true)
+                {
+                    var range = ObjectAt(page, "textPaging");
+                    int end = (int)range["chunkEnd"];
+                    Require((int)range["chunkStart"] == cursor && end > cursor && end - cursor <= PreviewEdit.TextLimit &&
+                        (string)page["body"] == codec.GetString(bytes, cursor + bom, end - cursor - bom),
+                        "every displayed page exactly decodes its consecutive source bytes (" + path + ", " + codec.WebName + ")");
+                    cursor = end;
+                    bom = 0;
+                    if (!(bool)range["hasNext"]) break;
+                    page = Chunk(request, ++revision, "next", cursor);
+                    Require((string)page["status"] == "ok", "can continue a long JSONL record or dense log");
+                }
+                Require(cursor == bytes.Length, "no bytes dropped before EOF");
+                page = Chunk(request, ++revision, "head");
+                Require((string)page["body"] == first &&
+                    (int)ObjectAt(page, "textPaging")["chunkEnd"] == codec.GetPreamble().Length + codec.GetByteCount(first),
+                    "restored head uses the original bounded endpoint");
+            }
+        }
+    }
+
+    private static void CheckTextPageSharing(string fixture, string root)
+    {
+        string target = Directory.CreateDirectory(Path.Combine(fixture, "paging-source")).FullName;
+        string alias = Path.Combine(fixture, "paging-link"), file = Path.Combine(target, "busy.log");
+        CreateJunction(alias, target);
+        try
+        {
+            foreach (bool linked in new[] { false, true })
+            {
+                string path = linked ? Path.Combine(alias, "busy.log") : file;
+                File.WriteAllText(file, new string('a', PreviewEdit.TextLimit * 2), new UTF8Encoding(false));
+                using (var writer = linked ? null : File.Open(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+                using (var request = PreviewRequest.Stage(path, root))
+                {
+                    var head = ObjectAt(ReadSessionFile(request, "request.previewreq"), "textPaging");
+                    WriteSessionFile(request, "ready", "");
+                    using (var lockAfterOpen = linked ? File.Open(file, FileMode.Open, FileAccess.Write, FileShare.None) : null)
+                    {
+                        var blocked = Chunk(request, 1, "next");
+                        Require((string)blocked["status"] == "busy" && !blocked.ContainsKey("body") && !blocked.ContainsKey("textPaging"),
+                            "writer blocks paging without publishing bytes or invalidating the session");
+                    }
+                    if (writer != null) writer.Dispose();
+                    var retry = Chunk(request, 2, "next");
+                    Require((string)retry["status"] == "ok" &&
+                        Object.Equals(ObjectAt(retry, "textPaging")["chunkStart"], head["chunkEnd"]),
+                        "retry after releasing an unchanged writer resumes at the same byte");
+                    string other = file + ".replacement";
+                    File.Copy(file, other);
+                    File.SetLastWriteTimeUtc(other, File.GetLastWriteTimeUtc(file));
+                    File.Replace(other, file, null);
+                    var changed = Chunk(request, 3, "head");
+                    Require((string)changed["status"] == "changed" && !changed.ContainsKey("body"),
+                        "replacement with identical bytes and timestamp cannot satisfy snapshot identity");
+                }
+            }
+        }
+        finally { Directory.Delete(alias); }
     }
 
     private static void CheckLateTextEncoding(string fixture, string root)
@@ -417,12 +506,12 @@ internal static partial class RequestTests
         {
             var data = ReadSessionFile(request, "request.previewreq");
             Require((bool)data["truncated"] && (string)data["body"] == line &&
-                (int)ObjectAt(data, "textPaging")["chunkEnd"] == limit,
-                "long single-line head clips before a surrogate pair without shifting byte offsets");
+                (int)ObjectAt(data, "textPaging")["chunkEnd"] == line.Length,
+                "long single-line head ends immediately before the surrogate pair");
             WriteSessionFile(request, "ready", "");
             var next = Chunk(request, 1, "next");
-            Require((string)next["status"] == "ok" && ((string)next["body"]).EndsWith("\r\n下一行", StringComparison.Ordinal) &&
-                (int)ObjectAt(next, "textPaging")["chunkStart"] == limit, "long line can still be paged to EOF");
+            Require((string)next["status"] == "ok" && ((string)next["body"]).StartsWith("😀", StringComparison.Ordinal) &&
+                (int)ObjectAt(next, "textPaging")["chunkStart"] == line.Length, "next resumes at the unshown surrogate pair");
         }
         string lines = String.Concat(Enumerable.Repeat("record\n", PreviewEdit.LineLimit - 1)) + "last";
         File.WriteAllText(path, lines + "\n" + new string('z', limit), utf8);
@@ -430,7 +519,7 @@ internal static partial class RequestTests
         {
             var data = ReadSessionFile(request, "request.previewreq");
             Require((bool)data["truncated"] && (string)data["body"] == lines &&
-                (int)ObjectAt(data, "textPaging")["chunkEnd"] == limit, "head is still limited to 4,000 lines");
+                (int)ObjectAt(data, "textPaging")["chunkEnd"] == lines.Length, "4,000-line head stops before the unshown newline");
         }
     }
 

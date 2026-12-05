@@ -46,12 +46,12 @@ internal sealed partial class PreviewRequest
         if (session != null) session.Parts.Cancel(operation);
     }
 
-    internal void RetainPdfThumbnails(int[] pages)
+    private List<PreviewImages.Lease> DetachPdfThumbnails(int[] pages)
     {
         var session = pdf;
         if (session == null || pages == null || pages.Length > 16 ||
-            Array.Exists(pages, p => p < 1 || p > session.Count)) return;
-        session.Parts.RetainThumbnails(pages);
+            Array.Exists(pages, p => p < 1 || p > session.Count)) return null;
+        return session.Parts.DetachThumbnails(pages);
     }
 
     private static Dictionary<string, object> PdfPartStatus(string status)
@@ -82,16 +82,24 @@ internal sealed partial class PreviewRequest
             if (op == "pdf-thumbnail") Interlocked.Increment(ref thumbRevision);
         }
 
-        internal void RetainThumbnails(int[] pages)
+        internal List<PreviewImages.Lease> DetachThumbnails(int[] pages)
         {
             lock (assetGate)
             {
-                retained = (int[])pages.Clone();
+                if (closed) return null;
+                retained = pages;
                 if (renderingThumb != 0 && Array.IndexOf(retained, renderingThumb) < 0)
                     Interlocked.Increment(ref thumbRevision);
-                if (thumbs.Count == 0) return;
+                List<PreviewImages.Lease> retired = null;
+                if (thumbs.Count == 0) return retired;
                 foreach (int page in new List<int>(thumbs.Keys))
-                    if (Array.IndexOf(retained, page) < 0) { thumbs[page].Dispose(); thumbs.Remove(page); }
+                    if (Array.IndexOf(retained, page) < 0)
+                    {
+                        if (retired == null) retired = new List<PreviewImages.Lease>();
+                        retired.Add(thumbs[page]);
+                        thumbs.Remove(page);
+                    }
+                return retired;
             }
         }
 
@@ -130,9 +138,10 @@ internal sealed partial class PreviewRequest
                 // A newer body invalidates even already-queued thumbnails. Don't
                 // wait on the raster lock before announcing foreground demand.
                 int bodyAtAdmission = Volatile.Read(ref bodyRevision);
-                Func<bool> active = () => !closed && (body ? epoch == Volatile.Read(ref bodyRevision) :
+                Func<bool> wanted = () => !closed && (body ? epoch == Volatile.Read(ref bodyRevision) :
                     Volatile.Read(ref foreground) == 0 && bodyAtAdmission == Volatile.Read(ref bodyRevision) &&
-                    epoch == Volatile.Read(ref thumbRevision)) && valid();
+                    epoch == Volatile.Read(ref thumbRevision));
+                Func<bool> active = () => wanted() && valid();
                 if (!active()) return PdfPartStatus("failed");
                 lock (raster)
                 {
@@ -154,25 +163,32 @@ internal sealed partial class PreviewRequest
                         if (MediaWorker.ValidateImage(meta, "pdf", path, active, reply, ref format, page, 0, false) != null ||
                             (int)reply["pageCount"] != count || (!body && ((int)reply["imageWidth"] > 176 ||
                             (int)reply["imageHeight"] > 208)) || !active()) return PdfPartStatus("failed");
-                        lock (assetGate)
+                        // Staging/rehashing must not hold the lease-table lock:
+                        // the host takes it while claiming release commands.
+                        if (assets == null) assets = new PreviewImages(false, deferReclamation: true);
+                        var asset = assets.Stage(Path.GetDirectoryName(directory), format, null, path);
+                        var retired = asset;
+                        try
                         {
                             if (!active()) return PdfPartStatus("failed");
-                            if (assets == null) assets = new PreviewImages(false);
-                            var asset = assets.Stage(Path.GetDirectoryName(directory), format, null, path);
-                            if (body)
+                            lock (assetGate)
                             {
-                                bodies.Enqueue(asset);
-                                if (bodies.Count > 2) bodies.Dequeue().Dispose();
+                                if (!wanted()) return PdfPartStatus("failed");
+                                if (body)
+                                {
+                                    bodies.Enqueue(asset);
+                                    retired = bodies.Count > 2 ? bodies.Dequeue() : null;
+                                }
+                                else
+                                {
+                                    thumbs.TryGetValue(page, out retired);
+                                    thumbs[page] = asset;
+                                }
                             }
-                            else
-                            {
-                                PreviewImages.Lease previous;
-                                if (thumbs.TryGetValue(page, out previous)) previous.Dispose();
-                                thumbs[page] = asset;
-                            }
-                            reply["page"] = page;
-                            reply["image"] = asset.Name;
                         }
+                        finally { if (retired != null) retired.Dispose(); }
+                        reply["page"] = page;
+                        reply["image"] = asset.Name;
                         return reply;
                     }
                     finally
@@ -283,18 +299,23 @@ internal sealed partial class PreviewRequest
         public void Dispose()
         {
             closed = true;
+            PreviewImages cache;
+            List<PreviewImages.Lease> retired;
             lock (raster)
             {
                 if (idle != null) { idle.Dispose(); idle = null; }
                 StopHelper();
                 lock (assetGate)
                 {
-                    while (bodies.Count > 0) bodies.Dequeue().Dispose();
-                    foreach (var tile in thumbs.Values) tile.Dispose();
+                    retired = new List<PreviewImages.Lease>(thumbs.Values);
+                    while (bodies.Count > 0) retired.Add(bodies.Dequeue());
                     thumbs.Clear();
-                    if (assets != null) { assets.Dispose(); assets = null; }
+                    cache = assets;
+                    assets = null;
                 }
             }
+            foreach (var lease in retired) lease.Dispose();
+            if (cache != null) cache.Dispose();
             lock (text) { } // All text staging is gone before the directory lease is retired.
         }
     }

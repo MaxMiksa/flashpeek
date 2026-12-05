@@ -7,7 +7,7 @@ import {test} from "node:test";
 import {validConfig} from "./config-syntax.mjs";
 import {readOnlyFrom, readOnlyLabel} from "./preview-notice.ts";
 import {isOverview, isVisualSource, parseArchiveReply, parseFolderPage, validFolderPages} from "./preview-content.ts";
-import {canReloadDraft, catalogMatches, configExtension, cycleMatch, explorerSelectionFrom, findMatches, hasUnsavedDraft,
+import {canReloadDraft, catalogMatches, configExtension, createNavigationIntent, cycleMatch, explorerSelectionFrom, findMatches, hasUnsavedDraft,
   isNavigable, isNewVersion, launchMonitor, matchesExplorerReplacement, navigationKeys, parseDelimited, replacementReply} from "./preview-interaction.ts";
 import {requestOperation} from "./request-files.ts";
 import {inertSvg} from "./visual-source.ts";
@@ -121,6 +121,42 @@ test("switching never discards a draft and reload only replaces the confirmed co
   assert.equal(canReloadDraft({...edit,value:"newer draft"}, "draft"), false);
   assert.equal(canReloadDraft({...edit,pending:true}, "draft"), false);
   assert.equal(canReloadDraft({...edit,status:"saved"}, "draft"), false);
+});
+
+test("busy and unpainted previews merge presses across formats, and a draft cancels the pending target", () => {
+  const files = ["A.txt", "B.png", "C.pdf", "D.md", "E.log"];
+  const pending = createNavigationIntent();
+  let position = 0, busy = false, painted = false, edit;
+  const take = () => pending.take({previous:position > 0,next:position < files.length - 1},
+    busy || !painted, hasUnsavedDraft(edit));
+  pending.press("next");
+  assert.equal(take(), undefined, "not yet painted");
+  painted = true;
+  assert.equal(take(), "next", "start preparing B.png");
+  busy = true;
+  for (const key of ["next", "next", "previous", "next"]) pending.press(key);
+  assert.equal(take(), undefined, "never start another operation while preparing");
+  position = 1; busy = false; painted = false;
+  assert.equal(take(), undefined, "wait for the successor to paint");
+  painted = true;
+  for (let direction; (direction = take());) position += direction === "next" ? 1 : -1;
+  assert.equal(files[position], "D.md", "land at the net target rather than just one adjacent file");
+
+  busy = true;
+  pending.press("next");
+  pending.press("previous");
+  busy = false;
+  assert.equal(take(), undefined, "opposite pending presses cancel");
+  busy = true;
+  pending.press("next");
+  edit = {value:"keep this", saved:"original"};
+  assert.equal(take(), undefined);
+  busy = false;
+  assert.equal(take(), undefined, "a dirty successor vetoes navigation");
+  assert.equal(files[position], "D.md");
+  assert.equal(edit.value, "keep this");
+  edit.saved = edit.value;
+  assert.equal(take(), undefined, "saving does not replay a vetoed target");
 });
 
 test("Explorer position is bounded, private to Windows requests, and cannot change scope on handoff", () => {

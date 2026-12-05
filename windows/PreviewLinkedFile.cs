@@ -105,13 +105,14 @@ internal sealed class PreviewLinkedFile : IDisposable
         public void Dispose() { while (Pins.Count != 0) Pins.Pop().Dispose(); }
     }
 
-    internal static PreviewLinkedFile TryOpen(string requested, Identity expected = null, DirectoryIdentity scope = null)
+    internal static PreviewLinkedFile TryOpen(string requested, Identity expected = null, DirectoryIdentity scope = null,
+        bool reportBusy = false)
     {
         var file = new PreviewLinkedFile();
         bool accepted = false;
         try
         {
-            file.directory = TryOpenDirectory(Path.GetDirectoryName(requested), expected == null ? null : expected.Parent, scope);
+            file.directory = TryOpenDirectory(Path.GetDirectoryName(requested), expected == null ? null : expected.Parent, scope, reportBusy);
             if (file.directory == null) return null;
             file.Stream = OpenRead(Path.Combine(file.directory.Identity.Path, Path.GetFileName(requested)));
             PreviewEdit.Version version;
@@ -130,13 +131,13 @@ internal sealed class PreviewLinkedFile : IDisposable
             accepted = true;
             return file;
         }
-        catch (IOException) { return null; }
+        catch (IOException ex) { if (reportBusy && PreviewEdit.IsSharingViolation(ex)) throw; return null; }
         catch (UnauthorizedAccessException) { return null; }
         finally { if (!accepted) file.Dispose(); }
     }
 
     internal static DirectoryLease TryOpenDirectory(string requested, DirectoryIdentity expected = null,
-        DirectoryIdentity scope = null)
+        DirectoryIdentity scope = null, bool reportBusy = false)
     {
         if (!PreviewRequest.IsLocalPath(requested)) return null;
         var lease = new DirectoryLease();
@@ -167,7 +168,7 @@ internal sealed class PreviewLinkedFile : IDisposable
             accepted = true;
             return lease;
         }
-        catch (IOException) { return null; }
+        catch (IOException ex) { if (reportBusy && PreviewEdit.IsSharingViolation(ex)) throw; return null; }
         catch (UnauthorizedAccessException) { return null; }
         catch (ArgumentException) { return null; }
         catch (NotSupportedException) { return null; }
@@ -266,7 +267,9 @@ internal sealed class PreviewLinkedFile : IDisposable
     {
         handle = CreateFile(path, ReadAttributes, FileShare.Read, IntPtr.Zero, OpenExisting,
             NoFollow | NoRecall | BackupSemantics, IntPtr.Zero);
+        int error = Marshal.GetLastWin32Error();
         lease.Pins.Push(handle);
+        if (handle.IsInvalid) throw OpenError(error);
         AttributeTag info;
         if (!DirectoryHandle(handle, out info)) throw new IOException("FlashPeek source directory is unavailable.");
         tag = (info.Attributes & FileAttributes.ReparsePoint) == 0 ? 0 : info.Tag;
@@ -300,12 +303,17 @@ internal sealed class PreviewLinkedFile : IDisposable
                 if (error == 2) throw new FileNotFoundException();
                 if (error == 3) throw new DirectoryNotFoundException();
                 if (error == 5) throw new UnauthorizedAccessException();
-                throw new IOException("Local disk file is unavailable.");
+                throw OpenError(error);
             }
             if (GetFileType(handle) != 1) throw new IOException("Not a local disk file.");
             return new FileStream(handle, access);
         }
         catch { handle.Dispose(); throw; }
+    }
+
+    private static IOException OpenError(int error)
+    {
+        return new IOException("Local disk file is unavailable.", unchecked((int)0x80070000) | error);
     }
 
     public void Dispose()

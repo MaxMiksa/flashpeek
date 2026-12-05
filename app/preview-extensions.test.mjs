@@ -44,6 +44,7 @@ test("text chunk replies match the selected mode, preserve byte offsets and reje
   assert.equal(parseTextReply(reply,3,total,"head").status,"invalid");
   assert.equal(parseTextReply(reply,3,total,"tail").body,"最后一行");
   assert.deepEqual(parseTextReply({revision:4,status:"changed"},4,total,"prev"),{status:"changed"});
+  assert.deepEqual(parseTextReply({revision:4,status:"busy",body:"ignore"},4,total,"prev"),{status:"busy"});
 });
 
 test("video stepping uses sample timestamps rather than assuming a frame rate; copying is explicit", () => {

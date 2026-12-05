@@ -93,17 +93,18 @@ internal sealed partial class PreviewRequest
                     }
                     if (!valid || (int)index > 0 && Array.IndexOf(retain, (int)index) < 0) continue;
                 }
+                List<PreviewImages.Lease> retired = null;
                 lock (partsGate)
                 {
                     lane.Revision = revision;
-                    if (retain != null) RetainPdfThumbnails(retain);
+                    if (retain != null) retired = DetachPdfThumbnails(retain);
                     lane.Pending = null;
                     if (runningPart != null && runningPart.Lane == lane) runningPart.Cancelled = true;
                     // Office -2 is a worker job: retire raster leases only after
                     // the overtaken producer has unwound, never on the input thread.
                     if ((int)index == -1 || (int)index == -2 && lane.Operation == "pdf-thumbnail")
                     {
-                        if (retain == null && (int)index == -2) RetainPdfThumbnails(new int[0]);
+                        if (retain == null && (int)index == -2) retired = DetachPdfThumbnails(new int[0]);
                     }
                     else
                     {
@@ -116,6 +117,9 @@ internal sealed partial class PreviewRequest
                             runningPart.Cancelled = true;
                     }
                 }
+                // File reclamation is scheduled after both session locks are
+                // released; a reader denying delete cannot stall commands.
+                if (retired != null) foreach (var tile in retired) tile.Dispose();
                 if ((int)index == -1 && lane.Operation == "media-playback") CancelMediaPlayback();
             }
         }

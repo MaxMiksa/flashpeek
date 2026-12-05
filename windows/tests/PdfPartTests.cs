@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -7,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 
 // Standalone offline suite: compiles against the real broker, never runs the hotkey or desktop runner.
 internal static class PdfPartTests
@@ -66,6 +68,71 @@ internal static class PdfPartTests
         return 0;
     }
 
+    private static void Retain(PreviewRequest request, int revision, params int[] pages)
+    {
+        string dir = Path.GetDirectoryName(request.RequestPath);
+        string command = Path.Combine(dir, "part-pdf-thumbnail.json");
+        File.WriteAllText(command, new JavaScriptSerializer().Serialize(new {
+            session = Path.GetFileName(dir), generation = 1, operation = "pdf-thumbnail", revision, index = -2, retain = pages
+        }));
+        request.CheckContentActions(() => true);
+    }
+
+    private static void CheckSharedCache(string root)
+    {
+        byte[] bytes = { 7, 23, 42 };
+        var key = new PreviewImages.Key(default(PreviewEdit.Version), "shared");
+        using (var cache = new PreviewImages())
+        {
+            Parallel.For(0, 64, i => {
+                var data = new Dictionary<string, object> {
+                    { "width", 1 }, { "height", 1 }, { "imageWidth", 1 }, { "imageHeight", 1 }
+                };
+                using (var image = cache.Stage(root, "png", bytes, null))
+                {
+                    cache.Remember(root, key, image, data);
+                    using (var found = cache.Find(root, key, data))
+                        if (found != null && (found.Name != image.Name ||
+                            !File.ReadAllBytes(Path.Combine(root, found.Name)).SequenceEqual(bytes)))
+                            throw new InvalidOperationException("a concurrent cache hit must retain the validated asset");
+                }
+                cache.ClearIdleCache();
+            });
+        }
+        Check(!Directory.EnumerateFiles(root, "image-*").Any(),
+            "concurrent staging, lookup, eviction and release leave no unleased assets");
+    }
+
+    private static void CheckChangedRetiredAsset(string root)
+    {
+        byte[] bytes = { 5, 13 };
+        using (var cache = new PreviewImages(false, deferReclamation: true))
+        using (var image = cache.Stage(root, "png", bytes, null))
+        {
+            string path = Path.Combine(root, image.Name);
+            // Deny deletion but permit writing after the cache drops its pin.
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                image.Dispose();
+                bool changed = SpinWait.SpinUntil(() => {
+                    try
+                    {
+                        using (var writer = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+                            writer.WriteByte(8);
+                        return true;
+                    }
+                    catch (IOException) { return false; }
+                }, 2000);
+                bool rejected = false;
+                try { using (cache.Stage(root, "png", bytes, null)) { } }
+                catch (IOException) { rejected = true; }
+                Check(changed && rejected && File.ReadAllBytes(path)[0] == 8,
+                    "reclaim failure cannot bypass byte validation or overwrite a changed staged file");
+            }
+        }
+        Check(!Directory.EnumerateFiles(root, "image-*").Any(), "cache close reclaims failed inactive assets once unoccupied");
+    }
+
     public static int Main(string[] args)
     {
         if (args.Length == 3 && args[0] == "pdf-lease") return FakeLease(args[2]);
@@ -73,12 +140,12 @@ internal static class PdfPartTests
         string pdf = Path.Combine(work, "document.pdf"), root = Path.Combine(work, "requests");
         WriteFixture(pdf);
         Directory.CreateDirectory(root);
-        using (var r = PreviewRequest.Stage(pdf, root, worker))
+        using (var r = PreviewRequest.Stage(pdf, root, worker, sessionParts: true))
         {
             string d = Path.GetDirectoryName(r.RequestPath);
             Check((string)r.RequestPdfPart("pdf-page",2,() => true)["status"] == "failed", "no work before ready");
             File.WriteAllText(Path.Combine(d,"ready"), "");
-            r.RetainPdfThumbnails(new[] {2,3});
+            Retain(r, 1, 2, 3);
             var tile = r.RequestPdfPart("pdf-thumbnail",2,() => true);
             Check((string)tile["status"] == "ok" && (int)tile["imageWidth"] <= 176 && (int)tile["imageHeight"] <= 208,
                 "real Windows PDF renderer stages a small raster verified against the image bytes");
@@ -89,10 +156,22 @@ internal static class PdfPartTests
                 File.Exists(tilePath) && File.Exists(tilePath3), "foreground detail is full-sized and leaves visible tiles leased");
             r.CancelPdfPart("pdf-thumbnail");
             Check(File.Exists(tilePath), "work cancellation does not revoke a still-visible tile");
-            r.RetainPdfThumbnails(new[] {3});
-            Check(!File.Exists(tilePath) && File.Exists(tilePath3), "scroll retires only the offscreen tile");
-            r.RetainPdfThumbnails(new int[0]);
-            Check(!File.Exists(tilePath3) && File.Exists(Path.Combine(root,(string)body["image"])), "rail release retains foreground asset");
+            using (var reader = File.Open(tilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Retain(r, 2);
+                Check(SpinWait.SpinUntil(() => !File.Exists(tilePath3), 2000) && File.Exists(tilePath),
+                    "background reclamation skips a read-locked tile and reclaims other offscreen tiles");
+                // Keep the handle open beyond the transient retry window.
+                Thread.Sleep(250);
+                Retain(r, 3, 2);
+                var restored = r.RequestPdfPart("pdf-thumbnail", 2, () => true);
+                Check((string)restored["status"] == "ok" && (string)restored["image"] == (string)tile["image"] &&
+                    reader.Length == new FileInfo(tilePath).Length, "an occupied tile can be safely leased again after delete fails");
+            }
+            Check(File.Exists(tilePath), "reacquiring the tile keeps it staged after the original reader closes");
+            Retain(r, 4);
+            Check(SpinWait.SpinUntil(() => !File.Exists(tilePath), 2000) && File.Exists(Path.Combine(root,(string)body["image"])),
+                "a second rail release reclaims the reused tile and retains the foreground asset");
             var text = r.RequestPdfPart("pdf-text",2,() => true);
             Check((string)text["status"] == "ok" && ((string)text["text"]).Length <= 16000, "on-demand bounded native text");
             Check((string)r.RequestPdfPart("pdf-page",13,() => true)["status"] == "invalid", "invalid page has no output");
@@ -128,6 +207,8 @@ internal static class PdfPartTests
         }
         Check(!Directory.EnumerateFiles(root,"*",SearchOption.AllDirectories).Any() &&
             Directory.EnumerateDirectories(root).All(p => Path.GetFileName(p) == PreviewRequest.LeaseDirectoryName), "preemption leaves no partial or leased assets");
+        CheckSharedCache(root);
+        CheckChangedRetiredAsset(root);
         return 0;
     }
 }
