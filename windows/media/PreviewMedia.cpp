@@ -11,6 +11,11 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -64,6 +69,10 @@ class Source final : public IStream {
 public:
     Source(HANDLE handle, ULONGLONG length, ULONGLONG limit)
         : state(std::make_shared<Shared>(handle, length, limit)), at(0) {}
+    void beginRequest(ULONGLONG budget) {
+        Lock guard(state->lock);
+        state->budget = state->ioBudget = budget;
+    }
     ULONGLONG Length() const { return state->size; }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         if (!out) return E_POINTER;
@@ -619,9 +628,11 @@ ComPtr<IMFMediaType> decodedType(bool video) {
     return type;
 }
 
-Result renderPoster(IWICImagingFactory* wic, ComPtr<IMFSourceReader>& reader, IStream* output,
-    FrameInfo* frame, LONGLONG editOffset, bool nv12Rejected = false, bool playbackCover = false) {
-    constexpr DWORD video = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+constexpr DWORD videoStream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+struct VideoLayout { Size original; WICRect nativeArea; UINT rotation; };
+
+VideoLayout configureVideo(IMFSourceReader* reader, bool exact, bool nv12Rejected, HANDLE frameJob) {
+    constexpr DWORD video = videoStream;
     check(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE));
     check(reader->SetStreamSelection(video, TRUE));
     ComPtr<IMFMediaType> native;
@@ -629,13 +640,16 @@ Result renderPoster(IWICImagingFactory* wic, ComPtr<IMFSourceReader>& reader, IS
     Size full{};
     check(MFGetAttributeSize(native.Get(), MF_MT_FRAME_SIZE, &full.w, &full.h));
     bounded(full); // Reject oversized video before enabling the decoder.
+    // Exact 4K seeks retain multiple full-size reference frames. Keep the
+    // larger bound limited to explicit large-frame workers, not playback or covers.
+    if (frameJob && ULONGLONG(full.w) * full.h > 3000000) limitMemory(frameJob, 384ull << 20);
     const Size original = full;
     const auto nativeArea = visibleArea(native.Get(), original);
     const UINT rotation = MFGetAttributeUINT32(native.Get(), MF_MT_VIDEO_ROTATION, 0);
     auto outputType = decodedType(true);
     const auto status = nv12Rejected ? MF_E_INVALIDMEDIATYPE : reader->SetCurrentMediaType(video, nullptr, outputType.Get());
     if (FAILED(status)) {
-        if (frame) throw status;
+        if (exact) throw status;
         // A decoder that can't negotiate the playback format may still
         // supply packed 4:2:2 for a still, on the very same reader.
         check(outputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_YUY2));
@@ -646,22 +660,20 @@ Result renderPoster(IWICImagingFactory* wic, ComPtr<IMFSourceReader>& reader, IS
         VARIANT option{};
         option.vt = VT_BOOL;
         option.boolVal = VARIANT_TRUE;
-        if (!frame) codecApi->SetValue(&CODECAPI_AVDecVideoThumbnailGenerationMode, &option);
+        if (!exact) codecApi->SetValue(&CODECAPI_AVDecVideoThumbnailGenerationMode, &option);
         option.vt = VT_UI4;
         option.ulVal = 1;
         codecApi->SetValue(&CODECAPI_AVDecNumWorkerThreads, &option);
     }
-    codecApi.Reset();
-    ComPtr<IMFSample> sample;
-    if (frame) sample = seekFrame(reader.Get(), video, *frame, editOffset);
-    else for (int i = 0; i < 12 && !sample; ++i) {
-        DWORD flags = 0;
-        check(reader->ReadSample(video, 0, nullptr, &flags, nullptr, &sample));
-        if (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM)) break;
-    }
-    require(bool(sample));
-    outputType.Reset();
-    check(reader->GetCurrentMediaType(video, &outputType));
+    return {original, nativeArea, rotation};
+}
+
+Raster rasterizeVideo(IMFSourceReader* reader, IMFSample* sample, const VideoLayout& layout,
+    bool playbackCover, Size& visible, Orientation& orientation) {
+    const auto& [original, nativeArea, rotation] = layout;
+    Size full{};
+    ComPtr<IMFMediaType> outputType;
+    check(reader->GetCurrentMediaType(videoStream, &outputType));
     check(MFGetAttributeSize(outputType.Get(), MF_MT_FRAME_SIZE, &full.w, &full.h));
     bounded(full);
     DWORD buffers = 0;
@@ -672,10 +684,10 @@ Result renderPoster(IWICImagingFactory* wic, ComPtr<IMFSourceReader>& reader, IS
     auto crop = visibleArea(outputType.Get(), full);
     if (crop.Width == static_cast<INT>(full.w) && crop.Height == static_cast<INT>(full.h) &&
         full.w == original.w && full.h == original.h) crop = nativeArea;
-    const Size visible{static_cast<UINT>(crop.Width), static_cast<UINT>(crop.Height)};
+    visible = {static_cast<UINT>(crop.Width), static_cast<UINT>(crop.Height)};
     // MF reports how the stored frame has been rotated, counterclockwise.
     // Undo that rotation to recover the MP4 track's display orientation.
-    const auto orientation = rotation == MFVideoRotationFormat_90 ? Orientation::clockwise :
+    orientation = rotation == MFVideoRotationFormat_90 ? Orientation::clockwise :
         rotation == MFVideoRotationFormat_180 ? Orientation::halfTurn :
         rotation == MFVideoRotationFormat_270 ? Orientation::counterclockwise : Orientation::normal;
     auto target = bounded(visible);
@@ -687,14 +699,31 @@ Result renderPoster(IWICImagingFactory* wic, ComPtr<IMFSourceReader>& reader, IS
     GUID subtype{};
     check(outputType->GetGUID(MF_MT_SUBTYPE, &subtype));
     require(subtype == MFVideoFormat_NV12 || subtype == MFVideoFormat_YUY2);
-    auto raster = subtype == MFVideoFormat_YUY2 ?
+    return subtype == MFVideoFormat_YUY2 ?
         (orientation == Orientation::normal
             ? videoRaster<true, true>(buffer.Get(), outputType.Get(), full, crop, target, orientation)
             : videoRaster<false, true>(buffer.Get(), outputType.Get(), full, crop, target, orientation)) :
         (orientation == Orientation::normal
             ? videoRaster<true>(buffer.Get(), outputType.Get(), full, crop, target, orientation)
             : videoRaster<false>(buffer.Get(), outputType.Get(), full, crop, target, orientation));
-    buffer.Reset();
+}
+
+Result renderPoster(IWICImagingFactory* wic, ComPtr<IMFSourceReader>& reader, IStream* output,
+    FrameInfo* frame, LONGLONG editOffset, bool nv12Rejected = false, bool playbackCover = false,
+    HANDLE frameJob = nullptr) {
+    constexpr DWORD video = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+    const auto layout = configureVideo(reader.Get(), frame != nullptr, nv12Rejected, frameJob);
+    ComPtr<IMFSample> sample;
+    if (frame) sample = seekFrame(reader.Get(), video, *frame, editOffset);
+    else for (int i = 0; i < 12 && !sample; ++i) {
+        DWORD flags = 0;
+        check(reader->ReadSample(video, 0, nullptr, &flags, nullptr, &sample));
+        if (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM)) break;
+    }
+    require(bool(sample));
+    Size visible{};
+    Orientation orientation{};
+    auto raster = rasterizeVideo(reader.Get(), sample.Get(), layout, playbackCover, visible, orientation);
     sample.Reset();
     reader.Reset();
     const auto result = encode(wic, raster, visible, output, false, orientation);
@@ -703,15 +732,15 @@ Result renderPoster(IWICImagingFactory* wic, ComPtr<IMFSourceReader>& reader, IS
 }
 
 Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std::wstring_view ext,
-    FrameInfo* frame) {
+    FrameInfo* frame, HANDLE frameJob) {
     require(videoExtension(ext));
     auto source = openLocal(path, frame ? 128ull << 20 : maxVideoRead);
     if (source->Length() > (128ull << 20)) throw Limit::Bytes;
     LONGLONG editOffset = -1;
     const auto mime = mediaMime(source.Get(), ext, frame ? &editOffset : nullptr);
     Foundation media;
-    auto reader = sourceReader(source.Get(), ext, mime, !frame, false);
-    return renderPoster(wic, reader, output, frame, editOffset);
+    auto reader = sourceReader(source.Get(), ext, mime, !frame || frameJob != nullptr, false);
+    return renderPoster(wic, reader, output, frame, editOffset, false, false, frameJob);
 }
 
 DWORD be32(const BYTE* p) {
@@ -1008,15 +1037,23 @@ void rawArchive(const wchar_t* path, std::wstring_view format) {
 }
 }
 
+#include "VideoFrameSession.inl"
+
 static int runMedia(int argc, wchar_t** argv) {
     if (argc < 4) return 2;
     const std::wstring_view mode(argv[1]);
+    if (mode == L"video-frame-session") {
+        if ((argc != 5 && argc != 6) || std::wstring_view(argv[3]) != L"--ext" ||
+            (argc == 6 && std::wstring_view(argv[5]) != L"--large-frame")) return 2;
+        return runFrameSession(argv[2], argv[4], argc == 6);
+    }
     const bool combined = mode == L"probe-or-poster";
     if (!combined && mode != L"jpeg" && mode != L"png" && mode != L"poster" && mode != L"pdf" &&
         mode != L"pdf-lease" && mode != L"pdf-text" && mode != L"probe" && mode != L"archive-raw" && mode != L"stage-playback" && mode != L"stage-playback-verified" &&
         mode != L"raw" && mode != L"font" && mode != L"video-frame" && !extendedMode(mode)) return 2;
     UINT page = mode == L"pdf-text" ? 0 : 1;
     FrameInfo frame;
+    bool largeFrame = false;
     FontInfo font;
     std::wstring_view posterExt = L"mp4"; // Original standalone helper invocation.
     if (combined) {
@@ -1025,7 +1062,7 @@ static int runMedia(int argc, wchar_t** argv) {
             (argc == 8 && std::wstring_view(argv[6]) != L"--stage")) return 2;
         posterExt = argv[5];
     } else if (mode == L"video-frame") {
-        if ((argc != 8 && argc != 9) || std::wstring_view(argv[4]) != L"--ext" ||
+        if (argc < 8 || argc > 10 || std::wstring_view(argv[4]) != L"--ext" ||
             std::wstring_view(argv[6]) != L"--position-ms" || !argv[7][0]) return 2;
         posterExt = argv[5];
         frame.positionMs = 0;
@@ -1033,7 +1070,12 @@ static int runMedia(int argc, wchar_t** argv) {
             if (c < L'0' || c > L'9' || frame.positionMs > (604800000 - (c - L'0')) / 10) return 2;
             frame.positionMs = frame.positionMs * 10 + c - L'0';
         }
-        if (argc == 9 && !(frame.copy = std::wstring_view(argv[8]) == L"--copy")) return 2;
+        for (int i = 8; i < argc; ++i) {
+            const std::wstring_view opt(argv[i]);
+            if (opt == L"--copy" && !frame.copy) frame.copy = true;
+            else if (opt == L"--large-frame" && !largeFrame) largeFrame = true;
+            else return 2;
+        }
     } else if (mode == L"poster" && argc == 6 && std::wstring_view(argv[4]) == L"--ext") posterExt = argv[5];
     else if (argc != 4) {
         if ((mode != L"pdf" && mode != L"pdf-text") || argc != 6 || std::wstring_view(argv[4]) != L"--page") return 2;
@@ -1058,7 +1100,7 @@ static int runMedia(int argc, wchar_t** argv) {
             return 0;
         }
         const DWORD milliseconds = combined && argc == 8 ? 6000 : (combined || mode == L"probe") ? 3500 : mode == L"poster" ? 1250 :
-            mode == L"video-frame" ? 1100 : 5000;
+            mode == L"video-frame" ? (largeFrame ? 3200 : 1100) : 5000;
         const File job(startLimits((combined || mode == L"poster" || mode == L"probe" || mode == L"video-frame" ||
             mode == L"raw" ? 256ull : 160ull) << 20, milliseconds));
         ComApartment apartment;
@@ -1103,7 +1145,8 @@ static int runMedia(int argc, wchar_t** argv) {
             check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
             result = mode == L"font" ? fontPreview(wic.Get(), argv[2], bytes.Get(), font) :
                 mode == L"poster" || mode == L"video-frame" ?
-                    poster(wic.Get(), argv[2], bytes.Get(), posterExt, mode == L"video-frame" ? &frame : nullptr) :
+                    poster(wic.Get(), argv[2], bytes.Get(), posterExt, mode == L"video-frame" ? &frame : nullptr,
+                        largeFrame ? job.handle : nullptr) :
                 image(wic.Get(), argv[2], bytes.Get(), mode, job.handle, page);
         }
         // Codecs are released before publishing. A stopped worker cannot leave a partial file.

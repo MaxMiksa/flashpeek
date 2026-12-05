@@ -26,7 +26,7 @@ internal sealed partial class PreviewRequest
     {
         if (folderLease != null) childKind = "folder";
         else if ((ext == "md" || ext == "markdown") && data.ContainsKey("body") && !data.ContainsKey("textPaging") &&
-            sourceVersion.HasValue && String.Equals(sourceWatchPath, Original, StringComparison.OrdinalIgnoreCase))
+            sourceVersion.HasValue)
             childKind = "markdown";
         if (childKind == null) return;
         childWorker = worker;
@@ -35,7 +35,7 @@ internal sealed partial class PreviewRequest
 
     // This is a grant to preview a referenced local item, not a shell open or a
     // path supplied by the host. Resolve only within the source document's tree.
-    internal static string MarkdownChildPath(string source, string body, string href)
+    internal static string MarkdownChildPath(string source, string body, string href, string linkedRoot = null)
     {
         if (String.IsNullOrEmpty(href) || href.Length > 2048 || href[0] == '#' || href[0] == '?' ||
             href.Trim() != href || Array.Exists(href.ToCharArray(), Char.IsControl)) return null;
@@ -51,13 +51,14 @@ internal sealed partial class PreviewRequest
         if (raw.StartsWith("file:///", StringComparison.OrdinalIgnoreCase)) decoded = decoded.Substring(8);
         string path = decoded.Replace('/', '\\');
         bool drive = Regex.IsMatch(path, @"^[A-Za-z]:\\");
+        if (linkedRoot != null && drive) return null;
         if (!drive && (raw.StartsWith("file:", StringComparison.OrdinalIgnoreCase) || path.StartsWith(@"\", StringComparison.Ordinal) || path.Contains(":"))) return null;
         string parts = drive ? path.Substring(3) : path;
         foreach (string segment in parts.Split('\\'))
             if (segment != "." && segment != ".." && !SafeEntryName(segment)) return null;
         string parent = Path.GetDirectoryName(source);
         string target = Path.GetFullPath(drive ? path : Path.Combine(parent, path));
-        string prefix = parent.TrimEnd('\\') + @"\";
+        string prefix = (linkedRoot ?? parent).TrimEnd('\\') + @"\";
         return target.StartsWith(prefix, StringComparison.Ordinal) && !String.Equals(source,target,StringComparison.OrdinalIgnoreCase)
             && IsLocalPath(target) ? target : null;
     }
@@ -167,30 +168,34 @@ internal sealed partial class PreviewRequest
             // Read the bounded projection only on click. Do not retain another
             // Markdown body or link index for the lifetime of every window.
             string verified;
-            using (PreviewOverview.PinParents(Original))
-            using (var snapshot = (FileStream)OpenSnapshot(sourceVersion.Value, null, out verified))
+            var scope = linkedSource == null ? null : linkedSource.Parent;
+            using (scope == null ? PreviewOverview.PinParents(Original) : null)
+            using (var snapshot = OpenSnapshot(sourceVersion.Value, out verified))
             {
+                var stream = scope == null ? (FileStream)snapshot : ((PreviewLinkedFile)snapshot).Stream;
                 var projection = new Dictionary<string, object>();
                 PreviewEdit unusedEdit;
                 TextSession unusedPaging;
-                if (snapshot.Length > PreviewEdit.TextLimit || !ReadText(snapshot, snapshot.Length, Original, "md", null,
+                if (stream.Length > PreviewEdit.TextLimit || !ReadText(stream, stream.Length, Original, "md", null,
                     true, false, false, sourceVersion.Value, projection, out unusedEdit, out unusedPaging)) return null;
-                string path = MarkdownChildPath(Original, (string)projection["body"], (string)value);
-                return path == null ? null : StageLocalChild(path, active);
+                string path = MarkdownChildPath(Original, (string)projection["body"], (string)value,
+                    scope == null ? null : scope.Root);
+                return path == null ? null : StageLocalChild(path, active, scope);
             }
         }
         return null;
     }
 
-    private PreviewRequest StageLocalChild(string path, Func<bool> active)
+    private PreviewRequest StageLocalChild(string path, Func<bool> active, PreviewLinkedFile.DirectoryIdentity scope = null)
     {
         PreviewRequest child;
-        using (PreviewOverview.PinParents(path))
+        using (scope == null ? PreviewOverview.PinParents(path) : null)
         {
-            if ((File.GetAttributes(path) & (Cloud | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0) return null;
+            if (scope == null && (File.GetAttributes(path) & (Cloud | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+                return null;
             child = Stage(path, Path.GetDirectoryName(directory), childWorker, current: active,
-                readOnly: readOnlyRequested, language: (bool)metadata["zh"] ? "zh" : "en",
-                strictAccess: true, cliActions: cliActionsRequested, sessionParts: true);
+                readOnly: readOnlyRequested || scope != null, language: (bool)metadata["zh"] ? "zh" : "en",
+                strictAccess: true, cliActions: cliActionsRequested, sessionParts: true, linkedScope: scope);
         }
         if (child != null) { child.ForceNewWindow = true; child.NestedWindow = true; }
         return child;

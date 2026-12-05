@@ -112,9 +112,9 @@ internal sealed class ShellPreviewSelection
         return -1;
     }
 
-    internal string Adjacent(int index, bool previous)
+    internal string Adjacent(int index, bool previous, int steps = 1)
     {
-        return paths[(index + (previous ? Count - 1 : 1)) % Count];
+        return paths[(index + Count + (previous ? -steps : steps)) % Count];
     }
 }
 

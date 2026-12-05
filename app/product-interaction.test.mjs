@@ -146,6 +146,40 @@ test("Explorer position is bounded, private to Windows requests, and cannot chan
   assert.equal(matchesExplorerReplacement(undefined, undefined, "next"), true);
 });
 
+test("Explorer skips land exactly the reported distance in the requested direction", () => {
+  const selected = position => ({position,count:5});
+  const from = selected(4), next = selected(1);
+  assert.equal(matchesExplorerReplacement(from, next, "next", 2), true);
+  assert.equal(matchesExplorerReplacement(selected(2), selected(5), "previous", 2), true);
+  assert.equal(matchesExplorerReplacement(from, next, "next"), false);
+  assert.equal(matchesExplorerReplacement(from, next, "previous", 2), false);
+  assert.equal(matchesExplorerReplacement(from, next, "next", 3), false);
+  assert.equal(matchesExplorerReplacement(from, {...next,count:6}, "next", 2), false);
+  assert.equal(matchesExplorerReplacement(from, from, "next", 5), false);
+  assert.equal(matchesExplorerReplacement(from, from, undefined, 2), false);
+  assert.equal(matchesExplorerReplacement(from, undefined, "next", 2), false);
+  assert.equal(matchesExplorerReplacement(undefined, undefined, "next", 2), false);
+});
+
+test("only a successful Explorer navigation reply can carry an explicit skip", () => {
+  const request = "a1234567-1234-1234-1234-123456789abc";
+  const ok = {revision:1,status:"ok",request};
+  assert.deepEqual(replacementReply(ok, 1, 5), {request});
+  assert.deepEqual(replacementReply({...ok,steps:2}, 1, 5), {request,steps:2});
+  assert.deepEqual(replacementReply({...ok,steps:4095}, 1, 4096), {request,steps:4095});
+  assert.equal(replacementReply({...ok,steps:4096}, 1, 4096), "failed");
+  assert.equal(replacementReply({...ok,steps:2}, 1, 2), "failed");
+  assert.equal(replacementReply({...ok,steps:2}, 1), "failed"); // reload and non-Explorer navigation
+  assert.equal(replacementReply({...ok,steps:2}, 2, 5), null); // stale revision
+  assert.equal(replacementReply({...ok,steps:2,request:"../" + request}, 1, 5), "failed");
+  for (const steps of [null,"2",true,0,1,-2,2.5,5,7]) {
+    assert.equal(replacementReply({...ok,steps}, 1, 5), "failed");
+  }
+  for (const status of ["unavailable","failed"]) {
+    assert.equal(replacementReply({...ok,status,steps:2}, 1, 5), "failed");
+  }
+});
+
 test("navigate and reload publish atomic commands and only accept matching sibling UUIDs", {timeout:3000}, async () => {
   const dir = await mkdtemp(join(tmpdir(), "preview-replacement-"));
   const request = join(dir, "request.previewreq"), id = "a1234567-1234-1234-1234-123456789abc";

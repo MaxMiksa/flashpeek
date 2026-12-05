@@ -743,12 +743,12 @@ function App() {
     try {
       const reply = await requestOperation(from.request, reload ? "reload" : "navigate",
         reload ? {revision} : {revision, direction:change.direction},
-        value => replacementReply(value, revision), current);
+        value => replacementReply(value, revision, reload ? undefined : from.explorerSelection?.count), current);
       if (typeof reply === "string") result = reply;
       else if (current()) {
         const request = requestPath(join(dirname(dirname(from.request)), reply.request, "request.previewreq"));
         if (!request || request === from.request) throw Error("Invalid replacement");
-        await load(request, ticket, {from, allowed, reload, direction:reload ? undefined : change.direction});
+        await load(request, ticket, {from, allowed, reload, direction:reload ? undefined : change.direction, steps:reply.steps});
       }
     } catch { result = "failed"; }
     finally {
@@ -1026,7 +1026,7 @@ function App() {
     return position;
   }
   async function load(request: string, ticket: number,
-      handoff?: {from:Item; allowed:() => boolean; reload:boolean; direction?:Direction},
+      handoff?: {from:Item; allowed:() => boolean; reload:boolean; direction?:Direction; steps?:number},
       monitor?:string, wake?:Promise<void>): Promise<void> {
     const stale = () => {
       if (ticket === serial && !recycle && (!handoff || item() === handoff.from)) return false;
@@ -1053,7 +1053,7 @@ function App() {
       payload = "";
       const next = await previewPayload(value, request, handoff?.from.request, false, () => ticket === serial && !recycle);
       if (stale()) return;
-      if (handoff && !matchesExplorerReplacement(handoff.from.explorerSelection, next.explorerSelection, handoff.direction))
+      if (handoff && !matchesExplorerReplacement(handoff.from.explorerSelection, next.explorerSelection, handoff.direction, handoff.steps))
         throw Error("Invalid Explorer replacement");
       const sep = next.body !== undefined && !next.textPaging ? delimiter(next) : undefined;
       const markdown = isMarkdown(next) && next.visualSource?.kind !== "svg" && !next.textPaging && !sep;

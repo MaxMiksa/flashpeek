@@ -137,8 +137,8 @@ export async function previewPayload(value: unknown, request: string, supersedes
   const sessionParts = nested ? undefined : partOffer(data.sessionParts,request,
     archivePageOffer(data.overview) ? "archive" : data.media && data.playbackPending === true ? "media" :
       directory ? "office" : data.sqlite ? "sqlite" : data.overview?.kind === "folder" ? "folder" : data.page !== undefined ? "pdf" : undefined);
-  if (has("playbackPending") && (data.playbackPending !== true || !data.media || sessionParts?.kind !== "media" ||
-      (data.media.kind === "video" && data.media.cover !== true))) throw Error("Invalid pending playback");
+  if (has("playbackPending") && (data.playbackPending !== true || !data.media || sessionParts?.kind !== "media"))
+    throw Error("Invalid pending playback");
   if (data.sqlite && data.sqlite.tables.length > 1 && sessionParts?.kind !== "sqlite")
     throw Error("Missing SQLite table session");
   const explorerSelection = explorerSelectionFrom(data.explorerSelection, request, nested);

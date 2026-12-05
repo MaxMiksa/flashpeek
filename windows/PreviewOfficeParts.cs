@@ -9,7 +9,7 @@ internal sealed partial class PreviewRequest
 {
     private sealed class OfficePartSession
     {
-        internal string Ext, Lane, Worker, LinkedPath;
+        internal string Ext, Lane, Worker;
         internal bool Zh;
         internal int Count;
         internal PreviewEdit.Version Version;
@@ -79,8 +79,8 @@ internal sealed partial class PreviewRequest
         try
         {
             string path;
-            using (s.LinkedPath == null ? PreviewOverview.PinParents(Original) : null)
-            using (var snapshot = OpenSnapshot(s.Version, s.LinkedPath, out path))
+            using (linkedSource == null ? PreviewOverview.PinParents(Original) : null)
+            using (var snapshot = OpenSnapshot(s.Version, out path))
             {
                 // Parse through the verified, write-denying handle, not a new
                 // open by filename. Do not mix parts from a replaced document.

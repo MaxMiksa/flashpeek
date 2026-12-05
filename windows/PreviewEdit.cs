@@ -213,7 +213,11 @@ internal sealed class PreviewEdit
     internal static string ReadFinalPath(FileStream stream, int capacity, out Version version)
     {
         var handle = stream.SafeFileHandle;
-        if (!IsOrdinaryFile(handle, out version)) return null;
+        return IsOrdinaryFile(handle, out version) ? ReadFinalPath(handle, capacity) : null;
+    }
+
+    internal static string ReadFinalPath(SafeFileHandle handle, int capacity)
+    {
         var final = new StringBuilder(capacity);
         uint length = GetFinalPathNameByHandle(handle, final, (uint)final.Capacity, 0);
         if (length >= final.Capacity && length <= 32768)
@@ -239,6 +243,12 @@ internal sealed class PreviewEdit
         internal uint CreatedLow, CreatedHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
         internal uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
         internal long Length { get { return ((long)SizeHigh << 32) | SizeLow; } }
+
+        internal bool SameIdentity(Version other)
+        {
+            return Volume == other.Volume && IndexHigh == other.IndexHigh && IndexLow == other.IndexLow &&
+                CreatedHigh == other.CreatedHigh && CreatedLow == other.CreatedLow;
+        }
 
         internal bool Equals(Version other)
         {

@@ -58,6 +58,7 @@ def configure(nsh, root, app_dir=REPO / "app"):
     manifest = json.loads((source / "nsh.json").read_text(encoding="utf-8"))
     manifest.update(id="dev.flashpeek.windows.playback-" + uuid4().hex, dataDir=str(data), fileTypes=[])
     # No shell association, installed preferences, updater, or existing singleton.
+    # Keep the app's scoped loopback media rule in the temporary source and bundle.
     manifest.pop("icon", None)
     manifest["capabilities"]["fs"] = {"read": ["${dataDir}/requests"], "write": ["${dataDir}/requests"]}
     payload = json.dumps(manifest)

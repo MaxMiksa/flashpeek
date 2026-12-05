@@ -10,7 +10,7 @@ internal sealed partial class PreviewRequest
     private TextSession textPaging;
     private sealed class TextSession
     {
-        internal string Encoding, LinkedPath, Head;
+        internal string Encoding, Head;
         internal int Bom;
         internal long Size, Start, End, Revision;
         internal PreviewEdit.Version Version;
@@ -171,7 +171,7 @@ internal sealed partial class PreviewRequest
                 try
                 {
                     string ignored;
-                    using (var opened = OpenSnapshot(session.Version, session.LinkedPath, out ignored))
+                    using (var opened = OpenSnapshot(session.Version, out ignored))
                     {
                         var stream = opened is PreviewLinkedFile ? ((PreviewLinkedFile)opened).Stream : (FileStream)opened;
                         if (backward)

@@ -26,7 +26,10 @@ internal static partial class RequestTests
             CheckSessionReplacement(fixture, root, worker);
             CheckSourceChanges(fixture, root, worker);
             CheckLinkedReload(fixture, root, worker);
+            CheckLinkedIdentityReplacement(fixture, root, worker);
+            CheckLinkedMarkdownChild(fixture, root);
             CheckExplorerSelection(fixture, root, worker);
+            CheckLinkedNavigation(fixture, root, worker);
             CheckArchiveEntries(fixture, root, worker);
             CheckLargeArchivePaging(fixture, root);
             CheckCurrentPdfPage(fixture, root, worker);
@@ -461,13 +464,19 @@ internal static partial class RequestTests
         File.WriteAllText(Path.Combine(Path.GetDirectoryName(request.RequestPath), name), value);
     }
 
-    private static string OfferReplacement(PreviewRequest request, string worker, string action, string command, string status)
+    private static string OfferReplacement(PreviewRequest request, string worker, string action, string command, string status,
+        int steps = 1)
     {
         WriteSessionFile(request, action + ".json", command);
         Require(request.CheckReplacement(worker, () => {}, () => true) == null,
             "a proposal does not take over before the viewer acknowledges it");
         var reply = ReadSessionFile(request, action + "-result.json");
-        Require((string)reply["status"] == status, action + " returns " + status);
+        var sent = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(command);
+        Require(Object.Equals(reply["revision"], sent["revision"]) && (string)reply["status"] == status,
+            action + " returns " + status + " for revision " + sent["revision"]);
+        if (action == "navigate" && status == "ok")
+            Require(steps == 1 ? !reply.ContainsKey("steps") : Object.Equals(reply["steps"], steps),
+                "navigation reports the numeric selection distance only when it exceeds one");
         return (string)reply["request"];
     }
 
@@ -659,14 +668,26 @@ internal static partial class RequestTests
                     next.CheckSave();
                     Require(!next.Has("save-result.json") && File.ReadAllText(path) == "# Updated", "linked reload grants no save authority");
 
+                    File.Move(path, path + ".held");
+                    try
+                    {
+                        Require(OfferReplacement(next, worker, "reload", "{\"revision\":1}", "unavailable") == null &&
+                            !next.AwaitingReplacement && (string)ReadSessionFile(next, "request.previewreq")["body"] == "# Updated",
+                            "a missing linked file is unavailable and keeps the last preview");
+                    }
+                    finally { File.Move(path + ".held", path); }
                     Directory.Delete(alias); // Remove only the junction.
                     CreateJunction(alias, other);
-                    Require(OfferReplacement(next, worker, "reload", "{\"revision\":1}", "failed") == null &&
+                    next.Watch(() => wake.Set()); // Revalidate the completed remap, not a transient missing path.
+                    change = WaitSourceChange(next, wake, 4000);
+                    Require(change != null && (string)change["status"] == "unavailable",
+                        "a redirected alias is unavailable, not a change to the authorized source");
+                    Require(OfferReplacement(next, worker, "reload", "{\"revision\":2}", "unavailable") == null &&
                         !next.AwaitingReplacement, "a retargeted junction cannot publish a different file");
                     Directory.Delete(alias);
                     Directory.CreateDirectory(alias);
                     File.WriteAllText(original, "# Now an ordinary path");
-                    Require(OfferReplacement(next, worker, "reload", "{\"revision\":2}", "failed") == null &&
+                    Require(OfferReplacement(next, worker, "reload", "{\"revision\":3}", "unavailable") == null &&
                         !next.AwaitingReplacement && (string)ReadSessionFile(next, "request.previewreq")["body"] == "# Updated",
                         "removing the link cannot upgrade access or replace the last preview");
                 }
@@ -676,6 +697,109 @@ internal static partial class RequestTests
         {
             if (Directory.Exists(alias) && (File.GetAttributes(alias) & FileAttributes.ReparsePoint) != 0)
                 Directory.Delete(alias);
+        }
+    }
+
+    private static void CheckLinkedIdentityReplacement(string fixture, string root, string worker)
+    {
+        foreach (bool replaceJunction in new[] { true, false })
+        {
+            string area = Directory.CreateDirectory(Path.Combine(fixture, replaceJunction ? "new-junction" : "new-directory")).FullName;
+            string target = Path.Combine(area, "target"), alias = Path.Combine(area, "alias");
+            string parent = Directory.CreateDirectory(Path.Combine(target, "docs")).FullName;
+            string path = Path.Combine(parent, "note.md"), original = Path.Combine(alias, "docs", "note.md");
+            File.WriteAllText(path, "# Same file");
+            CreateJunction(alias, target);
+            try
+            {
+                using (var wake = new AutoResetEvent(false))
+                using (var request = PreviewRequest.Stage(original, root))
+                {
+                    WriteSessionFile(request, "ready", "");
+                    // Keep the old directory entry alive: the replacement must have a different file ID.
+                    // The file itself and both the alias and resolved path strings remain identical.
+                    if (replaceJunction)
+                    {
+                        Directory.Move(alias, alias + "-old");
+                        CreateJunction(alias, target);
+                    }
+                    else
+                    {
+                        Directory.Move(parent, parent + "-old");
+                        Directory.CreateDirectory(parent);
+                        File.Move(Path.Combine(parent + "-old", "note.md"), path);
+                    }
+                    Require(File.ReadAllText(original) == "# Same file", "identity swap preserves the readable source");
+                    request.Watch(() => wake.Set());
+                    var change = WaitSourceChange(request, wake, 4000);
+                    Require(change != null && (string)change["status"] == "unavailable",
+                        "a replaced " + (replaceJunction ? "junction" : "resolved parent") + " invalidates source notification");
+                    Require(OfferReplacement(request, worker, "reload", "{\"revision\":1}", "unavailable") == null &&
+                        !request.AwaitingReplacement && (string)ReadSessionFile(request, "request.previewreq")["body"] == "# Same file",
+                        "matching path strings and leaf identity cannot authorize a reload across a directory identity change");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(alias)) Directory.Delete(alias);
+                if (Directory.Exists(alias + "-old")) Directory.Delete(alias + "-old");
+            }
+        }
+    }
+
+    private static void CheckLinkedMarkdownChild(string fixture, string root)
+    {
+        string area = Directory.CreateDirectory(Path.Combine(fixture, "linked-markdown")).FullName;
+        string docs = Path.Combine(area, "docs"), alias = Path.Combine(area, "alias");
+        string guide = Directory.CreateDirectory(Path.Combine(docs, "guide")).FullName;
+        string sub = Directory.CreateDirectory(Path.Combine(docs, "sub")).FullName;
+        string outside = Directory.CreateDirectory(Path.Combine(area, "outside")).FullName;
+        string escape = Path.Combine(docs, "shortcut"), childPath = Path.Combine(sub, "child.txt");
+        string[] denied = { "../../outside/private.txt", "../shortcut/private.txt", "unlisted.txt" };
+        const string href = "../sub/child.txt"; // A sibling subtree, still inside the same junction root.
+        string body = "[child](" + href + ")\n[up](" + denied[0] + ")\n[shortcut](" + denied[1] + ")";
+        File.WriteAllText(Path.Combine(guide, "index.md"), body);
+        File.WriteAllText(childPath, "authorized child");
+        File.WriteAllText(Path.Combine(guide, "unlisted.txt"), "not referenced");
+        File.WriteAllText(Path.Combine(outside, "private.txt"), "outside");
+        CreateJunction(alias, docs);
+        try
+        {
+            CreateJunction(escape, outside);
+            using (var parent = PreviewRequest.Stage(Path.Combine(alias, "guide", "index.md"), root, sessionParts: true))
+            {
+                var opening = ReadSessionFile(parent, "request.previewreq");
+                Require(Object.Equals(opening["childWindow"], "markdown") && Object.Equals(opening["body"], body),
+                    "linked Markdown advertises child previews for its staged projection");
+                var command = new Dictionary<string, object> { { "revision", 1 }, { "href", href } };
+                using (var child = parent.StageChildWindow(command, () => true))
+                {
+                    Require(child != null && child.ForceNewWindow, "a relative link inside the verified root stages a child");
+                    var data = ReadSessionFile(child, "request.previewreq");
+                    Require(Object.Equals(data["body"], "authorized child") && !data.ContainsKey("editable") &&
+                        !data.ContainsKey("saveMode"), "a linked child grants content but not editing");
+                    WriteSessionFile(child, "ready", "");
+                    WriteSessionFile(child, "save.json", "{\"revision\":1,\"body\":\"forged write\"}");
+                    child.CheckSave();
+                    Require(!child.Has("save-result.json") && File.ReadAllText(childPath) == "authorized child",
+                        "a forged child save cannot modify the resolved file");
+                }
+                foreach (string bad in denied)
+                {
+                    command["href"] = bad;
+                    // The broker treats a denied open and a null candidate as a failed child request.
+                    PreviewRequest rejected = null;
+                    try { rejected = parent.StageChildWindow(command, () => true); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    using (rejected) Require(rejected == null, "no linked child for " + bad);
+                }
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(escape)) Directory.Delete(escape);
+            Directory.Delete(alias);
         }
     }
 
@@ -724,15 +848,115 @@ internal static partial class RequestTests
                     Require(first.CheckReplacement(worker, () => {}, () => true) == null && !Directory.Exists(rejected) &&
                         first.Original == c && File.Exists(first.RequestPath), "a draft veto leaves the old preview and removes the candidate");
                     File.Delete(a);
-                    OfferReplacement(first, worker, "navigate", "{\"revision\":2,\"direction\":\"previous\"}", "failed");
-                    Require(!first.AwaitingReplacement && File.Exists(first.RequestPath), "a vanished selection does not advance the preview");
-                    File.WriteAllText(a, "restored");
-                    using (var back = AcceptReplacement(first, worker, OfferReplacement(first, worker, "navigate",
-                        "{\"revision\":3,\"direction\":\"previous\"}", "ok")))
-                        Require(back.Original == a, "previous wraps and can retry after failure");
+                    using (var skipped = AcceptReplacement(first, worker, OfferReplacement(first, worker, "navigate",
+                        "{\"revision\":2,\"direction\":\"previous\"}", "ok", steps: 2)))
+                    {
+                        Require(skipped.Original == b, "a vanished row is skipped within the captured selection");
+                        File.Delete(c);
+                        Require(OfferReplacement(skipped, worker, "navigate", previous, "failed") == null &&
+                            !skipped.AwaitingReplacement && (string)ReadSessionFile(skipped, "request.previewreq")["body"] == "item2.txt",
+                            "when no other selection is usable the existing snapshot stays active");
+                        File.WriteAllText(a, "restored");
+                        using (var back = AcceptReplacement(skipped, worker, OfferReplacement(skipped, worker, "navigate",
+                            "{\"revision\":2,\"direction\":\"previous\"}", "ok", steps: 2)))
+                            Require(back.Original == a, "previous wraps and can retry after failure");
+                    }
                 }
             }
         }
+    }
+
+    private static void CheckLinkedNavigation(string fixture, string root, string worker)
+    {
+        string target = Directory.CreateDirectory(Path.Combine(fixture, "navigation-target")).FullName;
+        string alias = Path.Combine(fixture, "navigation-alias");
+        string folder = Directory.CreateDirectory(Path.Combine(target, "rows")).FullName;
+        string rows = Path.Combine(alias, "rows"), first = Path.Combine(rows, "item1.txt"),
+            middle = Path.Combine(rows, "item2.txt"), last = Path.Combine(rows, "item10-文档.txt");
+        string dir = Path.Combine(rows, "item4"), missing = Path.Combine(rows, "vanishes.txt");
+        string leaf = Path.Combine(folder, "item3.txt");
+        CreateJunction(alias, target);
+        try
+        {
+            Directory.CreateDirectory(dir);
+            foreach (var file in new[] { first, middle, last, missing }) File.WriteAllText(file, Path.GetFileName(file));
+            var paths = new List<string> { dir, missing };
+            if (CreateSymbolicLink(leaf, Path.Combine(folder, "item2.txt"), 2) ||
+                CreateSymbolicLink(leaf, Path.Combine(folder, "item2.txt"), 0))
+                paths.Add(Path.Combine(rows, "item3.txt"));
+            else Console.WriteLine("File symlink unavailable; skipping only the reparse leaf in linked navigation.");
+            paths.Add(last);
+            paths.Add(first);
+
+            const string next = "{\"revision\":1,\"direction\":\"next\"}", previous = "{\"revision\":1,\"direction\":\"previous\"}";
+            var selected = ShellPreviewSelection.Create(paths.ToArray(), first);
+            using (var start = PreviewRequest.Stage(first, root, explorerSelection: selected))
+            {
+                File.Delete(missing); // Disappears after capture, not before selection validation.
+                WriteSessionFile(start, "ready", "");
+                int distance = paths.Count - 1;
+                using (var forward = AcceptReplacement(start, worker, OfferReplacement(start, worker, "navigate", next, "ok", distance)))
+                {
+                    RequireLinkedNeighbor(forward, last);
+                    var position = (Dictionary<string, object>)ReadSessionFile(forward, "request.previewreq")["explorerSelection"];
+                    Require(Object.Equals(position["position"], paths.Count - 1) && Object.Equals(position["count"], paths.Count),
+                        "skipped selection rows retain their original positions");
+                    using (var back = AcceptReplacement(forward, worker, OfferReplacement(forward, worker, "navigate", previous, "ok", distance)))
+                    {
+                        RequireLinkedNeighbor(back, first);
+                        File.Delete(last);
+                        Require(OfferReplacement(back, worker, "navigate", next, "failed") == null && !back.AwaitingReplacement &&
+                            File.Exists(back.RequestPath), "no fallback to the current file or an unselected neighbor");
+                    }
+                }
+            }
+
+            File.WriteAllText(last, Path.GetFileName(last));
+            string cli = Path.Combine(Path.GetDirectoryName(worker), "FlashPeek.exe"), json;
+            if (File.Exists(cli))
+            {
+                using (var process = Process.Start(new ProcessStartInfo(cli, "--neighbors \"" + middle + "\"") {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+                }))
+                {
+                    var stdout = process.StandardOutput.ReadToEndAsync();
+                    var stderr = process.StandardError.ReadToEndAsync();
+                    Require(process.WaitForExit(5000) && process.ExitCode == 0 && stdout.Wait(1000) &&
+                        stderr.Wait(1000) && stderr.Result.Length == 0, "the native CLI launcher returns linked neighbors over stdout");
+                    json = stdout.Result;
+                }
+            }
+            else // The focused media-only build has no launcher.
+                json = new JavaScriptSerializer().Serialize(PreviewRequest.Neighbors(PreviewCli.LocalPath(middle)));
+            var neighbors = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+            Require(Object.Equals(neighbors["previous"], first) && Object.Equals(neighbors["next"], last),
+                "--neighbors returns natural-order alias paths, not resolved paths or a reparse leaf");
+            foreach (string direction in new[] { "previous", "next" })
+            using (var single = PreviewRequest.Stage(middle, root))
+            {
+                WriteSessionFile(single, "ready", "");
+                using (var neighbor = AcceptReplacement(single, worker, OfferReplacement(single, worker, "navigate",
+                    direction == "previous" ? previous : next, "ok")))
+                {
+                    RequireLinkedNeighbor(neighbor, (string)neighbors[direction]);
+                    Require(OfferReplacement(neighbor, worker, "navigate", direction == "previous" ? previous : next,
+                        "unavailable") == null, "single-file navigation skips directories and never wraps");
+                }
+            }
+        }
+        finally
+        {
+            if (File.Exists(leaf)) File.Delete(leaf);
+            Directory.Delete(alias);
+        }
+    }
+
+    private static void RequireLinkedNeighbor(PreviewRequest request, string alias)
+    {
+        var payload = ReadSessionFile(request, "request.previewreq");
+        Require(request.Original == alias && Object.Equals(payload["body"], Path.GetFileName(alias)) &&
+            Object.Equals(payload["readOnlyReason"], "directory-link") && !payload.ContainsKey("editable") &&
+            !payload.ContainsKey("saveMode"), "linked navigation stages the expected alias without granting writes");
     }
 
     private const string ArchiveMailbox = "part-archive-page";

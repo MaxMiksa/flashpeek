@@ -14,10 +14,13 @@ export function isExplorerSelection(value: unknown): value is ExplorerSelection 
 }
 
 export function matchesExplorerReplacement(from: ExplorerSelection | undefined, next: ExplorerSelection | undefined,
-    direction?: Direction) {
-  if (!from || !next) return from === next;
-  const step = direction === "next" ? 1 : direction === "previous" ? -1 : 0;
-  return next.count === from.count && next.position === (from.position - 1 + step + from.count) % from.count + 1;
+    direction?: Direction, steps = 1) {
+  if (!from || !next) return from === next && steps === 1;
+  if (next.count !== from.count) return false;
+  if (!direction) return steps === 1 && next.position === from.position;
+  if (!Number.isInteger(steps) || steps < 1 || steps >= from.count) return false;
+  const offset = direction === "next" ? steps : -steps;
+  return next.position === (from.position - 1 + offset + from.count) % from.count + 1;
 }
 
 // The field is private to the bundled Explorer broker, never a host/CLI capability.
@@ -56,13 +59,17 @@ export function canReloadDraft(draft: {value:string; status:string; pending?:unk
   return !!draft && !draft.pending && draft.status === "conflict" && draft.value === confirmed;
 }
 
-export function replacementReply(value: unknown, revision: number): {request:string} | "unavailable" | "failed" | null {
-  const reply = value as {revision?:unknown; status?:unknown; request?:unknown} | null;
+export function replacementReply(value: unknown, revision: number, explorerNavigationCount?: number):
+    {request:string; steps?:number} | "unavailable" | "failed" | null {
+  const reply = value as {revision?:unknown; status?:unknown; request?:unknown; steps?:unknown} | null;
   if (reply?.revision !== revision) return null;
-  if (reply.status === "unavailable") return "unavailable";
-  const id = reply.request;
-  return reply.status === "ok" && typeof id === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)
-    ? {request:id} : "failed";
+  const {status, request, steps} = reply;
+  if (status === "unavailable" && steps === undefined) return "unavailable";
+  if (status !== "ok" || typeof request !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(request))
+    return "failed";
+  if (steps === undefined) return {request};
+  return typeof steps === "number" && Number.isInteger(steps) && steps >= 2 &&
+    explorerNavigationCount !== undefined && steps < explorerNavigationCount ? {request, steps} : "failed";
 }
 
 // A host's syntax hint cannot override a recognized filename extension.

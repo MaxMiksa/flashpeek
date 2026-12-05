@@ -7,7 +7,8 @@ using System.Web.Script.Serialization;
 internal sealed partial class PreviewRequest
 {
     private PreviewEdit.Version? sourceVersion, noticedSourceVersion;
-    private string sourceWatchPath;
+    private PreviewLinkedFile.Identity linkedSource;
+    private string SourceWatchPath { get { return linkedSource == null ? Original : linkedSource.Path; } }
     private bool sourceUnavailable;
     private long sourceChangeRevision;
     private SourceWatch sourceWatch;
@@ -15,7 +16,7 @@ internal sealed partial class PreviewRequest
     private void StartSourceWatch(Action wake)
     {
         StopSourceWatch();
-        if (canReloadSource) sourceWatch = new SourceWatch(sourceWatchPath, wake);
+        if (canReloadSource) sourceWatch = new SourceWatch(SourceWatchPath, wake);
     }
 
     private void StopSourceWatch()
@@ -29,9 +30,9 @@ internal sealed partial class PreviewRequest
     {
         try
         {
-            if (!String.Equals(Original, sourceWatchPath, StringComparison.OrdinalIgnoreCase))
+            if (linkedSource != null)
             {
-                using (var linked = PreviewLinkedFile.TryOpen(Original))
+                using (var linked = PreviewLinkedFile.TryOpen(Original, linkedSource))
                     return linked == null ? (PreviewEdit.Version?)null : linked.Version;
             }
             using (PreviewOverview.PinParents(Original))
@@ -54,7 +55,7 @@ internal sealed partial class PreviewRequest
         if (sourceWatch == null || !Has("ready") || Finished() || !sourceWatch.Take()) return;
         var version = ReadSourceVersion();
         bool unavailable = !version.HasValue;
-        if (unavailable && !Directory.Exists(Path.GetDirectoryName(sourceWatchPath))) sourceWatch.ResetDirectory();
+        if (unavailable && !Directory.Exists(Path.GetDirectoryName(SourceWatchPath))) sourceWatch.ResetDirectory();
         var last = noticedSourceVersion ?? sourceVersion.Value;
         if (unavailable ? sourceUnavailable : !sourceUnavailable && version.Value.Equals(last)) return;
         try

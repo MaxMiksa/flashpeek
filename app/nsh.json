@@ -26,6 +26,7 @@
     "application": true,
     "audio": true,
     "clipboard": true,
+    "network": {"http":[{"scheme":"http","host":"127.0.0.1","methods":["GET"],"pathPrefix":"/flashpeek-media/"}]},
     "process": {
       "env": ["FLASHPEEK_RESIDENT", "FLASHPEEK_LAUNCH", "FLASHPEEK_LAUNCH_MONITOR", "FLASHPEEK_WARM_STANDBY_MS", "FLASHPEEK_FOCUS_RELAY", "FLASHPEEK_NESTED"],
       "execute": ["FlashPeekFocus.exe"]

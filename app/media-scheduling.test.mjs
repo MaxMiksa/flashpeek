@@ -55,6 +55,42 @@ test("the first static image has no fade; animation posters still respect reduce
   assert.match(view, /<Image src=\{props\.animated!\}\s+fadeDuration=\{0\}/);
 });
 
+test("a video with a cover waits for both the image load and the playback source", async () => {
+  const view = await readFile(new URL("./ui/MediaPreview.tsx", import.meta.url), "utf8");
+  assert.match(view, /initialCover \? "loading" : "absent"/);
+  assert.match(view, /videoSource = \(\) => isVideo && cover\(\) !== "loading" \? source\(\) : undefined/);
+  assert.match(view, /onLoad=\{coverLoaded\} onError=\{coverError\}/);
+  assert.match(view, /function afterCoverPaint\([^]*?requestAnimationFrame\(\(\) => \{\s*coverPaintFrame = requestAnimationFrame\(\(\) => \{[^]*?if \(live && !failed\(\)\) next\(\)/);
+  assert.match(view, /function coverLoaded\(\)[^]*?props\.onCoverReady\?\.\(\);\s*(?:\/\/[^\n]*\n\s*)*afterCoverPaint\(\(\) => \{ if \(cover\(\) === "loading"\) cover\.set\("shown"\)/);
+  assert.match(view, /live = false;[^]*?cancelAnimationFrame\(coverPaintFrame\)/);
+  assert.match(view, /requestPlaybackSource\([^]*?\.then\(url => \{\s*if \(!current\(\)\) return;\s*source\.set\(url\)/);
+  assert.match(view, /function releasePlayback\(\)[^]*?if \(playbackCurrent\?\.\(\)\) cancelSessionPart\(props\.request,"media-playback"\)/);
+  assert.match(view, /function fail\(\)[^]*?releasePlayback\(\)/);
+  assert.match(view, /live = false;\s*releasePlayback\(\);[^]*?disposeAudio\(\)/);
+});
+
+test("a failed cover reports the painted fallback without waiting for the playback receipt or metadata", async () => {
+  const view = await readFile(new URL("./ui/MediaPreview.tsx", import.meta.url), "utf8");
+  const coverError = /function coverError\(\) \{([^]*?)\n  \}/.exec(view)?.[1];
+  assert.ok(coverError);
+  assert.match(coverError, /if \(!source\(\) && !pending\) \{ fail\(\); return; \}/);
+  assert.match(coverError, /cover\.set\("absent"\);[^]*?afterCoverPaint\(\(\) => props\.onCoverReady\?\.\(\)\)/);
+  assert.doesNotMatch(coverError, /engineLoaded|videoDuration|\bloaded\(/);
+});
+
+test("native metadata unlocks playback after queued seek, without removing the poster or covering paused-seek pixels", async () => {
+  const view = await readFile(new URL("./ui/MediaPreview.tsx", import.meta.url), "utf8");
+  // Back to front: poster persists, transparent player draws only decoded pixels,
+  // and the exact-frame image still takes priority over native paused seeks.
+  assert.match(view, /<If when=\{cover\(\) !== "absent"\}><Image[^]*?<If when=\{videoSource\(\)\}>[^]*?<Video[^]*?<Each of=\{layerList\(\)\}/);
+  assert.match(view, /paused=\{!engineLoaded\(\) \|\| !state\(\)\.playing\}/);
+  assert.match(view, /opacity:engineLoaded\(\) \? 1 : 0[^]*?onLoad=\{event => \{[^]*?videoDuration = event\.duration;\s*if \(video\) loaded\(videoDuration\)/);
+  assert.match(view, /function videoRef\([^]*?if \(video && videoDuration !== undefined\) loaded\(videoDuration\)/);
+  assert.match(view, /let pendingSeek = initial\.time \|\| undefined/);
+  assert.match(view, /if \(!engineLoaded\(\)\) \{ pendingSeek = next\.time; return; \}/);
+  assert.match(view, /function loaded\(duration: number\)[^]*?video\?\.seek\(time\)[^]*?engineLoaded\.set\(true\)/);
+});
+
 test("still first, transparent surfaces swap only on animation load, and failures never loop", () => {
   assert.equal(imagePhase("still","enhance",false),"still");
   const warming = imagePhase("still","enhance",true);

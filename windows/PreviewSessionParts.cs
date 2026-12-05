@@ -104,16 +104,19 @@ internal sealed partial class PreviewRequest
                     if ((int)index == -1 || (int)index == -2 && lane.Operation == "pdf-thumbnail")
                     {
                         if (retain == null && (int)index == -2) RetainPdfThumbnails(new int[0]);
-                        continue;
                     }
-                    lane.Pending = new PartJob { Lane = lane, Revision = revision, Index = (int)index,
-                        Current = lane.Operation == ArchivePageOperation ? current : null };
-                    if (lane.Operation == "pdf-page")
-                        foreach (var lower in partLanes)
-                            if (lower != lane && lower.Pending != null) lower.Pending.Cancelled = true;
-                    if (runningPart != null && Array.IndexOf(partLanes, runningPart.Lane) > Array.IndexOf(partLanes, lane))
-                        runningPart.Cancelled = true;
+                    else
+                    {
+                        lane.Pending = new PartJob { Lane = lane, Revision = revision, Index = (int)index,
+                            Current = lane.Operation == ArchivePageOperation || lane.Operation == "media-playback" ? current : null };
+                        if (lane.Operation == "pdf-page")
+                            foreach (var lower in partLanes)
+                                if (lower != lane && lower.Pending != null) lower.Pending.Cancelled = true;
+                        if (runningPart != null && Array.IndexOf(partLanes, runningPart.Lane) > Array.IndexOf(partLanes, lane))
+                            runningPart.Cancelled = true;
+                    }
                 }
+                if ((int)index == -1 && lane.Operation == "media-playback") CancelMediaPlayback();
             }
         }
         lock (partsGate)
@@ -169,7 +172,7 @@ internal sealed partial class PreviewRequest
                         if (job.Index == -2) { ReleaseOfficeAssets(); return; }
                         value = RequestOfficePart(operation, job.Index, live);
                     }
-                    else if (operation == "media-playback") value = RequestMediaPart(operation, job.Index, live);
+                    else if (operation == "media-playback") value = RequestMediaPart(job.Index, live);
                     else if (operation == "sqlite-table") value = RequestSqlitePart(job.Index, live);
                     else if (operation == ArchivePageOperation) value = RequestArchivePage(job.Index, live);
                     else if (operation.StartsWith("pdf-", StringComparison.Ordinal)) value = RequestPdfPart(operation, job.Index, live);

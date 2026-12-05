@@ -13,37 +13,56 @@ internal sealed partial class PreviewRequest
 
     internal static AdjacentFiles Neighbors(string source, Func<bool> current = null, bool filesOnly = false)
     {
-        var neighbors = new AdjacentFiles();
         string parent = Path.GetDirectoryName(source);
-        string name = Path.GetFileName(source), previousName = null, nextName = null;
-        if (parent != null && IsLocalPath(source))
+        if (parent == null || !IsLocalPath(source)) return new AdjacentFiles();
+        if (PreviewEdit.IsRedirected(parent))
         {
-            using (PreviewOverview.PinParents(source))
-                foreach (var item in new DirectoryInfo(parent).EnumerateFileSystemInfos())
-                {
-                    if (current != null && !current()) return null;
-                    if ((item.Attributes & (FileAttributes.Hidden | FileAttributes.System |
-                        FileAttributes.Device | FileAttributes.ReparsePoint | Cloud)) != 0) continue;
-                    if (filesOnly && item is DirectoryInfo) continue;
-                    var ext = item.Extension.TrimStart('.').ToLowerInvariant();
-                    if (!(item is DirectoryInfo) && !TextExtensions.Contains(ext) && !TextNames.Contains(item.Name) &&
-                        !IsGraphviz(ext) &&
-                        MediaWorker.Mode(ext) == null && MediaWorker.PlaybackKind(ext) == null &&
-                        !PreviewOffice.Supports(ext) && !PreviewOverview.IsArchive(ext)) continue;
-                    int order = CompareNames(item.Name, name);
-                    if (order < 0 && (previousName == null || CompareNames(item.Name, previousName) > 0))
-                    { previousName = item.Name; neighbors.previous = item.FullName; }
-                    if (order > 0 && (nextName == null || CompareNames(item.Name, nextName) < 0))
-                    { nextName = item.Name; neighbors.next = item.FullName; }
-                }
+            using (var linked = PreviewLinkedFile.TryOpenDirectory(parent))
+            {
+                if (linked == null) throw new IOException("Directory is not available for local enumeration.");
+                return EnumerateNeighbors(source, linked.Identity.Path, current, filesOnly: true);
+            }
+        }
+        using (PreviewOverview.PinParents(source))
+            return EnumerateNeighbors(source, parent, current, filesOnly);
+    }
+
+    private static AdjacentFiles EnumerateNeighbors(string source, string directory, Func<bool> current, bool filesOnly)
+    {
+        var neighbors = new AdjacentFiles();
+        string parent = Path.GetDirectoryName(source), name = Path.GetFileName(source);
+        string previousName = null, nextName = null;
+        foreach (var item in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+        {
+            if (current != null && !current()) return null;
+            if ((item.Attributes & (FileAttributes.Hidden | FileAttributes.System |
+                FileAttributes.Device | FileAttributes.ReparsePoint | Cloud)) != 0) continue;
+            if (filesOnly && item is DirectoryInfo) continue;
+            var ext = item.Extension.TrimStart('.').ToLowerInvariant();
+            if (!(item is DirectoryInfo) && !TextExtensions.Contains(ext) && !TextNames.Contains(item.Name) &&
+                !IsGraphviz(ext) &&
+                MediaWorker.Mode(ext) == null && MediaWorker.PlaybackKind(ext) == null &&
+                !PreviewOffice.Supports(ext) && !PreviewOverview.IsArchive(ext)) continue;
+            int order = CompareNames(item.Name, name);
+            if (order < 0 && (previousName == null || CompareNames(item.Name, previousName) > 0))
+            { previousName = item.Name; neighbors.previous = Path.Combine(parent, item.Name); }
+            if (order > 0 && (nextName == null || CompareNames(item.Name, nextName) < 0))
+            { nextName = item.Name; neighbors.next = Path.Combine(parent, item.Name); }
         }
         return neighbors;
     }
 
-    private AdjacentFiles FindAdjacent(Func<bool> current)
+    private AdjacentFiles FindAdjacent(Func<bool> current, PreviewLinkedFile.DirectoryLease linked)
     {
+        string parent = Path.GetDirectoryName(Original);
+        if (parent == null) return new AdjacentFiles();
         var clock = Stopwatch.StartNew();
-        try { return Neighbors(Original, () => current() && clock.ElapsedMilliseconds < 200, filesOnly: true); }
+        try
+        {
+            using (linked == null ? PreviewOverview.PinParents(Original) : null)
+                return EnumerateNeighbors(Original, linked == null ? parent : linked.Identity.Path,
+                    () => current() && clock.ElapsedMilliseconds < 200, filesOnly: true);
+        }
         catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }
     }

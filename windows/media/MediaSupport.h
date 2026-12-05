@@ -113,7 +113,7 @@ HANDLE openLocalDisk(const wchar_t* path, ULONGLONG& length, bool sequential = f
 HANDLE startLimits(SIZE_T memory, DWORD milliseconds = 5000);
 void stagePlayback(const wchar_t* source, const wchar_t* output, BYTE* digest = nullptr);
 void limitMemory(HANDLE job, SIZE_T bytes);
-void publish(IStream* bytes, const wchar_t* output);
+void publish(IStream* bytes, const wchar_t* output, const std::function<void()>& beforeCommit = {});
 ComPtr<IWICBitmapSource> jpegReduced(IWICImagingFactory* wic, IWICBitmapFrameDecode* frame, Size full, Size target);
 bool extendedMode(std::wstring_view mode);
 DecodedRaster decodeExtended(IWICImagingFactory* wic, IStream* source, ULONGLONG length, std::wstring_view mode);

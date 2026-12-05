@@ -29,7 +29,7 @@ internal sealed partial class PreviewRequest : IDisposable
         "reload.json", "reload.tmp", "reload-result.json", "reload-result.tmp",
         "source-change-result.json", "source-change-result.tmp",
         "text-chunk.json", "text-chunk.tmp", "text-chunk-result.json", "text-chunk-result.tmp",
-        "video-frame.json", "video-frame.tmp", "video-frame-result.json", "video-frame-result.tmp",
+        "video-frame.json", "video-frame.tmp", FrameWork, "video-frame-result.json", "video-frame-result.tmp",
         "pinned", "pinned.tmp", "isolated", "office-image-input.tmp", "office-image-output.tmp" };
     internal const FileAttributes Cloud = FileAttributes.Offline | (FileAttributes)0x00440000; // RecallOnOpen / RecallOnDataAccess
     private const FileAttributes NonFile = FileAttributes.Directory | FileAttributes.Device;
@@ -90,13 +90,28 @@ internal sealed partial class PreviewRequest : IDisposable
         PreviewImages cache = null, WaitHandle[] cancellationSignals = null,
         bool readOnly = false, string language = null, bool strictAccess = false, bool cliActions = false,
         string preferencesPath = null, string archiveName = null, bool sessionParts = false,
-        ShellPreviewSelection explorerSelection = null, bool switchingSelection = false, string expectedLinkedPath = null)
+        ShellPreviewSelection explorerSelection = null, bool switchingSelection = false,
+        PreviewLinkedFile.Identity expectedLinkedSource = null, PreviewLinkedFile.DirectoryIdentity linkedScope = null)
     {
         current = current ?? (() => true);
         if (!current() || !IsLocalPath(source)) return null;
+        bool knownLink = expectedLinkedSource != null || linkedScope != null;
+        using (var linked = knownLink ? PreviewLinkedFile.TryOpen(source, expectedLinkedSource, linkedScope) : null)
+        {
+            if (knownLink && linked == null) return null;
+            return StageCore(source, root, worker, current, begin, publish, cache, cancellationSignals, readOnly, language,
+                strictAccess, cliActions, preferencesPath, archiveName, sessionParts, explorerSelection, switchingSelection, linked);
+        }
+    }
+
+    private static PreviewRequest StageCore(string source, string root, string worker, Func<bool> current,
+        Action<PreviewRequest> begin, Func<bool> publish, PreviewImages cache, WaitHandle[] cancellationSignals,
+        bool readOnly, string language, bool strictAccess, bool cliActions, string preferencesPath, string archiveName,
+        bool sessionParts, ShellPreviewSelection explorerSelection, bool switchingSelection, PreviewLinkedFile linkedInput)
+    {
         FileAttributes initial = 0;
         bool inaccessible = false;
-        try { initial = File.GetAttributes(source); }
+        try { initial = linkedInput == null ? File.GetAttributes(source) : linkedInput.Version.Attributes; }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
         catch (IOException) { if (strictAccess) throw; inaccessible = true; }
@@ -104,6 +119,7 @@ internal sealed partial class PreviewRequest : IDisposable
         bool folder = (initial & FileAttributes.Directory) != 0;
         if (explorerSelection != null && (folder || archiveName != null || explorerSelection.Count < 2 ||
             explorerSelection.IndexOf(source) < 0)) return null;
+        if (switchingSelection && (inaccessible || (initial & (Cloud | NonFile | FileAttributes.ReparsePoint)) != 0)) return null;
         if (folder && source.Length > 3) source = source.TrimEnd('\\');
         root = root ?? EnsureRoot();
         var request = NewRequest(root, source, Metadata(source, language));
@@ -150,8 +166,7 @@ internal sealed partial class PreviewRequest : IDisposable
                 bool readOnlyLane = mode != null || archive || office || sqlite || notebook || graphviz || playback != null;
                 bool unsupported = !readOnlyLane && !TextExtensions.Contains(ext) && !TextNames.Contains(name);
                 const FileAttributes unsafeLeaf = FileAttributes.Device | FileAttributes.ReparsePoint;
-                bool redirected = (attributes & (Cloud | unsafeLeaf)) == 0 && PreviewEdit.IsRedirected(source);
-                if (expectedLinkedPath != null && (!redirected || folder)) return null;
+                bool redirected = linkedInput != null || (attributes & (Cloud | unsafeLeaf)) == 0 && PreviewEdit.IsRedirected(source);
                 if ((attributes & Cloud) != 0) failure = "cloud-only";
                 else if ((attributes & unsafeLeaf) != 0 || (folder && redirected)) failure = "file-unavailable";
                 else if (folder)
@@ -172,16 +187,13 @@ internal sealed partial class PreviewRequest : IDisposable
                     bool permitEdit = !redirected && !readOnly && editMode != null;
                     bool writable = false;
                     using (var pins = redirected ? null : PreviewOverview.PinParents(source))
-                    using (var linked = redirected ? PreviewLinkedFile.TryOpen(source) : null)
+                    using (var discovered = redirected && linkedInput == null ? PreviewLinkedFile.TryOpen(source) : null)
                     using (var direct = redirected ? null :
                         readOnlyLane ? PreviewLinkedFile.OpenLocal(source, FileAccess.Read, FileShare.Read) :
                             PreviewEdit.OpenText(source, permitEdit, out writable))
                     {
                         if (!current()) return null;
-                        // Authorize the exact pinned handle used below, not a preflight open
-                        // of the alias: even an intermediate junction can be retargeted.
-                        if (expectedLinkedPath != null && (linked == null ||
-                            !String.Equals(linked.ResolvedPath, expectedLinkedPath, StringComparison.Ordinal))) return null;
+                        var linked = linkedInput ?? discovered;
                         var stream = linked != null ? linked.Stream : direct;
                         string decoderPath = linked != null ? linked.ResolvedPath : source;
                         var version = linked != null ? linked.Version : default(PreviewEdit.Version);
@@ -192,7 +204,7 @@ internal sealed partial class PreviewRequest : IDisposable
                             if (archiveName == null)
                             {
                                 request.sourceVersion = version;
-                                request.sourceWatchPath = decoderPath;
+                                request.linkedSource = linked == null ? null : linked.Source;
                             }
                             if (linked != null)
                             {
@@ -216,13 +228,11 @@ internal sealed partial class PreviewRequest : IDisposable
                             }
                         }
                         else if (sqlite)
-                            failure = request.StageSqlite(stream, decoderPath,
-                                linked == null ? null : linked.ResolvedPath, version, data, current);
+                            failure = request.StageSqlite(stream, decoderPath, version, data, current);
                         else if (archive)
                         {
                             readingCatalog = !zip;
-                            failure = request.StageArchive(stream, decoderPath, linked != null ? linked.ResolvedPath : null,
-                                ext, worker, version, data, current, archiveName != null);
+                            failure = request.StageArchive(stream, decoderPath, ext, worker, version, data, current, archiveName != null);
                         }
                         else if (office)
                         {
@@ -235,8 +245,7 @@ internal sealed partial class PreviewRequest : IDisposable
                             {
                                 string lane = ext == "pptx" ? "office-slide" : ext == "xlsx" ? "office-sheet" : "office-doc";
                                 request.officePart = new OfficePartSession { Ext = ext, Lane = lane, Count = first.Names.Count,
-                                    Worker = worker, LinkedPath = linked == null ? null : linked.ResolvedPath,
-                                    Version = version, Zh = (bool)data["zh"], Catalog = first.Catalog };
+                                    Worker = worker, Version = version, Zh = (bool)data["zh"], Catalog = first.Catalog };
                                 data["officeParts"] = new { kind = ext, names = first.Names.ToArray(), count = first.Names.Count, more = first.More };
                                 request.OfferSessionParts(data, "office", new[] { lane });
                             }
@@ -257,7 +266,6 @@ internal sealed partial class PreviewRequest : IDisposable
                                 bool textAvailable = worker != null && File.Exists(worker);
                                 if (textAvailable) { data["pdfText"] = true; data["pdfTextPage"] = true; }
                                 request.pdf = new PdfSession { Worker = textAvailable ? worker : null, Version = version,
-                                    LinkedPath = linked != null ? linked.ResolvedPath : null,
                                     Cache = cache, OwnsCache = ownsCache, Count = (int)data["pageCount"] };
                                 ownsCache = false;
                             }
@@ -267,7 +275,6 @@ internal sealed partial class PreviewRequest : IDisposable
                             failure = request.ReadText(stream, version.Length, source, ext,
                                 editMode, readOnly, writable, redirected,
                                 version, data, out request.edit, out request.textPaging) ? null : "invalid-text";
-                            if (request.textPaging != null && linked != null) request.textPaging.LinkedPath = linked.ResolvedPath;
                         }
                         if (safe && cliActions && !redirected && PreviewCli.CanOpenDefault(ext))
                         {
@@ -304,7 +311,7 @@ internal sealed partial class PreviewRequest : IDisposable
                     failure == "font-preview-disabled" || failure == "raw-preview-unavailable"
                     ? "unsupported" : failure == "too-large" || failure == "too-many-pixels" || failure == "cloud-only" ||
                     failure.EndsWith("-limit", StringComparison.Ordinal) ? "limit" : "failed";
-                if (switchingSelection && failureKind == "failed") return null;
+                if (switchingSelection) return null;
                 if (!folder && (long)request.metadata["size"] == 0)
                 {
                     // For notices without a validated handle (including cloud
@@ -355,11 +362,7 @@ internal sealed partial class PreviewRequest : IDisposable
         var key = new PreviewImages.Key(version, mode == "pdf" ? "pdf:1" : mode);
         image = mode == "font" ? null : cache.Find(root, key, data);
         var animation = (mode == "gif" || mode == "webp") && !data.ContainsKey("stillOnly") ? ProbeAnimation(source, mode) : null;
-        if (animation != null)
-        {
-            animation.Version = version;
-            animation.LinkedPath = String.Equals(decoderPath, Original, StringComparison.OrdinalIgnoreCase) ? null : decoderPath;
-        }
+        if (animation != null) animation.Version = version;
         if (image != null)
         {
             data["image"] = image.Name;
@@ -414,7 +417,7 @@ internal sealed partial class PreviewRequest : IDisposable
 
     private sealed class AnimationSource
     {
-        internal string Mode, LinkedPath;
+        internal string Mode;
         internal uint Width, Height;
         internal PreviewEdit.Version Version;
     }
@@ -472,7 +475,7 @@ internal sealed partial class PreviewRequest : IDisposable
                 try
                 {
                     string path;
-                    using (var snapshot = OpenSnapshot(animation.Version, animation.LinkedPath, out path))
+                    using (var snapshot = OpenSnapshot(animation.Version, out path))
                     {
                         var linked = snapshot as PreviewLinkedFile;
                         var stream = linked == null ? (FileStream)snapshot : linked.Stream;
@@ -1179,7 +1182,7 @@ internal sealed partial class PreviewRequest : IDisposable
         if (archiveSession != null && archiveSession.RetiredPrefix != null) File.Delete(archiveSession.RetiredPrefix);
         for (int page = 2; page <= folderPageCount + 1; ++page)
             File.Delete(Path.Combine(directory, FolderPagePrefix + page + ".json"));
-        if (videoFrame != null || Original == null)
+        if (videoFrame != null || Original == null || partLanes != null && partLanes[0].Operation == "media-playback")
             foreach (var item in Directory.EnumerateFiles(directory, "video-frame-*.jpg"))
                 if (System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(item),
                     @"\Avideo-frame-[0-9a-f]{32}\.jpg\z")) File.Delete(item);

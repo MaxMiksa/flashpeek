@@ -25,19 +25,32 @@ export function partOffer(value:unknown, request:string, kind?:string):PartOffer
 }
 
 type Lane = {revision:number; writing:Promise<void>; waiting:boolean};
-type Lease = {request:string; offer:PartOffer; lanes:Map<PartOperation,Lane>; thumbnails:Set<number>};
+type Lease = {request:string; offer:PartOffer; lanes:Map<PartOperation,Lane>; thumbnails:Set<number>; mediaReleased?:true};
 let active:Lease | undefined;
 export function activateSessionParts(request?:string, offer?:PartOffer) {
   if (!active && (!request || !offer)) return;
   const old = active, archive = old?.lanes.get("archive-page");
+  if (old?.offer.kind === "media" && offer?.kind === "media" && old.request === request &&
+      old.offer.session === offer.session && old.offer.generation === offer.generation) return;
   // Send the cancellation even when the renderer has already switched leases.
   // The terminal marker independently stops brokers that close before it lands.
   if (old && old.request !== request && archive?.waiting)
     cancelArchivePart(old, archive);
-  active = request && offer ? {request, offer, lanes:new Map(),thumbnails:new Set()} : undefined;
+  if (old?.offer.kind === "media") releaseMediaPlayback(old);
+  const next: Lease | undefined = request && offer ? {request, offer, lanes:new Map(), thumbnails:new Set()} : undefined;
+  if (next?.offer.kind === "media" && old?.offer.kind === "media" && next.request === old.request) {
+    // A new generation using the same mailbox cannot race the old release's
+    // temporary file or have its command overwritten by that release.
+    laneFor(next,"media-playback").writing = laneFor(old,"media-playback").writing;
+  }
+  active = next;
   notifyRequestChange();
 }
 export function hasSessionParts(request:string) { return active?.request === request; }
+export function mediaPlaybackCurrent(request:string) {
+  const lease = active;
+  return () => !!lease && lease === active && lease.request === request && lease.offer.kind === "media" && !lease.mediaReleased;
+}
 function laneFor(lease:Lease, op:PartOperation) {
   let lane = lease.lanes.get(op);
   if (!lane) { lane = {revision:0,writing:Promise.resolve(),waiting:false}; lease.lanes.set(op,lane); }
@@ -47,7 +60,8 @@ function laneFor(lease:Lease, op:PartOperation) {
 // Each lane has a fixed, allowlisted mailbox. Serialize only its atomic writes,
 // never its work/reply: a new revision can overtake an in-flight render.
 function post(lease:Lease, op:PartOperation, index:number, lane:Lane, revision:number, retiring = false) {
-  const current = () => (active === lease || retiring && active?.request !== lease.request) && lane.revision === revision;
+  const current = () => lane.revision === revision && (active === lease || retiring && (active?.request !== lease.request ||
+    op === "media-playback" && active.offer.generation !== lease.offer.generation));
   const write = lane.writing.then(async () => {
     if (!current()) return;
     const dir = dirname(lease.request), base = "part-" + op, tmp = join(dir,base + ".tmp");
@@ -68,10 +82,28 @@ function cancelArchivePart(lease:Lease, lane:Lane) {
   void post(lease,"archive-page",-1,lane,++lane.revision,true).catch(() => {});
 }
 
+function releaseMediaPlayback(lease:Lease) {
+  if (lease.mediaReleased) return;
+  lease.mediaReleased = true;
+  const lane = laneFor(lease,"media-playback");
+  lane.waiting = false;
+  // Unlike a page render, the source remains pinned after the receipt is read.
+  // This command is terminal for the generation, not a retryable cancellation.
+  void post(lease,"media-playback",-1,lane,++lane.revision,true).catch(() => {});
+}
+
 export function cancelSessionPart(request:string, operation:string) {
   const lease = active, op = operation as PartOperation;
-  const lane = lease?.lanes.get(op);
-  if (!lease || lease.request !== request || !lane?.waiting) return;
+  if (!lease || lease.request !== request) return;
+  if (op === "media-playback") {
+    if (lease.offer.kind === "media" && !lease.mediaReleased) {
+      releaseMediaPlayback(lease);
+      notifyRequestChange();
+    }
+    return;
+  }
+  const lane = lease.lanes.get(op);
+  if (!lane?.waiting) return;
   if (op === "archive-page") {
     cancelArchivePart(lease,lane);
     notifyRequestChange();
@@ -98,6 +130,7 @@ export function releaseSessionPart(request:string, op:"pdf-thumbnail" | OfficeOp
 export async function requestSessionPart(request:string, op:PartOperation, index:number):Promise<unknown> {
   const lease = active;
   if (!lease || lease.request !== request || !Object.prototype.hasOwnProperty.call(limits,op) ||
+      op === "media-playback" && lease.mediaReleased ||
       !op.startsWith(lease.offer.kind + "-") || !Number.isSafeInteger(index) || index < 0 || index > 0x7fffffff)
     throw Error("Unavailable session part");
   if (op === "pdf-page") {

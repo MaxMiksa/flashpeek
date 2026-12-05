@@ -1,15 +1,15 @@
-import { AudioPlayer, Image, Text, Video, View, effect, keymap, signal } from "nsh";
+import { AudioPlayer, Image, Text, Video, View, computed, effect, keymap, signal } from "nsh";
 import type { VideoRef } from "nsh/types";
 import { videoSeekTarget } from "../preview-interaction";
 import { Slider } from "nsh/base";
-import { adjacentFrame, byteLabel, control, mediaTime, parseVideoFrame, transport, validPixels,
+import { adjacentFrame, byteLabel, control, mediaTime, transport, validPixels,
   type Playback, type TransportEvent, type VideoFrame } from "../preview-content";
-import { lstat } from "fs/promises";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
-import { requestOperation } from "../request-files";
-import { cancelSessionPart } from "../session-parts";
+import { cancelSessionPart, mediaPlaybackCurrent } from "../session-parts";
 import { requestPlaybackSource } from "./media-playback-part";
+import { pausedVideoFrames, videoFrameLane } from "./video-frame-preview";
+import { videoHandoffProgressMs, videoPlaybackHandoff } from "./video-playback-handoff";
 import { noticeReason } from "../preview-notice";
 import { ChromeTextButton, ChromeButton, Icon, PreviewStatus } from "./PreviewChrome";
 import { chrome, radius, space, type } from "./preview-theme";
@@ -43,22 +43,75 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
   const initialCover = props.media.cover === true;
   const source = signal(props.src);
   const pending = props.playbackPending === true;
-  const ready = signal(initialCover && !pending), failed = signal(false), nativeVideo = signal(!initialCover);
-  const frame = signal<VideoFrame | undefined>(undefined), busy = signal(false);
-  const seekFrame = signal<VideoFrame | undefined>(undefined);
-  const visibleFrame = () => frame() ?? seekFrame();
-  let revision = 0, playIntent = 0;
+  const playbackCurrent = pending ? mediaPlaybackCurrent(props.request) : undefined;
+  const ready = signal(initialCover && !pending), failed = signal(false), engineLoaded = signal(false);
+  const cover = signal<"loading" | "shown" | "absent">(initialCover ? "loading" : "absent");
   const zh = props.zh, isVideo = props.media.kind === "video";
+  const frameEnabled = isVideo && props.frameEnabled === true;
+  const durationMs = props.media.durationMs;
+  const frameLayers = signal<{shown?:VideoFrame; loading?:VideoFrame}>({});
+  const layerList = () => [frameLayers().shown,frameLayers().loading].filter((f): f is VideoFrame => !!f);
+  const exactAt = signal<{frame:VideoFrame; stepped:boolean} | undefined>(undefined), busy = signal(false);
+  const handingOff = signal(false);
+  const sliderFocused = signal(false);
+  const videoSource = () => isVideo && cover() !== "loading" ? source() : undefined;
   let audio: AudioPlayer | undefined, video: VideoRef | undefined, live = true;
+  let videoDuration: number | undefined;
   let unsub: (() => void)[] = [];
-  let pendingSeek = initial.time || undefined, engineLoaded = false;
-  let pendingSeekFrame: {positionMs:number; intent:number} | undefined;
-  let timer = initialCover || pending ? undefined : setTimeout(fail, isVideo ? 5000 : 1800);
-  function startVideo() {
-    if (source() && !nativeVideo()) {
-      timer = setTimeout(fail,5000);
-      nativeVideo.set(true);
+  let pendingSeek = initial.time || undefined;
+  let coverPaintFrame: number | undefined;
+  let audioTimer = isVideo || pending ? undefined : setTimeout(fail,1800);
+  const handoff = videoPlaybackHandoff({now:() => performance.now(), after:setTimeout, clear:clearTimeout,
+    paint:requestAnimationFrame, cancelPaint:cancelAnimationFrame}, result => {
+    handingOff.set(false);
+    if (!live || failed() || !state().playing || state().scrubbing !== null) return;
+    if ("time" in result) {
+      frameLayers.set({});
+      dispatch({type:"progress",value:result.time});
+    } else {
+      // Do not reveal a stale/empty native texture or let the clock drift
+      // behind the retained still. The next Play retries this position.
+      pendingSeek = state().time;
+      dispatch({type:"toggle"});
+      props.onFeedback(zh ? "视频未能开始播放，请重试。" : "Video didn’t start. Try again.");
     }
+  });
+  const frameActions = frameEnabled ? pausedVideoFrames(durationMs,videoFrameLane(props.request,durationMs),{
+    busy:busy.set,
+    boundary:direction => props.onFeedback(direction === -1 ? (zh ? "已是第一帧" : "First frame") :
+      (zh ? "已是最后一帧" : "Last frame")),
+    error:kind => props.onFeedback(kind === "copy" ? (zh ? "无法复制当前帧" : "Couldn’t copy frame") :
+      (zh ? "无法显示相邻帧" : "Couldn’t display adjacent frame")),
+    show:showExactFrame,
+  }) : undefined;
+  effect(() => {
+    if (!videoSource() || engineLoaded() || failed()) return;
+    const timeout = setTimeout(fail,5000);
+    return () => clearTimeout(timeout);
+  });
+  function afterCoverPaint(next: () => void) {
+    if (coverPaintFrame !== undefined) cancelAnimationFrame(coverPaintFrame);
+    coverPaintFrame = requestAnimationFrame(() => {
+      coverPaintFrame = requestAnimationFrame(() => {
+        coverPaintFrame = undefined;
+        if (live && !failed()) next();
+      });
+    });
+  }
+  function coverLoaded() {
+    if (!live || failed() || cover() !== "loading" || coverPaintFrame !== undefined) return;
+    props.onCoverReady?.();
+    // Give the cover a paint before initializing Media Foundation, even when
+    // the source was already staged by the time the image loaded.
+    afterCoverPaint(() => { if (cover() === "loading") cover.set("shown"); });
+  }
+  function coverError() {
+    if (!live || failed() || cover() !== "loading") return;
+    if (!source() && !pending) { fail(); return; }
+    cover.set("absent");
+    // The broker can wait for the ready marker before making the stream
+    // available. Present the fallback without waiting for player metadata.
+    afterCoverPaint(() => props.onCoverReady?.());
   }
 
   function dispatch(event: TransportEvent) {
@@ -74,154 +127,171 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
     unsub = [];
     player.dispose();
   }
+  function releasePlayback() {
+    if (playbackCurrent?.()) cancelSessionPart(props.request,"media-playback");
+  }
   function fail() {
-    if (!live) return;
-    if (pending) cancelSessionPart(props.request,"media-playback");
-    clearTimeout(timer);
+    if (!live || failed()) return;
+    releasePlayback();
+    stopHandoff();
+    frameActions?.reset();
+    clearTimeout(audioTimer);
     disposeAudio();
     failed.set(true); // Unmounts the native video view and shuts its engine down.
     if (initialCover) requestAnimationFrame(() => { if (live) props.onCoverReady?.(); });
-    playIntent++;
     props.onActionFocus(false);
   }
   function loaded(duration: number) {
-    if (!live || failed()) return;
-    clearTimeout(timer);
-    engineLoaded = true;
+    if (!live || failed() || engineLoaded()) return;
+    clearTimeout(audioTimer);
     dispatch({type:"duration",value:duration});
     ready.set(true);
-    if (initialCover) props.onCoverReady?.();
-    if (pendingSeek !== undefined) {
-      const target = pendingSeek;
+    const target = pendingSeek;
+    if (target !== undefined) {
       pendingSeek = undefined;
       try {
-        const time = dispatch({type:"seek",value:target}).time;
-        if (isVideo) video?.seek(time);
-        else audio?.seek(time);
-      } catch { fail(); }
+        const time = Math.min(state().duration,target);
+        if (isVideo) {
+          if (state().playing && state().scrubbing === null) startHandoff(time);
+          video?.seek(time);
+        } else audio?.seek(time);
+      } catch { fail(); return; }
     }
+    engineLoaded.set(true);
+  }
+  function videoRef(value: VideoRef | undefined) {
+    // Do not consume the queued seek until both metadata and the ref exist.
+    video = value;
+    if (video && videoDuration !== undefined) loaded(videoDuration);
   }
   function progress(currentTime: number, duration: number) {
-    if (!live || failed() || !state().playing) return;
+    if (!live || failed() || !engineLoaded() || !state().playing) return;
+    if (isVideo) {
+      if (state().scrubbing !== null) return;
+      if (handingOff()) { handoff.progress(currentTime); return; }
+      if (currentTime < state().time) return;
+    }
     if (state().duration !== duration) dispatch({type:"duration",value:duration});
     dispatch({type:"progress",value:currentTime});
   }
-  function ended() { if (live && !failed()) dispatch({type:"ended"}); }
-  function seek(seconds: number, stepped?:VideoFrame, preview = true) {
-    if (!live || !ready() || !Number.isFinite(seconds)) return;
-    playIntent++;
-    pendingSeekFrame = undefined;
-    seekFrame.set(undefined);
-    frame.set(stepped);
+  function ended() {
+    if (!live || failed() || !engineLoaded()) return;
+    if (isVideo && (!state().playing || !handoff.acceptsEnd(state().duration))) return;
+    stopHandoff();
+    dispatch({type:"ended"});
+  }
+  function startHandoff(target:number) { handoff.start(target); handingOff.set(true); }
+  function stopHandoff() { handoff.cancel(); handingOff.set(false); }
+  function discardUnshownFrame() {
+    const {shown,loading} = frameLayers();
+    if (loading) frameLayers.set({shown});
+    exactAt.set(undefined);
+  }
+  function scrub(seconds:number) {
+    if (!live || failed() || !ready() || !Number.isFinite(seconds)) return;
+    if (isVideo && state().scrubbing === null) {
+      stopHandoff();
+      discardUnshownFrame();
+      frameActions?.reset(true);
+    }
+    dispatch({type:"scrub",value:seconds});
+  }
+  function seek(seconds:number) {
+    if (!live || failed() || !ready() || !Number.isFinite(seconds)) return;
+    if (isVideo) {
+      stopHandoff();
+      discardUnshownFrame();
+    }
     const next = dispatch({type:"seek",value:seconds});
     try {
-      if (isVideo && !engineLoaded) { pendingSeek = next.time; if (!stepped) startVideo(); }
-      else if (isVideo) video?.seek(next.time);
-      else audio?.seek(next.time);
-    }
-    catch { fail(); return; }
-    if (preview && frameEnabled && !stepped && !next.playing) {
-      // The Windows player seeks while paused but may not repaint until Play.
-      // Use the existing exact-frame lane for pixels, not a brief autoplay.
-      pendingSeekFrame = {positionMs:currentMs(), intent:playIntent};
-      void paintPausedSeek();
-    }
+      if (!isVideo) { audio?.seek(next.time); return; }
+      if (frameActions && !next.playing) {
+        // Don't issue a native seek per paused frame. The overlay is the
+        // preview; resume seeks once, to the latest committed position.
+        pendingSeek = next.time;
+        frameActions.seek(currentMs());
+        return;
+      }
+      if (!engineLoaded()) { pendingSeek = next.time; return; }
+      pendingSeek = undefined;
+      if (next.playing) startHandoff(next.time);
+      video?.seek(next.time);
+    } catch { fail(); }
   }
   function togglePlay() {
     if (!live || !ready() || failed()) return;
-    const replay = state().ended;
-    if (replay) seek(0, undefined, false);
-    playIntent++;
-    pendingSeekFrame = undefined;
-    seekFrame.set(undefined);
-    frame.set(undefined);
-    const next = dispatch({type:"toggle"});
-    if (isVideo && next.playing) startVideo();
     try {
-      if (next.playing) void audio?.play().catch(() => { if (live && state().playing) fail(); });
-      else audio?.pause();
+      const previous = state();
+      if (!isVideo) {
+        if (previous.ended) seek(0);
+        if (dispatch({type:"toggle"}).playing) void audio?.play().catch(() => { if (live && state().playing) fail(); });
+        else audio?.pause();
+        return;
+      }
+      if (previous.playing) {
+        if (handingOff()) pendingSeek = previous.time;
+        stopHandoff();
+      } else {
+        frameActions?.reset(true);
+        discardUnshownFrame();
+        const target = previous.scrubbing ?? (previous.ended ? 0 : undefined);
+        if (target !== undefined) pendingSeek = dispatch({type:"seek",value:target}).time;
+        if (engineLoaded() && (pendingSeek !== undefined || frameLayers().shown)) {
+          startHandoff(state().time);
+          if (pendingSeek !== undefined) video?.seek(pendingSeek);
+          pendingSeek = undefined;
+        }
+      }
+      dispatch({type:"toggle"});
     } catch { fail(); }
   }
 
-  const frameEnabled = isVideo && props.frameEnabled === true;
-  const canStep = () => frameEnabled && ready() && !failed() && !state().playing && !busy() && state().scrubbing === null;
-  const durationMs = props.media.durationMs;
+  const canStep = computed(() => frameEnabled && ready() && !failed() && !state().playing && state().scrubbing === null);
+  const canCopy = () => canStep() && !busy();
   const currentMs = () => Math.max(0, Math.min(durationMs, Math.floor(state().time * 1000)));
-  const stepTarget = (direction:-1 | 1) => adjacentFrame(currentMs(),durationMs,direction,visibleFrame());
+  const stepTarget = (direction:-1 | 1) => adjacentFrame(currentMs(),durationMs,direction,exactAt()?.frame);
+  const stepFraction = () => {
+    const exact = exactAt();
+    return exact?.stepped ? "." + String(Math.floor(exact.frame.frameTime100ns / 10_000) % 1000).padStart(3,"0") : "";
+  };
+  function stepFrame(direction:-1 | 1) { if (canStep()) frameActions?.step(currentMs(),direction); }
+  function copyFrame() { if (canCopy()) frameActions?.copy(currentMs()); }
 
-  async function fetchFrame(positionMs:number, current:() => boolean, clipboard = false) {
-    const next = ++revision;
-    const reply = await requestOperation(props.request,"video-frame",
-      clipboard ? {revision:next,positionMs,copyToClipboard:true} : {revision:next,positionMs},
-      value => parseVideoFrame(value,next,positionMs,durationMs,clipboard), current);
-    if (reply === "failed" || !current()) throw Error("Video frame unavailable");
-    const info = await lstat(join(dirname(props.request),reply.asset));
-    if (!info.isFile() || !info.size || info.size > 12 * 1024 * 1024 || !current()) throw Error("Invalid video frame");
-    return reply;
-  }
-
-  async function paintPausedSeek() {
-    if (busy() || !pendingSeekFrame) return;
-    busy.set(true);
-    const current = () => live && !failed();
-    try {
-      while (current() && pendingSeekFrame) {
-        const {positionMs,intent} = pendingSeekFrame;
-        pendingSeekFrame = undefined;
-        try {
-          // Let the current mailbox operation finish before submitting the
-          // newest seek; discard its pixels if the transport has moved on.
-          const reply = await fetchFrame(positionMs,current);
-          if (current() && playIntent === intent && !state().playing) seekFrame.set(reply);
-        } catch { /* The native seek still takes effect on resume. */ }
-      }
-    } finally { if (live) busy.set(false); }
-  }
-
-  async function videoFrame(direction:-1 | 0 | 1) {
-    if (!canStep()) return;
-    const copying = direction === 0, intent = playIntent;
-    const liveRequest = () => live && !failed();
-    const current = () => liveRequest() && playIntent === intent && !state().playing;
-    const position = currentMs();
-    busy.set(true);
-    try {
-      if (copying) {
-        const reply = await fetchFrame(visibleFrame()?.positionMs ?? position, liveRequest, true);
-        if (!current()) return;
-        // Keep the raster mounted (and its lease fresh) even when only copying.
-        if (frame()) frame.set(reply);
-        else if (seekFrame()) seekFrame.set(reply);
-        props.onFeedback(reply.clipboardStatus === "ok" ? (zh ? "已复制当前帧" : "Frame copied") :
-          reply.clipboardStatus === "busy" ? (zh ? "剪贴板正忙，请重试。" : "Clipboard busy. Try again.") :
-          (zh ? "无法复制当前帧" : "Couldn’t copy frame"));
-      } else {
-        const reference = visibleFrame() ?? await fetchFrame(position,liveRequest);
-        if (!current()) return;
-        const target = adjacentFrame(position,durationMs,direction,reference);
-        if (target === null) {
-          props.onFeedback(direction === -1 ? (zh ? "已是第一帧" : "First frame") : (zh ? "已是最后一帧" : "Last frame"));
-          return;
-        }
-        const reply = await fetchFrame(target,liveRequest);
-        if (current()) seek(reply.frameTime100ns / 10_000_000, reply);
-      }
-    } catch {
-      if (current()) props.onFeedback(copying ? (zh ? "无法复制当前帧" : "Couldn’t copy frame") :
-        (zh ? "无法显示相邻帧" : "Couldn’t display adjacent frame"));
-    } finally {
-      if (live) {
-        busy.set(false);
-        void paintPausedSeek();
-      }
+  function showExactFrame(reply:VideoFrame, kind:"seek" | "step" | "copy") {
+    if (!live || !canStep()) return;
+    if (kind === "copy") {
+      props.onFeedback(reply.clipboardStatus === "ok" ? (zh ? "已复制当前帧" : "Frame copied") :
+        reply.clipboardStatus === "busy" ? (zh ? "剪贴板正忙，请重试。" : "Clipboard busy. Try again.") :
+        (zh ? "无法复制当前帧" : "Couldn’t copy frame"));
+      if (exactAt()?.frame.frameTime100ns !== reply.frameTime100ns) return;
+    } else {
+      exactAt.set({frame:reply,stepped:kind === "step"});
+      if (kind === "step") pendingSeek = dispatch({type:"seek",value:reply.frameTime100ns / 10_000_000}).time;
     }
+    // Windows clears an Image's bitmap on a src change. Load at most one
+    // replacement underneath the visible still, then swap without a gap.
+    frameLayers.set({shown:frameLayers().shown,loading:reply});
+  }
+  function imageLoaded(sample:VideoFrame) {
+    if (live && frameLayers().loading === sample) frameLayers.set({shown:sample});
+  }
+  function imageFailed(sample:VideoFrame) {
+    if (live && frameLayers().loading === sample) frameLayers.set({shown:frameLayers().shown});
   }
 
   effect(() => {
-    if (!canStep() || !props.keyboard()) return;
-    return keymap.bind({"mod+c":() => void videoFrame(0)},
-      {when:"always",overFocused:true});
+    if (!canCopy() || !props.keyboard()) return;
+    return keymap.bind({"mod+c":copyFrame},{when:"notEditing",overFocused:true});
   });
+  effect(() => canStep() && props.keyboard() ? keymap.bind({",":() => stepFrame(-1),".":() => stepFrame(1)},
+    {when:"notEditing",repeat:true}) : undefined);
+  effect(() => {
+    if (!isVideo || !ready() || failed() || !props.keyboard()) return;
+    // NSH's slider thumb has a no-op onPress to take focus. Only override
+    // Space on the sliders; focused buttons still get their own press.
+    return keymap.bind("space",togglePlay,{when:"notEditing",forFocus:sliderFocused()});
+  });
+  const sliderFocusIn = () => sliderFocused.set(true), sliderFocusOut = () => sliderFocused.set(false);
   function skip(direction:-1 | 1) {
     if (!failed()) seek(videoSeekTarget(state().time,state().duration,direction));
   }
@@ -244,24 +314,23 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
         audio.preload();
       } catch { fail(); }
     }
-    if (pending) {
-      const current = () => live && !failed();
+    if (playbackCurrent?.()) {
+      const current = () => live && !failed() && playbackCurrent();
       void requestPlaybackSource(props.request,props.media,props.size,current)
         .then(url => {
           if (!current()) return;
           source.set(url);
-          if (isVideo) {
-            ready.set(true);
-            if (pendingSeek !== undefined) startVideo();
-          }
-          else { timer = setTimeout(fail,1800); openAudio(url); }
+          if (isVideo) ready.set(true);
+          else { audioTimer = setTimeout(fail,1800); openAudio(url); }
         }).catch(() => { if (current()) fail(); });
     } else if (!isVideo && props.src) openAudio(props.src);
-    else if (isVideo && pendingSeek !== undefined) startVideo();
     return () => {
       live = false;
-      if (pending) cancelSessionPart(props.request,"media-playback");
-      clearTimeout(timer);
+      releasePlayback();
+      handoff.cancel();
+      frameActions?.reset();
+      if (coverPaintFrame !== undefined) cancelAnimationFrame(coverPaintFrame);
+      clearTimeout(audioTimer);
       disposeAudio();
       props.onSpace(undefined);
     };
@@ -272,48 +341,59 @@ export function MediaPreview(props: {headerInset?:number; media: Playback; src?:
     reason={noticeReason({kind:"failed",code:"media-failed"},zh)}/> }>
     <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",paddingTop:isVideo ? 0 : props.headerInset ?? chrome.height,backgroundColor:palette.imageCanvas}}>
       <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",alignItems:"center",justifyContent:"center",overflow:"hidden"}}>
-        {isVideo && !nativeVideo() ? <Image src={pathToFileURL(join(dirname(props.request),"media-cover.jpg")).href}
-          fadeDuration={0} onLoad={() => props.onCoverReady?.()} onError={() => source() ? startVideo() : fail()}
-          style={{width:"100%",height:"100%",objectFit:"contain",scale:props.scale}}/> :
-          isVideo && source() ? <Video src={source()!} paused={!state().playing} controls={false} volume={state().volume} muted={state().muted}
-          style={{width:"100%",height:"100%",objectFit:"contain",scale:props.scale}} ref={value => { video = value; }}
+        {/* Windows onLoad reports metadata. Keep the cover behind the transparent
+            video surface until the renderer actually has a decoded frame to draw. */}
+        <If when={cover() !== "absent"}><Image src={pathToFileURL(join(dirname(props.request),"media-cover.jpg")).href}
+          fadeDuration={0} onLoad={coverLoaded} onError={coverError}
+          style={{width:"100%",height:"100%",objectFit:"contain",scale:props.scale}}/></If>
+        <If when={videoSource()}>{url => <Video src={url()} paused={!engineLoaded() || !state().playing}
+          controls={false} volume={state().volume} muted={state().muted}
+          progressUpdateInterval={handingOff() ? videoHandoffProgressMs : 250}
+          style={{position:"absolute",top:0,left:0,width:"100%",height:"100%",objectFit:"contain",scale:props.scale,zIndex:1,
+            opacity:engineLoaded() ? 1 : 0}} ref={videoRef}
           onLoad={event => {
+            if (!live || failed()) return;
             if (event.size && !validPixels(event.size.width,event.size.height,"video")) { fail(); return; }
-            loaded(event.duration);
-          }} onProgress={event => progress(event.currentTime,event.duration)}
-          onEnd={ended} onError={fail}/> : <View style={{opacity:0.85}}><Icon name="audio" size={60 * props.scale}/></View>}
-        <If when={visibleFrame()}>{sample => <Image src={pathToFileURL(join(dirname(props.request),sample().asset)).href}
-          accessibilityLabel={zh ? "暂停的视频帧" : "Paused video frame"} fadeDuration={0}
-          style={{position:"absolute",top:0,left:0,width:"100%",height:"100%",backgroundColor:palette.imageCanvas,
-            objectFit:"contain",scale:props.scale,pointerEvents:"none"}}/>}</If>
+            videoDuration = event.duration;
+            if (video) loaded(videoDuration);
+          }} onProgress={event => progress(event.currentTime,event.duration)} onBuffer={event => handoff.buffering(event.isBuffering)}
+          onEnd={ended} onError={fail}/>}</If>
+        {!isVideo ? <View style={{opacity:0.85}}><Icon name="audio" size={60 * props.scale}/></View> : null}
+        <Each of={layerList()} key={sample => sample.asset}>{sample => <Image src={pathToFileURL(join(dirname(props.request),sample().asset)).href}
+          accessibilityLabel={zh ? "暂停的视频帧" : "Paused video frame"} accessibilityElementsHidden={frameLayers().shown !== sample()}
+          fadeDuration={0} onLoad={() => imageLoaded(sample())} onError={() => imageFailed(sample())}
+          style={{position:"absolute",top:0,left:0,width:"100%",height:"100%",backgroundColor:palette.imageCanvas,zIndex:2,
+            opacity:frameLayers().shown === sample() ? 1 : 0,objectFit:"contain",scale:props.scale,pointerEvents:"none"}}/>}</Each>
       </View>
       <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
         style={{width:"100%",flexDirection:"column",flexShrink:0,paddingHorizontal:space.md,paddingVertical:space.sm,
           backgroundColor:palette.canvas,borderTopWidth:1,borderColor:palette.line}}>
-        <PlayerSlider label={zh ? "播放进度" : "Playback position"} value={position()} max={state().duration}
-          step={0} disabled={!ready()} onChange={value => dispatch({type:"scrub",value})} onEnd={seek}/>
+        <View onFocusIn={sliderFocusIn} onFocusOut={sliderFocusOut}>
+          <PlayerSlider label={zh ? "播放进度" : "Playback position"} value={position()} max={state().duration}
+            step={0} disabled={!ready()} onChange={scrub} onEnd={seek}/>
+        </View>
         <View style={{flexDirection:"row",alignItems:"center",gap:space.xs,flexWrap:"wrap"}}>
           <ChromeButton label={state().playing ? (zh ? "暂停" : "Pause") : (zh ? "播放" : "Play")}
             icon={state().playing ? "pause" : "play"} primary disabled={!ready()} onPress={togglePlay}/>
           <Text style={{flexGrow:1,fontSize:type.chrome * props.scale,numberOfLines:1,fontVariant:["tabular-nums"],color:palette.fg}}>
-            {ready() ? `${mediaTime(position())}${frame() ? "." + String(Math.floor(frame()!.frameTime100ns / 10_000) % 1000).padStart(3,"0") : ""} / ${mediaTime(state().duration)}` : zh ? "正在加载…" : "Loading…"}
+            {ready() ? `${mediaTime(position())}${stepFraction()} / ${mediaTime(state().duration)}` : zh ? "正在加载…" : "Loading…"}
           </Text>
           {isVideo ? <>
             <ChromeTextButton label={zh ? "退 5 秒" : "−5 s"} disabled={!ready()} onPress={() => skip(-1)}/>
             <ChromeTextButton label={zh ? "进 5 秒" : "+5 s"} disabled={!ready()} onPress={() => skip(1)}/>
           </> : null}
           {frameEnabled ? <>
-            <ChromeButton label={zh ? "上一帧" : "Previous frame"} icon="previous"
-              disabled={!canStep() || stepTarget(-1) === null} onPress={() => void videoFrame(-1)}/>
-            <ChromeButton label={zh ? "下一帧" : "Next frame"} icon="next"
-              disabled={!canStep() || stepTarget(1) === null} onPress={() => void videoFrame(1)}/>
+            <ChromeButton label={zh ? "上一帧" : "Previous frame"} shortcut="," icon="previous"
+              disabled={!canStep() || stepTarget(-1) === null} onPress={() => stepFrame(-1)}/>
+            <ChromeButton label={zh ? "下一帧" : "Next frame"} shortcut="." icon="next"
+              disabled={!canStep() || stepTarget(1) === null} onPress={() => stepFrame(1)}/>
             <ChromeButton label={zh ? "复制当前帧" : "Copy frame"} shortcut="Ctrl+C" icon="copy"
-              disabled={!canStep()} onPress={() => void videoFrame(0)}/>
+              disabled={!canCopy()} onPress={copyFrame}/>
           </> : null}
           <ChromeButton label={state().muted ? (zh ? "取消静音" : "Unmute") : (zh ? "静音" : "Mute")}
             icon={state().muted || state().volume === 0 ? "mute" : "volume"} disabled={!ready()}
             onPress={() => setLevel({type:"mute"})}/>
-          <View style={{width:72}}>
+          <View style={{width:72}} onFocusIn={sliderFocusIn} onFocusOut={sliderFocusOut}>
             <PlayerSlider label={zh ? "音量" : "Volume"} value={state().muted ? 0 : state().volume} max={1} step={0.01}
               disabled={!ready()} onChange={value => setLevel({type:"volume",value})}/>
           </View>

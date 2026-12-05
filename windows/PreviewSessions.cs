@@ -24,7 +24,7 @@ internal sealed partial class PreviewRequest
 
     private sealed class PdfSession : IDisposable
     {
-        internal string Worker, LinkedPath;
+        internal string Worker;
         internal PreviewEdit.Version Version;
         internal PreviewImages Cache;
         internal bool OwnsCache;
@@ -72,8 +72,8 @@ internal sealed partial class PreviewRequest
             data["image"] = image.Name;
             return null;
         }
-        // Keep playback on an independent snapshot. Holding a read lease on a
-        // hard link also locks the user's original against writes and replacement.
+        // Negotiated cross-volume sessions read the pinned original. Keep the
+        // independent snapshot contract for legacy, nested and same-volume views.
         bool crossVolume = !String.Equals(Path.GetPathRoot(staged), Path.GetPathRoot(decoderPath), StringComparison.OrdinalIgnoreCase);
         bool split = offerParts && crossVolume && !forceCopy;
         try
@@ -96,14 +96,11 @@ internal sealed partial class PreviewRequest
                 return null;
             }
 
-            if (split && (kind == "audio" || ((Dictionary<string,object>)data["media"]).ContainsKey("cover")))
+            if (split)
             {
-                OfferPlaybackCopy(data, worker, decoderPath, staged, version, kind == "video" ? duration : 0);
+                OfferPlaybackStream(data, worker, decoderPath, ext, version, kind == "video" ? duration : 0);
                 return null;
             }
-            // A playable video without a decodable still keeps its complete legacy surface.
-            if (split && (status = MediaWorker.StagePlayback(worker, decoderPath, staged, current, cancellation)) != null)
-                return status;
 
             var input = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
             try
@@ -116,7 +113,7 @@ internal sealed partial class PreviewRequest
                 input = null;
                 if (kind == "video")
                 {
-                    videoFrame = new VideoFrameSession { Worker = worker, Duration = duration };
+                    videoFrame = CreateVideoFrameSession(worker, staged, duration, data);
                     data["videoFrame"] = true;
                 }
             }
@@ -238,18 +235,17 @@ internal sealed partial class PreviewRequest
 
     private IDisposable OpenPdf(PdfSession session, out string decoderPath)
     {
-        return OpenSnapshot(session.Version, session.LinkedPath, out decoderPath);
+        return OpenSnapshot(session.Version, out decoderPath);
     }
 
-    private IDisposable OpenSnapshot(PreviewEdit.Version expected, string linkedPath, out string decoderPath)
+    private IDisposable OpenSnapshot(PreviewEdit.Version expected, out string decoderPath)
     {
-        if (linkedPath != null)
+        if (linkedSource != null)
         {
-            var linked = PreviewLinkedFile.TryOpen(Original);
+            var linked = PreviewLinkedFile.TryOpen(Original, linkedSource);
             if (linked != null)
             {
-                if (String.Equals(linked.ResolvedPath, linkedPath, StringComparison.OrdinalIgnoreCase) &&
-                    linked.Version.Equals(expected))
+                if (linked.Version.Equals(expected))
                 {
                     decoderPath = linked.ResolvedPath;
                     return linked;

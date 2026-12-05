@@ -61,7 +61,8 @@ internal static class MediaWorker
     // Null denotes success; otherwise return a short status code without any path or decoder text.
     internal static string Prepare(string worker, string mode, string source, string output,
         Func<bool> current, Dictionary<string, object> data, out string kind,
-        Action started = null, WaitHandle[] cancellation = null, int page = 1, int positionMs = 0, bool copy = false)
+        Action started = null, WaitHandle[] cancellation = null, int page = 1, int positionMs = 0, bool copy = false,
+        bool largeFrame = false)
     {
         kind = OutputKind(mode);
         string failed = Failure(mode);
@@ -69,9 +70,10 @@ internal static class MediaWorker
         string status = Run(worker, mode + " \"" + source + "\" \"" + output + "\"" +
             (mode == "pdf" && page != 1 ? " --page " + page.ToString(CultureInfo.InvariantCulture) :
             mode == "poster" || mode == "video-frame" ? " --ext " + Path.GetExtension(source).TrimStart('.').ToLowerInvariant() +
-                (mode == "video-frame" ? " --position-ms " + positionMs.ToString(CultureInfo.InvariantCulture) + (copy ? " --copy" : "") : "") : ""),
+                (mode == "video-frame" ? " --position-ms " + positionMs.ToString(CultureInfo.InvariantCulture) +
+                    (copy ? " --copy" : "") + (largeFrame ? " --large-frame" : "") : "") : ""),
             failed, current, out result, started, cancellation,
-            mode == "poster" ? 1400 : mode == "video-frame" ? 1250 :
+            mode == "poster" ? 1400 : mode == "video-frame" ? (largeFrame ? 3450 : 1250) :
             mode == "raw" || mode == "font" ? 4500 : 1800);
         if (status != null) return status == "unsupported-type" && mode == "raw" ? failed : status;
         return ValidateImage(result, mode, output, current, data, ref kind, page, positionMs, copy);
@@ -179,24 +181,6 @@ internal static class MediaWorker
         }
         data["media"] = media;
         return null;
-    }
-
-    internal static string StagePlayback(string worker, string source, string output, Func<bool> current,
-        WaitHandle[] cancellation)
-    {
-        Dictionary<string, object> result;
-        return Run(worker, "stage-playback \"" + source + "\" \"" + output + "\"", "media-failed",
-            current, out result, null, cancellation, 6500);
-    }
-
-    internal static string CopyPlaybackDigest(string worker, string source, string output, Func<bool> current)
-    {
-        Dictionary<string, object> result;
-        object hash;
-        if (Run(worker, "stage-playback-verified \"" + source + "\" \"" + output + "\"", "media-failed",
-            current, out result, null, null, 6500) != null || !result.TryGetValue("sha256", out hash)) return null;
-        var digest = hash as string;
-        return digest != null && digest.Length == 64 ? digest : null;
     }
 
     internal static string PdfText(string worker, string source, string temporary, Func<bool> current, WaitHandle stop, int page)

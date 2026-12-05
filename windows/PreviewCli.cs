@@ -123,8 +123,11 @@ internal sealed class PreviewCli
             options.Target = LocalPath(options.Target);
             if (options.Neighbors)
             {
-                Console.OutputEncoding = new UTF8Encoding(false);
-                Console.WriteLine(new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(PreviewRequest.Neighbors(options.Target)));
+                string json = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(PreviewRequest.Neighbors(options.Target));
+                // The GUI broker has an output handle but no console code page
+                // to set. ASCII JSON also survives the launcher's console relay.
+                Console.WriteLine(System.Text.RegularExpressions.Regex.Replace(json, @"[^\u0000-\u007f]",
+                    match => "\\u" + ((int)match.Value[0]).ToString("x4")));
                 return 0;
             }
             return options.StartWorker();

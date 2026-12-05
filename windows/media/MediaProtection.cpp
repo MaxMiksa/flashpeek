@@ -99,14 +99,16 @@ HANDLE startLimits(SIZE_T memory, DWORD milliseconds) {
         limitMemory(job.handle, memory);
         checkWin(AssignProcessToJobObject(job.handle, GetCurrentProcess()));
     }
-    File timer(CreateWaitableTimerW(nullptr, TRUE, nullptr));
-    checkWin(timer.handle != nullptr);
-    LARGE_INTEGER relative{};
-    relative.QuadPart = -static_cast<LONGLONG>(milliseconds) * 10000;
-    checkWin(SetWaitableTimer(timer.handle, &relative, 0, nullptr, nullptr, FALSE));
-    File watchdog(CreateThread(nullptr, 0, deadline, timer.handle, 0, nullptr));
-    checkWin(watchdog.handle != nullptr);
-    timer.handle = nullptr; // The watchdog owns the timer until process exit.
+    if (milliseconds != INFINITE) { // Persistent workers use the host's per-request/idle deadlines.
+        File timer(CreateWaitableTimerW(nullptr, TRUE, nullptr));
+        checkWin(timer.handle != nullptr);
+        LARGE_INTEGER relative{};
+        relative.QuadPart = -static_cast<LONGLONG>(milliseconds) * 10000;
+        checkWin(SetWaitableTimer(timer.handle, &relative, 0, nullptr, nullptr, FALSE));
+        File watchdog(CreateThread(nullptr, 0, deadline, timer.handle, 0, nullptr));
+        checkWin(watchdog.handle != nullptr);
+        timer.handle = nullptr; // The watchdog owns the timer until process exit.
+    }
     const auto handle = job.handle;
     job.handle = nullptr;
     return handle;
@@ -232,7 +234,7 @@ void stagePlayback(const wchar_t* source, const wchar_t* output, BYTE* digest) {
     commitOutput(file.handle);
 }
 
-void publish(IStream* bytes, const wchar_t* output) {
+void publish(IStream* bytes, const wchar_t* output, const std::function<void()>& beforeCommit) {
     STATSTG stat{};
     check(bytes->Stat(&stat, STATFLAG_NONAME));
     auto left = stat.cbSize.QuadPart;
@@ -249,6 +251,7 @@ void publish(IStream* bytes, const wchar_t* output) {
         require(written == n);
         left -= n;
     }
+    if (beforeCommit) beforeCommit();
     commitOutput(file.handle);
 }
 }

@@ -19,7 +19,7 @@ internal sealed partial class PreviewRequest
 
     private sealed class ArchiveSession
     {
-        internal string Format, Worker, LinkedPath, Asset, Prefix, RetiredPrefix;
+        internal string Format, Worker, Asset, Prefix, RetiredPrefix;
         internal bool Raw;
         internal long Revision;
         internal PreviewEdit.Version Version;
@@ -52,7 +52,7 @@ internal sealed partial class PreviewRequest
         return true;
     }
 
-    private string StageArchive(FileStream stream, string decoderPath, string linkedPath, string ext, string worker,
+    private string StageArchive(FileStream stream, string decoderPath, string ext, string worker,
         PreviewEdit.Version version, Dictionary<string, object> data, Func<bool> current, bool catalogOnly)
     {
         PreviewOverview.Summary overview;
@@ -81,7 +81,7 @@ internal sealed partial class PreviewRequest
         if (paged || extractable)
         {
             archiveSession = new ArchiveSession { Format = ext, Worker = worker, Version = version,
-                LinkedPath = linkedPath, Rows = overview.entries, Raw = raw, First = overview };
+                Rows = overview.entries, Raw = raw, First = overview };
         }
         if (paged) OfferSessionParts(data, "archive", ArchiveOperations);
         return null;
@@ -117,7 +117,7 @@ internal sealed partial class PreviewRequest
         if (!first.ForwardPrefix && start >= first.total) return null;
         string path;
         // Reauthorize the immutable source even when serving an already built index.
-        using (var opened = OpenSnapshot(session.Version, session.LinkedPath, out path))
+        using (var opened = OpenSnapshot(session.Version, out path))
         {
             var source = opened is PreviewLinkedFile ? ((PreviewLinkedFile)opened).Stream : (FileStream)opened;
             var catalog = session.Index;
@@ -228,7 +228,7 @@ internal sealed partial class PreviewRequest
                     using (PreviewOverview.Pin(directory))
                     {
                         string decoderPath;
-                        using (var opened = OpenSnapshot(session.Version, session.LinkedPath, out decoderPath))
+                        using (var opened = OpenSnapshot(session.Version, out decoderPath))
                         using (PreviewOverview.PinParents(decoderPath))
                         {
                             var source = opened is PreviewLinkedFile ? ((PreviewLinkedFile)opened).Stream : (FileStream)opened;

@@ -13,6 +13,7 @@ internal static class MediaBoundaryTests
     static readonly string Work = Path.GetDirectoryName(Self);
     static readonly string Mark = Path.Combine(Work, "worker-started");
     static readonly string Fail = Path.Combine(Work, "fail-after-writing");
+    static readonly string Permit = Path.Combine(Work, "permit-frame-cancel");
     static readonly string Root = Path.Combine(Work, "requests");
     static readonly string Good = Path.Combine(Work, "good.mp4");
     static void Check(bool value, string why) { if (!value) throw new Exception(why); }
@@ -42,6 +43,26 @@ internal static class MediaBoundaryTests
             Thread.Sleep(30000);
         }
         return 1;
+    }
+
+    static int StandInFrame()
+    {
+        for (string line; (line = Console.ReadLine()) != null;)
+        {
+            var fields = line.Split('\t');
+            if (fields.Length != 3) return 1;
+            using (var scratch = File.Create(fields[2]))
+            {
+                scratch.WriteByte(42);
+                File.WriteAllText(Mark + ".tmp", fields[0] + " " + Process.GetCurrentProcess().Id);
+                if (File.Exists(Mark)) File.Replace(Mark + ".tmp", Mark, null);
+                else File.Move(Mark + ".tmp", Mark);
+                if (Console.ReadLine() != "cancel") return 1;
+                if (fields[0] == "100" && !SpinWait.SpinUntil(() => File.Exists(Permit), 3000)) return 1;
+            }
+            Console.WriteLine("{\"status\":\"cancelled\"}");
+        }
+        return 0;
     }
 
     static void Notice(string worker, string input, string code, bool parts)
@@ -129,14 +150,47 @@ internal static class MediaBoundaryTests
                 reply = Path.Combine(dir, "video-frame-result.json");
             File.WriteAllText(Path.Combine(dir, "ready"), "");
             File.Copy(Self, wrapper, true);
-            File.WriteAllText(command, "{\"revision\":1,\"positionMs\":0}");
-            CancelPartial(stop => r.CheckVideoFrame(() => !stop.WaitOne(0), new WaitHandle[] {stop}));
-            Check(!File.Exists(reply) && !Directory.GetFiles(dir, "video-frame-*.jpg").Any(), "stale frame published");
+            Action<int, string> send = (revision, fields) => {
+                File.WriteAllText(command, "{\"revision\":" + revision + "," + fields + "}");
+                r.CheckVideoFrame(() => true);
+            };
+            Func<string, int> start = position => {
+                string[] marker = null;
+                Check(SpinWait.SpinUntil(() => {
+                    r.CheckVideoFrame(() => true);
+                    try { marker = File.ReadAllText(Mark).Split(' '); return marker[0] == position; }
+                    catch (IOException) { return false; }
+                }, 2000), "frame worker did not start position " + position);
+                return Int32.Parse(marker[1]);
+            };
+            send(1, "\"positionMs\":100");
+            using (var child = Process.GetProcessById(start("100")))
+            {
+                send(2, "\"positionMs\":200");
+                send(3, "\"positionMs\":300");
+                File.WriteAllText(Permit, "");
+                Check(start("300") == child.Id && !child.HasExited && !File.Exists(reply) &&
+                    Directory.GetFiles(dir, "video-frame-*.jpg").Length == 1,
+                    "latest frame bypassed pending 200ms on the same process, without stale receipt/file");
+                send(4, "\"cancel\":true");
+                Check(SpinWait.SpinUntil(() => {
+                    r.CheckVideoFrame(() => true);
+                    return !Directory.GetFiles(dir, "video-frame-*.jpg").Any();
+                }, 2000) && !File.Exists(reply) && !child.HasExited, "resume cancels extraction without retiring the decoder");
+                send(5, "\"positionMs\":400");
+                Check(start("400") == child.Id, "session reused after resume cancellation");
+                r.CheckVideoFrame(() => false);
+                Check(child.HasExited && !File.Exists(reply) && !Directory.GetFiles(dir, "video-frame-*.jpg").Any(),
+                    "superseded session was reaped and partial writes were removed");
+            }
+            File.Delete(Mark);
+            File.Delete(Permit);
             File.Copy(worker, wrapper, true);
-            File.WriteAllText(command, "{\"revision\":2,\"positionMs\":0}");
-            r.CheckVideoFrame(() => true);
+            send(6, "\"positionMs\":0");
+            Check(SpinWait.SpinUntil(() => { r.CheckVideoFrame(() => true); return File.Exists(reply); }, 3000),
+                "replacement frame worker did not reply");
             var frame = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(reply));
-            Check(Equals(frame["revision"], 2) && Equals(frame["status"], "ok") &&
+            Check(Equals(frame["revision"], 6) && Equals(frame["status"], "ok") &&
                 File.Exists(Path.Combine(dir, (string)frame["asset"])), "next valid frame did not recover");
         }
         Clean();
@@ -147,7 +201,8 @@ internal static class MediaBoundaryTests
     {
         try
         {
-            if (args[0] == "probe-or-poster" || args[0] == "video-frame") return StandIn(args);
+            if (args[0] == "probe-or-poster") return StandIn(args);
+            if (args[0] == "video-frame-session") return StandInFrame();
             Run(args[0]);
             return 0;
         }

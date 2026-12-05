@@ -615,7 +615,10 @@ internal static partial class RequestTests
                         Require((bool)data["videoFrame"], "playable video advertises frame operations");
                         WriteSessionFile(request, "ready", "");
                         WriteSessionFile(request, "video-frame.json", "{\"revision\":1,\"positionMs\":550}");
-                        request.CheckVideoFrame(() => true);
+                        Require(SpinWait.SpinUntil(() => {
+                            request.CheckVideoFrame(() => true);
+                            return request.Has("video-frame-result.json");
+                        }, 4000), "exact frame session replied");
                         var frame = ReadSessionFile(request, "video-frame-result.json");
                         Require((string)frame["status"] == "ok" && (int)frame["positionMs"] == 550 &&
                             Convert.ToInt64(frame["frameTime100ns"]) == 5000000L && (int)frame["nextPositionMs"] == 584 &&

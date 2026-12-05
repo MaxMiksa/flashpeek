@@ -8,11 +8,10 @@ internal sealed partial class PreviewRequest
     {
         internal PreviewSqlite.Catalog Catalog;
         internal PreviewEdit.Version Version;
-        internal string LinkedPath;
     }
     private SqliteSession sqliteSession;
 
-    private string StageSqlite(FileStream source, string path, string linkedPath, PreviewEdit.Version version,
+    private string StageSqlite(FileStream source, string path, PreviewEdit.Version version,
         Dictionary<string, object> data, Func<bool> current)
     {
         PreviewSqlite.Catalog catalog;
@@ -25,7 +24,7 @@ internal sealed partial class PreviewRequest
         {
             if (offerParts)
             {
-                sqliteSession = new SqliteSession { Catalog = catalog, Version = version, LinkedPath = linkedPath };
+                sqliteSession = new SqliteSession { Catalog = catalog, Version = version };
                 OfferSessionParts(data, "sqlite", SqliteOperations);
             }
             else
@@ -44,8 +43,8 @@ internal sealed partial class PreviewRequest
         if (session == null || index < 0 || index >= session.Catalog.Names.Length || !current() || !LiveSession())
             return null;
         string path;
-        using (session.LinkedPath == null ? PreviewOverview.PinParents(Original) : null)
-        using (var snapshot = OpenSnapshot(session.Version, session.LinkedPath, out path))
+        using (linkedSource == null ? PreviewOverview.PinParents(Original) : null)
+        using (var snapshot = OpenSnapshot(session.Version, out path))
         {
             var source = snapshot as FileStream ?? ((PreviewLinkedFile)snapshot).Stream;
             return PreviewSqlite.ReadTable(source, path, session.Catalog, index, current);
