@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NSH_VERSION: '0.7.2'
+  NSH_VERSION: '0.8.1'
 
 jobs:
   preview-checks:
@@ -45,7 +45,7 @@ jobs:
           curl --fail --location --retry 3 --max-time 180 \
             "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/nsh-linux-x86_64.tar.gz" \
             --output "$archive"
-          echo "cb087e1e6afeb4ce4c2e70d8f803ccffe376b0a73d48605e492ec50fbbd45bec  $archive" | sha256sum --check
+          echo "3c75ac3c33a3e1b589a920e7c13899b412e403387e4882f9ebca5d73a144b076  $archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP"
           test -x "$RUNNER_TEMP/nsh/bin/nsh"
       - name: Exercise preview UI in the headless NSH runner
@@ -67,7 +67,7 @@ jobs:
           $archive = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
           $uri = "https://github.com/longbridge/nsh/releases/download/v$env:NSH_VERSION/nsh-windows-x86_64.zip"
           Invoke-WebRequest -Uri $uri -OutFile $archive -MaximumRetryCount 3 -TimeoutSec 180
-          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ine 'f22684757c75e744a3ede334ee0f3c395970f81e975349f33295d61734b7d640') {
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ine '8f9f818b5fa36c576adc910689842fe241c919b59fe4fff51d45caacda79d274') {
             throw 'NSH Windows SDK checksum mismatch.'
           }
           $root = Join-Path $env:RUNNER_TEMP 'nsh-sdk'

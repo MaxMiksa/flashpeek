@@ -43,14 +43,14 @@ try {
         throw 'The packaging environment must not have Rust tools on PATH.'
     }
     $nshVersion = & $nshCommand --version
-    if ($LASTEXITCODE -ne 0 -or $nshVersion -notmatch '\b0\.7\.2\b') { throw "Expected NSH 0.7.2, got: $nshVersion" }
+    if ($LASTEXITCODE -ne 0 -or $nshVersion -notmatch '\b0\.8\.1\b') { throw "Expected NSH 0.8.1, got: $nshVersion" }
     & $nshCommand package --target windows -o $nshOutput
     if ($LASTEXITCODE -ne 0) { throw 'NSH packaging failed.' }
     $nshProduct = Join-Path $nshOutput 'FlashPeek'
     $previewEntry = Join-Path $nshProduct 'FlashPeek.exe'
     $previewRunner = Join-Path $nshProduct 'FlashPeek.Runner.exe'
     Move-Item -LiteralPath $previewEntry -Destination $previewRunner
-    # NSH 0.7.2 honors the child-only NSH_APP_DIR override. Keep the normal
+    # NSH 0.8.1 honors the child-only NSH_APP_DIR override. Keep the normal
     # bundle untouched; the launcher starts the alternate without a file
     # argument and delivers the request to that child's window by PID.
     $independentBundle = Join-Path $nshProduct 'nsh-independent'
@@ -82,7 +82,7 @@ try {
     foreach ($previewAsset in ($previewIconFiles + 'ICON-LICENSE.txt')) {
         Copy-Item -LiteralPath (Join-Path $previewIconDir $previewAsset) -Destination $nshProduct
     }
-    'FlashPeek bundles the prebuilt Windows runner from NSH v0.7.2 (Longbridge, Apache-2.0). Source: https://github.com/longbridge/nsh/tree/v0.7.2' |
+    'FlashPeek bundles the prebuilt Windows runner from NSH v0.8.1 (Longbridge, Apache-2.0). Source: https://github.com/longbridge/nsh/tree/v0.8.1' |
         Set-Content -LiteralPath (Join-Path $nshProduct 'THIRD-PARTY-NOTICE.txt') -Encoding UTF8
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
