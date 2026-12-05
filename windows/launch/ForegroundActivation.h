@@ -41,4 +41,12 @@ void raiseReadyWindow(Window& window) {
     // Unwind our temporary level even if the user switches or hides the window.
     if (raised && !topmost) window.position(HWND_NOTOPMOST, flags);
 }
+
+// The first show can race native painting and fail to take keyboard focus.
+// Retry at the paint acknowledgement, but only under the original intent.
+template <class Window>
+void finishReadyWindow(Window& window, bool revealed) {
+    if (revealed) focusReadyWindow(window);
+    else raiseReadyWindow(window);
+}
 }

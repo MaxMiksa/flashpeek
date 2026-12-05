@@ -337,6 +337,19 @@ bool foregroundActivation() {
     raiseReadyWindow(firstShow);
     if (!firstShow.correctFlags || !firstShow.visible() || !firstShow.foreground() ||
         firstShow.intent.abandoned || firstShow.calls != "TFKN") return false;
+    auto lateFocus = fresh();
+    lateFocus.shown = false;
+    lateFocus.prepared = true;
+    raiseReadyWindow(lateFocus);
+    if (!lateFocus.visible() || lateFocus.foreground() || lateFocus.calls != "TFAN") return false;
+    lateFocus.canActivate = true;
+    preview_launch::finishReadyWindow(lateFocus, true);
+    if (!lateFocus.foreground() || lateFocus.calls != "TFANFK") return false;
+    auto leftBeforePaint = fresh();
+    raiseReadyWindow(leftBeforePaint);
+    leftBeforePaint.switchAway();
+    preview_launch::finishReadyWindow(leftBeforePaint, true);
+    if (leftBeforePaint.calls != "TFAN") return false;
     auto failedShow = fresh();
     failedShow.shown = false;
     failedShow.prepared = failedShow.cannotShow = true;

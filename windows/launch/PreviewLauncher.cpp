@@ -804,7 +804,6 @@ void activate(ActivationWatch& watch, const std::wstring& folder, bool alreadyRe
         watch.refresh();
         if (watch.intent.abandoned || terminal(folder, alreadyRecycling)) return;
         const bool presented = exists(folder + L"presented");
-        if (presented && revealed) return;
         const DWORD preparedPid = offer.value == INVALID_HANDLE_VALUE ? 0 : readRunnerMarker(folder + L"focus-ready");
         if (!presented && preparedPid) {
             if (const auto window = watch.readyWindow(true)) {
@@ -833,7 +832,7 @@ void activate(ActivationWatch& watch, const std::wstring& folder, bool alreadyRe
                 ReadyWindow ready{watch, folder, alreadyRecycling, window, pid};
                 if (ready.allowed()) {
                     watch.grant(pid, window);
-                    preview_launch::raiseReadyWindow(ready);
+                    preview_launch::finishReadyWindow(ready, revealed && watch.presenting == window);
                     return;
                 }
                 if (watch.intent.abandoned) return;

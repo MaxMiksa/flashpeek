@@ -32,6 +32,7 @@ import { ImagePreview, MarkdownPreview, MediaPreview, NotebookPreview, OverviewP
 import type { MarkdownOpening } from "./MarkdownPreview";
 import { readPreferences, writePreferences, type OverviewSort, type PreviewPreferences } from "./preview-preferences";
 import { createWarmStandby, standbyMilliseconds, warmMarker } from "./warm-standby";
+import { deferPreviewReveal } from "./preview-reveal";
 import { chrome, motion, shortcuts, space, type } from "./ui/preview-theme";
 import { markdownStyles, palette } from "./ui/preview-colors";
 import { configExtension, createNavigationIntent, hasUnsavedDraft, isNewVersion, launchMonitor,
@@ -298,7 +299,7 @@ function App() {
   const editing = () => Boolean(item()?.editable && (sourceMode() || editorFocused()));
   let paintedRequest = "";
   let navigationReady = "";
-  let awaitingPresentation: Item | undefined;
+  let awaitingPresentation: { item:Item; reveal:ReturnType<typeof deferPreviewReveal> } | undefined;
   const dismissing = signal(false);
   let pinWrite = Promise.resolve();
   function syncPin(request:string, enabled:boolean) {
@@ -527,6 +528,7 @@ function App() {
     paintedRequest = "";
     navigationReady = "";
     navigation.clear();
+    awaitingPresentation?.reveal.cancel();
     awaitingPresentation = undefined;
     needsKeyTarget = false;
     batch(() => {
@@ -933,21 +935,26 @@ function App() {
   }
   async function presentWithLauncher(f: Item) {
     const folder = dirname(f.request), offer = join(folder, "focus-offer");
+    const current = () => item() === f && !dismissing();
+    const live = async () => {
+      if (!current()) return false;
+      const [cancelled, request] = await Promise.all([requestCancelled(f.request), optionalStat(f.request)]);
+      return current() && !cancelled && !!request?.isFile();
+    };
     const changes = requestChanges();
     try {
       const pid = await runnerPid;
-      if (pid && item() === f && await optionalStat(offer)) {
-        if (item() !== f) return;
+      if (pid && await optionalStat(offer) && await live()) {
         await writeFile(join(folder, "focus-ready"), pid);
         // The launcher shows the prepared window, then hands off focus.
         // A cancelled/old launcher can never leave a rendered preview hidden.
         const deadline = Date.now() + 240;
-        while (item() === f && !win.state()?.visible && Date.now() < deadline &&
+        while (current() && !win.state()?.visible && Date.now() < deadline &&
                await optionalStat(offer)) await changes.wait(deadline);
       }
     } catch { /* Present without taking focus if the handoff failed. */ }
     finally { changes.close(); }
-    if (item() === f && !win.state()?.visible) win.show();
+    if (!win.state()?.visible && await live().catch(() => false) && current() && !win.state()?.visible) win.show();
   }
   function painted(f: Item) {
     if (item() !== f || paintedRequest === f.request) return;
@@ -965,9 +972,10 @@ function App() {
       }, 180);
     }
     void (async () => {
-      if (awaitingPresentation === f) {
-        awaitingPresentation = undefined;
-        await presentWithLauncher(f);
+      const presentation = awaitingPresentation;
+      if (presentation?.item === f) {
+        await presentation.reveal.start();
+        if (awaitingPresentation === presentation) awaitingPresentation = undefined;
       }
       if (item() !== f) return;
       if (win.state()?.focused) confirmKeyTarget();
@@ -1193,7 +1201,8 @@ function App() {
       const preposition = !old || !inPlace && (sidebar > 0 || previousRail > 0);
       if (preposition) positionWindow();
       activateSessionParts(request,next.sessionParts);
-      awaitingPresentation = deferShow ? next : undefined;
+      awaitingPresentation?.reveal.cancel();
+      awaitingPresentation = deferShow ? {item:next, reveal:deferPreviewReveal(() => presentWithLauncher(next))} : undefined;
       batch(() => {
         primingShell.set(false);
         if (!inPlace) resetChrome();
