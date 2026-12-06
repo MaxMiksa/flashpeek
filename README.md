@@ -38,7 +38,7 @@
 | Pillar | What Makes It Different |
 | :--- | :--- |
 | **One-Key Instant Launch** | Press **`Space`** on any file or folder in File Explorer or on the desktop — or invoke the exact same viewer from CLI (`flashpeek`) and external apps via the [host protocol](docs/host-protocol.md). |
-| **38 ms Speed** | Opens small text in **38 ms**, 32 MiB logs in **42 ms**, Markdown in **139 ms**, and 12 MP PNGs in **147 ms** (warm prewarmed; up to **12–23× faster** than typical Windows previewers) — zero sluggishness even on huge files. |
+| **34 ms Speed** | Warm small text opens in **34 ms** (`idle-open` **83–113 ms** across text, code, Markdown, images, PDF, and 4K video; up to **12–23× faster** than typical Windows previewers), with bounded local derivative caching (**6–13×** faster repeat media/PDF/4K staging) and **12 ms** continuous stepping in 6,000-file folders. |
 | **9.4 MB Ultra-Low Memory** | **Smart mode** stays at **9.4 MB WS / 1.6 MB private** idle in the background and prewarms automatically when File Explorer comes to focus. Even default **Instant resident** mode now idles at just **27.1 MB private** (**59.7 MB WS**) on NSH 0.8.1. |
 | **All Formats, Zero Dependencies** | Built-in rendering for Markdown (offline LaTeX & Mermaid), code, CSV/TSV, Office (`.docx`/`.xlsx`/`.pptx`), PDF, SQLite, Jupyter Notebooks, images/RAW/SVG/fonts, audio/video, folders, and archives — **no Office, WPS, or plugin packs required**. |
 | **Real-Time In-Place Editing** | Press **`Ctrl+E`** or click editable text to fix typos, notes, or configs on the spot without launching a heavy editor — with syntax-checked **autosave**, **`Ctrl+S`** manual save for code, and on-disk conflict protection. |
@@ -199,7 +199,7 @@ Measured on the same Windows 11 machine against QuickLook 4.5.0, PowerToys Peek 
 | **Office & Archives** | **Built-in, zero dependency** | Plugins / handlers | System handlers / none | System handlers / none |
 | **Entry points** | Explorer, CLI, Host Protocol | Explorer + file managers | Explorer (`Ctrl/Shift+Space`) | Explorer |
 
-<sub>*Tested from an unpackaged source build where some formats hit a file-association icon error before rendering. See the full methodology, raw numbers, and feature matrix in <a href="docs/competitor-comparison.md">Competitor Comparison</a>, <a href="docs/preview-performance.md">Performance Strategy</a>, <a href="docs/benchmarks/windows-2026-12-05-nsh-0.8.1.md">NSH 0.8.1 Benchmark</a>, and <a href="docs/windows-preview-benchmark.md">Windows Benchmark</a>.</sub>
+<sub>*Tested from an unpackaged source build where some formats hit a file-association icon error before rendering. See the full methodology, raw numbers, and feature matrix in <a href="docs/competitor-comparison.md">Competitor Comparison</a>, <a href="docs/preview-performance.md">Performance Strategy</a>, <a href="docs/benchmarks/windows-2026-12-06-perf-optimization.md">2026-12-06 Optimization Benchmark</a>, <a href="docs/benchmarks/windows-2026-12-05-nsh-0.8.1.md">NSH 0.8.1 Benchmark</a>, and <a href="docs/windows-preview-benchmark.md">Windows Benchmark</a>.</sub>
 
 ---
 

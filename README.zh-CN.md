@@ -38,7 +38,7 @@
 | 核心能力 | 为什么是 FlashPeek |
 | :--- | :--- |
 | **空格一键即启** | 在资源管理器或桌面选中任意文件/文件夹按 **`Space`** 即开；终端 CLI（`flashpeek`）与外部[宿主协议](docs/host-protocol.md)共享完全一致的预览、编辑与安全规则。 |
-| **38 ms 极致速度** | 小文本 **38 ms** 秒开，32 MiB 大日志 **42 ms**，长 Markdown **139 ms**、12MP 大图 **147 ms**（智能预热态，比常见 Windows 预览工具快 **12–23 倍**），超大文件同样丝滑不卡顿。 |
+| **34 ms 极致速度** | 热重开小文本仅需 **34 ms**（文本、代码、Markdown、大图、PDF 与 4K 视频空闲打开 **83–113 ms**，比常见 Windows 预览工具快 **12–23 倍**），配合本地有界衍生缓存（媒体/PDF/4K 二次命中提速 **6–13 倍**）与 6,000 文件目录 **12 ms** 连续翻页，超大文件同样丝滑不卡顿。 |
 | **9.4 MB 极低内存** | **智能模式**日常以 **9.4 MB 工作集 / 1.6 MB 私有**静默待机，切回资源管理器时自动毫秒级预热；即便默认**极速常驻模式**，在 NSH 0.8.1 下待机私有内存也已降至 **27.1 MB**（工作集 **59.7 MB**）。 |
 | **全格式零依赖** | 原生内置 Markdown（离线数学公式与 Mermaid）、代码、表格、Office（`.docx`/`.xlsx`/`.pptx`）、PDF、SQLite、Jupyter Notebook、图片/RAW/SVG/字体、音视频、文件夹与压缩包 —— **无需安装 Office、WPS 或任何插件包**。 |
 | **实时编辑与安全保存** | 按 **`Ctrl+E`** 或点击正文即可就地改完就走，不必另开编辑器；文档与配置支持语法校验**自动保存**，源码支持 **`Ctrl+S`** 手动保存，并内置磁盘外部修改冲突保护。 |
@@ -199,7 +199,7 @@ SQLite 预览使用 Windows 内置引擎。若数据库仍依赖日志或 WAL �
 | **Office 与压缩包** | **内置零依赖** | 依赖插件 / 系统组件 | 依赖系统组件 / 无 | 依赖系统组件 / 无 |
 | **触发入口** | 资源管理器、CLI、宿主协议 | 资源管理器 + 第三方管理器 | 资源管理器（`Ctrl/Shift+Space`） | 资源管理器 |
 
-<sub>*基于未打包源码构建测试，部分格式在渲染前因文件关联图标错误未弹出窗口。完整功能对比、测试口径与原始数据见 <a href="docs/competitor-comparison.md">竞品详细对比</a>、<a href="docs/preview-performance.md">性能与加载策略</a>、<a href="docs/benchmarks/windows-2026-12-05-nsh-0.8.1.md">NSH 0.8.1 升级实测</a> 与 <a href="docs/windows-preview-benchmark.md">Windows 基准测试</a>。</sub>
+<sub>*基于未打包源码构建测试，部分格式在渲染前因文件关联图标错误未弹出窗口。完整功能对比、测试口径与原始数据见 <a href="docs/competitor-comparison.md">竞品详细对比</a>、<a href="docs/preview-performance.md">性能与加载策略</a>、<a href="docs/benchmarks/windows-2026-12-06-perf-optimization.md">2026-12-06 性能优化实测</a>、<a href="docs/benchmarks/windows-2026-12-05-nsh-0.8.1.md">NSH 0.8.1 升级实测</a> 与 <a href="docs/windows-preview-benchmark.md">Windows 基准测试</a>。</sub>
 
 ---
 
