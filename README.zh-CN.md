@@ -3,10 +3,6 @@
 </p>
 
 <p align="center">
-  <strong>按下 <code>Space</code>，毫秒级预览任意 Windows 文件 —— 极低内存、全格式零依赖、支持实时编辑与安全保存。</strong>
-</p>
-
-<p align="center">
   <a href="https://github.com/MaxMiksa/flashpeek/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/MaxMiksa/flashpeek?label=Release&amp;color=2563eb&amp;logo=github&amp;logoColor=white" /></a>
   <img alt="Platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0ea5e9" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-MIT-10b981" /></a>
@@ -15,8 +11,12 @@
 </p>
 
 <p align="center">
+  <strong>按下 <code>Space</code>，毫秒级预览任意 Windows 文件 —— 极低内存、全格式零依赖、支持实时编辑与安全保存。</strong>
+  <br />
   在资源管理器或桌面选中文件/文件夹按 <strong>Space</strong> 即可预览，也支持终端命令行 <code>flashpeek &lt;路径&gt;</code>，或通过标准<a href="docs/host-protocol.md">宿主协议</a>接入任意外部应用。
 </p>
+
+---
 
 https://github.com/user-attachments/assets/ac43a809-cade-445a-85b0-1be737153946
 
