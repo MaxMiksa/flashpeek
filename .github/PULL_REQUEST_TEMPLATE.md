@@ -1,21 +1,21 @@
 ## What changed
 
-<!-- Describe the user-visible change and how to verify it. Include before/after screenshots for visual changes. -->
+<!-- Describe the user-visible change and how to verify it. Attach before/after screenshots for visual changes. -->
 
-## Cross-entry consistency
+## Cross-entry consistency (required for behavior changes)
 
-- [ ] The same file has the same core preview and editing behavior through Explorer/Desktop Space, the CLI, and the [generic host protocol](https://github.com/MaxMiksa/flashpeek/blob/main/docs/host-protocol.md): format support, editability, save mode, and handling of unsaved changes, save failures, and external edits.
-- [ ] Any unavoidable platform, permission, or safety difference is documented with its reason and what the user can still do. Protections are not relaxed to make entries match.
+- [ ] Explorer/Desktop Space, CLI, and the [generic host protocol](https://github.com/MaxMiksa/flashpeek/blob/main/docs/host-protocol.md) share the same core FlashPeek behavior (format support, editability, save mode, unsaved changes, save failures, and external edits).
+- [ ] Any unavoidable platform, permission, or safety difference is documented with its reason and fallback; protections are never relaxed to force parity.
 
-## Real Windows desktop checklist
+## Real Windows desktop checklist (conditional — check only areas touched by this PR)
 
-Run the packaged build in an interactive Windows session; CI and headless tests do not replace these checks. Record the build, Windows version, and evidence. Mark untested or not applicable explicitly, with the reason.
+Run the packaged build in an interactive Windows session when this PR touches the corresponding area. Unrelated items do not need N/A boilerplate.
 
-- [ ] **Space preview:** Select a real file in Explorer and on the desktop. Open with Space, dismiss with Space/Esc, and switch between files. Confirm Space is not intercepted during rename, in search fields, or in file dialogs.
-- [ ] **Theme switching:** With a preview open, switch Windows app appearance light → dark → light without reopening it. Confirm the preview follows app appearance while the tray icon/menu follow Windows system appearance.
-- [ ] **Repeated saves:** In one preview, make at least two successive edits and verify each reaches disk. Cover autosave and manual Ctrl+S. Check that an unsaved draft, a save failure, and an external edit are not silently discarded or overwritten.
-- [ ] **Smart residency:** Enable Smart. Foreground a visible Explorer window and verify hidden prewarm; leave Explorer for at least five seconds and verify the Low-memory policy resumes without closing a preview or discarding a draft. Confirm Space, CLI, and host requests still work.
+- [ ] **Window / Hotkey / Explorer selection:** Open real files in Explorer and on the desktop with Space, dismiss with Space/Esc, and switch files; confirm Space is not intercepted in rename fields, search boxes, or file dialogs, and verify OS keyboard focus when window presentation changes.
+- [ ] **Theme / Top bar / Tray icon:** Switch Windows app appearance light → dark → light with a preview open; confirm the preview follows app appearance while the tray icon/menu follow Windows system appearance.
+- [ ] **Editor / Save / Conflict handling:** Make at least two successive edits in one preview (autosave and Ctrl+S) and verify each reaches disk; confirm unsaved drafts, save failures, and external edits are never silently lost or overwritten.
+- [ ] **Smart residency / Prewarm:** Foreground Explorer to verify hidden prewarm, then leave Explorer for ≥ 5s to confirm Low-memory resumes without closing an open preview or dropping a draft; verify Space, CLI, and host requests still work.
 
-**Evidence / exceptions:**
+## Evidence / exceptions
 
-<!-- List automated checks separately and attach real-desktop results here. -->
+<!-- List automated test runs separately and attach real-desktop verification notes (build, Windows version, outcome) for any checked items above. -->
