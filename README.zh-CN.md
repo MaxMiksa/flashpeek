@@ -18,7 +18,7 @@
 
 ---
 
-https://github.com/user-attachments/assets/ac43a809-cade-445a-85b0-1be737153946
+https://github.com/user-attachments/assets/d583259a-adde-4529-ad60-53504f09f4b2
 
 <p align="center">
   <sub>▶ 66 秒产品宣传片（1080p · 20 fps）· 配乐："Chill Wave" by Kevin MacLeod (CC BY 4.0)</sub>
