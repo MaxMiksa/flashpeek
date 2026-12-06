@@ -301,6 +301,7 @@ function App() {
   let paintedRequest = "";
   let navigationReady = "";
   let awaitingPresentation: { item:Item; reveal:ReturnType<typeof deferPreviewReveal> } | undefined;
+  let visibleHandoff: (() => void) | undefined;
   const dismissing = signal(false);
   let pinWrite = Promise.resolve();
   function syncPin(request:string, enabled:boolean) {
@@ -943,9 +944,11 @@ function App() {
       return current() && !cancelled && !!request?.isFile();
     };
     const changes = requestChanges();
+    const visible = () => changes.close();
     try {
       const pid = await runnerPid;
       if (pid && await optionalStat(offer) && await live()) {
+        visibleHandoff = visible;
         await writeFile(join(folder, "focus-ready"), pid);
         // The launcher shows the prepared window, then hands off focus.
         // A cancelled/old launcher can never leave a rendered preview hidden.
@@ -954,9 +957,21 @@ function App() {
                await optionalStat(offer)) await changes.wait(deadline);
       }
     } catch { /* Present without taking focus if the handoff failed. */ }
-    finally { changes.close(); }
+    finally {
+      if (visibleHandoff === visible) visibleHandoff = undefined;
+      changes.close();
+    }
     if (!win.state()?.visible && await live().catch(() => false) && current() && !win.state()?.visible) win.show();
   }
+  function previewLaidOut(f: Item, size: {width:number;height:number}) {
+    const presentation = awaitingPresentation;
+    if (presentation?.item === f && item() === f && !dismissing()) presentation.reveal.laidOut(size);
+  }
+  // External ShowWindow can become visible before a filesystem hint arrives.
+  // Wake the already-authorized handoff; visibility is not a paint receipt.
+  effect(() => {
+    if (win.state()?.visible) visibleHandoff?.();
+  });
   function painted(f: Item) {
     if (item() !== f || paintedRequest === f.request) return;
     const request = paintedRequest = f.request;
@@ -1159,8 +1174,9 @@ function App() {
       markdownLine = position?.line;
       editorBookmark = undefined;
       const state = win.state();
-      const screens = displays();
-      const preferred = !old ? launchMonitor(monitor ?? (firstWindow ? monitorHint : undefined), screens) : undefined;
+      const hint = !old ? monitor ?? (firstWindow ? monitorHint : undefined) : undefined;
+      const screens = hint || !state?.display ? displays() : [];
+      const preferred = hint ? launchMonitor(hint, screens) : undefined;
       const display = preferred?.display ?? state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
       tableRevision = sep ? delimitedRevision(sep) : undefined;
       const initialTable = tableRevision?.(next.body!);
@@ -1212,6 +1228,9 @@ function App() {
       activateSessionParts(request,next.sessionParts);
       awaitingPresentation?.reveal.cancel();
       awaitingPresentation = deferShow ? {item:next, reveal:deferPreviewReveal(() => presentWithLauncher(next))} : undefined;
+      const title = next.name + " — FlashPeek";
+      // A hidden native layout callback may arrive as soon as the new body mounts.
+      if (deferShow) win.set({title});
       batch(() => {
         primingShell.set(false);
         if (!inPlace) resetChrome();
@@ -1259,8 +1278,8 @@ function App() {
       if (!preposition && !inPlace) positionWindow();
       firstWindow = false;
       needsKeyTarget = !inPlace;
-      win.set({title: next.name + " — FlashPeek"});
-      if (!handoff && !deferShow) win.show();
+      if (!deferShow) win.set({title});
+      if (!handoff && !deferShow && (!state?.visible || state.minimized)) win.show();
       // Editor-only surfaces have no image onLoad receipt. Keep the paint
       // frame and a fresh Editor per request (including undo/selection state).
       if (keepSource || (!next.image && !markdown && !next.svgPreview && !next.media?.cover)) {
@@ -1509,8 +1528,9 @@ function App() {
             if (draft?.status === "conflict") conflictHasDraft.set(hasUnsavedDraft(draft));
             reconsiderSource(f);
           } : undefined}
-          onLayout={restore ? ({bounds}) => {
-            if (editorRestored || bounds.size.height <= 0 || searchOnly !== formattedSearch()) return;
+          onLayout={restore || !searchOnly && awaitingPresentation?.item === f ? ({bounds}) => {
+            if (!searchOnly && textMode()) previewLaidOut(f,bounds.size);
+            if (!restore || editorRestored || bounds.size.height <= 0 || searchOnly !== formattedSearch()) return;
             editorRestored = true;
             requestAnimationFrame(() => {
               if (item() !== f || searchOnly !== formattedSearch()) return;
@@ -1632,6 +1652,11 @@ function App() {
             onFeedback={showFeedback} scale={scale()}/> :
           f.image ? imageView() : <>
           {() => !sourceMode() && markdown ? <View accessibilityElementsHidden={formattedSearch()}
+            // Ordinary Markdown mounts its opening content with this viewport.
+            // Its own frame callback still owns presentation and hydration.
+            onLayout={awaitingPresentation?.item === f && !isOfficeMarkdown(f) ? ({bounds}) => {
+              if (!formattedSearch()) previewLaidOut(f,bounds.size);
+            } : undefined}
             style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex"}}>
             <MarkdownPreview onFileLink={childKind === "markdown" && !isOfficeMarkdown(f) ?
               href => void openChild({href}) : undefined} keyboard={() => ext === "pptx" && !searchOpen()} onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles()}

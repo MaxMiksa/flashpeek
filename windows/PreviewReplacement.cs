@@ -151,7 +151,7 @@ internal sealed partial class PreviewRequest
             preparation = null;
             var result = job.Work.GetAwaiter().GetResult();
             if (job.Cancelled) { if (result.Request != null) result.Request.Retire(); }
-            else CompleteReplacement(result, job.Operation, job.Revision, wake, current, true);
+            else CompleteReplacement(result, job.Operation, job.Revision, wake, () => !job.Cancelled && current(), true);
             return null;
         }
         if (!Has("ready") || Finished() || !current()) return null;
@@ -190,7 +190,10 @@ internal sealed partial class PreviewRequest
     {
         var result = new PreparedReplacement();
         var deadline = Stopwatch.StartNew();
-        Func<bool> staging = () => current() && !Finished() && deadline.ElapsedMilliseconds < 8000;
+        // The scan polls only cancellation/authority and the deadline. Mailbox
+        // markers are checked before and after enumeration, and again at handoff.
+        Func<bool> scanning = () => !retiring && current() && deadline.ElapsedMilliseconds < 8000;
+        Func<bool> staging = () => scanning() && !Finished();
         object direction;
         try
         {
@@ -227,7 +230,7 @@ internal sealed partial class PreviewRequest
                         }
                         else
                         {
-                            var adjacent = FindAdjacent(staging, linked);
+                            var adjacent = FindAdjacent(scanning, staging, linked);
                             if (adjacent != null)
                             {
                                 var target = previous ? adjacent.previous : adjacent.next;
@@ -280,7 +283,8 @@ internal sealed partial class PreviewRequest
             string id = replacement == null ? null : Path.GetFileName(replacement.directory);
             using (PreviewOverview.PinParents(directory))
             using (PreviewOverview.Pin(directory))
-                PublishReplacement(operation, revision, result.Status, id, result.Steps);
+                if (!PublishReplacement(operation, revision, result.Status, id, result.Steps,
+                    () => current() && !Finished())) DropReplacement(background);
         }
         catch (IOException) { DropReplacement(background); }
         catch (UnauthorizedAccessException) { DropReplacement(background); }
@@ -315,7 +319,8 @@ internal sealed partial class PreviewRequest
         catch (UnauthorizedAccessException) { return null; }
     }
 
-    private void PublishReplacement(string operation, long revision, string status, string request, int steps)
+    private bool PublishReplacement(string operation, long revision, string status, string request, int steps,
+        Func<bool> current)
     {
         string result = Path.Combine(directory, operation + "-result.json"), temp = result + ".tmp";
         File.Delete(temp);
@@ -323,7 +328,10 @@ internal sealed partial class PreviewRequest
             ? (object)new { revision, status, request, steps } : new { revision, status, request });
         using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         using (var writer = new StreamWriter(stream, Utf8)) writer.Write(payload);
-        if (File.Exists(result)) File.Replace(temp, result, null);
+        bool exists = File.Exists(result);
+        if (!current()) { File.Delete(temp); return false; }
+        if (exists) File.Replace(temp, result, null);
         else File.Move(temp, result);
+        return true;
     }
 }

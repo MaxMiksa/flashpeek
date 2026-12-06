@@ -13,6 +13,15 @@ using System.Web.Script.Serialization;
 
 internal static partial class RequestTests
 {
+    private sealed class IsolatedDerivativeCache : PreviewImages
+    {
+        private readonly string root;
+        internal IsolatedDerivativeCache(string root, bool keepDerivatives = false) : base(keepDerivatives)
+        { this.root = root; }
+        protected override string DiskRoot() { return root; }
+        protected override int DiskEntryLimit { get { return 2; } }
+    }
+
     private static void CheckProductRegressions(string workspace, string worker)
     {
         string fixture = Directory.CreateDirectory(Path.Combine(workspace, "product-" + Guid.NewGuid().ToString("N"))).FullName;
@@ -23,8 +32,10 @@ internal static partial class RequestTests
             CheckGraphviz(fixture);
             CheckSaveMailbox(fixture, root);
             CheckTopLevel(fixture, root);
+            CheckCliPipeNames();
             CheckSessionReplacement(fixture, root, worker);
             CheckBackgroundReplacement(fixture, root, worker);
+            CheckWideDirectoryNavigation(fixture, root, worker);
             CheckSourceChanges(fixture, root, worker);
             CheckLinkedReload(fixture, root, worker);
             CheckLinkedIdentityReplacement(fixture, root, worker);
@@ -36,6 +47,7 @@ internal static partial class RequestTests
             CheckCurrentPdfPage(fixture, root, worker);
             CheckTextChunks(fixture, root);
             CheckDirectRasterReuse(fixture, root);
+            CheckDerivativeDisk(fixture, root, worker);
             CheckRawAndFont(fixture, root, worker);
             CheckOfficeVisualsAndArchive(fixture, root, worker);
             CheckWindowRouting(fixture, root, worker);
@@ -48,14 +60,16 @@ internal static partial class RequestTests
     private static void CheckDirectRasterReuse(string fixture, string root)
     {
         string source = Path.Combine(fixture, "direct-cache.png");
+        string store = Path.Combine(fixture, "direct-cache-private");
         using (var bitmap = new System.Drawing.Bitmap(64, 48))
             bitmap.Save(source, System.Drawing.Imaging.ImageFormat.Png);
-        using (var cache = new PreviewImages())
+        using (var cache = new IsolatedDerivativeCache(store, keepDerivatives: true))
         {
             string asset;
             using (var cold = PreviewRequest.Stage(source, root, cache: cache))
                 asset = (string)ReadRequest(root)["image"];
             Require(File.Exists(Path.Combine(root, asset)), "direct small PNG retains a validated cache entry after closing");
+            Require(!Directory.Exists(store), "direct small PNG never enters the persistent cache");
             using (var hot = PreviewRequest.Stage(source, root, cache: cache, cliActions: true))
                 Require((string)ReadRequest(root)["image"] == asset, "direct small PNG is reused through the CLI lane");
             var timestamp = File.GetLastWriteTimeUtc(source);
@@ -66,6 +80,141 @@ internal static partial class RequestTests
             using (var changed = PreviewRequest.Stage(source, root, cache: cache))
                 Require(!ReadRequest(root).ContainsKey("image"), "same-length rewrite with restored timestamp cannot hit the old image");
             File.Delete(source);
+        }
+    }
+
+    private static void CheckDerivativeDisk(string fixture, string root, string worker)
+    {
+        string source = Path.Combine(fixture, "disk-derivative.png");
+        string store = Path.Combine(fixture, "private-derivatives");
+        string staging = Directory.CreateDirectory(Path.Combine(root, "disk-test")).FullName;
+        Func<string, string, PreviewImages.DiskKey> identify = (path, recipe) => {
+            using (var input = PreviewLinkedFile.OpenLocal(path, FileAccess.Read, FileShare.Read))
+            {
+                PreviewEdit.Version version;
+                Require(PreviewEdit.IsLocalHandle(input, path, out version), "cache fixture is an ordinary local handle");
+                return PreviewImages.Identify(input, version, PreviewImages.ChangeTime(input), path, "png", recipe);
+            }
+        };
+        Func<PreviewImages, PreviewImages.DiskKey, bool> hit = (cache, key) => {
+            PreviewImages.Lease copied;
+            var data = new Dictionary<string, object>();
+            bool found = cache.TryDisk(root, staging, key, data, () => true, out copied);
+            if (copied != null)
+            {
+                using (copied)
+                    Require(File.Exists(Path.Combine(root, copied.Name)) && data.ContainsKey("imageWidth"),
+                        "hit copies a verified raster into the request root");
+            }
+            return found;
+        };
+        const string recipeName = "png/wic/bounded-2048-3mp/worker-auto";
+        using (var bmp = new System.Drawing.Bitmap(2200, 1024))
+            bmp.Save(source, System.Drawing.Imaging.ImageFormat.Png);
+        string disabled = Environment.GetEnvironmentVariable("FLASHPEEK_DISABLE_DERIVATIVE_CACHE");
+        Environment.SetEnvironmentVariable("FLASHPEEK_DISABLE_DERIVATIVE_CACHE", null);
+        try
+        {
+            var key = identify(source, recipeName);
+            Require(key != null, "disk cache fixture has stable NTFS/ReFS identity");
+            // Write via the real publish path, then restart both the cache
+            // object and the process. The child has no decoder available.
+            using (var cache = new PreviewImages(false))
+            {
+                using (var request = PreviewRequest.Stage(source, root, worker, cache: cache))
+                    Require(request.HasImage, "cold PNG publishes a worker derivative");
+                Require(SpinWait.SpinUntil(() => hit(cache, key), 5000), "published derivative is committed");
+            }
+            string childRoot = Path.Combine(fixture, "restart-requests");
+            using (var child = Process.Start(new ProcessStartInfo(typeof(RequestTests).Assembly.Location,
+                "--inspect \"" + source + "\" \"" + childRoot + "\" \"" + Path.Combine(fixture, "no-decoder.exe") + "\"") {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+            }))
+            {
+                var stdout = child.StandardOutput.ReadToEndAsync();
+                Require(child.WaitForExit(5000) && child.ExitCode == 0 && stdout.Wait(1000) &&
+                    new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(stdout.Result).ContainsKey("image"),
+                    "fresh process hits disk without its worker");
+            }
+
+            using (var cache = new IsolatedDerivativeCache(store))
+            {
+                var other = identify(source, "other");
+                var third = identify(source, "third");
+                using (var request = PreviewRequest.Stage(source, root, worker, cache: cache))
+                {
+                    var data = ReadSessionFile(request, "request.previewreq");
+                    Require(SpinWait.SpinUntil(() => hit(cache, key), 5000), "isolated derivative committed");
+                    string original = Directory.GetFiles(store, "*.entry").Single();
+                    cache.ClearIdleCache();
+                    foreach (string file in Directory.EnumerateFiles(store))
+                        using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None)) { }
+                    var looseAcl = Directory.GetAccessControl(store);
+                    var extraRule = new FileSystemAccessRule(
+                        new SecurityIdentifier(WellKnownSidType.WorldSid, null), FileSystemRights.ReadAndExecute,
+                        AccessControlType.Allow);
+                    looseAcl.AddAccessRule(extraRule);
+                    try
+                    {
+                        Directory.SetAccessControl(store, looseAcl);
+                        Require(!hit(cache, key), "a warmed cache rejects a loosened directory ACL");
+                    }
+                    finally
+                    {
+                        looseAcl.RemoveAccessRuleSpecific(extraRule);
+                        Directory.SetAccessControl(store, looseAcl);
+                    }
+                    Require(hit(cache, key), "restoring the private ACL restores safe hits");
+                    byte[] tampered = File.ReadAllBytes(original);
+                    tampered[tampered.Length / 2] ^= 1;
+                    File.WriteAllBytes(original, tampered);
+                    Require(!hit(cache, key), "tampered payload fails authentication");
+
+                    string stagedName = (string)data["image"];
+                    string copy = Path.Combine(staging, "rerender.png");
+                    File.Copy(Path.Combine(root, stagedName), copy);
+                    using (var asset = cache.Stage(root, "png", null, copy))
+                    {
+                        cache.StoreDisk(root, key, asset, data);
+                        cache.StoreDisk(root, other, asset, data);
+                        Thread.Sleep(30);
+                        Require(hit(cache, key), "reading the oldest entry renews its recency");
+                        cache.StoreDisk(root, third, asset, data);
+                        Require(Directory.GetFiles(store, "*.entry").Length == 2 && hit(cache, key) &&
+                            hit(cache, third) && !hit(cache, other), "LRU evicts the untouched oldest entry");
+                        Environment.SetEnvironmentVariable("FLASHPEEK_DISABLE_DERIVATIVE_CACHE", "1");
+                        Require(!hit(cache, key) && identify(source, recipeName) == null, "kill switch bypasses disk");
+                        cache.StoreDisk(root, other, asset, data);
+                        Environment.SetEnvironmentVariable("FLASHPEEK_DISABLE_DERIVATIVE_CACHE", null);
+                        Require(!hit(cache, other), "kill switch also prevents writes");
+                        File.WriteAllText(Path.Combine(store, "key"), "corrupt");
+                        Require(!hit(cache, key), "corrupt secret safely misses");
+                        cache.StoreDisk(root, key, asset, data);
+                        Require(hit(cache, key) && !hit(cache, third), "secret replacement drops the old generation");
+                        var stamp = File.GetLastWriteTimeUtc(source);
+                        string renamed = Path.Combine(fixture, "renamed.png");
+                        File.Move(source, renamed);
+                        Require(!hit(cache, identify(renamed, recipeName)), "rename misses");
+                        File.Copy(renamed, source);
+                        File.SetLastWriteTimeUtc(source, stamp);
+                        var replaced = identify(source, recipeName);
+                        Require(!hit(cache, replaced), "same-path replacement misses");
+                        cache.StoreDisk(root, replaced, asset, data);
+                        Require(hit(cache, replaced), "replacement has its own cache identity");
+                        byte[] changed = File.ReadAllBytes(source);
+                        changed[changed.Length / 2] ^= 1;
+                        File.WriteAllBytes(source, changed);
+                        File.SetLastWriteTimeUtc(source, stamp);
+                        Require(!hit(cache, identify(source, recipeName)), "same-size, same-mtime rewrite misses");
+                        Require(cache.ClearDiskCache() && !hit(cache, replaced), "explicit cleanup clears entries and secret");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("FLASHPEEK_DISABLE_DERIVATIVE_CACHE", disabled);
+            Directory.Delete(staging);
         }
     }
 
@@ -516,6 +665,105 @@ internal static partial class RequestTests
         Require(adopted != null && !request.AwaitingReplacement && Path.GetFileName(Path.GetDirectoryName(adopted.RequestPath)) == id,
             "acknowledgement transfers the successor lease to the active session");
         return adopted;
+    }
+
+    private static void CheckCliPipeNames()
+    {
+        // Same UTF-16 hash vectors as cliPipeNames in LauncherTests.cpp.
+        const string prefix = "D:\\aZ\u00e9\u4e2d\u6587\U0001f600\\", tail = "\\Host.ExE";
+        int[] lengths = { 32, 85, 86, 127, 128, 129, 259, 260, 32767 };
+        string[] hashes = {
+            "cce34a4c6ffac4ac", "e8fa0848e04edf71", "6b8b55d5354a64be",
+            "02bc2a2ef1c3082b", "29c0bd41d1e238cc", "da5587bd0f574245",
+            "f54f92e0a15b5a57", "e2943f4ce85973d0", "0e91b9a0a29370ab"
+        };
+        using (var identity = WindowsIdentity.GetCurrent())
+        {
+            var user = identity.User;
+            for (int i = 0; i < lengths.Length; ++i)
+            {
+                int pad = lengths[i] - prefix.Length - tail.Length;
+                string path = prefix + new string('q', pad) + tail;
+                string upper = "D:\\AZ\u00c9\u4e2d\u6587\U0001f600\\" + new string('Q', pad) + "\\HOST.EXE";
+                string expected = "FlashPeek.Cli.v1." + user.Value + ".42." + hashes[i];
+                Require(PreviewRequestHost.CliPipe.Name(path, user, 42) == expected &&
+                    PreviewRequestHost.CliPipe.Name(upper, user, 42) == expected,
+                    "CLI pipe name matches native casing and UTF-16 hash at length " + lengths[i]);
+            }
+        }
+        Console.WriteLine("CLI pipe-name parity passed (9 lengths, mixed and uppercase paths).");
+    }
+
+    private static void CheckWideDirectoryNavigation(string workspace, string root, string worker)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(workspace, "wide-navigation")).FullName;
+        Func<int, string> file = i => Path.Combine(folder, "item" + i + ".txt");
+        for (int i = 0; i < 6000; ++i) File.WriteAllText(file(i), "sample");
+        int checks = 0;
+        Require(PreviewRequest.Neighbors(file(2500), () => ++checks < 3, filesOnly: true) == null && checks == 3,
+            "wide scan discards partial neighbors when cancelled mid-enumeration");
+        checks = 0;
+        Require(PreviewRequest.Neighbors(file(2500), () => { ++checks; return true; }, filesOnly: true).next == file(2501) &&
+            checks < 64, "wide scan completes with sampled rather than per-file cancellation checks");
+
+        const string forward = "{\"revision\":1,\"direction\":\"next\"}";
+        var request = PreviewRequest.Stage(file(2500), root);
+        try
+        {
+            double[] elapsed = new double[6];
+            for (int step = 0; step < elapsed.Length; ++step)
+            {
+                WriteSessionFile(request, "ready", "");
+                var clock = Stopwatch.StartNew();
+                var id = OfferReplacement(request, worker, "navigate", forward, "ok");
+                elapsed[step] = clock.Elapsed.TotalMilliseconds;
+                var next = AcceptReplacement(request, worker, id);
+                Require(next.Original == file(2501 + step), "wide-directory paging follows natural order");
+                request.Dispose();
+                request = next;
+            }
+            var warm = elapsed.Skip(1).OrderBy(ms => ms).ToArray();
+            Require(elapsed[0] < 1500 && warm[2] < 100, "wide directory pages within a CI-tolerant latency budget");
+            Console.WriteLine("6,000-file navigation: first {0:F2} ms, warm median {1:F2} ms.", elapsed[0], warm[2]);
+
+            // Preserve the metadata stamp to force validation of the cached
+            // target rather than letting the timestamp alone invalidate it.
+            request.Dispose();
+            DateTime modified = Directory.GetLastWriteTimeUtc(folder);
+            File.Delete(file(2507));
+            Directory.SetLastWriteTimeUtc(folder, modified);
+            request = PreviewRequest.Stage(file(2506), root);
+            WriteSessionFile(request, "ready", "");
+            var rebuiltId = OfferReplacement(request, worker, "navigate", forward, "ok");
+            var rebuilt = AcceptReplacement(request, worker, rebuiltId);
+            request.Dispose();
+            request = rebuilt;
+            Require(request.Original == file(2508), "missing cached target triggers a rescan");
+
+            request.Dispose();
+            File.WriteAllText(file(2507), "restored");
+            Directory.SetLastWriteTimeUtc(folder, modified.AddSeconds(2));
+            request = PreviewRequest.Stage(file(2508), root);
+            WriteSessionFile(request, "ready", "");
+            var restoredId = OfferReplacement(request, worker, "navigate",
+                "{\"revision\":1,\"direction\":\"previous\"}", "ok");
+            var restored = AcceptReplacement(request, worker, restoredId);
+            request.Dispose();
+            request = restored;
+            Require(request.Original == file(2507), "directory timestamp invalidates an otherwise usable index");
+
+            WriteSessionFile(request, "navigate.json", forward);
+            bool vetoed = false;
+            Require(request.CheckReplacement(worker, () => {}, () => {
+                if (!request.Has("navigate-result.json.tmp")) return true;
+                vetoed = true;
+                return false;
+            }) == null && vetoed && !request.AwaitingReplacement &&
+                !request.Has("navigate-result.json") && !request.Has("navigate-result.json.tmp"),
+                "authority lost at publication discards even a fully staged cached neighbor");
+        }
+        finally { request.Dispose(); }
+        Require(EmptyStaging(root), "wide-directory navigation leaves no staging behind");
     }
 
     private static void CheckBackgroundReplacement(string workspace, string root, string worker)
@@ -1321,5 +1569,28 @@ internal static partial class RequestTests
             reply = WaitPdfText(dir, 2);
             Require((int)reply["page"] == 2 && (string)reply["status"] == "empty", "blank PDF page remains empty");
         }
+        Func<int[]> workers = () => {
+            var processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(worker));
+            try { return processes.Select(p => p.Id).ToArray(); }
+            finally { foreach (var process in processes) process.Dispose(); }
+        };
+        int lease;
+        var prior = workers();
+        using (var cache = new IsolatedDerivativeCache(Path.Combine(fixture, "pdf-cache")))
+        using (var request = PreviewRequest.Stage(path, root, worker, cache: cache))
+        {
+            WriteSessionFile(request, "ready", "");
+            WriteSessionFile(request, "pdf-page.json", "{\"revision\":1,\"page\":2}");
+            request.CheckPdfPage();
+            var second = ReadSessionFile(request, "pdf-page-result.json");
+            Require(Object.Equals(second["status"], "ok"), "page two renders through the lease");
+            lease = workers().Except(prior).Single();
+            WriteSessionFile(request, "pdf-page.json", "{\"revision\":2,\"page\":3}");
+            request.CheckPdfPage();
+            var third = ReadSessionFile(request, "pdf-page-result.json");
+            Require(Object.Equals(third["status"], "ok") && Object.Equals(third["page"], 3) &&
+                workers().Except(prior).SequenceEqual(new[] { lease }), "distinct page miss reuses the same PDF worker");
+        }
+        Require(!workers().Contains(lease), "closing the document synchronously revokes its renderer");
     }
 }

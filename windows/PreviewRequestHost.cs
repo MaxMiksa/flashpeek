@@ -76,6 +76,8 @@ internal unsafe sealed class PreviewRequestHost
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--clear-derivative-cache")
+            using (var cache = new PreviewImages(false)) return cache.ClearDiskCache() ? 0 : 1;
         if (args.Length > 0 && args[0] == "--cli")
             return args.Length > 1 && args[1] == "--internal-cli-relay" ? PreviewCli.Relay(args) : PreviewCli.Run(args, 1);
         if (args.Length > 0 && args[0].StartsWith("-", StringComparison.Ordinal)) return PreviewCli.Run(args);
@@ -135,14 +137,23 @@ internal unsafe sealed class PreviewRequestHost
 
         private CliPipe(Action wake) { this.wake = wake; }
 
-        internal static string Name(string host, SecurityIdentifier user, uint session)
+        internal static unsafe string Name(string host, SecurityIdentifier user, uint session)
         {
-            // Use the same ordinal path folding on both sides (including non-ASCII paths).
-            var canonical = new StringBuilder(host.Length * 3);
-            if (LCMapStringEx("", 0x200, host, host.Length, canonical, canonical.Capacity,
-                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) == 0) throw new Win32Exception();
+            // Hash exactly the UTF-16 units written by Win32, not a marshaled
+            // StringBuilder's inferred length (explicit input length omits the NUL).
+            const uint Uppercase = 0x200;
+            int capacity = LCMapStringEx("", Uppercase, host, host.Length, null, 0,
+                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (capacity == 0) throw new Win32Exception();
+            var canonical = new char[capacity];
             ulong hash = 14695981039346656037UL;
-            foreach (char c in canonical.ToString()) hash = unchecked((hash ^ c) * 1099511628211UL);
+            fixed (char* output = canonical)
+            {
+                int chars = LCMapStringEx("", Uppercase, host, host.Length, output, capacity,
+                    IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                if (chars == 0) throw new Win32Exception();
+                for (int i = 0; i < chars; ++i) hash = unchecked((hash ^ output[i]) * 1099511628211UL);
+            }
             return "FlashPeek.Cli.v1." + user.Value + "." + session.ToString(System.Globalization.CultureInfo.InvariantCulture) +
                 "." + hash.ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
         }
@@ -351,8 +362,8 @@ internal unsafe sealed class PreviewRequestHost
         [DllImport("kernel32.dll")] private static extern bool CancelIoEx(SafePipeHandle pipe, IntPtr operation);
         [DllImport("kernel32.dll")] private static extern bool GetNamedPipeClientSessionId(SafePipeHandle pipe, out uint session);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-        private static extern int LCMapStringEx(string locale, uint flags, string input, int length,
-            StringBuilder output, int capacity, IntPtr version, IntPtr reserved, IntPtr sort);
+        private static extern unsafe int LCMapStringEx(string locale, uint flags, string input, int length,
+            char* output, int capacity, IntPtr version, IntPtr reserved, IntPtr sort);
         [DllImport("kernel32.dll")] private static extern long GetTickCount64();
     }
 

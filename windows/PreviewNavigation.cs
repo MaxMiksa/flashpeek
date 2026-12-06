@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Web.Script.Serialization;
 
 internal sealed partial class PreviewRequest
@@ -27,41 +29,187 @@ internal sealed partial class PreviewRequest
             return EnumerateNeighbors(source, parent, current, filesOnly);
     }
 
-    private static AdjacentFiles EnumerateNeighbors(string source, string directory, Func<bool> current, bool filesOnly)
+    private const FileAttributes NavigationSkip = FileAttributes.Hidden | FileAttributes.System |
+        FileAttributes.Device | FileAttributes.ReparsePoint | Cloud;
+    private const int NeighborDirectoryLimit = 2, NeighborEntryLimit = 20000, NeighborTtlMs = 5000;
+    private static readonly List<NeighborIndex> neighborIndexes = new List<NeighborIndex>(NeighborDirectoryLimit);
+    private static Timer neighborExpiry;
+
+    // Only file-to-file paging uses this index: one fixed filter and CompareNames
+    // order. CLI --neighbors can also include directories and stays a one-pass scan.
+    private sealed class NeighborIndex
     {
-        var neighbors = new AdjacentFiles();
+        internal readonly string Directory;
+        internal readonly DateTime Modified;
+        internal readonly long Expires;
+        internal readonly List<string> Names;
+        internal readonly Dictionary<string, int> Positions;
+
+        internal NeighborIndex(string directory, DateTime modified, List<string> names)
+        {
+            Directory = directory;
+            Modified = modified;
+            Expires = Stopwatch.GetTimestamp() + NeighborTtlMs * Stopwatch.Frequency / 1000;
+            Names = names;
+            Positions = new Dictionary<string, int>(names.Count, StringComparer.Ordinal);
+            for (int i = 0; i < names.Count; ++i) Positions.Add(names[i], i);
+        }
+    }
+
+    private static void ExpireNeighborIndexes()
+    {
+        // Caller holds the cache lock. Stop the timer entirely when there is
+        // no index left; it must release entries even with no further paging.
+        long now = Stopwatch.GetTimestamp(), next = long.MaxValue;
+        for (int i = neighborIndexes.Count - 1; i >= 0; --i)
+        {
+            long expires = neighborIndexes[i].Expires;
+            if (expires <= now) neighborIndexes.RemoveAt(i);
+            else next = Math.Min(next, expires);
+        }
+        if (next == long.MaxValue)
+        {
+            if (neighborExpiry != null) neighborExpiry.Dispose();
+            neighborExpiry = null;
+        }
+        else
+        {
+            if (neighborExpiry == null) neighborExpiry = new Timer(_ => {
+                lock (neighborIndexes) ExpireNeighborIndexes();
+            });
+            neighborExpiry.Change((int)Math.Ceiling((next - now) * 1000.0 / Stopwatch.Frequency), Timeout.Infinite);
+        }
+    }
+
+    private static NeighborIndex GetNeighborIndex(string directory, DateTime modified)
+    {
+        lock (neighborIndexes)
+        {
+            ExpireNeighborIndexes();
+            int i = neighborIndexes.FindIndex(index => index.Directory == directory);
+            if (i < 0) return null;
+            var hit = neighborIndexes[i];
+            neighborIndexes.RemoveAt(i);
+            if (hit.Modified != modified) return null;
+            neighborIndexes.Add(hit);
+            return hit;
+        }
+    }
+
+    private static void RememberNeighbors(NeighborIndex index)
+    {
+        lock (neighborIndexes)
+        {
+            neighborIndexes.RemoveAll(old => old.Directory == index.Directory);
+            int entries = index.Names.Count;
+            foreach (var old in neighborIndexes) entries += old.Names.Count;
+            while (neighborIndexes.Count >= NeighborDirectoryLimit || entries > NeighborEntryLimit)
+            {
+                entries -= neighborIndexes[0].Names.Count;
+                neighborIndexes.RemoveAt(0);
+            }
+            neighborIndexes.Add(index);
+            ExpireNeighborIndexes();
+        }
+    }
+
+    private static bool StillNeighbor(string directory, string name)
+    {
+        if (name == null) return true;
+        try
+        {
+            return (File.GetAttributes(Path.Combine(directory, name)) & (NavigationSkip | FileAttributes.Directory)) == 0;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    private static AdjacentFiles EnumerateNeighbors(string source, string directory, Func<bool> current, bool filesOnly,
+        bool useIndex = false)
+    {
         string parent = Path.GetDirectoryName(source), name = Path.GetFileName(source);
+        if (current != null && !current()) return null;
+        DateTime modified = default(DateTime);
+        List<string> names = null;
+        if (useIndex)
+        {
+            // Keep exact casing: distinct paths can coexist in case-sensitive directories.
+            directory = Path.GetFullPath(directory);
+            modified = Directory.GetLastWriteTimeUtc(directory);
+            var hit = GetNeighborIndex(directory, modified);
+            if (hit != null)
+            {
+                int position;
+                if (hit.Positions.TryGetValue(name, out position))
+                {
+                    string previous = position == 0 ? null : hit.Names[position - 1];
+                    string next = position == hit.Names.Count - 1 ? null : hit.Names[position + 1];
+                    if ((previous == null || CompareNames(previous, name) < 0) &&
+                        (next == null || CompareNames(next, name) > 0) &&
+                        StillNeighbor(directory, previous) && StillNeighbor(directory, next))
+                        return FinishNeighbors(parent, previous, next, current);
+                }
+                lock (neighborIndexes)
+                    if (neighborIndexes.Remove(hit)) ExpireNeighborIndexes();
+            }
+            names = new List<string>();
+        }
         string previousName = null, nextName = null;
+        int scanned = 0;
         foreach (var item in new DirectoryInfo(directory).EnumerateFileSystemInfos())
         {
-            if (current != null && !current()) return null;
-            if ((item.Attributes & (FileAttributes.Hidden | FileAttributes.System |
-                FileAttributes.Device | FileAttributes.ReparsePoint | Cloud)) != 0) continue;
+            if ((++scanned & 127) == 0 && current != null && !current()) return null;
+            if ((item.Attributes & NavigationSkip) != 0) continue;
             if (filesOnly && item is DirectoryInfo) continue;
             var ext = item.Extension.TrimStart('.').ToLowerInvariant();
             if (!(item is DirectoryInfo) && !TextExtensions.Contains(ext) && !TextNames.Contains(item.Name) &&
                 !IsGraphviz(ext) &&
                 MediaWorker.Mode(ext) == null && MediaWorker.PlaybackKind(ext) == null &&
                 !PreviewOffice.Supports(ext) && !PreviewOverview.IsArchive(ext)) continue;
-            int order = CompareNames(item.Name, name);
-            if (order < 0 && (previousName == null || CompareNames(item.Name, previousName) > 0))
-            { previousName = item.Name; neighbors.previous = Path.Combine(parent, item.Name); }
-            if (order > 0 && (nextName == null || CompareNames(item.Name, nextName) < 0))
-            { nextName = item.Name; neighbors.next = Path.Combine(parent, item.Name); }
+            string candidate = item.Name;
+            if (names != null)
+            {
+                if (names.Count == NeighborEntryLimit) names = null; // Wide directories still get a bounded one-pass scan.
+                else names.Add(candidate);
+            }
+            int order = CompareNames(candidate, name);
+            if (order < 0 && (previousName == null || CompareNames(candidate, previousName) > 0))
+                previousName = candidate;
+            if (order > 0 && (nextName == null || CompareNames(candidate, nextName) < 0))
+                nextName = candidate;
         }
-        return neighbors;
+        if (current != null && !current()) return null;
+        if (names != null && Directory.GetLastWriteTimeUtc(directory) == modified)
+        {
+            names.Sort(CompareNames);
+            if (current != null && !current()) return null;
+            RememberNeighbors(new NeighborIndex(directory, modified, names));
+        }
+        return FinishNeighbors(parent, previousName, nextName, current);
     }
 
-    private AdjacentFiles FindAdjacent(Func<bool> current, PreviewLinkedFile.DirectoryLease linked)
+    private static AdjacentFiles FinishNeighbors(string parent, string previous, string next, Func<bool> current)
+    {
+        if (current != null && !current()) return null;
+        return new AdjacentFiles {
+            previous = previous == null ? null : Path.Combine(parent, previous),
+            next = next == null ? null : Path.Combine(parent, next)
+        };
+    }
+
+    private AdjacentFiles FindAdjacent(Func<bool> scanning, Func<bool> staging, PreviewLinkedFile.DirectoryLease linked)
     {
         string parent = Path.GetDirectoryName(Original);
         if (parent == null) return new AdjacentFiles();
-        var clock = Stopwatch.StartNew();
         try
         {
+            if (!staging()) return null;
             using (linked == null ? PreviewOverview.PinParents(Original) : null)
-                return EnumerateNeighbors(Original, linked == null ? parent : linked.Identity.Path,
-                    () => current() && clock.ElapsedMilliseconds < 200, filesOnly: true);
+            {
+                var adjacent = EnumerateNeighbors(Original, linked == null ? parent : linked.Identity.Path,
+                    scanning, filesOnly: true, useIndex: true);
+                return staging() ? adjacent : null;
+            }
         }
         catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }

@@ -26,6 +26,7 @@ internal sealed partial class PreviewRequest
     {
         internal string Worker;
         internal PreviewEdit.Version Version;
+        internal long Change;
         internal PreviewImages Cache;
         internal bool OwnsCache;
         internal int Count;
@@ -75,6 +76,20 @@ internal sealed partial class PreviewRequest
         var key = new PreviewImages.Key(version, preferStream ? "video:cover" : "video", Original, change);
         var probe = new Dictionary<string, object>();
         bool hit = change != 0 && cache.TryFind(root, key, probe, out derivativeAsset);
+        var diskKey = !hit && !forceCopy ? PreviewImages.Identify(source, version, change, Original,
+            "video", preferStream ? "probe/seek-cover/jpg" : "probe/stage-cover/jpg", extension: ext) : null;
+        if (!hit && cache.TryDisk(root, directory, diskKey, probe, current, true, out derivativeAsset, out mediaCoverLease))
+        {
+            hit = true;
+            // The cover already belongs to this request, not to a shared
+            // raster lease. Do not retain a probe that advertises a cover
+            // without also retaining the corresponding bytes.
+            if (mediaCoverLease == null)
+            {
+                derivativeKey = key;
+                derivativeData = probe;
+            }
+        }
         FileStream streaming = null;
         try
         {
@@ -100,7 +115,7 @@ internal sealed partial class PreviewRequest
                 if (probe.ContainsKey("poster"))
                 {
                     image = cache.Stage(root, "jpg", null, poster);
-                    if (change != 0) { derivativeKey = key; derivativeData = probe; }
+                    if (change != 0) { derivativeKey = key; derivativeData = probe; diskDerivative = diskKey; }
                     PublishPoster(data, probe);
                     return null;
                 }
@@ -116,6 +131,7 @@ internal sealed partial class PreviewRequest
                 {
                     derivativeKey = key;
                     derivativeData = probe;
+                    diskDerivative = diskKey;
                 }
             }
             else
@@ -277,6 +293,12 @@ internal sealed partial class PreviewRequest
         return !retiring && Has("ready") && !Has("closed") && !Has("open") && !Has("locate") && !Has("failed") && !Has("cancelled");
     }
 
+    private PreviewImages.DiskKey PdfDiskKey(FileStream source, PreviewEdit.Version version, long change, int page)
+    {
+        return PreviewImages.Identify(source, version, change, Original, "pdf",
+            "page/full-warp/2048-3mp/png-or-jpg", page);
+    }
+
     // Generic host protocol: one in-flight revision, no original path in either
     // direction. Publish the complete page snapshot only after its image exists.
     internal void CheckPdfPage(Func<bool> keepRendering = null, WaitHandle[] cancellation = null)
@@ -297,6 +319,7 @@ internal sealed partial class PreviewRequest
         int page = pageValue is int ? (int)pageValue : 0;
         var reply = new Dictionary<string, object> { { "revision", revision }, { "status", "invalid" } };
         PreviewImages.Lease next = null;
+        PreviewImages.DiskKey persist = null;
         try
         {
             if (page > 0 && page <= pdf.Count)
@@ -307,20 +330,41 @@ internal sealed partial class PreviewRequest
                 try
                 {
                     string decoderPath;
+                    using (PreviewOverview.PinParents(directory))
+                    using (PreviewOverview.Pin(directory))
                     using (var opened = OpenPdf(pdf, out decoderPath))
                     {
-                        var linked = opened as PreviewLinkedFile;
-                        long change = PreviewImages.ChangeTime(linked == null ? (FileStream)opened : linked.Stream);
+                        var source = PdfSource(opened);
+                        long change = PreviewImages.ChangeTime(source);
                         var key = new PreviewImages.Key(pdf.Version, "pdf:" + page.ToString(CultureInfo.InvariantCulture),
                             Original, change);
                         if (change != 0) next = pdf.Cache.Find(root, key, rendered);
-                        if (next == null)
+                        var diskKey = next == null ? PdfDiskKey(source, pdf.Version, change, page) : null;
+                        Func<bool> active = () => current() && (cancellation == null ||
+                            !Array.Exists(cancellation, signal => signal.WaitOne(0)));
+                        if (next == null && pdf.Cache.TryDisk(root, directory, diskKey, rendered, active, out next))
                         {
-                            string kind;
-                            if (MediaWorker.Prepare(pdf.Worker, "pdf", decoderPath, temporary, current, rendered,
-                                out kind, cancellation: cancellation, page: page) == null && (int)rendered["pageCount"] == pdf.Count)
+                            if ((int)rendered["pageCount"] != pdf.Count)
                             {
+                                next.Dispose();
+                                next = null;
+                                rendered.Clear();
+                            }
+                            else pdf.Cache.Remember(root, key, next, rendered);
+                        }
+                        if (next == null && pdf.Worker != null && active())
+                        {
+                            var frame = pdf.Parts.Request(pdf.Worker, decoderPath, directory, pdf.Count, "pdf-page", page, active);
+                            if (Object.Equals(frame["status"], "ok") && active())
+                            {
+                                string name = (string)frame["image"];
+                                string kind = Path.GetExtension(name).Substring(1);
+                                File.Copy(Path.Combine(root, name), temporary);
                                 next = pdf.Cache.Stage(root, kind, null, temporary);
+                                foreach (var field in frame)
+                                    if (field.Key != "status" && field.Key != "image" && field.Key != "page")
+                                        rendered[field.Key] = field.Value;
+                                persist = diskKey;
                                 if (change != 0) pdf.Cache.Remember(root, key, next, rendered);
                             }
                         }
@@ -329,6 +373,8 @@ internal sealed partial class PreviewRequest
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
                 catch (System.ComponentModel.Win32Exception) { }
+                catch (InvalidOperationException) { }
+                catch (ArgumentException) { }
                 finally { File.Delete(temporary); }
                 reply["status"] = next != null ? "ok" : "failed";
                 if (next != null)
@@ -349,6 +395,7 @@ internal sealed partial class PreviewRequest
             if (File.Exists(result)) File.Replace(temp, result, null);
             else File.Move(temp, result);
             if (next == null) return;
+            pdf.Cache.PersistAfterPublish(Path.GetDirectoryName(directory), persist, next, reply);
             if (pdf.Previous != null) pdf.Previous.Dispose();
             pdf.Previous = image;
             image = next;
@@ -359,7 +406,16 @@ internal sealed partial class PreviewRequest
 
     private IDisposable OpenPdf(PdfSession session, out string decoderPath)
     {
-        return OpenSnapshot(session.Version, out decoderPath);
+        var source = OpenSnapshot(session.Version, out decoderPath);
+        if (session.Change == 0 || PreviewImages.ChangeTime(PdfSource(source)) == session.Change) return source;
+        source.Dispose();
+        throw new SnapshotChangedException();
+    }
+
+    private static FileStream PdfSource(IDisposable source)
+    {
+        var linked = source as PreviewLinkedFile;
+        return linked == null ? (FileStream)source : linked.Stream;
     }
 
     private sealed class SnapshotChangedException : IOException { }

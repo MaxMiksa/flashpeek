@@ -117,6 +117,34 @@ struct Handle {
     Handle& operator=(const Handle&) = delete;
 };
 
+std::wstring cliPipeName(const std::wstring& host, DWORD session) {
+    Handle token(nullptr);
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value)) return {};
+    DWORD size = 0;
+    GetTokenInformation(token.value, TokenUser, nullptr, 0, &size);
+    if (!size) return {};
+    std::vector<BYTE> user(size);
+    if (!GetTokenInformation(token.value, TokenUser, user.data(), size, &size)) return {};
+    wchar_t* sid = nullptr;
+    if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid, &sid)) return {};
+    std::wstring name = L"\\\\.\\pipe\\FlashPeek.Cli.v1.";
+    name += sid;
+    LocalFree(sid);
+    const int length = static_cast<int>(host.size());
+    const int capacity = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, host.data(), length,
+        nullptr, 0, nullptr, nullptr, 0);
+    if (!capacity) return {};
+    std::wstring canonical(capacity, L'\0');
+    const int chars = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, host.data(), length,
+        canonical.data(), capacity, nullptr, nullptr, 0);
+    if (!chars) return {};
+    uint64_t hash = 14695981039346656037ULL;
+    for (int i = 0; i < chars; ++i) hash = (hash ^ canonical[i]) * 1099511628211ULL;
+    wchar_t suffix[40]{};
+    swprintf_s(suffix, L".%lu.%016llx", session, static_cast<unsigned long long>(hash));
+    return name + suffix;
+}
+
 #ifndef PREVIEW_LAUNCHER_TEST
 struct PolicySyncLease {
     Handle mutex;
@@ -251,30 +279,6 @@ int cliReplies(HANDLE pipe, HANDLE event, const CliStreams& streams) {
     }
     streams.report("flashpeek: the preview broker exited unexpectedly\r\n");
     return 1;
-}
-
-std::wstring cliPipeName(const std::wstring& host, DWORD session) {
-    Handle token(nullptr);
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value)) return {};
-    DWORD size = 0;
-    GetTokenInformation(token.value, TokenUser, nullptr, 0, &size);
-    if (!size) return {};
-    std::vector<BYTE> user(size);
-    if (!GetTokenInformation(token.value, TokenUser, user.data(), size, &size)) return {};
-    wchar_t* sid = nullptr;
-    if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid, &sid)) return {};
-    std::wstring name = L"\\\\.\\pipe\\FlashPeek.Cli.v1.";
-    name += sid;
-    LocalFree(sid);
-    std::wstring canonical(host.size() * 3, L'\0');
-    const int chars = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, host.data(), static_cast<int>(host.size()),
-        canonical.data(), static_cast<int>(canonical.size()), nullptr, nullptr, 0);
-    if (!chars) return {};
-    uint64_t hash = 14695981039346656037ULL;
-    for (int i = 0; i < chars; ++i) hash = (hash ^ canonical[i]) * 1099511628211ULL;
-    wchar_t suffix[40]{};
-    swprintf_s(suffix, L".%lu.%016llx", session, static_cast<unsigned long long>(hash));
-    return name + suffix;
 }
 
 template<class Value>

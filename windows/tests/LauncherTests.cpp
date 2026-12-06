@@ -3,6 +3,28 @@
 #include <algorithm>
 #include <cstdio>
 #include <winioctl.h>
+#pragma comment(lib, "advapi32.lib")
+
+bool cliPipeNames() {
+    // Same UTF-16 hash vectors as CheckCliPipeNames in ProductRegressions.cs.
+    const std::wstring prefix = L"D:\\aZ\u00e9\u4e2d\u6587\U0001f600\\", tail = L"\\Host.ExE";
+    struct { size_t length; const wchar_t* suffix; } vectors[] = {
+        {32, L"cce34a4c6ffac4ac"}, {85, L"e8fa0848e04edf71"}, {86, L"6b8b55d5354a64be"},
+        {127, L"02bc2a2ef1c3082b"}, {128, L"29c0bd41d1e238cc"}, {129, L"da5587bd0f574245"},
+        {259, L"f54f92e0a15b5a57"}, {260, L"e2943f4ce85973d0"}, {32767, L"0e91b9a0a29370ab"}
+    };
+    for (const auto& vector : vectors) {
+        const auto pad = vector.length - prefix.size() - tail.size();
+        const auto actual = cliPipeName(prefix + std::wstring(pad, L'q') + tail, 42);
+        const auto upper = cliPipeName(L"D:\\AZ\u00c9\u4e2d\u6587\U0001f600\\" +
+            std::wstring(pad, L'Q') + L"\\HOST.EXE", 42);
+        const auto suffix = std::wstring(L".42.") + vector.suffix;
+        if (actual != upper || actual.rfind(L"\\\\.\\pipe\\FlashPeek.Cli.v1.S-", 0) != 0 ||
+            actual.size() < suffix.size() || actual.compare(actual.size() - suffix.size(), suffix.size(), suffix) != 0)
+            return false;
+    }
+    return true;
+}
 
 bool junction(const std::wstring& link, const std::wstring& target) {
     if (!CreateDirectoryW(link.c_str(), nullptr)) return false;
@@ -379,6 +401,7 @@ int main(int argc, char** argv) {
             std::wstring_view(value) == L"native" && SetEvent(received.value) ? 0 : 1;
     }
     if (!observerInheritsNativeEnvironment()) return 1;
+    if (!cliPipeNames()) { std::fputs("CLI pipe-name regression.\n", stderr); return 1; }
     const std::wstring root = LR"(C:\Users\Example User\AppData\Roaming\dev.flashpeek.windows\requests\)";
     const std::wstring id = L"01234567-89ab-4cde-8123-456789abcdef";
     const auto file = root + id + L"\\request.previewreq";

@@ -41,6 +41,7 @@ internal sealed partial class PreviewRequest : IDisposable
     private Dictionary<string, object> metadata;
     private bool HasPreviewNotice { get; set; }
     private PreviewImages.Key? derivativeKey;
+    private PreviewImages.DiskKey diskDerivative;
     private PreviewImages.Lease derivativeAsset;
     private Dictionary<string, object> derivativeData;
     internal bool Preparing { get; private set; }
@@ -271,7 +272,8 @@ internal sealed partial class PreviewRequest : IDisposable
                                 bool textAvailable = worker != null && File.Exists(worker);
                                 if (textAvailable) { data["pdfText"] = true; data["pdfTextPage"] = true; }
                                 request.pdf = new PdfSession { Worker = textAvailable ? worker : null, Version = version,
-                                    Cache = cache, OwnsCache = ownsCache, Count = (int)data["pageCount"] };
+                                    Change = PreviewImages.ChangeTime(stream), Cache = cache, OwnsCache = ownsCache,
+                                    Count = (int)data["pageCount"] };
                                 ownsCache = false;
                             }
                         }
@@ -343,6 +345,12 @@ internal sealed partial class PreviewRequest : IDisposable
             if (staged && failure == null && request.derivativeKey != null)
                 cache.Remember(root, request.derivativeKey.Value, request.derivativeAsset ?? request.image,
                     request.derivativeData ?? data);
+            if (staged && failure == null && archiveName == null && request.diskDerivative != null)
+                cache.PersistAfterPublish(root, request.diskDerivative, request.derivativeAsset ?? request.image,
+                    request.derivativeData ?? data);
+            request.diskDerivative = null;
+            request.derivativeData = null;
+            request.derivativeKey = null;
             return staged ? request : null;
         }
         finally
@@ -364,6 +372,10 @@ internal sealed partial class PreviewRequest : IDisposable
         long change = PreviewImages.ChangeTime(source);
         var key = new PreviewImages.Key(version, "pptx:1", Original, change);
         if (change != 0) derivativeAsset = cache.Find(root, key, frameData);
+        var diskKey = derivativeAsset == null ? PreviewImages.Identify(source, version, change, Original,
+            "pptx", "slide1/gdi24/png/1024", 1) : null;
+        if (diskKey != null && cache.TryDisk(root, directory, diskKey, frameData, current, out derivativeAsset))
+        { derivativeKey = key; derivativeData = frameData; }
         if (derivativeAsset == null && start != null) start();
         projection.FirstFrame = (bytes, w, h) => {
             if (!current()) throw new TimeoutException();
@@ -372,7 +384,7 @@ internal sealed partial class PreviewRequest : IDisposable
                 derivativeAsset = cache.Stage(root, "png", bytes, null);
                 frameData["width"] = frameData["imageWidth"] = w;
                 frameData["height"] = frameData["imageHeight"] = h;
-                if (change != 0) { derivativeKey = key; derivativeData = frameData; }
+                if (change != 0) { derivativeKey = key; derivativeData = frameData; diskDerivative = diskKey; }
             }
             return derivativeAsset == null ? null : new { asset = derivativeAsset.Name,
                 width = (int)frameData["width"], height = (int)frameData["height"] };
@@ -424,8 +436,19 @@ internal sealed partial class PreviewRequest : IDisposable
         source.Position = 0;
         if (derivative)
         {
+            string workerMode = animation != null && mode == "webp" ? "webp-first" : mode;
+            var diskKey = mode == "pdf" ? PdfDiskKey(source, version, change, 1) :
+                PreviewImages.Identify(source, version, change, Original, mode,
+                    workerMode + "/wic/bounded-2048-3mp/worker-auto");
+            if (cache.TryDisk(root, directory, diskKey, data, current, out image))
+            {
+                derivativeKey = key;
+                data["image"] = image.Name;
+                OfferAnimation(animation, data);
+                return null;
+            }
             string temp = Path.Combine(directory, "media.tmp");
-            string failure = MediaWorker.Prepare(worker, animation != null && mode == "webp" ? "webp-first" : mode, decoderPath, temp, () => {
+            string failure = MediaWorker.Prepare(worker, workerMode, decoderPath, temp, () => {
                 if (current()) return true;
                 Cancel();
                 return false;
@@ -433,6 +456,7 @@ internal sealed partial class PreviewRequest : IDisposable
             if (failure != null) return failure;
             if (!current()) return "file-unavailable";
             image = cache.Stage(root, kind, null, temp);
+            diskDerivative = diskKey;
         }
         else
         {
