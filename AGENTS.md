@@ -33,6 +33,12 @@
 - 正式版安装目录为 `D:\Apps\FlashPeek`。
 - `FlashPeek.exe` 为瞬时启动器，执行后会退出；拉起并校验存活时，应直接指定常驻进程 `FlashPeekHotkey.exe`。
 
+## 宣传视频交付规范
+
+- 渲染管线保持 **4K（3840×2160）超采样渲染 → 1080p 输出**，禁止为压缩体积直接降低渲染分辨率到 720p 及以下。
+- Web / README 交付版（[flashpeek-promo.mp4](assets/videos/flashpeek-promo.mp4)）统一由 `FlashPeek-Promo-Lab` 原始 RGB 帧直出 **1080p · 24 fps · 2-pass `libx264`**（目标体积约 **8 MB**，视频码率 `910k`、`preset slow`、`g=120`、`deblock=-2,-2:aq-mode=2:bframes=4:ref=5`，音频 `AAC 96k`），禁止先出有损母版再二次转码或叠加 CAS 锐化。
+- 生成命令：`python studio/film_v12.py --light --web`。
+
 ## 项目自治
 
 - 主控代理作为本项目的第一责任人与推动者，拥有完整决策与推进权限，可自主规划并持续推进迭代、验收与发布，无需频繁请示或等待批准。

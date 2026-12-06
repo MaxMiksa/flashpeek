@@ -18,10 +18,10 @@
 
 ---
 
-https://github.com/user-attachments/assets/d583259a-adde-4529-ad60-53504f09f4b2
+https://github.com/user-attachments/assets/517e9235-564e-4878-a099-95667c4eca1e
 
 <p align="center">
-  <sub>▶ 66s Product Film (1080p · 20 fps) · Music: "Chill Wave" by Kevin MacLeod (CC BY 4.0)</sub>
+  <sub>▶ 66s Product Film (1080p · 24 fps) · Music: "Chill Wave" by Kevin MacLeod (CC BY 4.0)</sub>
 </p>
 
 ---
