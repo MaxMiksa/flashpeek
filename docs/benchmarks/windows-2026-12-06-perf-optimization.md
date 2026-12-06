@@ -96,6 +96,20 @@ Measured with unique source identities per trial and dedicated scratch cache, ro
 | **24-page PDF same-document lease turn** | First turn **94.0 ms**; continuous **46.3 ms** (legacy mailbox **38.1 ms**) | 1 lease worker across 6 consecutive page turns per trial; byte-identical output |
 | **Prewarm first reveal (`small.txt`, 3 trials)** | **3/3** reused prewarmed PID; CLI submit → Win32 title **122.6 ms** | Isolated desktop does not validate foreground keyboard focus transfer |
 
+### 5.3 Smart / Warm-Open Latency & Peak Memory (Core Fixtures)
+
+Measured on the same `0c051c6` (`dist/release-perf-10x`) isolated desktop package across 3 trials per fixture (`warm_reopen`, reusing the prewarmed hidden viewer as in Smart mode when File Explorer is focused; default persistent derivative cache enabled):
+
+| Fixture | Warm Title (ms) `[raw]` | Internal Ready (ms) | Peak WS (MB) | Peak Private (MB) | Reused Runner |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `small.txt` | **34.2** `[34.5, 34.2, 33.5]` | 45.5 | 111.8 | 85.6 | 3/3 |
+| `code.ts` (1,400-line TS) | **59.2** `[59.2, 59.2, 58.8]` | 51.9 | 119.1 | 94.1 | 3/3 |
+| `reading.md` (Long Markdown) | **33.6** `[33.3, 33.6, 66.5]` | 61.2 | 106.3 | 108.6 | 3/3 |
+| `log-32m.log` (32 MiB log) | **34.1** `[33.4, 60.5, 34.1]` | 56.0 | 114.4 | 87.9 | 3/3 |
+| `large.png` (12 MP PNG) | **33.8** `[33.0, 34.2, 33.8]` | 36.6 | 99.5 | 107.7 | 3/3 |
+| `document.pdf` (PDF Page 1) | **33.1** `[31.7, 36.4, 33.1]` | 31.2 | 105.3 | 102.0 | 3/3 |
+| `video-4k.mp4` (4K video) | **33.2** `[33.1, 33.2]` *(2/3)* | 46.9 | 256.8 | 364.2 | 2/2 |
+
 ---
 
 ## 6. Key Takeaways

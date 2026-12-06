@@ -5,20 +5,28 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = ROOT / "assets" / "charts"
 
-# Exact same 5 scenarios in the exact same order on both panels (all 4 tools 5/5).
-# FlashPeek v0.2.8 (2026-12-06, NSH 0.8.1): idle-open 3-trial medians (title ms / peak WS MB)
-# with default persistent derivative cache enabled; see docs/benchmarks/windows-2026-12-06-perf-optimization.md.
-SCENARIOS = [
-    # (label, FlashPeek v0.2.8 (idle-open), QuickLook 4.5.0, PowerToys Peek 0.97.2, WinQuickLook 3.11.11)
-    ("1,400-line TS", (113, 471, 851, 88), (119, 428, 572, 212)),
-    ("Long Markdown", (84, 496, 853, 85), (118, 690, 413, 415)),
-    ("32 MiB log", (112, 880, 849, 564), (109, 504, 848, 497)),
-    ("12 MP PNG", (85, 453, 850, 132), (111, 517, 308, 477)),
-    ("4K video", (113, 546, 876, 113), (221, 1202, 516, 686)),
+# Smart mode standard mapping (per AGENTS.md):
+# - Background idle memory: cold standby (tray listener only, 8.3 MB WS / 1.5 MB private)
+# - File open latency: warm prewarmed open (Explorer in foreground, 2026-12-06 v0.2.8 medians)
+# See docs/benchmarks/windows-2026-12-06-perf-optimization.md (Sections 3 & 5.3).
+LATENCY_ROWS = [
+    # (label, FlashPeek v0.2.8 Smart, QuickLook 4.5.0, PowerToys Peek 0.97.2, WinQuickLook 3.11.11)
+    ("1,400-line TS", 59, 471, 851, 88),
+    ("Long Markdown", 34, 496, 853, 85),
+    ("32 MiB log", 34, 880, 849, 564),
+    ("12 MP PNG", 34, 453, 850, 132),
+    ("4K video", 33, 546, 876, 113),
 ]
 
-LATENCY_ROWS = [(label, *lat) for label, lat, _ in SCENARIOS]
-MEMORY_ROWS = [(label, *mem) for label, _, mem in SCENARIOS]
+MEMORY_ROWS = [
+    # (label, FlashPeek v0.2.8 Smart, QuickLook 4.5.0, PowerToys Peek 0.97.2, WinQuickLook 3.11.11)
+    ("Idle (bg)", 8.3, 115.9, 104.7, 129.8),
+    ("1,400-line TS", 119, 428, 572, 212),
+    ("Long Markdown", 106, 690, 413, 415),
+    ("32 MiB log", 114, 504, 848, 497),
+    ("12 MP PNG", 100, 517, 308, 477),
+    ("4K video", 257, 1202, 516, 686),
+]
 
 THEMES = {
     "light": {
@@ -67,19 +75,19 @@ def render_panel(
     ticks: list[int],
     panel_x: int,
     panel_w: int,
+    row_h: float,
+    plot_h: float,
 ) -> str:
     label_x = panel_x + 104
     plot_x = panel_x + 114
     plot_w = panel_w - 172
     top_y = 104
-    row_h = 62
-    bar_heights = (11, 8, 8, 8)
-    bar_gap = 3
+    bar_heights = (10, 7.5, 7.5, 7.5)
+    bar_gap = 2.5
     group_h = sum(bar_heights) + bar_gap * (len(bar_heights) - 1)
-    plot_h = len(rows) * row_h - 10
 
     parts = [
-        f'<rect x="{panel_x}" y="68" width="{panel_w}" height="364" rx="10" '
+        f'<rect x="{panel_x}" y="68" width="{panel_w}" height="378" rx="10" '
         f'fill="{t["panel_bg"]}" stroke="{t["border"]}" stroke-width="1"/>',
         f'<text x="{panel_x + 16}" y="92" font-size="13" font-weight="600" '
         f'fill="{t["text"]}">{title} <tspan font-weight="400" fill="{t["muted"]}">({unit}, lower is better)</tspan></text>',
@@ -88,17 +96,17 @@ def render_panel(
     for tick in ticks:
         tx = plot_x + (tick / max_val) * plot_w
         parts.append(
-            f'<line x1="{tx:.1f}" y1="{top_y}" x2="{tx:.1f}" y2="{top_y + plot_h}" '
+            f'<line x1="{tx:.1f}" y1="{top_y}" x2="{tx:.1f}" y2="{top_y + plot_h:.1f}" '
             f'stroke="{t["grid"]}" stroke-width="1" stroke-dasharray="2,3"/>'
         )
         parts.append(
-            f'<text x="{tx:.1f}" y="{top_y + plot_h + 16}" text-anchor="middle" '
+            f'<text x="{tx:.1f}" y="{top_y + plot_h + 16:.1f}" text-anchor="middle" '
             f'font-size="10.5" fill="{t["muted"]}">{tick:,}</text>'
         )
 
     series_colors = [t["preview"], t["quicklook"], t["peek"], t["winquicklook"]]
     for idx, (label, v_prev, v_ql, v_peek, v_wql) in enumerate(rows):
-        gy = top_y + 8 + idx * row_h
+        gy = top_y + 6 + idx * row_h
         mid_y = gy + group_h / 2 + 4
         parts.append(
             f'<text x="{label_x}" y="{mid_y:.1f}" text-anchor="end" '
@@ -112,12 +120,12 @@ def render_panel(
             is_preview = s_idx == 0
             txt_fill = t["preview_text"] if is_preview else t["comp_text"]
             weight = "800" if is_preview else "400"
-            fsize = "11" if is_preview else "10"
+            fsize = "11" if is_preview else "9.8"
             parts.append(
-                f'<rect x="{plot_x}" y="{cy}" width="{bw:.1f}" height="{bh}" rx="3" fill="{fill}"/>'
+                f'<rect x="{plot_x}" y="{cy:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="2.5" fill="{fill}"/>'
             )
             parts.append(
-                f'<text x="{plot_x + bw + 6:.1f}" y="{cy + bh - 1.5:.1f}" font-size="{fsize}" '
+                f'<text x="{plot_x + bw + 6:.1f}" y="{cy + bh - 1.2:.1f}" font-size="{fsize}" '
                 f'font-weight="{weight}" fill="{txt_fill}">{fmt_val(val)}</text>'
             )
             cy += bh + bar_gap
@@ -127,22 +135,23 @@ def render_panel(
 
 def render_svg(theme_name: str) -> str:
     t = THEMES[theme_name]
+    plot_h = 314.0
     left = render_panel(
-        t, "Open Latency", "ms", LATENCY_ROWS, 1000, [0, 250, 500, 750, 1000], 16, 466
+        t, "Open Latency", "ms", LATENCY_ROWS, 1000, [0, 250, 500, 750, 1000], 16, 466, 64.0, plot_h
     )
     right = render_panel(
-        t, "Memory Usage", "MB", MEMORY_ROWS, 1300, [0, 300, 600, 900, 1200], 498, 466
+        t, "Memory Usage", "MB", MEMORY_ROWS, 1300, [0, 300, 600, 900, 1200], 498, 466, 53.0, plot_h
     )
 
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 478" width="980" height="478" role="img" aria-label="FlashPeek vs QuickLook vs PowerToys Peek vs WinQuickLook benchmark comparison">
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 474" width="980" height="474" role="img" aria-label="FlashPeek vs QuickLook vs PowerToys Peek vs WinQuickLook benchmark comparison">
   <style>
     text {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-variant-numeric: tabular-nums; }}
   </style>
-  <rect x="0.5" y="0.5" width="979" height="477" rx="12" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>
+  <rect x="0.5" y="0.5" width="979" height="473" rx="12" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>
 
   <!-- Header & Legend -->
   <text x="20" y="34" font-size="15.5" font-weight="700" fill="{t["text"]}">Windows 11 Benchmark Comparison</text>
-  <text x="20" y="52" font-size="11.5" fill="{t["muted"]}">Same-machine medians · Same scenario order · Lower is better</text>
+  <text x="20" y="52" font-size="11.5" fill="{t["muted"]}">Same-machine medians · Smart mode · Lower is better</text>
 
   <g transform="translate(418, 23)">
     <rect x="0" y="0" width="13" height="13" rx="3" fill="{t["preview"]}"/>
@@ -161,9 +170,8 @@ def render_svg(theme_name: str) -> str:
   <!-- Right Panel: Memory -->
   {right}
 
-  <!-- Footnotes -->
-  <text x="20" y="452" font-size="11" fill="{t["muted"]}">Idle resident (WS / private): <tspan font-weight="800" fill="{t["preview_text"]}">FlashPeek 61.8 / 28.1 MB</tspan> (Low-mem / Smart: 8.3 / 1.5 MB) · QuickLook 115.9 / 85.5 MB · Peek 104.7 / 78.4 MB · WinQuickLook 129.8 / 97.0 MB</text>
-  <text x="20" y="468" font-size="10.5" fill="{t["muted"]}">Note: <tspan font-weight="700" fill="{t["text"]}">FlashPeek v0.2.8</tspan> (2026-12-06, NSH 0.8.1) idle-open medians with persistent cache (warm reopen 34 ms; memory = peak WS). WinQuickLook via Explorer hotkey (raw Markdown).</text>
+  <!-- Footnote -->
+  <text x="20" y="462" font-size="10.5" fill="{t["muted"]}">FlashPeek Smart mode: 8.3 MB idle (1.5 MB private) · warm open on Explorer focus · peak WS memory</text>
 </svg>
 '''
 

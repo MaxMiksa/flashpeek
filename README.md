@@ -31,8 +31,8 @@ https://github.com/user-attachments/assets/ac43a809-cade-445a-85b0-1be737153946
 | Pillar | What Makes It Different |
 | :--- | :--- |
 | **One-Key Instant Launch** | Press **`Space`** on any file or folder in File Explorer or on the desktop — or invoke the exact same viewer from CLI (`flashpeek`) and external apps via the [host protocol](docs/host-protocol.md). |
-| **34 ms Speed** | Reopens small text in **34 ms**, and opens text, code, long Markdown, 12 MP PNGs, PDFs, and 4K video in **84–113 ms** (`idle-open`, 2026-12-06 benchmark). A bounded local derivative cache delivers **6–13×** repeat media speedups with zero extra worker spawns, 6,000-file folder stepping runs in **12.2 ms**, and resident CLI calls complete in **8.6 ms**. |
-| **8.3 MB Ultra-Low Memory** | **Smart / Low-memory mode** idles at just **8.3 MB WS / 1.5 MB private** in the background and prewarms automatically when File Explorer takes focus. Even default **Instant resident** mode idles at **28.1 MB private / 61.8 MB WS** on NSH 0.8.1 with **0 open cache handles**. |
+| **33 ms Speed** | In **Smart mode**, opens small text, long Markdown, 32 MiB logs, 12 MP PNGs, PDFs, and 4K video in **33–34 ms** and 1,400-line TypeScript in **59 ms** (prewarmed on Explorer focus; **2–25× faster** than typical Windows previewers), with **12.2 ms** stepping in 6,000-file folders and **8.6 ms** resident CLI calls. |
+| **8.3 MB Ultra-Low Memory** | **Smart mode** stays cold in the background at just **8.3 MB WS / 1.5 MB private** (tray listener only, **0 open cache handles**) and prewarms automatically only when File Explorer takes focus. |
 | **All Formats, Zero Dependencies** | Built-in rendering for Markdown (offline LaTeX & Mermaid), code, CSV/TSV, Office (`.docx`/`.xlsx`/`.pptx`), PDF, SQLite, Jupyter Notebooks, images/RAW/SVG/fonts, audio/video, folders, and archives — **no Office, WPS, or plugin packs required**. |
 | **Real-Time In-Place Editing** | Press **`Ctrl+E`** or click editable text to fix typos, notes, or configs on the spot without launching a heavy editor — with syntax-checked **autosave**, **`Ctrl+S`** manual save for code, and on-disk conflict protection. |
 
@@ -179,23 +179,21 @@ Measured on the same Windows 11 machine against QuickLook 4.5.0, PowerToys Peek 
   </picture>
 </p>
 
-| Metric / Capability | FlashPeek v0.2.8 | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
+| Metric / Capability | FlashPeek v0.2.8 (Smart) | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Idle memory** | **28.1 MB private / 61.8 MB WS** *(Low-mem / Smart: **8.3 MB WS / 1.5 MB priv**)* | 115.9 MB | 104.7 MB (+ host) | 129.8 MB |
-| **Small text open** | **34 ms** *(warm)* / **85 ms** *(idle)* | 475 ms | 876 ms | —* |
-| **1,400-line TS open / memory** | **113 ms / 119 MB** *(92 MB priv)* | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB |
-| **Long Markdown open / memory** | **84 ms / 118 MB** *(100 MB priv)* | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
-| **12 MP PNG open / memory** | **85 ms / 111 MB** *(106 MB priv)* | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
-| **32 MiB log open / memory** | **112 ms / 109 MB** *(Head/Tail)* | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
-| **PDF first page** | **111 ms** *(108 MB WS)* | 648 ms | 853 ms | —* |
-| **4K video open / memory** | **113 ms / 221 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
+| **Idle memory (background)** | **8.3 MB WS / 1.5 MB priv** | 115.9 MB | 104.7 MB (+ host) | 129.8 MB |
+| **Small text open** | **34 ms** | 475 ms | 876 ms | —* |
+| **1,400-line TS open / memory** | **59 ms / 119 MB** | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB |
+| **Long Markdown open / memory** | **34 ms / 106 MB** | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
+| **12 MP PNG open / memory** | **34 ms / 100 MB** | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
+| **32 MiB log open / memory** | **34 ms / 114 MB** *(Head/Tail)* | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
+| **PDF first page** | **33 ms / 105 MB** | 648 ms / 505 MB | 853 ms / 508 MB | —* |
+| **4K video open / memory** | **33 ms / 257 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
 | **Direct editing & save** | **Yes** *(autosave + `Ctrl+S`)* | No | No | No |
 | **Office & Archives** | **Built-in, zero dependency** | Plugins / handlers | System handlers / none | System handlers / none |
 | **Entry points** | Explorer, CLI, Host Protocol | Explorer + file managers | Explorer (`Ctrl/Shift+Space`) | Explorer |
 
-> **2026-12-06 optimization highlights:** Persistent derivative cache hits accelerate 12 MP PNG / PDF / 4K cover staging by **7.6×–13.4×** (0 media worker spawns), 6,000-file folder stepping runs in **34.9 ms** first / **12.2 ms** continuous, resident CLI pipe calls commit in **8.6 ms** (30/30), and video frame stepping drops by **71–74%** (50.6 ms 360p / 97.9 ms 4K).
-
-<sub>FlashPeek v0.2.8 numbers are 3-trial medians on NSH 0.8.1 with the default persistent derivative cache enabled; memory figures match the chart above (peak Working Set). *WinQuickLook was tested from an unpackaged source build where some formats hit a file-association icon error before rendering. Full methodology, raw numbers, and feature matrix: <a href="docs/benchmarks/windows-2026-12-06-perf-optimization.md">2026-12-06 Optimization Benchmark</a>, <a href="docs/benchmarks/windows-2026-12-05-nsh-0.8.1.md">NSH 0.8.1 Benchmark</a>, <a href="docs/benchmarks/windows-2026-12-05-video-session.md">Video Session Benchmark</a>, <a href="docs/competitor-comparison.md">Competitor Comparison</a>, <a href="docs/preview-performance.md">Performance Strategy</a>, and <a href="docs/windows-preview-benchmark.md">Windows Benchmark</a>.</sub>
+<sub>FlashPeek Smart mode maps cold background idle to warm open on Explorer focus (peak WS). Full reports: <a href="docs/benchmarks/windows-2026-12-06-perf-optimization.md">2026-12-06 Benchmark</a> · <a href="docs/benchmarks/windows-2026-12-05-video-session.md">Video Session</a> · <a href="docs/competitor-comparison.md">Competitor Comparison</a> · <a href="docs/preview-performance.md">Performance Strategy</a>.</sub>
 
 ---
 

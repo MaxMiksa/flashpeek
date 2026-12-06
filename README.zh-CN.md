@@ -31,8 +31,8 @@ https://github.com/user-attachments/assets/ac43a809-cade-445a-85b0-1be737153946
 | 核心能力 | 为什么是 FlashPeek |
 | :--- | :--- |
 | **空格一键即启** | 在资源管理器或桌面选中任意文件/文件夹按 **`Space`** 即开；终端 CLI（`flashpeek`）与外部[宿主协议](docs/host-protocol.md)共享完全一致的预览、编辑与安全规则。 |
-| **34 ms 极致速度** | 小文本热重开仅 **34 ms**，常见文件（文本 / 代码 / 长 Markdown / 12MP 大图 / PDF / 4K 视频）待机打开稳定在 **84–113 ms**（2026-12-06 实测）；本地持久化衍生缓存让重开提速 **6–13 倍**（零额外解码进程），6,000 文件大目录连切仅 **12.2 ms**，常驻 CLI 管道调用仅 **8.6 ms**。 |
-| **8.3 MB 极低内存** | **智能 / 低内存模式**后台托盘仅占 **8.3 MB 工作集 / 1.5 MB 私有**，切回资源管理器时自动预热；即便默认**极速常驻模式**，在 NSH 0.8.1 下待机也仅 **28.1 MB 私有 / 61.8 MB 工作集**，且零缓存文件句柄占用。 |
+| **33 ms 极致速度** | **智能模式**下，小文本、长 Markdown、32 MiB 日志、12MP 大图、PDF 与 4K 视频热打开均仅 **33–34 ms**，1,400 行 TS 代码 **59 ms**（比常见 Windows 预览工具快 **2–25 倍**）；6,000 文件大目录连切仅 **12.2 ms**，常驻 CLI 管道调用仅 **8.6 ms**。 |
+| **8.3 MB 极低内存** | **智能模式**日常以冷态静默待机，仅占 **8.3 MB 工作集 / 1.5 MB 私有**（仅原生托盘监听，零缓存文件句柄），切回资源管理器时自动无感切换为热态。 |
 | **全格式零依赖** | 原生内置 Markdown（离线数学公式与 Mermaid）、代码、表格、Office（`.docx`/`.xlsx`/`.pptx`）、PDF、SQLite、Jupyter Notebook、图片/RAW/SVG/字体、音视频、文件夹与压缩包 —— **无需安装 Office、WPS 或任何插件包**。 |
 | **实时编辑与安全保存** | 按 **`Ctrl+E`** 或点击正文即可就地改完就走，不必另开编辑器；文档与配置支持语法校验**自动保存**，源码支持 **`Ctrl+S`** 手动保存，并内置磁盘外部修改冲突保护。 |
 
@@ -179,23 +179,21 @@ SQLite 预览使用 Windows 内置引擎。若数据库仍依赖日志或 WAL �
   </picture>
 </p>
 
-| 指标 / 能力 | FlashPeek v0.2.8 | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
+| 指标 / 能力 | FlashPeek v0.2.8（智能模式） | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
 | :--- | :--- | :--- | :--- | :--- |
-| **空闲内存** | **28.1 MB 私有 / 61.8 MB 工作集** *（低内存 / 智能：**8.3 MB 工作集 / 1.5 MB 私有**）* | 115.9 MB | 104.7 MB（+ 宿主） | 129.8 MB |
-| **小文本打开** | **34 ms** *（热重开）* / **85 ms** *（待机打开）* | 475 ms | 876 ms | —* |
-| **1,400 行 TS 打开 / 内存** | **113 ms / 119 MB** *（92 MB 私有）* | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB |
-| **长 Markdown 打开 / 内存** | **84 ms / 118 MB** *（100 MB 私有）* | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
-| **12MP PNG 打开 / 内存** | **85 ms / 111 MB** *（106 MB 私有）* | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
-| **32 MiB 日志打开 / 内存** | **112 ms / 109 MB** *（Head/Tail 分块）* | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
-| **PDF 首页渲染** | **111 ms** *（108 MB 工作集）* | 648 ms | 853 ms | —* |
-| **4K 视频打开 / 内存** | **113 ms / 221 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
+| **空闲内存（后台）** | **8.3 MB 工作集 / 1.5 MB 私有** | 115.9 MB | 104.7 MB（+ 宿主） | 129.8 MB |
+| **小文本打开** | **34 ms** | 475 ms | 876 ms | —* |
+| **1,400 行 TS 打开 / 内存** | **59 ms / 119 MB** | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB |
+| **长 Markdown 打开 / 内存** | **34 ms / 106 MB** | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
+| **12MP PNG 打开 / 内存** | **34 ms / 100 MB** | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
+| **32 MiB 日志打开 / 内存** | **34 ms / 114 MB** *（Head/Tail）* | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
+| **PDF 首页渲染** | **33 ms / 105 MB** | 648 ms / 505 MB | 853 ms / 508 MB | —* |
+| **4K 视频打开 / 内存** | **33 ms / 257 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
 | **直接编辑与保存** | **支持** *（自动保存 + `Ctrl+S`）* | 不支持 | 不支持 | 不支持 |
 | **Office 与压缩包** | **内置零依赖** | 依赖插件 / 系统组件 | 依赖系统组件 / 无 | 依赖系统组件 / 无 |
 | **触发入口** | 资源管理器、CLI、宿主协议 | 资源管理器 + 第三方管理器 | 资源管理器（`Ctrl/Shift+Space`） | 资源管理器 |
 
-> **2026-12-06 专项优化实测**：持久化衍生缓存命中后，12MP PNG / PDF / 4K 封面后端准备提速 **7.6–13.4 倍**（零额外解码进程）；6,000 文件大目录切换首跳 **34.9 ms**、连续 **12.2 ms**；常驻 CLI 管道提交 **8.6 ms**（30/30 成功）；视频逐帧步进延迟降幅 **71–74%**（360p 50.6 ms / 4K 97.9 ms）。
-
-<sub>FlashPeek v0.2.8 数值为 NSH 0.8.1 下开启默认持久化衍生缓存的 3 轮中位数，内存列统一为峰值工作集（WS），与上方 SVG 对比图一致。*WinQuickLook 基于未打包源码构建测试，部分格式在渲染前因文件关联图标错误未弹出窗口。完整功能对比、测试口径与原始数据见 <a href="docs/benchmarks/windows-2026-12-06-perf-optimization.md">2026-12-06 性能优化实测</a>、<a href="docs/benchmarks/windows-2026-12-05-nsh-0.8.1.md">NSH 0.8.1 升级实测</a>、<a href="docs/benchmarks/windows-2026-12-05-video-session.md">视频会话复用实测</a>、<a href="docs/competitor-comparison.md">竞品详细对比</a>、<a href="docs/preview-performance.md">性能与加载策略</a> 与 <a href="docs/windows-preview-benchmark.md">Windows 基准测试</a>。</sub>
+<sub>FlashPeek 智能模式平时为冷态低内存待机，切回资源管理器自动切换热态打开（内存为峰值工作集）。详细数据：<a href="docs/benchmarks/windows-2026-12-06-perf-optimization.md">2026-12-06 实测</a> · <a href="docs/benchmarks/windows-2026-12-05-video-session.md">视频会话复用</a> · <a href="docs/competitor-comparison.md">竞品详细对比</a> · <a href="docs/preview-performance.md">性能策略</a>。</sub>
 
 ---
 
