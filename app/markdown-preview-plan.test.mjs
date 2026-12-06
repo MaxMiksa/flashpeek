@@ -13,7 +13,7 @@ const hooks = registerHooks({
     return nextResolve(local ? specifier + ".ts" : specifier, context);
   },
 });
-const { firstMarkdownFrame, planMarkdownPreview, plainBlockName, plainBlockText,
+const { firstMarkdownFrame, markdownOpeningSource, openingMarkdownHeadings, planMarkdownPreview, plainBlockName, plainBlockText,
   sectionSize, stageMarkdownPreview, tableBlockName } = await import(planUrl.href);
 hooks.deregister();
 const { markdownLineCount, markdownRowAt, markdownRowLines } = await import("./markdown-reading-position.ts");
@@ -219,6 +219,23 @@ test("first paint uses a bounded prefix, then headings get exact virtualized jum
   assert.deepEqual(formatted(planMarkdownPreview(source, () => ({blocks}))).outline, []);
   assert.deepEqual(formatted(planMarkdownPreview(source, () => ({blocks:[headings[0], paragraph(text(body.repeat(50)))]}),
     undefined, true)).outline.map(entry => entry.section), [0]);
+});
+
+test("the opening outline estimate is bounded and ignores fenced headings", () => {
+  const prefix = "# Intro\n\n~~~md\n# Literal\n~~~\n\nReal title\n---\n\n";
+  const headings = openingMarkdownHeadings(prefix + "body\n".repeat(20000) + "# Late");
+  assert.deepEqual(headings.map(({label,level}) => [label,level]),[["Intro",1],["Real title",2]]);
+});
+
+test("the prefix carries only needed late reference links and footnote definitions", () => {
+  const prefix = "# Intro\n\nRead [the docs][docs] and note this[^n].\n\n";
+  const suffix = "~~~\n[docs]: https://invalid.example/\n~~~\n\n" + "Off-screen prose.\n\n".repeat(400) +
+    "[docs]: https://example.com/\n[^n]: A note\n    with continuation.\n\n[unrelated]: https://example.org/\n";
+  const opening = markdownOpeningSource(prefix + suffix,prefix);
+  assert.ok(opening.startsWith(prefix));
+  assert.match(opening,/\[docs\]: https:\/\/example\.com\//);
+  assert.match(opening,/\[\^n\]: A note\n    with continuation\./);
+  assert.doesNotMatch(opening,/invalid\.example|Off-screen prose|unrelated/);
 });
 
 test("a long code line degrades even in a short document, without touching the prose", () => {

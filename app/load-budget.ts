@@ -1,5 +1,6 @@
 const MiB = 1024 * 1024;
 const imageBudget = 192 * MiB;
+const heavyAsset = 24 * MiB;
 
 // Hosts limit the body independently. This budget limits native highlighting
 // even on complete files that are still safe to edit and save.
@@ -24,6 +25,7 @@ const bitmapCost = (width:number,height:number) => Math.ceil(width * height * 8)
 export class ImageBudget {
   private entries = new Set<string>();
   private bytes = 0;
+  private heavyAssets = 0;
   private categories = new Map<AssetKind, {keys:Set<string>; bytes:number}>();
 
   account(kind:AssetKind, key:string, width:number, height:number, extraBytes = 0) {
@@ -34,16 +36,21 @@ export class ImageBudget {
     // pressure decision is already irreversible for this runner's lifetime.
     if (group.bytes >= imageBudget || group.keys.has(key)) return;
     group.keys.add(key);
-    group.bytes += bitmapCost(width,height) + extraBytes;
+    const cost = bitmapCost(width,height) + extraBytes;
+    group.bytes += cost;
+    if (cost >= heavyAsset) this.heavyAssets++;
   }
   estimate(kind:AssetKind) {
     const group = this.categories.get(kind);
     return {count:group?.keys.size ?? 0, bytes:group?.bytes ?? 0};
   }
-  underPressure() {
+  shouldRecycleOnHide() {
     let bytes = 0;
     for (const group of this.categories.values()) bytes += group.bytes;
-    return bytes >= 12 * MiB;
+    // NSH releases window graphics on hide. Give ordinary closes a warm
+    // reopen; IdleReplacement retires the idle Runner if no request arrives.
+    // Keep a cumulative backstop and leave the live bitmap allowance intact.
+    return bytes >= imageBudget || this.heavyAssets >= 3;
   }
 
   reserve(key: string, width: number, height: number, kind:AssetKind = "image") {

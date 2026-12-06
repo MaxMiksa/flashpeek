@@ -55,6 +55,8 @@ std::unique_ptr<BYTE[]> renderPage(RenderDevice& gpu, const PdfPage& page, Size 
     ComPtr<IDXGISurface> surface;
     check(texture.As(&surface));
     PDF_RENDER_PARAMS params = PdfRenderParams(sc_PdfRenderParamsDefaultSrcRect, target.w, target.h);
+    // PDF pages are flattened to opaque white before converting to 24bpp BGR.
+    params.BackgroundColor = {1.f, 1.f, 1.f, 1.f};
     check(gpu.renderer->RenderPageToSurface(page.as<::IUnknown>().get(), surface.Get(), POINT{}, &params));
 
     desc.Usage = D3D11_USAGE_STAGING;

@@ -57,48 +57,89 @@ internal sealed partial class PreviewRequest
         }
     }
 
-    private string PreparePlayback(string root, PreviewImages cache, long length, string decoderPath,
+    private const long StreamVideoThreshold = 256 * 1024;
+
+    private string PreparePlayback(string root, PreviewImages cache, FileStream source, string decoderPath,
         PreviewEdit.Version version, string worker, string ext, string kind, Func<bool> current,
         Dictionary<string, object> data, WaitHandle[] cancellation, bool forceCopy, Action started)
     {
+        long length = version.Length;
         if (length > MediaWorker.PlaybackByteLimit) return "too-large";
         if (length < 16) return "media-failed";
         string staged = Path.Combine(directory, "media." + ext);
         string poster = Path.Combine(directory, "media.tmp");
-        var key = new PreviewImages.Key(version, "poster");
-        if (kind == "video" && (image = cache.Find(root, key, data)) != null)
-        {
-            data["poster"] = true;
-            data["image"] = image.Name;
-            return null;
-        }
-        // Negotiated cross-volume sessions read the pinned original. Keep the
-        // independent snapshot contract for legacy, nested and same-volume views.
+        bool video = kind == "video";
+        long change = video ? PreviewImages.ChangeTime(source) : 0;
         bool crossVolume = !String.Equals(Path.GetPathRoot(staged), Path.GetPathRoot(decoderPath), StringComparison.OrdinalIgnoreCase);
-        bool split = offerParts && crossVolume && !forceCopy;
+        bool preferStream = offerParts && !forceCopy && (crossVolume || length >= StreamVideoThreshold);
+        var key = new PreviewImages.Key(version, preferStream ? "video:cover" : "video", Original, change);
+        var probe = new Dictionary<string, object>();
+        bool hit = change != 0 && cache.TryFind(root, key, probe, out derivativeAsset);
+        FileStream streaming = null;
         try
         {
-            string status;
-            int duration;
-            try { status = MediaWorker.Probe(worker, decoderPath, ext, kind, current, data, cancellation, out duration,
-                poster, split ? null : staged, started, seekCover: split && kind == "video",
-                keepCover: split ? (Action<FileStream>)(pin => mediaCoverLease = pin) : null); }
-            catch (IOException) { return "media-failed"; }
-            catch (System.ComponentModel.Win32Exception) { return "media-failed"; }
-            catch (InvalidOperationException) { return "media-failed"; }
-            if (status != null) return status;
-            if (!current()) return "media-failed";
-            if (data.ContainsKey("poster"))
+            if (hit && !probe.ContainsKey("media"))
             {
-                image = cache.Stage(root, "jpg", null, poster);
-                derivativeKey = key;
-                data["image"] = image.Name;
+                image = derivativeAsset;
+                derivativeAsset = null;
+                PublishPoster(data, probe);
                 return null;
             }
 
-            if (split)
+            if (preferStream && change != 0) streaming = TryOpenStreamSource(decoderPath, version, change);
+            // Preserve the existing negotiated cross-volume lane for audio.
+            bool originalSplit = !video && offerParts && crossVolume && !forceCopy;
+            bool split = streaming != null || originalSplit;
+            int duration;
+            Dictionary<string, object> media;
+            if (!hit)
             {
-                OfferPlaybackStream(data, worker, decoderPath, ext, version, kind == "video" ? duration : 0);
+                string status = MediaWorker.Probe(worker, decoderPath, ext, kind, current, probe, cancellation, out duration,
+                    poster, split ? null : staged, started, seekCover: split && video);
+                if (status != null || !current()) return status ?? "media-failed";
+                if (probe.ContainsKey("poster"))
+                {
+                    image = cache.Stage(root, "jpg", null, poster);
+                    if (change != 0) { derivativeKey = key; derivativeData = probe; }
+                    PublishPoster(data, probe);
+                    return null;
+                }
+
+                media = (Dictionary<string, object>)probe["media"];
+                if (media.ContainsKey("cover"))
+                {
+                    derivativeAsset = cache.Stage(root, "jpg", null, poster);
+                }
+                // A working stream does not require a cover. Cache the probe
+                // even when the decoder could not produce a still image.
+                if (change != 0 && (split || !preferStream))
+                {
+                    derivativeKey = key;
+                    derivativeData = probe;
+                }
+            }
+            else
+            {
+                media = (Dictionary<string, object>)probe["media"];
+                duration = (int)media["durationMs"];
+                if (!split)
+                {
+                    if (started != null) started();
+                    CopyPlayback(source, staged, current);
+                }
+            }
+
+            data["media"] = new Dictionary<string, object>(media);
+            if (derivativeAsset != null) StagePlaybackCover(root, derivativeAsset);
+            if (streaming != null)
+            {
+                OfferDeleteSharedPlayback(data, worker, decoderPath, ext, version, change, duration, streaming);
+                streaming = null; // The stream session now owns the handle.
+                return null;
+            }
+            if (originalSplit)
+            {
+                OfferPlaybackStream(data, worker, decoderPath, ext, version, video ? duration : 0);
                 return null;
             }
 
@@ -122,8 +163,11 @@ internal sealed partial class PreviewRequest
         }
         catch (IOException) { return "media-failed"; }
         catch (UnauthorizedAccessException) { return "media-failed"; }
+        catch (System.ComponentModel.Win32Exception) { return "media-failed"; }
+        catch (InvalidOperationException) { return "media-failed"; }
         finally
         {
+            if (streaming != null) streaming.Dispose();
             if (playbackLease == null && mediaParts == null)
             {
                 data.Remove("media");
@@ -149,6 +193,83 @@ internal sealed partial class PreviewRequest
                 }
             }
         }
+    }
+
+    private void PublishPoster(Dictionary<string, object> data, Dictionary<string, object> probe)
+    {
+        foreach (var field in probe) data[field.Key] = field.Value;
+        data["poster"] = true;
+        data["image"] = image.Name;
+    }
+
+    private void StagePlaybackCover(string root, PreviewImages.Lease cover)
+    {
+        string target = Path.Combine(directory, "media-cover.jpg");
+        using (PreviewOverview.PinParents(directory))
+        using (PreviewOverview.Pin(directory))
+        {
+            File.Copy(Path.Combine(root, cover.Name), target);
+            var pin = PreviewLinkedFile.OpenLocal(target, FileAccess.Read, FileShare.Read);
+            try
+            {
+                PreviewEdit.Version version;
+                if (!PreviewEdit.IsLocalHandle(pin, target, out version) || version.Links != 1 || version.Length != cover.Bytes)
+                    throw new IOException("Invalid playback cover.");
+                mediaCoverLease = pin;
+            }
+            finally { if (mediaCoverLease != pin) pin.Dispose(); }
+        }
+    }
+
+    private void CopyPlayback(FileStream source, string path, Func<bool> current)
+    {
+        using (PreviewOverview.PinParents(directory))
+        using (PreviewOverview.Pin(directory))
+        using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            byte[] buffer = new byte[128 * 1024];
+            int count;
+            while (current() && (count = source.Read(buffer, 0, buffer.Length)) != 0)
+                output.Write(buffer, 0, count);
+            if (!current() || output.Length != source.Length) throw new IOException("Incomplete media snapshot.");
+        }
+    }
+
+    private static FileStream TryOpenStreamSource(string path, PreviewEdit.Version expected, long change)
+    {
+        FileStream input = null;
+        try
+        {
+            input = PreviewLinkedFile.OpenLocal(path, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            PreviewEdit.Version actual;
+            if (!PreviewEdit.IsLocalHandle(input, path, out actual) || !actual.Equals(expected) ||
+                PreviewImages.ChangeTime(input) != change) return null;
+            PreviewMediaStream.BindVersion(input, change);
+            var verified = input;
+            input = null;
+            return verified;
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        finally { if (input != null) input.Dispose(); }
+    }
+
+    private void OfferDeleteSharedPlayback(Dictionary<string, object> data, string worker, string source,
+        string ext, PreviewEdit.Version version, long change, int duration, FileStream input)
+    {
+        // HTTP borrows the verified handle. The optional frame worker must
+        // open by name, so bind its open to the exact same file generation.
+        string frameSource = source + ":flashpeek-frame-" + String.Format(CultureInfo.InvariantCulture,
+            "{0:x8}{1:x8}{2:x8}{3:x8}{4:x8}{5:x8}{6:x8}{7:x8}{8:x8}{9:x16}.{10}",
+            version.Volume, version.IndexHigh, version.IndexLow, version.CreatedHigh, version.CreatedLow,
+            version.WriteHigh, version.WriteLow, version.SizeHigh, version.SizeLow, change, ext);
+        var stream = new PlaybackStream { Extension = ext, Snapshot = input, Input = input,
+            Frame = CreateVideoFrameSession(worker, frameSource, duration, data) };
+        data["playbackPending"] = true;
+        data["videoFrame"] = true;
+        ((Dictionary<string, object>)data["media"]).Remove("asset");
+        OfferSessionParts(data, "media", MediaOperations);
+        mediaParts = stream;
     }
 
     private bool LiveSession()
@@ -186,10 +307,13 @@ internal sealed partial class PreviewRequest
                 try
                 {
                     string decoderPath;
-                    using (OpenPdf(pdf, out decoderPath))
+                    using (var opened = OpenPdf(pdf, out decoderPath))
                     {
-                        var key = new PreviewImages.Key(pdf.Version, "pdf:" + page.ToString(CultureInfo.InvariantCulture));
-                        next = pdf.Cache.Find(root, key, rendered);
+                        var linked = opened as PreviewLinkedFile;
+                        long change = PreviewImages.ChangeTime(linked == null ? (FileStream)opened : linked.Stream);
+                        var key = new PreviewImages.Key(pdf.Version, "pdf:" + page.ToString(CultureInfo.InvariantCulture),
+                            Original, change);
+                        if (change != 0) next = pdf.Cache.Find(root, key, rendered);
                         if (next == null)
                         {
                             string kind;
@@ -197,7 +321,7 @@ internal sealed partial class PreviewRequest
                                 out kind, cancellation: cancellation, page: page) == null && (int)rendered["pageCount"] == pdf.Count)
                             {
                                 next = pdf.Cache.Stage(root, kind, null, temporary);
-                                pdf.Cache.Remember(root, key, next, rendered);
+                                if (change != 0) pdf.Cache.Remember(root, key, next, rendered);
                             }
                         }
                     }

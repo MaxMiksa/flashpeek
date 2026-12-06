@@ -53,6 +53,25 @@ internal static class Step4OfficeBackendTests
             Check(!m.ContainsKey("sessionParts") && !m.ContainsKey("officeParts") && List(m,"officeSlides").Count == 2 &&
                 ((Map)List(m,"officeSlides")[1]).ContainsKey("frame"), "v1 deck keeps both frames and requires no handshake");
         }
+        using (var cache = new PreviewImages())
+        {
+            string first;
+            bool began = false;
+            using (var cold = PreviewRequest.Stage(path, root, worker, cache: cache, sessionParts: true,
+                begin: r => began = r.Preparing && r.Has("preparing") && new FileInfo(r.RequestPath).Length == 0))
+            {
+                first = (string)((Map)Item(Snapshot(cold),"officeSlides")["frame"])["asset"];
+                Check(began && first.EndsWith(".png"), "cold slide starts launcher before publishing a viewer-compatible frame");
+            }
+            using (var hot = PreviewRequest.Stage(path, root, worker, cache: cache, sessionParts: false,
+                begin: r => { throw new Exception("warm slide should not prepare"); }))
+                Check(first == (string)((Map)Item(Snapshot(hot),"officeSlides")["frame"])["asset"] &&
+                    List(Snapshot(hot),"officeSlides").Count == 2, "warm frame is reused across v1 and negotiated entrances");
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-1));
+            began = false;
+            using (PreviewRequest.Stage(path, root, worker, cache: cache, sessionParts: true, begin: r => began = true))
+                Check(began, "changed deck version does not reuse the first frame");
+        }
         using (var r = Open(path,true))
         {
             var m = Snapshot(r);

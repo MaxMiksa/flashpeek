@@ -6,16 +6,37 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Text;
 using System.Threading;
 
-// Borrows an already validated, immutable media file. The caller retains ownership
+// Borrows an already validated media file. The caller retains ownership
 // and lends its cursor until Dispose returns (final position unspecified).
 // No path is ever reopened.
 internal sealed class PreviewMediaStream : IDisposable
 {
     private const int MaxClients = 4, MaxHeaders = 16384, HeaderTimeout = 5000;
     private readonly FileStream source;
+    private readonly SafeFileHandle sourceHandle;
+    private readonly long change;
+    private sealed class SourceVersion { internal long Change; }
+    private static readonly ConditionalWeakTable<FileStream, SourceVersion> versions =
+        new ConditionalWeakTable<FileStream, SourceVersion>();
+
+    internal static void BindVersion(FileStream source, long change)
+    {
+        versions.Add(source, new SourceVersion { Change = change });
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern SafeFileHandle ReOpenFile(SafeFileHandle source, uint access, FileShare share, uint flags);
+
+    private bool Unchanged()
+    {
+        return change == 0 || (source.Length == length && PreviewImages.ChangeTime(source) == change);
+    }
     private readonly long length;
     private readonly string mime, path, authority;
     private readonly Socket listener;
@@ -36,6 +57,12 @@ internal sealed class PreviewMediaStream : IDisposable
         mime = MediaType(extension);
         this.source = source;
         length = source.Length;
+        SourceVersion version;
+        if (versions.TryGetValue(source, out version))
+        {
+            change = version.Change;
+            sourceHandle = source.SafeFileHandle;
+        }
         byte[] key = new byte[32];
         using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(key);
         path = "/flashpeek-media/" + BitConverter.ToString(key).Replace("-", "").ToLowerInvariant() + "/media." + extension;
@@ -216,6 +243,21 @@ internal sealed class PreviewMediaStream : IDisposable
         if (!head && request[0] != "GET")
         { Reply(client, "405 Method Not Allowed", 0, "Allow: GET, HEAD\r\n"); return; }
 
+        // The lifetime handle allows writers and deletion. An authorized
+        // response excludes writers, not unlink/rename. A writer already
+        // active may not have updated the filesystem timestamps yet.
+        using (var readGuard = change == 0 ? null :
+            ReOpenFile(sourceHandle, 0x80000000, FileShare.Read | FileShare.Delete, 0))
+        {
+            bool unchanged;
+            lock (cursor) unchanged = (readGuard == null || !readGuard.IsInvalid) && Unchanged();
+            if (!unchanged) { Reply(client, "409 Conflict", 0, null); return; }
+            ServeRange(client, head, range, ifRange);
+        }
+    }
+
+    private void ServeRange(Socket client, bool head, string range, bool ifRange)
+    {
         long first = 0, last = length - 1;
         // No validators are published, so If-Range cannot match. Unknown units
         // and multipart requests are ignored; HEAD describes the entire file.

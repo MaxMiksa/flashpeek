@@ -1105,7 +1105,7 @@ internal static partial class RequestTests
                 {
                     var data = ReadRequest(root);
                     name = (string)data["image"];
-                    Require(pdfBegan && name.EndsWith(".png") && (int)data["pageCount"] == 2 && (int)data["page"] == 1 &&
+                    Require(pdfBegan && name.EndsWith(".jpg") && (int)data["pageCount"] == 2 && (int)data["page"] == 1 &&
                         (int)data["width"] == 4500 && (int)data["height"] == 3000 &&
                         (int)data["imageWidth"] == 2048 && (int)data["imageHeight"] == 1365,
                         "first PDF page renders to a bounded PNG, retaining display DIPs and page count");

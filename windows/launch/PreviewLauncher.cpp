@@ -3,6 +3,8 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <shellapi.h>
+#include <sddl.h>
+#include <cstdint>
 #include <tlhelp32.h>
 #include <psapi.h>
 #include <functional>
@@ -135,68 +137,38 @@ bool redirected(HANDLE handle) {
 }
 
 struct CliStreams {
-    // A CREATE_NO_WINDOW child cannot write the parent's console handles.
-    // Keep real redirections direct; only relay streams bound to CONOUT$.
-    struct Relay {
-        Handle read{nullptr}, writer{nullptr}, thread{nullptr};
-        HANDLE target = nullptr;
-        static DWORD WINAPI run(void* value) {
-            auto& relay = *static_cast<Relay*>(value);
-            char buffer[4096];
-            DWORD count = 0;
-            while (ReadFile(relay.read.value, buffer, sizeof(buffer), &count, nullptr) && count) {
-                for (DWORD at = 0, written = 0; at < count; at += written)
-                    if (!WriteFile(relay.target, buffer + at, count - at, &written, nullptr) || !written) break;
-            }
-            return 0;
-        }
-        void seal() {
-            if (writer.value) { CloseHandle(writer.value); writer.value = nullptr; }
-        }
-        ~Relay() {
-            seal();
-            if (thread.value) WaitForSingleObject(thread.value, INFINITE);
-        }
-    };
     Handle console{nullptr};
     HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE), error = GetStdHandle(STD_ERROR_HANDLE);
-    Relay relays[2];
 
     CliStreams() {
         if (!redirected(output) || !redirected(error)) {
             if (AttachConsole(ATTACH_PARENT_PROCESS) || GetLastError() == ERROR_ACCESS_DENIED)
-                console.value = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                console.value = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    nullptr, OPEN_EXISTING, 0, nullptr);
             if (!redirected(output)) output = console.value;
             if (!redirected(error)) error = console.value;
         }
     }
 
-    void report(std::string_view message) const {
-        DWORD written = 0;
-        if (error && error != INVALID_HANDLE_VALUE)
-            WriteFile(error, message.data(), static_cast<DWORD>(message.size()), &written, nullptr);
+    void write(HANDLE target, std::string_view message) const {
+        if (!target || target == INVALID_HANDLE_VALUE || message.empty()) return;
+        if (target == console.value) {
+            const auto size = static_cast<int>(message.size());
+            const auto count = MultiByteToWideChar(CP_UTF8, 0, message.data(), size, nullptr, 0);
+            if (!count) return;
+            std::wstring wide(count, L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, message.data(), size, wide.data(), count);
+            DWORD written;
+            WriteConsoleW(target, wide.data(), count, &written, nullptr);
+        } else {
+            DWORD written = 0;
+            for (size_t offset = 0; offset < message.size(); offset += written)
+                if (!WriteFile(target, message.data() + offset, static_cast<DWORD>(message.size() - offset),
+                    &written, nullptr) || !written) break;
+        }
     }
 
-    bool bind(Handle& child, HANDLE source, int relay) {
-        if (source != console.value && redirected(source))
-            return DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &child.value,
-                0, TRUE, DUPLICATE_SAME_ACCESS) != FALSE;
-        SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
-        if (!source || source == INVALID_HANDLE_VALUE) {
-            child.value = CreateFileW(L"NUL", relay < 0 ? GENERIC_READ : GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-            return child.value != INVALID_HANDLE_VALUE;
-        }
-        auto& pipe = relays[relay];
-        pipe.target = source;
-        if (!CreatePipe(&pipe.read.value, &pipe.writer.value, &inherit, 0) ||
-            !SetHandleInformation(pipe.read.value, HANDLE_FLAG_INHERIT, 0)) return false;
-        child.value = pipe.writer.value;
-        pipe.writer.value = nullptr;
-        pipe.thread.value = CreateThread(nullptr, 0, Relay::run, &pipe, 0, nullptr);
-        return pipe.thread.value != nullptr;
-    }
+    void report(std::string_view message) const { write(error, message); }
 };
 
 struct HandleList {
@@ -207,7 +179,7 @@ struct HandleList {
             HeapFree(GetProcessHeap(), 0, value);
         }
     }
-    bool init(HANDLE (&handles)[3]) {
+    template<size_t N> bool init(HANDLE (&handles)[N]) {
         SIZE_T bytes = 0;
         InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
         auto list = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(), 0, bytes));
@@ -240,26 +212,149 @@ std::wstring knownFolder(REFKNOWNFOLDERID id) {
     return path;
 }
 
+bool isRunner(DWORD processId, const std::wstring& runner);
+
+bool pipeTransfer(HANDLE pipe, bool write, void* buffer, DWORD size, HANDLE event, ULONGLONG deadline) {
+    for (DWORD at = 0, count = 0; at < size; at += count) {
+        auto bytes = static_cast<char*>(buffer) + at;
+        OVERLAPPED io{};
+        io.hEvent = event;
+        if (event) ResetEvent(event);
+        const BOOL done = write ? WriteFile(pipe, bytes, size - at, &count, event ? &io : nullptr) :
+            ReadFile(pipe, bytes, size - at, &count, event ? &io : nullptr);
+        if (!done) {
+            if (!event || GetLastError() != ERROR_IO_PENDING) return false;
+            const auto now = GetTickCount64();
+            const DWORD wait = !deadline ? INFINITE : now >= deadline ? 0 : static_cast<DWORD>(deadline - now);
+            if (WaitForSingleObject(event, wait) != WAIT_OBJECT_0) {
+                CancelIoEx(pipe, &io);
+                GetOverlappedResult(pipe, &io, &count, TRUE); // OVERLAPPED lives until cancellation completes.
+                return false;
+            }
+            if (!GetOverlappedResult(pipe, &io, &count, FALSE)) return false;
+        }
+        if (!count) return false;
+    }
+    return true;
+}
+
+int cliReplies(HANDLE pipe, HANDLE event, const CliStreams& streams) {
+    for (;;) {
+        uint32_t header[2]{};
+        if (!pipeTransfer(pipe, false, header, sizeof(header), event, 0) || header[1] > 16 * 1024 * 1024) break;
+        if (header[0] >= 10 && header[0] <= 12 && !header[1]) return static_cast<int>(header[0] - 10);
+        if (header[0] == 3 && !header[1]) continue; // Ready; --wait still owns the close receipt.
+        if (header[0] != 1 && header[0] != 2) break;
+        std::string message(header[1], '\0');
+        if (!pipeTransfer(pipe, false, message.data(), header[1], event, 0)) break;
+        streams.write(header[0] == 1 ? streams.output : streams.error, message);
+    }
+    streams.report("flashpeek: the preview broker exited unexpectedly\r\n");
+    return 1;
+}
+
+std::wstring cliPipeName(const std::wstring& host, DWORD session) {
+    Handle token(nullptr);
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value)) return {};
+    DWORD size = 0;
+    GetTokenInformation(token.value, TokenUser, nullptr, 0, &size);
+    if (!size) return {};
+    std::vector<BYTE> user(size);
+    if (!GetTokenInformation(token.value, TokenUser, user.data(), size, &size)) return {};
+    wchar_t* sid = nullptr;
+    if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid, &sid)) return {};
+    std::wstring name = L"\\\\.\\pipe\\FlashPeek.Cli.v1.";
+    name += sid;
+    LocalFree(sid);
+    std::wstring canonical(host.size() * 3, L'\0');
+    const int chars = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, host.data(), static_cast<int>(host.size()),
+        canonical.data(), static_cast<int>(canonical.size()), nullptr, nullptr, 0);
+    if (!chars) return {};
+    uint64_t hash = 14695981039346656037ULL;
+    for (int i = 0; i < chars; ++i) hash = (hash ^ canonical[i]) * 1099511628211ULL;
+    wchar_t suffix[40]{};
+    swprintf_s(suffix, L".%lu.%016llx", session, static_cast<unsigned long long>(hash));
+    return name + suffix;
+}
+
+template<class Value>
+void appendCli(std::string& packet, Value value) {
+    packet.append(reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+void appendCliString(std::string& packet, std::wstring_view value) {
+    static_assert(sizeof(wchar_t) == 2);
+    const auto size = static_cast<uint32_t>(value.size() * sizeof(wchar_t));
+    appendCli(packet, size);
+    packet.append(reinterpret_cast<const char*>(value.data()), size);
+}
+
+bool residentCli(const std::wstring& host, const preview_launch::Arguments& args, const CliStreams& streams, int& code) {
+    // Per-call launcher overrides must be inherited by the cold broker, not
+    // installed into a process serving unrelated concurrent requests.
+    for (const auto variable : {warmStandbyEnv, L"NSH_APP_DIR", L"FLASHPEEK_NESTED"})
+        if (GetEnvironmentVariableW(variable, nullptr, 0)) return false;
+    DWORD session = 0, peer = 0, pid = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) return false;
+    const auto name = cliPipeName(host, session);
+    if (name.empty()) return false;
+    Handle pipe(CreateFileW(name.c_str(), FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE, 0, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr));
+    if (pipe.value == INVALID_HANDLE_VALUE) return false; // Missing or busy: no queue before fallback.
+    if (!GetNamedPipeServerProcessId(pipe.value, &pid) || !GetNamedPipeServerSessionId(pipe.value, &peer) ||
+        peer != session || !isRunner(pid, host)) return false;
+    Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!event.value) return false;
+    std::wstring cwd(32768, L'\0');
+    const auto chars = GetCurrentDirectoryW(static_cast<DWORD>(cwd.size()), cwd.data());
+    if (!chars || chars >= cwd.size()) return false;
+    cwd.resize(chars);
+    std::string packet;
+    appendCli(packet, uint32_t{0x31435046});
+    appendCli(packet, uint32_t{0});
+    appendCli(packet, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(GetForegroundWindow())));
+    appendCli(packet, static_cast<uint32_t>(args.newWindow));
+    appendCliString(packet, cwd);
+    appendCli(packet, static_cast<uint32_t>(args.values.size()));
+    for (const auto arg : args.values) appendCliString(packet, arg);
+    const auto size = static_cast<uint32_t>(packet.size() - 8);
+    if (size > 140000) return false;
+    memcpy(packet.data() + 4, &size, sizeof(size));
+    AllowSetForegroundWindow(pid);
+    const auto deadline = GetTickCount64() + 150;
+    unsigned char ack{};
+    if (!pipeTransfer(pipe.value, true, packet.data(), static_cast<DWORD>(packet.size()), event.value, deadline) ||
+        !pipeTransfer(pipe.value, false, &ack, 1, event.value, deadline) || ack != 0xA1) return false;
+
+    // A pre-commit timeout is safe to replay. After committing, never send a
+    // second open/close: even a disconnected client may have been accepted.
+    unsigned char commit = 0xA2;
+    code = pipeTransfer(pipe.value, true, &commit, 1, event.value, 0)
+        ? cliReplies(pipe.value, event.value, streams) : 1;
+    return true;
+}
+
 int cli(const std::wstring& installed, const preview_launch::Arguments& args) {
     const auto host = installed + L"FlashPeekRequestHost.exe";
-    std::wstring command = quoteArgument(host) + L" --cli";
-    for (const auto arg : args.values) command += L" " + quoteArgument(arg);
-    // The broker still stages the file and handles edits. Its child launcher
-    // consumes this flag only on a CLI request, including retries.
-    if (!SetEnvironmentVariableW(preview_launch::cliNewWindowEnv, args.newWindow ? L"1" : nullptr)) return 1;
     CliStreams streams;
-    Handle in(nullptr), out(nullptr), err(nullptr);
-    const auto input = GetStdHandle(STD_INPUT_HANDLE);
-    if (!streams.bind(in, redirected(input) ? input : nullptr, -1) ||
-        !streams.bind(out, streams.output, 0) || !streams.bind(err, streams.error, 1)) return 1;
-    HANDLE handles[]{in.value, out.value, err.value};
+    int result;
+    if (residentCli(host, args, streams, result)) return result;
+    std::wstring command = quoteArgument(host) + L" --cli --internal-cli-relay";
+    for (const auto arg : args.values) command += L" " + quoteArgument(arg);
+    if (!SetEnvironmentVariableW(preview_launch::cliNewWindowEnv, args.newWindow ? L"1" : nullptr)) return 1;
+    Handle read(nullptr), write(nullptr);
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+    Handle nul(CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        &inherit, OPEN_EXISTING, 0, nullptr));
+    if (nul.value == INVALID_HANDLE_VALUE || !CreatePipe(&read.value, &write.value, &inherit, 0) ||
+        !SetHandleInformation(read.value, HANDLE_FLAG_INHERIT, 0)) return 1;
+    HANDLE handles[]{nul.value, write.value};
     HandleList whitelist;
     if (!whitelist.init(handles)) return 1;
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(startup);
-    startup.StartupInfo.hStdInput = in.value;
-    startup.StartupInfo.hStdOutput = out.value;
-    startup.StartupInfo.hStdError = err.value;
+    startup.StartupInfo.hStdInput = startup.StartupInfo.hStdError = nul.value;
+    startup.StartupInfo.hStdOutput = write.value;
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startup.lpAttributeList = whitelist.value;
     PROCESS_INFORMATION child{};
@@ -268,11 +363,10 @@ int cli(const std::wstring& installed, const preview_launch::Arguments& args) {
         streams.report("flashpeek: could not start FlashPeekRequestHost.exe\r\n");
         return 1;
     }
-    for (auto* stream : {&out, &err}) { CloseHandle(stream->value); stream->value = nullptr; }
+    CloseHandle(write.value);
+    write.value = nullptr;
     Handle process(child.hProcess), thread(child.hThread);
-    DWORD result = 1;
-    if (WaitForSingleObject(process.value, INFINITE) == WAIT_OBJECT_0) GetExitCodeProcess(process.value, &result);
-    return static_cast<int>(result);
+    return cliReplies(read.value, nullptr, streams);
 }
 
 #endif

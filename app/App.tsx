@@ -255,6 +255,7 @@ function App() {
   let needsKeyTarget = false;
   let openingSize = minWindow;
   let openingReadingSize = minWindow;
+  let appliedMinimum = minWindow;
   let markdownOpening: MarkdownOpening | undefined;
   let openingPlacement: OpeningPlacement | undefined;
   let rootBase = minWindow, sidebar = 0, railBase:typeof minWindow | undefined;
@@ -574,7 +575,7 @@ function App() {
     await Promise.all([request && syncPin(request, false).then(() => mark(request, action)),
       supersedes && syncPin(supersedes, false).then(() => mark(supersedes, "closed"))]);
     if (!recycle && closing === serial) await standby.enter(() => closing === serial && !item() && !recycle,
-      runnerBudget.underPressure(), resident);
+      runnerBudget.shouldRecycleOnHide(), resident);
   }
   function setStatus(edit: Draft, status: SaveStatus) {
     edit.status = status;
@@ -971,7 +972,7 @@ function App() {
         });
       }, 180);
     }
-    void (async () => {
+    return (async () => {
       const presentation = awaitingPresentation;
       if (presentation?.item === f) {
         await presentation.reveal.start();
@@ -1093,14 +1094,18 @@ function App() {
       if (stale()) return;
       const value = JSON.parse(payload);
       payload = "";
-      const next = await previewPayload(value, request, handoff?.from.request, false, () => ticket === serial && !recycle);
+      const [next, settings] = await Promise.all([previewPayload(value, request, handoff?.from.request, false,
+        () => ticket === serial && !recycle, candidate => {
+          const grid = candidate.body !== undefined && !candidate.textPaging && !!delimiter(candidate);
+          const markdown = isMarkdown(candidate) && candidate.visualSource?.kind !== "svg" && !candidate.textPaging && !grid;
+          if (grid || markdown || candidate.image || candidate.svgPreview || candidate.media ||
+              candidate.overview || candidate.notebookContent) return prepareVisuals(candidate,markdown,grid);
+        }), preferences]);
       if (stale()) return;
       if (handoff && !matchesExplorerReplacement(handoff.from.explorerSelection, next.explorerSelection, handoff.direction, handoff.steps))
         throw Error("Invalid Explorer replacement");
       const sep = next.body !== undefined && !next.textPaging ? delimiter(next) : undefined;
       const markdown = isMarkdown(next) && next.visualSource?.kind !== "svg" && !next.textPaging && !sep;
-      const [settings] = await Promise.all([preferences, prepareVisuals(next, markdown, !!sep)]);
-      if (stale()) return;
       const [stopped, present, focusOffer] = await Promise.all([requestCancelled(request), optionalStat(request),
         handoff ? undefined : optionalStat(join(dirname(request), "focus-offer")).catch(() => null)]);
       if (stopped || !present) { abandon(); return; }
@@ -1169,7 +1174,7 @@ function App() {
       const size = previewWindowSize(content,screen,work?.size);
       const factor = scale();
       markdownOpening = markdown && !isOfficeMarkdown(next) && !keepSource
-        ? prepareMarkdownOpening(next.body!,size,!!(next.editable || next.sourceChanges),position?.outlineOpen,position?.line)
+        ? prepareMarkdownOpening(next.body!,size,position?.outlineOpen)
         : undefined;
       const previousRail = sidebar;
       sidebar = markdownOpening?.width ? (inPlace && previousRail || markdownOpening.width) : 0;
@@ -1188,7 +1193,11 @@ function App() {
       // before mounting the new content. Automatic rails never use resizeTo.
       const positionWindow = () => {
         if (keepFullScreen) return;
-        win.set({minSize:{width:Math.min(openingSize.width,minWindow.width),height:Math.min(openingSize.height,minWindow.height)}});
+        const width = Math.min(openingSize.width,minWindow.width), height = Math.min(openingSize.height,minWindow.height);
+        if (width !== appliedMinimum.width || height !== appliedMinimum.height) {
+          appliedMinimum = {width,height};
+          win.set({minSize:appliedMinimum});
+        }
         cancelAnimationFrame(resizeFrame);
         resizeFrame = undefined;
         openingPlacement = frame && work ? {frame,work,previous:state?.bounds,cap} : undefined;
@@ -1252,10 +1261,11 @@ function App() {
       needsKeyTarget = !inPlace;
       win.set({title: next.name + " — FlashPeek"});
       if (!handoff && !deferShow) win.show();
-      requestAnimationFrame(() => {
-        if (item() !== next) return;
-        if (keepSource || (!next.image && !markdown && !next.svgPreview && !next.media?.cover)) painted(next);
-      });
+      // Editor-only surfaces have no image onLoad receipt. Keep the paint
+      // frame and a fresh Editor per request (including undo/selection state).
+      if (keepSource || (!next.image && !markdown && !next.svgPreview && !next.media?.cover)) {
+        requestAnimationFrame(() => { if (item() === next) void painted(next); });
+      }
     } catch {
       if (stale()) return;
       if (await requestCancelled(request).catch(() => false) ||
@@ -1309,7 +1319,7 @@ function App() {
     await Promise.all([standby.cancel(), preferenceWrite, ...recycleMarks.values(),
       request ? syncPin(request, false).then(() => mark(request, "closed")) : pinWrite]);
   });
-  win.set({ closeOnPress: false, activate: false, minSize:minWindow });
+  win.set({ closeOnPress: false, activate: false, minSize:appliedMinimum });
   win.on("closePress", () => { void dismiss().catch(() => {}); });
   function confirmKeyTarget() {
     if (needsKeyTarget && rootView && item()?.request === paintedRequest) {
@@ -1644,7 +1654,7 @@ function App() {
               officeParts={f.officeParts} onOfficeBody={officeSearchBody?.set}
               openingSize={isOfficeMarkdown(f) ? openingSize : openingReadingSize} zh={f.zh} onActionFocus={actionFocused.set}
               request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides} scale={scale()}
-              onReady={plain => { if (item() === f) plainMarkdown.set(plain); painted(f); }}/>
+              onReady={plain => { if (item() === f) plainMarkdown.set(plain); return painted(f); }}/>
           </View> : null}
           {() => !sourceMode() && !formattedSearch() && svgMode ? svg ? imageView() :
             <PreviewStatus name={f.name} size={sizeLabel(f.size)}

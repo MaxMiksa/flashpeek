@@ -39,7 +39,7 @@ export type Item = {
 };
 
 export async function previewPayload(value: unknown, request: string, supersedes?: string, nested = false,
-    current:() => boolean = () => true): Promise<Item> {
+    current:() => boolean = () => true, prepare?:(checked:Item) => void | Promise<void>): Promise<Item> {
   requireCurrent(current);
   let data = value as Item;
   if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid request");
@@ -155,6 +155,22 @@ export async function previewPayload(value: unknown, request: string, supersedes
     sourceChanges:!nested && data.sourceChanges === true ? true : undefined,
     svgPreview:svg?.inertSvg(data.body!),
     editable: canEdit && (manual || data.editable === true) };
+  const preparation = prepare?.(next);
+  const staged = next.image || next.media || next.officeParts || next.officeSlides || next.officeImages ||
+    next.visualSource && next.visualSource.kind !== "svg" ? checkStagedAssets(next,request,current) : undefined;
+  if (preparation && staged) await Promise.all([preparation,staged]);
+  else if (preparation || staged) await (preparation || staged);
+  if (nested && !(next.media || next.page !== undefined || next.image && (next.poster === true || /\.pdf$/i.test(next.name)) ||
+      next.overview && next.overview.kind !== "folder" && !next.archiveEntry && !next.folderPages &&
+        !next.overview.entries.some(row => row.extractable) || isOfficeMarkdown(next) || next.notice))
+    throw Error("Invalid nested preview");
+  requireCurrent(current);
+  return next;
+}
+
+// Module imports need only the validated request shape; the caller cannot
+// mount or show it until these checks and its final cancellation check pass.
+async function checkStagedAssets(next:Item, request:string, current:() => boolean) {
   if (next.image) {
     const info = await lstat(join(dirname(dirname(request)), next.image));
     if (!info.isFile() || info.size < 1 || info.size > 12 * 1024 * 1024) throw Error("Invalid staged image");
@@ -178,10 +194,4 @@ export async function previewPayload(value: unknown, request: string, supersedes
     if (!info ? next.visualSource.deferred !== true :
         !info.isFile() || info.size < 1 || info.size > 32 * 1024 * 1024) next.visualSource = undefined;
   }
-  if (nested && !(next.media || next.page !== undefined || next.image && (next.poster === true || /\.pdf$/i.test(next.name)) ||
-      next.overview && next.overview.kind !== "folder" && !next.archiveEntry && !next.folderPages &&
-        !next.overview.entries.some(row => row.extractable) || isOfficeMarkdown(next) || next.notice))
-    throw Error("Invalid nested preview");
-  requireCurrent(current);
-  return next;
 }

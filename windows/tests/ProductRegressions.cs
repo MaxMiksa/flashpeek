@@ -35,6 +35,7 @@ internal static partial class RequestTests
             CheckLargeArchivePaging(fixture, root);
             CheckCurrentPdfPage(fixture, root, worker);
             CheckTextChunks(fixture, root);
+            CheckDirectRasterReuse(fixture, root);
             CheckRawAndFont(fixture, root, worker);
             CheckOfficeVisualsAndArchive(fixture, root, worker);
             CheckWindowRouting(fixture, root, worker);
@@ -42,6 +43,30 @@ internal static partial class RequestTests
             Console.WriteLine("Backend product regressions passed.");
         }
         finally { Directory.Delete(fixture, true); }
+    }
+
+    private static void CheckDirectRasterReuse(string fixture, string root)
+    {
+        string source = Path.Combine(fixture, "direct-cache.png");
+        using (var bitmap = new System.Drawing.Bitmap(64, 48))
+            bitmap.Save(source, System.Drawing.Imaging.ImageFormat.Png);
+        using (var cache = new PreviewImages())
+        {
+            string asset;
+            using (var cold = PreviewRequest.Stage(source, root, cache: cache))
+                asset = (string)ReadRequest(root)["image"];
+            Require(File.Exists(Path.Combine(root, asset)), "direct small PNG retains a validated cache entry after closing");
+            using (var hot = PreviewRequest.Stage(source, root, cache: cache, cliActions: true))
+                Require((string)ReadRequest(root)["image"] == asset, "direct small PNG is reused through the CLI lane");
+            var timestamp = File.GetLastWriteTimeUtc(source);
+            var bytes = File.ReadAllBytes(source);
+            bytes[0] ^= 1; // Break the magic without altering length.
+            File.WriteAllBytes(source, bytes);
+            File.SetLastWriteTimeUtc(source, timestamp);
+            using (var changed = PreviewRequest.Stage(source, root, cache: cache))
+                Require(!ReadRequest(root).ContainsKey("image"), "same-length rewrite with restored timestamp cannot hit the old image");
+            File.Delete(source);
+        }
     }
 
     private static void CheckGraphviz(string workspace)

@@ -8,6 +8,12 @@ test("the first Markdown body uses the final rail width even with late headings"
     platform:"windows",width:950,height:380,host:{params:{fixedOpening:true}},
   });
   await app.waitFor("First paint: 294, pending");
+  expect(app.layout("id:markdown-opening")!.x).toBe(294);
+  expect(app.layout("id:markdown-opening")!.width).toBe(656);
+  expect(app.shows("id:markdown-outline-row-0")).toBe(false);
+  await app.press("Read more");
+  await app.waitFor("next.md");
+  await app.press("Finish opening");
   await app.waitFor("id:markdown-outline-row-0");
   expect(app.layout("id:markdown-reading")!.x).toBe(294);
   expect(app.layout("id:markdown-reading")!.width).toBe(656);

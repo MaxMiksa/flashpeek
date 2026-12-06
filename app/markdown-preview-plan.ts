@@ -1,7 +1,7 @@
 import type { MarkdownOptions, TextViewBlock, TextViewDocument, TextViewFootnote, TextViewInline, TextViewTable } from "nsh/base";
 import { skipHighlighting } from "./load-budget";
 import { markdownTableColumns, markdownTableRowColumns } from "./markdown-table";
-import { markdownBlockGap, markdownHeadingGap, markdownListItemGap } from "./preview-layout";
+import { markdownBlockGap, markdownHeadingGap, markdownLayoutSample, markdownListItemGap } from "./preview-layout";
 import { markdownSourceLines } from "./markdown-reading-position";
 
 export const markdownOptions = { html: false, images: false };
@@ -29,6 +29,34 @@ export function hasMarkdownHeadingSyntax(source: string) {
   return /^(?: {0,3}#{1,6}(?:[ \t]|$)| {0,3}(?:=+|-+)[ \t\r]*$)/m.test(source);
 }
 export type OutlineEntry = { section: number; label: string; level: number };
+
+function markdownFence(line:string, fence:string) {
+  const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!marker) return fence;
+  if (fence) return marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim() ? "" : fence;
+  return marker[1][0] === "~" || !marker[2].includes("`") ? marker[1] : "";
+}
+
+export function openingMarkdownHeadings(source:string): OutlineEntry[] {
+  const result: OutlineEntry[] = [];
+  let fence = "", paragraph = "", html = false;
+  for (const line of markdownLayoutSample(source).split(/\r\n?|\n/,320)) {
+    const previous = fence;
+    fence = markdownFence(line,fence);
+    if (fence || previous) { paragraph = ""; continue; }
+    if (/^ {0,3}</.test(line)) html = true;
+    if (!line.trim()) html = false;
+    if (html) { paragraph = ""; continue; }
+    const atx = /^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)/.exec(line);
+    const setext = /^ {0,3}(=+|-+)[ \t]*$/.exec(line);
+    const level = atx ? atx[1].length : setext && paragraph ? (setext[1][0] === "=" ? 1 : 2) : 0;
+    const label = (atx ? atx[2].replace(/(?:^|[ \t])#+[ \t]*$/,"") : level ? paragraph : "").trim().slice(0,256);
+    if (label) result.push({section:result.length,label,level});
+    paragraph = !atx && !setext && !/^ {0,3}(?:>|[-+*][ \t]|\d{1,9}[.)][ \t]|[ \t]|\[[^\]]+\]:)/.test(line)
+      ? line.trim() : "";
+  }
+  return result;
+}
 type Parse = (source: string, options: MarkdownOptions) => TextViewDocument;
 type PlainText = (document: TextViewDocument) => string;
 type PlainBlock = TextViewBlock[] | string;
@@ -261,10 +289,7 @@ export function firstMarkdownFrame(source: string, height: number, scale = 1) {
     const next = prefix.indexOf("\n", start);
     if (next < 0) break;
     const line = prefix.slice(start, next);
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.trimEnd());
-    if (marker && !fence) fence = marker[1];
-    else if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim())
-      fence = "";
+    fence = markdownFence(line.trimEnd(),fence);
     if (!fence && sawText && !line.trim()) boundary = next + 1;
     if (line.trim()) sawText = true;
     start = next + 1;
@@ -272,6 +297,50 @@ export function firstMarkdownFrame(source: string, height: number, scale = 1) {
   const complete = limit === source.length && (start === limit || prefix.indexOf("\n", start) < 0);
   const text = complete ? source : prefix.slice(0, boundary || start || limit);
   return { text, complete, plain: tableRanges(text.split(/\r\n?|\n/)).oversized.length > 0 };
+}
+
+// Definitions can follow the first viewport. Scan only candidate lines and
+// append only definitions the bounded prefix can use, never the intervening prose.
+export function markdownOpeningSource(source:string, prefix:string) {
+  if (source.length === prefix.length || !prefix.includes("[")) return prefix;
+  const label = (value:string) => value.trim().replace(/\s+/g," ").toLowerCase();
+  const wanted = new Set(Array.from(prefix.matchAll(/\[([^\[\]\r\n]{1,256})\]/g), m => label(m[1])));
+  if (!wanted.size) return prefix;
+  const definitions: string[] = [];
+  const candidates = /^ {0,3}(?:`{3,}[^\r\n]*|~{3,}[^\r\n]*|<[^\r\n]*|\[([^\[\]\r\n]{1,256})\]:[^\r\n]*)/gm;
+  let fence = "", size = 0, previousEnd = -1, opaque = false;
+  for (const match of source.matchAll(candidates)) {
+    const at = match.index, line = match[0];
+    const before = fence;
+    fence = markdownFence(line,fence);
+    if (fence || before) continue;
+    // Don't promote ambiguous definitions from an HTML block or a nested
+    // fence to interactive links. The authoritative parse handles those.
+    if (/^ {0,3}</.test(line)) { opaque = true; continue; }
+    const end = at + line.length;
+    const eol = at - (source.slice(at - 2,at) === "\r\n" ? 2 : 1);
+    const previousLine = Math.max(source.lastIndexOf("\n",eol - 1),source.lastIndexOf("\r",eol - 1));
+    const atBoundary = at === 0 || !source.slice(previousLine + 1,eol).trim() ||
+      previousEnd >= 0 && at - previousEnd <= 2;
+    if (!match[1] || opaque || !atBoundary || line.startsWith(" ")) continue;
+    previousEnd = end;
+    const key = label(match[1]);
+    if (!wanted.has(key)) continue;
+    wanted.delete(key);
+    if (at >= prefix.length && line.length + size + 2 <= 4096) {
+      let definition = line;
+      // Keep immediate indented continuations (e.g. footnote text or a title),
+      // without growing the opening parse beyond one extra bounded buffer.
+      const tail = /^(?:\r\n?|\n)(?:(?: {4}|\t)[^\r\n]*(?:\r\n?|\n|$))+/.exec(source.slice(end,end + 4096));
+      if (tail) definition += "\n" + tail[0].replace(/^(?:\r\n?|\n)/,"");
+      if ((size += definition.length + 2) > 4096) break;
+      definitions.push(definition);
+    }
+    if (!wanted.size) break;
+  }
+  if (!definitions.length) return prefix;
+  const opening = prefix + "\n\n" + definitions.join("\n\n");
+  return tableRanges(opening.split(/\r\n?|\n/)).oversized.length ? prefix : opening;
 }
 
 function oversizedUtf8(source: string, start: number, end: number) {
@@ -375,8 +444,7 @@ function prescan(source: string) {
 }
 
 export function* stageMarkdownPreview(source: string, parse: Parse, options: MarkdownOptions = markdownOptions,
-  outlineWanted = false, trackPosition = false,
-  onHeadings?: (headings: OutlineEntry[]) => void): Generator<Stage | undefined, MarkdownPlan> {
+  outlineWanted = false, trackPosition = false): Generator<Stage | undefined, MarkdownPlan> {
   const scan = prescan(source);
   const prefix = "PREVIEWBLOCK" + source.length + "X";
   const blocks = source.includes(prefix) ? [] : scan.blocks;
@@ -418,22 +486,6 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
     else document = parse(source, options);
   } catch {
     return { kind: "source" };
-  }
-  // The opening decision needs the parser's real top-level headings, not
-  // heading-like lines in fences, HTML blocks, tables or list items.
-  let headingLabels: Map<TextViewBlock,string> | undefined;
-  if (onHeadings) {
-    headingLabels = new Map();
-    const headings: OutlineEntry[] = [];
-    for (const block of document.blocks) {
-      if (block.type !== "heading") continue;
-      const label = inlineLabel(block.content);
-      if (!label) continue;
-      headingLabels.set(block,label);
-      headings.push({section:headings.length,label,level:block.level});
-    }
-    onHeadings(headings);
-    yield undefined;
   }
   const sections: Section[] = [], tables: TextViewTable[] = [];
   const locator = trackPosition ? markdownSourceLines(source) : undefined;
@@ -486,7 +538,7 @@ export function* stageMarkdownPreview(source: string, parse: Parse, options: Mar
     }
     if (block.type === "heading") {
       rich = true;
-      const label = outlineWanted ? (headingLabels ? headingLabels.get(block) : inlineLabel(block.content)) : "";
+      const label = outlineWanted ? inlineLabel(block.content) : "";
       yield* add({ block, cost:renderCost(block), sourceLine:locator && blockSourceLine(block,locator) },
         label ? { label, level:block.level } : undefined);
       continue;

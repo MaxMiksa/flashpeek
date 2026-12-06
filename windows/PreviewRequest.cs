@@ -41,6 +41,8 @@ internal sealed partial class PreviewRequest : IDisposable
     private Dictionary<string, object> metadata;
     private bool HasPreviewNotice { get; set; }
     private PreviewImages.Key? derivativeKey;
+    private PreviewImages.Lease derivativeAsset;
+    private Dictionary<string, object> derivativeData;
     internal bool Preparing { get; private set; }
     internal bool HasImage { get { return image != null; } }
     private FileSystemWatcher watcher;
@@ -239,8 +241,11 @@ internal sealed partial class PreviewRequest : IDisposable
                             readingCatalog = true;
                             var first = request.offerParts && (ext == "docx" || ext == "xlsx" || ext == "pptx")
                                 ? new PreviewOffice.Window(1, true) : null;
+                            var projection = first;
+                            if (ext == "pptx")
+                                projection = request.PrepareFirstSlide(first, stream, version, root, cache, current, start);
                             failure = request.ReadOfficeWindow(stream, ext, (bool)data["zh"], current, data,
-                                worker, cache, cancellationSignals, request.officeImages, first);
+                                worker, cache, cancellationSignals, request.officeImages, projection);
                             if (failure == null && first != null && first.Names.Count > 0)
                             {
                                 string lane = ext == "pptx" ? "office-slide" : ext == "xlsx" ? "office-sheet" : "office-doc";
@@ -252,7 +257,7 @@ internal sealed partial class PreviewRequest : IDisposable
                         }
                         else if (playback != null)
                         {
-                            failure = request.PreparePlayback(root, cache, version.Length, decoderPath, version, worker, ext,
+                            failure = request.PreparePlayback(root, cache, stream, decoderPath, version, worker, ext,
                                 playback, current, data, cancellationSignals, forceCopy: archiveName != null, started: start);
                         }
                         else if (mode != null)
@@ -335,8 +340,9 @@ internal sealed partial class PreviewRequest : IDisposable
                 if (failure == null) request.OfferChildWindow(data, ext, worker);
             }
             staged = request.Publish(data, () => current() && (publish == null || publish()) && current());
-            if (staged && request.derivativeKey != null && request.image != null)
-                cache.Remember(root, request.derivativeKey.Value, request.image, data);
+            if (staged && failure == null && request.derivativeKey != null)
+                cache.Remember(root, request.derivativeKey.Value, request.derivativeAsset ?? request.image,
+                    request.derivativeData ?? data);
             return staged ? request : null;
         }
         finally
@@ -350,6 +356,30 @@ internal sealed partial class PreviewRequest : IDisposable
         }
     }
 
+    private PreviewOffice.Window PrepareFirstSlide(PreviewOffice.Window first, FileStream source,
+        PreviewEdit.Version version, string root, PreviewImages cache, Func<bool> current, Action start)
+    {
+        var projection = first ?? new PreviewOffice.Window(1, true) { FullDeck = true };
+        var frameData = new Dictionary<string, object>();
+        long change = PreviewImages.ChangeTime(source);
+        var key = new PreviewImages.Key(version, "pptx:1", Original, change);
+        if (change != 0) derivativeAsset = cache.Find(root, key, frameData);
+        if (derivativeAsset == null && start != null) start();
+        projection.FirstFrame = (bytes, w, h) => {
+            if (!current()) throw new TimeoutException();
+            if (bytes != null)
+            {
+                derivativeAsset = cache.Stage(root, "png", bytes, null);
+                frameData["width"] = frameData["imageWidth"] = w;
+                frameData["height"] = frameData["imageHeight"] = h;
+                if (change != 0) { derivativeKey = key; derivativeData = frameData; }
+            }
+            return derivativeAsset == null ? null : new { asset = derivativeAsset.Name,
+                width = (int)frameData["width"], height = (int)frameData["height"] };
+        };
+        return projection;
+    }
+
     private string PrepareImage(FileStream source, string decoderPath, string root, string worker, string mode,
         PreviewEdit.Version version, PreviewImages cache, Func<bool> current, Action start,
         Dictionary<string, object> data, WaitHandle[] cancellationSignals)
@@ -359,8 +389,9 @@ internal sealed partial class PreviewRequest : IDisposable
         if (!video && mode != "raw" && size > MediaWorker.SourceByteLimit) return "too-large";
         if (video && size < 12) return "media-failed";
         if (video) data["poster"] = true;
-        var key = new PreviewImages.Key(version, mode == "pdf" ? "pdf:1" : mode);
-        image = mode == "font" ? null : cache.Find(root, key, data);
+        long change = mode == "font" ? 0 : PreviewImages.ChangeTime(source);
+        var key = new PreviewImages.Key(version, mode == "pdf" ? "pdf:1" : mode, Original, change);
+        image = change == 0 ? null : cache.Find(root, key, data);
         var animation = (mode == "gif" || mode == "webp") && !data.ContainsKey("stillOnly") ? ProbeAnimation(source, mode) : null;
         if (animation != null) animation.Version = version;
         if (image != null)
@@ -380,8 +411,8 @@ internal sealed partial class PreviewRequest : IDisposable
             if (valid && width != 0 && height != 0)
             {
                 if (!MediaWorker.WithinSourcePixels(mode, width, height)) return "too-many-pixels";
-                data["width"] = width;
-                data["height"] = height;
+                data["width"] = (int)width;
+                data["height"] = (int)height;
                 derivative = size > PreviewImages.ByteLimit || width > 2048 || height > 2048 || width * height > 3000000 || exif;
             }
             // A JPEG with a long metadata prefix may put its first frame
@@ -402,14 +433,16 @@ internal sealed partial class PreviewRequest : IDisposable
             if (failure != null) return failure;
             if (!current()) return "file-unavailable";
             image = cache.Stage(root, kind, null, temp);
-            if (mode != "font") derivativeKey = key;
         }
         else
         {
             var bytes = new byte[(int)size];
             if (Read(source, bytes) != bytes.Length || source.Length != size) return "invalid-image";
             image = cache.Stage(root, kind, bytes, null);
+            data["imageWidth"] = data["width"];
+            data["imageHeight"] = data["height"];
         }
+        if (change != 0) derivativeKey = key;
         data["image"] = image.Name;
         OfferAnimation(animation, data);
         return null;
@@ -547,6 +580,7 @@ internal sealed partial class PreviewRequest : IDisposable
     {
         edit = null;
         if (image != null) { image.Dispose(); image = null; }
+        if (derivativeAsset != null) { derivativeAsset.Dispose(); derivativeAsset = null; }
         var data = new Dictionary<string, object>(metadata) { { "notice", new { kind, code } } };
         if (openDefault) data["openable"] = true;
         return data;
@@ -1146,6 +1180,7 @@ internal sealed partial class PreviewRequest : IDisposable
         foreach (var asset in officeImages) asset.Dispose();
         officeImages.Clear();
         if (image != null) { image.Dispose(); image = null; }
+        if (derivativeAsset != null) { derivativeAsset.Dispose(); derivativeAsset = null; }
         if (session != null) { session.Dispose(); pdf = null; }
         if (playbackLease != null) { playbackLease.Dispose(); playbackLease = null; }
         // Keep the lease until the PDF worker has released all temporary files.

@@ -1,13 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
 // One cache per disposable selection host. Live requests own leases. A small
-// disk-only LRU keeps processed still images available when switching back.
+// disk-only raster LRU also retains bounded video probe metadata.
 internal sealed class PreviewImages : IDisposable
 {
     internal const int ByteLimit = 12 * 1024 * 1024;
@@ -53,40 +55,61 @@ internal sealed class PreviewImages : IDisposable
 
     internal struct Key : IEquatable<Key>
     {
-        private readonly uint volume;
-        private readonly ulong index, size, writeTime;
-        private readonly string mode;
+        private readonly PreviewEdit.Version version;
+        private readonly long change;
+        private readonly string mode, path;
 
-        internal Key(PreviewEdit.Version file, string mode)
+        internal Key(PreviewEdit.Version version, string mode, string path = null, long change = 0)
         {
-            volume = file.Volume;
-            index = ((ulong)file.IndexHigh << 32) | file.IndexLow;
-            size = ((ulong)file.SizeHigh << 32) | file.SizeLow;
-            writeTime = ((ulong)file.WriteHigh << 32) | file.WriteLow;
+            this.version = version;
+            this.change = change;
             this.mode = mode;
+            this.path = path;
         }
 
         public bool Equals(Key other)
         {
-            return volume == other.volume && index == other.index && size == other.size &&
-                writeTime == other.writeTime && mode == other.mode;
+            return version.Equals(other.version) && change == other.change && mode == other.mode &&
+                String.Equals(path, other.path, StringComparison.OrdinalIgnoreCase);
         }
 
         public override bool Equals(object other) { return other is Key && Equals((Key)other); }
 
         public override int GetHashCode()
         {
-            unchecked { return (((int)volume * 397 ^ index.GetHashCode()) * 397 ^ size.GetHashCode()) *
-                397 ^ writeTime.GetHashCode() ^ (mode == null ? 0 : mode.GetHashCode()); }
+            unchecked { return (((int)version.Volume * 397 ^ (int)version.IndexLow) * 397 ^
+                change.GetHashCode()) * 397 ^ (mode == null ? 0 : mode.GetHashCode()) ^
+                (path == null ? 0 : StringComparer.OrdinalIgnoreCase.GetHashCode(path)); }
         }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicInfo
+    {
+        internal long CreationTime, LastAccessTime, LastWriteTime, ChangeTime;
+        internal uint Attributes;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind,
+        out BasicInfo info, uint size);
+
+    // Last-write time can be explicitly restored. Use the filesystem's change
+    // time as well, and bypass the fast path when it is unavailable.
+    internal static long ChangeTime(FileStream file)
+    {
+        BasicInfo info;
+        return GetFileInformationByHandleEx(file.SafeFileHandle, 0, out info, 40) ? info.ChangeTime : 0;
     }
 
     private sealed class Derivative
     {
         internal Key Key;
         internal Lease Image;
+        internal string Root;
         internal int Width, Height, ImageWidth, ImageHeight, PageCount;
         internal bool StillOnly;
+        internal Dictionary<string, object> Media;
     }
 
     internal sealed class Lease : IDisposable
@@ -292,22 +315,39 @@ internal sealed class PreviewImages : IDisposable
 
     internal Lease Find(string root, Key key, Dictionary<string, object> data)
     {
+        Lease image;
+        TryFind(root, key, data, out image);
+        return image;
+    }
+
+    internal bool TryFind(string root, Key key, Dictionary<string, object> data, out Lease retained)
+    {
         string basePath = Path.GetFullPath(root);
         LinkedListNode<Derivative> entry;
-        Lease retained;
-        string path;
+        retained = null;
+        string path = null;
         lock (gate)
         {
-            if (disposed || !derivatives.TryGetValue(key, out entry)) return null;
-            path = Path.Combine(basePath, entry.Value.Image.Name);
-            Asset asset;
-            if (!assets.TryGetValue(path, out asset) || asset.References == 0) return null;
+            if (disposed || !derivatives.TryGetValue(key, out entry) ||
+                !String.Equals(basePath, entry.Value.Root, StringComparison.OrdinalIgnoreCase)) return false;
+            if (entry.Value.Image != null)
+            {
+                path = Path.Combine(basePath, entry.Value.Image.Name);
+                Asset asset;
+                if (!assets.TryGetValue(path, out asset) || asset.References == 0) return false;
+                retained = Retain(asset);
+            }
             recent.Remove(entry);
             recent.AddFirst(entry);
-            retained = Retain(asset);
         }
         bool valid = false;
-        try { valid = File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0; }
+        try
+        {
+            valid = path == null || (File.GetAttributes(path) & (FileAttributes.ReparsePoint |
+                FileAttributes.Directory | FileAttributes.Device | PreviewRequest.Cloud)) == 0;
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
         finally
         {
             if (!valid)
@@ -318,47 +358,57 @@ internal sealed class PreviewImages : IDisposable
                 retained.Dispose();
             }
         }
-        if (!valid) return null;
+        if (!valid) { retained = null; return false; }
         var cached = entry.Value;
-        data["width"] = cached.Width; data["height"] = cached.Height;
-        data["imageWidth"] = cached.ImageWidth; data["imageHeight"] = cached.ImageHeight;
+        if (cached.Image != null)
+        {
+            data["width"] = cached.Width; data["height"] = cached.Height;
+            data["imageWidth"] = cached.ImageWidth; data["imageHeight"] = cached.ImageHeight;
+        }
         if (cached.StillOnly) data["stillOnly"] = true;
         if (cached.PageCount > 0) data["pageCount"] = cached.PageCount;
-        return retained;
+        if (cached.Media != null) data["media"] = new Dictionary<string, object>(cached.Media);
+        return true;
     }
 
     internal void Remember(string root, Key key, Lease image, Dictionary<string, object> data)
     {
         if (!keepDerivatives) return;
-        string path = Path.GetFullPath(Path.Combine(root, image.Name));
-        object pages;
+        string basePath = Path.GetFullPath(root);
+        object pages, media;
         var derivative = new Derivative {
-            Key = key,
-            Width = (int)data["width"], Height = (int)data["height"],
-            ImageWidth = (int)data["imageWidth"], ImageHeight = (int)data["imageHeight"],
+            Key = key, Root = basePath,
+            Width = image == null ? 0 : (int)data["width"], Height = image == null ? 0 : (int)data["height"],
+            ImageWidth = image == null ? 0 : (int)data["imageWidth"], ImageHeight = image == null ? 0 : (int)data["imageHeight"],
             StillOnly = data.ContainsKey("stillOnly"),
+            Media = data.TryGetValue("media", out media) ?
+                new Dictionary<string, object>((Dictionary<string, object>)media) : null,
             PageCount = data.TryGetValue("pageCount", out pages) ? (int)pages : 0
         };
         var evicted = new List<Lease>();
         lock (gate)
         {
-            Asset asset;
-            if (disposed || !assets.TryGetValue(path, out asset) || asset.References == 0) return;
-            derivative.Image = Retain(asset);
+            if (disposed) return;
+            if (image != null)
+            {
+                Asset asset;
+                if (!assets.TryGetValue(Path.Combine(basePath, image.Name), out asset) || asset.References == 0) return;
+                derivative.Image = Retain(asset);
+                cachedBytes += image.Bytes;
+            }
             LinkedListNode<Derivative> older;
             if (derivatives.TryGetValue(key, out older)) evicted.Add(Remove(older));
             derivatives.Add(key, recent.AddFirst(derivative));
-            cachedBytes += image.Bytes;
             while (recent.Count > 8 || cachedBytes > 32 * 1024 * 1024) evicted.Add(Remove(recent.Last));
         }
-        foreach (var lease in evicted) lease.Dispose();
+        foreach (var lease in evicted) if (lease != null) lease.Dispose();
     }
 
     private Lease Remove(LinkedListNode<Derivative> entry)
     {
         recent.Remove(entry);
         derivatives.Remove(entry.Value.Key);
-        cachedBytes -= entry.Value.Image.Bytes;
+        if (entry.Value.Image != null) cachedBytes -= entry.Value.Image.Bytes;
         return entry.Value.Image;
     }
 
@@ -371,7 +421,7 @@ internal sealed class PreviewImages : IDisposable
             leases = new Lease[recent.Count];
             for (int i = 0; i < leases.Length; ++i) leases[i] = Remove(recent.Last);
         }
-        foreach (var lease in leases) lease.Dispose();
+        foreach (var lease in leases) if (lease != null) lease.Dispose();
     }
 
     public void Dispose()

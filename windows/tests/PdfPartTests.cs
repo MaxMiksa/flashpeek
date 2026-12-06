@@ -147,8 +147,9 @@ internal static class PdfPartTests
             File.WriteAllText(Path.Combine(d,"ready"), "");
             Retain(r, 1, 2, 3);
             var tile = r.RequestPdfPart("pdf-thumbnail",2,() => true);
-            Check((string)tile["status"] == "ok" && (int)tile["imageWidth"] <= 176 && (int)tile["imageHeight"] <= 208,
-                "real Windows PDF renderer stages a small raster verified against the image bytes");
+            Check((string)tile["status"] == "ok" && ((string)tile["image"]).EndsWith(".jpg") &&
+                (int)tile["imageWidth"] <= 176 && (int)tile["imageHeight"] <= 208,
+                "real Windows PDF renderer stages a small JPEG verified against the image bytes");
             var tile3 = r.RequestPdfPart("pdf-thumbnail",3,() => true);
             string tilePath = Path.Combine(root, (string)tile["image"]), tilePath3 = Path.Combine(root,(string)tile3["image"]);
             var body = r.RequestPdfPart("pdf-page",2,() => true);

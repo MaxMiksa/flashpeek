@@ -72,18 +72,43 @@ test("no file-change event can authorize a save result for another revision", ()
 
 test("memory pressure survives heavy-to-light replacement, exits without publishing a warm marker", async () => {
   const ledger = new ImageBudget();
-  assert.equal(ledger.underPressure(),false);
+  assert.equal(ledger.shouldRecycleOnHide(),false);
   for (const kind of ["image","pdf-body","pdf-thumbnail","office","nested-media","media"]) {
     ledger.account(kind,"asset",1024,512);
     ledger.account(kind,"asset",1024,512);
     assert.deepEqual(ledger.estimate(kind),{count:1,bytes:1024*512*8+65536});
   }
-  assert.equal(ledger.underPressure(),true);
+  assert.equal(ledger.shouldRecycleOnHide(),false);
+  ledger.account("office","very-large",6400,4000);
+  assert.equal(ledger.shouldRecycleOnHide(),true);
   let quits = 0, markers = 0;
   const standby = createWarmStandby(2500,Promise.resolve({
     publish:async () => { markers++; }, remove:async () => {},
   }),() => { quits++; });
   await standby.enter(() => false,true);
-  await standby.enter(() => true,ledger.underPressure());
+  await standby.enter(() => true,ledger.shouldRecycleOnHide());
   assert.equal(markers,0); assert.equal(quits,1);
+});
+
+test("one 12 MP image, PDF or 4K video can reopen hot; repeated heavy assets still retire the runner", async () => {
+  for (const [kind,width,height] of [["image",4000,3000],["pdf-body",1600,2200],["media",3840,2160]]) {
+    const ledger = new ImageBudget();
+    let quits = 0, markers = 0;
+    const standby = createWarmStandby(2500,Promise.resolve({
+      publish:async () => { markers++; }, remove:async () => {},
+    }),() => { quits++; });
+    ledger.account(kind,"one",width,height);
+    ledger.account(kind,"one",width,height);
+    await standby.enter(() => true,ledger.shouldRecycleOnHide());
+    assert.equal(markers,1); assert.equal(quits,0);
+    await standby.cancel();
+    ledger.account(kind,"two",width,height);
+    assert.equal(ledger.shouldRecycleOnHide(),false);
+    ledger.account(kind,"three",width,height);
+    assert.equal(ledger.shouldRecycleOnHide(),true);
+  }
+  const ledger = new ImageBudget();
+  assert.equal(ledger.reserve("one",4000,3000),true);
+  assert.equal(ledger.reserve("two",4000,3000),true);
+  assert.equal(ledger.reserve("three",4000,3000),false,"the independent live bitmap cap is unchanged");
 });

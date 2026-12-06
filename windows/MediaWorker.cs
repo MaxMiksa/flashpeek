@@ -98,12 +98,20 @@ internal static class MediaWorker
         if (!WithinSourcePixels(mode, (uint)w, (uint)h) || dw > 2048 || dh > 2048 || dw * dh > 3000000)
             return "too-many-pixels";
         if ((File.GetAttributes(output) & FileAttributes.ReparsePoint) != 0) return failed;
-        using (var stream = File.OpenRead(output))
+        using (var stream = PreviewLinkedFile.OpenLocal(output, FileAccess.Read, FileShare.Read))
         {
-            if (stream.Length > PreviewImages.ByteLimit) return "too-large";
+            PreviewEdit.Version version;
+            if (!PreviewEdit.IsLocalHandle(stream, output, out version) || version.Links != 1) return failed;
+            long length = version.Length;
+            if (length > PreviewImages.ByteLimit) return "too-large";
+            object reported;
+            if (mode == "pdf" && result.TryGetValue("imageBytes", out reported) &&
+                (!(reported is int) || (int)reported != length)) return failed;
+            // Validate the file's actual format/dimensions with a bounded
+            // header probe. The cache's HMAC is the only full payload read.
             uint actualWidth, actualHeight;
             bool exif, animated;
-            if (!PreviewRequest.ImageDimensions(stream, stream.Length, kind, current,
+            if (!PreviewRequest.ImageDimensions(stream, length, kind, current,
                 out actualWidth, out actualHeight, out exif, out animated) || animated || exif || actualWidth != dw || actualHeight != dh)
                 return failed;
         }
@@ -137,7 +145,7 @@ internal static class MediaWorker
 
     internal static string Probe(string worker, string source, string ext, string kind, Func<bool> current,
         Dictionary<string, object> data, WaitHandle[] cancellation, out int duration, string poster, string asset = null,
-        Action started = null, bool seekCover = false, Action<FileStream> keepCover = null)
+        Action started = null, bool seekCover = false)
     {
         duration = 0;
         Dictionary<string, object> result;
@@ -164,20 +172,11 @@ internal static class MediaWorker
         {
             string format = "jpg";
             var checkedImage = new Dictionary<string,object>();
-            string cover = Path.Combine(Path.GetDirectoryName(poster), "media-cover.jpg");
-            File.Move(poster, cover);
-            var pin = keepCover == null ? null : PreviewLinkedFile.OpenLocal(cover, FileAccess.Read, FileShare.Read);
-            try
-            {
-                PreviewEdit.Version version;
-                if (pin != null && (!PreviewEdit.IsLocalHandle(pin, cover, out version) || version.Links != 1))
-                    return "media-failed";
-                status = ValidateImage(result, "poster", cover, current, checkedImage, ref format, 1, 0, false);
-                if (status != null) return status;
-                if (pin != null) { keepCover(pin); pin = null; }
-            }
-            finally { if (pin != null) pin.Dispose(); }
+            status = ValidateImage(result, "poster", poster, current, checkedImage, ref format, 1, 0, false);
+            if (status != null) return status;
             media["cover"] = true;
+            foreach (var field in checkedImage)
+                if (field.Key != "poster") data[field.Key] = field.Value;
         }
         data["media"] = media;
         return null;

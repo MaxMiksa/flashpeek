@@ -3,6 +3,10 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
@@ -29,6 +33,7 @@ internal unsafe sealed class PreviewRequestHost
     private bool pendingLaunched, pendingRetried, pendingComparison;
     private RecycleWait recycling;
     private bool scheduledCleanup;
+    private CliPipe cli;
     private readonly Stopwatch clock = Stopwatch.StartNew();
 
     // Matches the native listener's fixed ABI; no file names cross this mapping.
@@ -71,8 +76,8 @@ internal unsafe sealed class PreviewRequestHost
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Length > 0 && args[0] == "--cli-worker") return PreviewCli.Worker(args);
-        if (args.Length > 0 && args[0] == "--cli") return PreviewCli.Run(args, 1);
+        if (args.Length > 0 && args[0] == "--cli")
+            return args.Length > 1 && args[1] == "--internal-cli-relay" ? PreviewCli.Relay(args) : PreviewCli.Run(args, 1);
         if (args.Length > 0 && args[0].StartsWith("-", StringComparison.Ordinal)) return PreviewCli.Run(args);
         long map, signal, quit, owner;
         if (args.Length != 4 || !Int64.TryParse(args[0], out map) || !Int64.TryParse(args[1], out signal) ||
@@ -111,6 +116,246 @@ internal unsafe sealed class PreviewRequestHost
         finally { UnmapViewOfFile(view); CloseHandle(mapping); }
     }
 
+    // A local, per-user/per-session endpoint. The path salt is for isolation,
+    // not authentication. Windows enforces the user ACL; both peers check
+    // the session, and the launcher also verifies the server executable.
+    internal sealed class CliPipe : IDisposable
+    {
+        private const int MaxClients = 8, MaxPayload = 140000;
+        private const uint Magic = 0x31435046; // FPC1 (little endian)
+        private static readonly Encoding WireText = new UnicodeEncoding(false, false, true);
+        private readonly object gate = new object();
+        private readonly Action wake;
+        private string name;
+        private PipeSecurity security;
+        private uint session;
+        private NamedPipeServerStream listener;
+        private int clients, admitted;
+        private bool stopped;
+
+        private CliPipe(Action wake) { this.wake = wake; }
+
+        internal static string Name(string host, SecurityIdentifier user, uint session)
+        {
+            // Use the same ordinal path folding on both sides (including non-ASCII paths).
+            var canonical = new StringBuilder(host.Length * 3);
+            if (LCMapStringEx("", 0x200, host, host.Length, canonical, canonical.Capacity,
+                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) == 0) throw new Win32Exception();
+            ulong hash = 14695981039346656037UL;
+            foreach (char c in canonical.ToString()) hash = unchecked((hash ^ c) * 1099511628211UL);
+            return "FlashPeek.Cli.v1." + user.Value + "." + session.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                "." + hash.ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        internal static CliPipe Start(Action wake)
+        {
+            var service = new CliPipe(wake);
+            try
+            {
+                using (var identity = WindowsIdentity.GetCurrent())
+                {
+                    service.session = (uint)Process.GetCurrentProcess().SessionId;
+                    service.name = Name(typeof(PreviewRequestHost).Assembly.Location, identity.User, service.session);
+                    service.security = new PipeSecurity();
+                    service.security.SetAccessRuleProtection(true, false);
+                    service.security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
+                        PipeAccessRights.FullControl, AccessControlType.Deny));
+                    service.security.AddAccessRule(new PipeAccessRule(LogonSid(identity),
+                        PipeAccessRights.ReadWrite | PipeAccessRights.CreateNewInstance, AccessControlType.Allow));
+                }
+                lock (service.gate) service.Listen();
+            }
+            catch (Exception error) { if (!PreviewCli.Expected(error)) throw; }
+            return service;
+        }
+
+        private static SecurityIdentifier LogonSid(WindowsIdentity identity)
+        {
+            // TokenLogonSid returns one SID_AND_ATTRIBUTES in a TOKEN_GROUPS.
+            // A logon SID is scoped more narrowly than granting the account
+            // SID (which can be present in other Terminal Services sessions).
+            int bytes;
+            GetTokenInformation(identity.Token, 28, IntPtr.Zero, 0, out bytes);
+            if (bytes < IntPtr.Size * 3 || bytes > 4096) throw new Win32Exception();
+            IntPtr buffer = Marshal.AllocHGlobal(bytes);
+            try
+            {
+                if (!GetTokenInformation(identity.Token, 28, buffer, bytes, out bytes) ||
+                    Marshal.ReadInt32(buffer) != 1) throw new Win32Exception();
+                return new SecurityIdentifier(Marshal.ReadIntPtr(buffer, IntPtr.Size));
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+
+        private void Listen()
+        {
+            if (stopped || name == null || listener != null || clients >= MaxClients) return;
+            try
+            {
+                listener = new NamedPipeServerStream(name, PipeDirection.InOut, MaxClients,
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096, security);
+                listener.BeginWaitForConnection(Accept, listener);
+            }
+            catch (Exception error)
+            {
+                if (listener != null) { listener.Dispose(); listener = null; }
+                if (!PreviewCli.Expected(error)) throw;
+                // If the namespace is unavailable, the native launcher uses the cold path.
+            }
+        }
+
+        private void Accept(IAsyncResult result)
+        {
+            var pipe = (NamedPipeServerStream)result.AsyncState;
+            lock (gate)
+            {
+                if (listener != pipe) return; // Shutdown disposed the outstanding accept.
+                listener = null;
+                try
+                {
+                    pipe.EndWaitForConnection(result);
+                    var thread = new Thread(() => Serve(pipe)) { IsBackground = true, Name = "FlashPeek CLI session" };
+                    thread.SetApartmentState(ApartmentState.STA);
+                    thread.Start();
+                    clients++; // Serve's cleanup cannot take the gate until we release it.
+                }
+                catch (Exception error)
+                {
+                    pipe.Dispose();
+                    if (!PreviewCli.Expected(error)) throw;
+                }
+                Listen();
+            }
+        }
+
+        private static void Read(NamedPipeServerStream pipe, byte[] bytes, long deadline)
+        {
+            for (int offset = 0; offset < bytes.Length;)
+            {
+                var read = pipe.BeginRead(bytes, offset, bytes.Length - offset, null, null);
+                int count;
+                using (var done = read.AsyncWaitHandle)
+                {
+                    if (!done.WaitOne((int)Math.Max(0, deadline - GetTickCount64())))
+                    {
+                        CancelIoEx(pipe.SafePipeHandle, IntPtr.Zero);
+                        // EndRead owns completion; don't close its event while
+                        // the CLR's overlapped callback can still signal it.
+                        try { pipe.EndRead(read); } catch (IOException) { }
+                        throw new IOException("CLI handshake timed out.");
+                    }
+                    count = pipe.EndRead(read);
+                }
+                if (count == 0) throw new EndOfStreamException();
+                offset += count;
+            }
+        }
+
+        private void Serve(NamedPipeServerStream pipe)
+        {
+            bool reserved = false;
+            try
+            {
+                uint peer;
+                if (!GetNamedPipeClientSessionId(pipe.SafePipeHandle, out peer) || peer != session) return;
+                long deadline = GetTickCount64() + 500;
+                var header = new byte[8];
+                Read(pipe, header, deadline);
+                int size = BitConverter.ToInt32(header, 4);
+                if (BitConverter.ToUInt32(header, 0) != Magic || size < 20 || size > MaxPayload) return;
+                var body = new byte[size];
+                Read(pipe, body, deadline);
+                IntPtr source;
+                bool newWindow;
+                string cwd;
+                string[] args;
+                using (var reader = new BinaryReader(new MemoryStream(body, false)))
+                {
+                    source = new IntPtr(reader.ReadInt64());
+                    newWindow = reader.ReadInt32() != 0;
+                    cwd = ReadString(reader);
+                    int count = reader.ReadInt32();
+                    if (count < 0 || count > (size - reader.BaseStream.Position) / 4 || !Path.IsPathRooted(cwd)) return;
+                    args = new string[count];
+                    for (int i = 0; i < count; i++) args[i] = ReadString(reader);
+                    if (reader.BaseStream.Position != size) return;
+                }
+                lock (gate)
+                {
+                    if (stopped) return;
+                    admitted++;
+                    reserved = true;
+                    // A committed CLI editor outlives tray shutdown, just like
+                    // the standalone broker. It never uses the mapped state.
+                    Thread.CurrentThread.IsBackground = false;
+                }
+                pipe.WriteByte(0xA1);
+                var commit = new byte[1];
+                Read(pipe, commit, deadline);
+                if (commit[0] != 0xA2) return;
+                using (var reply = new PreviewCli.Reply(pipe))
+                    reply.Write(10 + PreviewCli.Run(args, reply: reply, cwd: cwd, newWindow: newWindow, source: source));
+            }
+            catch (Exception error) { if (!PreviewCli.Expected(error)) throw; }
+            finally
+            {
+                pipe.Dispose();
+                lock (gate)
+                {
+                    clients--;
+                    if (reserved) admitted--;
+                    Listen();
+                    if (!stopped && reserved) wake();
+                }
+            }
+        }
+
+        private static string ReadString(BinaryReader reader)
+        {
+            int size = reader.ReadInt32();
+            if (size < 0 || (size & 1) != 0 || size > reader.BaseStream.Length - reader.BaseStream.Position)
+                throw new IOException("Invalid CLI argument size.");
+            string value = WireText.GetString(reader.ReadBytes(size));
+            if (value.IndexOf('\0') >= 0) throw new IOException("Invalid CLI argument.");
+            return value;
+        }
+
+        internal bool HasClients { get { lock (gate) return admitted != 0; } }
+
+        internal bool TryStopIdle()
+        {
+            lock (gate)
+            {
+                if (admitted != 0) return false;
+                Dispose();
+                return true;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (gate)
+            {
+                stopped = true;
+                if (listener != null)
+                {
+                    var pending = listener;
+                    listener = null;
+                    pending.Dispose();
+                }
+            }
+        }
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr data, int capacity, out int size);
+        [DllImport("kernel32.dll")] private static extern bool CancelIoEx(SafePipeHandle pipe, IntPtr operation);
+        [DllImport("kernel32.dll")] private static extern bool GetNamedPipeClientSessionId(SafePipeHandle pipe, out uint session);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern int LCMapStringEx(string locale, uint flags, string input, int length,
+            StringBuilder output, int capacity, IntPtr version, IntPtr reserved, IntPtr sort);
+        [DllImport("kernel32.dll")] private static extern long GetTickCount64();
+    }
+
     private static EventWaitHandle AdoptEvent(long native)
     {
         var handle = new EventWaitHandle(false, EventResetMode.AutoReset);
@@ -143,6 +388,7 @@ internal unsafe sealed class PreviewRequestHost
     {
         Input deferred = null, lastSpace = null;
         long deferredDue = 0, lastSpaceAt = 0;
+        cli = CliPipe.Start(Wake);
         PreviewRequest.ChildServicesDrained += Wake;
         try
         {
@@ -188,12 +434,12 @@ internal unsafe sealed class PreviewRequestHost
                 if (active == null && pending == null && recycling == null && deferred == null && comparisons.Count == 0)
                 {
                     // The native listener handles a gesture racing this exit.
-                    if (Volatile.Read(ref shared->Resident) != 0 || PreviewRequest.HasChildServices)
+                    if (Volatile.Read(ref shared->Resident) != 0 || PreviewRequest.HasChildServices || cli.HasClients)
                     {
                         images.ClearIdleCache();
                         if (WaitHandle.WaitAny(signals) == 0) return;
                     }
-                    else if (!wake.WaitOne(0)) return;
+                    else if (!wake.WaitOne(0) && cli.TryStopIdle()) return;
                     continue;
                 }
                 var waitSignals = recycling != null && recycling.ProcessExit != null
@@ -213,6 +459,7 @@ internal unsafe sealed class PreviewRequestHost
         }
         finally
         {
+            cli.Dispose();
             PreviewRequest.ChildServicesDrained -= Wake;
             DismissView = IntPtr.Zero;
             if (pending != null) DropPending();
@@ -317,7 +564,7 @@ internal unsafe sealed class PreviewRequestHost
         request.Watch(Wake);
         if (!launched && recycling == null)
         {
-            request.Launch(viewer);
+            LaunchPending(request, input);
             launched = true;
         }
         pending = request;
@@ -328,6 +575,14 @@ internal unsafe sealed class PreviewRequestHost
         pendingRetried = false;
         pendingComparison = false;
         started = clock.ElapsedMilliseconds;
+    }
+
+    private void LaunchPending(PreviewRequest request, Input input)
+    {
+        if (input != null && request.TryDeliverWarm(viewer, input.View.Root,
+            () => Current(input) && input.View.StillFocused()) != 0) return;
+        if (input == null || Focused(input)) request.Launch(viewer);
+        else request.Cancel();
     }
 
     private void CheckReplies()
@@ -382,7 +637,7 @@ internal unsafe sealed class PreviewRequestHost
                 if (pendingInput != null && !Authorized(pendingInput, pending.Original, pending.ExplorerSelection)) DropPending();
                 else
                 {
-                    pending.Launch(viewer);
+                    LaunchPending(pending, pendingInput);
                     pendingLaunched = true;
                     started = clock.ElapsedMilliseconds;
                 }
@@ -430,7 +685,7 @@ internal unsafe sealed class PreviewRequestHost
                 catch { notice.Retire(); throw; }
             }
         }
-        else if (pending.Has("failed") || pending.Has("blocked") || pending.Has("closed") ||
+        else if (pending.Has("failed") || pending.Has("blocked") || pending.Has("closed") || pending.Has("cancelled") ||
             now - started >= 10000)
         {
             DropPending();

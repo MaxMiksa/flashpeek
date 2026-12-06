@@ -189,7 +189,8 @@ internal static class CrossVolumeMediaPartTests
                 Check(Get(url, path: "/flashpeek-media/" + new string('0', 64) + "/media.mp4").Status == 404 &&
                     Get(url, path: url.AbsolutePath + "?file=secret").Status == 404 &&
                     Get(url, authority: "example.invalid:" + url.Port).Status >= 400, "token, route and authority are exact");
-                Check(Locked(input) && NoCopy(dir), "only the original is read-locked; no media copy was staged");
+                Check(Locked(input) != isVideo && NoCopy(dir),
+                    "video allows an idle writer, audio retains its existing read lease; neither copies the original");
                 if (input == video)
                 {
                     var full = Get(url);
@@ -230,18 +231,48 @@ internal static class CrossVolumeMediaPartTests
             Check(Released(url, input) && Clean(root), "closing retires listener, original lock and session files");
         }
 
-        string local = Path.Combine(work, "same.mp4");
-        File.Copy(video, local);
-        foreach (bool legacy in new[] { true, false })
-        using (var r = PreviewRequest.Stage(legacy ? video : local, root, worker, sessionParts:!legacy))
+        using (var r = PreviewRequest.Stage(video, root, worker))
         {
             var data = Read(r.RequestPath);
             string alias = Path.Combine(Path.GetDirectoryName(r.RequestPath), "media.mp4");
             PreviewEdit.Version v;
             using (var s = File.OpenRead(alias))
                 Check(data.ContainsKey("media") && !data.ContainsKey("playbackPending") && !data.ContainsKey("sessionParts") &&
-                    PreviewEdit.IsLocalHandle(s, alias, out v) && v.Links == 1,
-                    legacy ? "legacy cross-volume snapshot remains compatible" : "same-volume snapshot remains compatible");
+                    PreviewEdit.IsLocalHandle(s, alias, out v) && v.Links == 1, "legacy cross-volume snapshot remains compatible");
+        }
+        string local = Path.Combine(work, "same.mp4"), moved = Path.Combine(work, "moved.mp4");
+        File.Copy(large, local);
+        using (var cache = new PreviewImages())
+        {
+            using (var cold = PreviewRequest.Stage(local, root, worker, cache: cache, sessionParts: true))
+            {
+                string dir = Path.GetDirectoryName(cold.RequestPath);
+                Check(Object.Equals(Read(cold.RequestPath)["playbackPending"], true) &&
+                    File.Exists(Path.Combine(dir,"media-cover.jpg")) && NoCopy(dir), "cold 4K same-volume preview stages only a cover");
+            }
+            using (var hot = PreviewRequest.Stage(local, root, worker, cache: cache, sessionParts: true,
+                begin: r => { throw new Exception("warm probe unexpectedly started"); }))
+            {
+                string dir = Path.GetDirectoryName(hot.RequestPath);
+                Check(Object.Equals(Read(hot.RequestPath)["playbackPending"], true) &&
+                    File.Exists(Path.Combine(dir,"media-cover.jpg")) && NoCopy(dir), "warm 4K preview reuses both probe and cover without worker");
+                File.WriteAllText(Path.Combine(dir, "ready"), "");
+                var url = Playback(hot, dir);
+                Check(ExactRange(Get(url, "bytes=0-63"), local, 0, 64), "same-volume HTTP serves the validated original");
+                using (var writing = new FileStream(local, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                    Check(Get(url, "bytes=0-63").Status == 409, "an open writer cannot race a range response");
+                File.Move(local, moved);
+                File.Copy(video, local);
+                File.Delete(moved);
+                var response = Get(url, "bytes=0-63");
+                Check(response.Status == 409 || (response.Status == 206 && ExactRange(response, large, 0, 64)),
+                    "renaming, replacing and deleting the source cannot redirect an existing stream");
+                File.WriteAllText(Path.Combine(dir, "video-frame.json"), Json.Serialize(new { revision = 1, positionMs = 1000 }));
+                var frame = Reply(dir, "video-frame", 1, () => hot.CheckContentActions(() => true));
+                Check(!Object.Equals(frame["status"], "ok"), "a lazy frame worker cannot decode the replacement path");
+            }
+            using (var replaced = PreviewRequest.Stage(local, root, worker + ".missing", cache: cache, sessionParts: true))
+                Check(!Read(replaced.RequestPath).ContainsKey("media"), "a replacement at the same path misses the cached probe");
         }
         using (var r = PreviewRequest.Stage(video, root, worker, sessionParts:true))
         {
@@ -256,15 +287,20 @@ internal static class CrossVolumeMediaPartTests
         File.WriteAllText(flag, "");
         try
         {
-            using (var r = PreviewRequest.Stage(video, root, fakeWorker, sessionParts:true))
+            using (var cache = new PreviewImages())
             {
-                string dir = Path.GetDirectoryName(r.RequestPath);
-                var data = Read(r.RequestPath);
-                Check(Object.Equals(data["playbackPending"], true) &&
-                    !((Dictionary<string,object>)data["media"]).ContainsKey("cover"), "no-cover video still offers streaming");
-                File.WriteAllText(Path.Combine(dir, "ready"), "");
-                Check(ExactRange(Get(Playback(r, dir), "bytes=0-63"), video, 0, 64) && NoCopy(dir),
-                    "no-cover fallback never copies the video");
+                using (var r = PreviewRequest.Stage(video, root, fakeWorker, cache: cache, sessionParts: true))
+                {
+                    string dir = Path.GetDirectoryName(r.RequestPath);
+                    var data = Read(r.RequestPath);
+                    Check(Object.Equals(data["playbackPending"], true) &&
+                        !((Dictionary<string,object>)data["media"]).ContainsKey("cover"), "no-cover video still offers streaming");
+                    File.WriteAllText(Path.Combine(dir, "ready"), "");
+                    Check(ExactRange(Get(Playback(r, dir), "bytes=0-63"), video, 0, 64) && NoCopy(dir),
+                        "no-cover fallback never copies the video");
+                }
+                using (var hot = PreviewRequest.Stage(video, root, fakeWorker + ".missing", cache: cache, sessionParts: true))
+                    Check(Object.Equals(Read(hot.RequestPath)["playbackPending"], true), "a validated probe is reusable even without a cover");
             }
         }
         finally { File.Delete(flag); }

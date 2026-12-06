@@ -20,19 +20,27 @@ mount(() => {
   currentWindow().show();
   if (host.params.fixedOpening) {
     const prose = "A passage long enough to wrap at the opening width. ".repeat(3);
-    const body = "# Introduction\n\n" + (prose + "\n\n").repeat(40) +
+    const body = "# Introduction\n\n[Read more][docs] and a footnote[^one].\n\n" + (prose + "\n\n").repeat(40) +
       "~~~md\n# Not a heading\n~~~\n\n" +
       Array.from({length:6},(_,index) => "### " + (index === 5 ? "A late heading with a deliberately wide label" : `Topic ${index}`) +
-        "\n\n" + prose + "\n\n").join("");
+        "\n\n" + prose + "\n\n").join("") + "[docs]: next.md\n[^one]: Opening note.\n";
     const openingSize = {width:650,height:380};
-    const opening = prepareMarkdownOpening(body,openingSize,false);
+    const opening = prepareMarkdownOpening(body,openingSize);
     const reported = signal("");
+    const clicked = signal("");
+    let hydrate = () => {};
+    const firstFrame = new Promise<void>(resolve => { hydrate = resolve; });
     const outline = signal<OutlineAction | null>(null);
     return <View style={{flex:1}}>
       <Text>{reported()}</Text>
+      <Text>{clicked()}</Text>
+      <ChromeButton icon="outline" label="Finish opening" onPress={() => hydrate()}/>
       <MarkdownPreview request="test.previewreq" body={body} styles={{}} zh={false} scale={1}
         headerInset={0} openingSize={openingSize} takeOpening={() => opening} onOutline={outline.set}
-        onReady={() => reported.set(`First paint: ${opening.width}, ${outline() ? "populated" : "pending"}`)}
+        onFileLink={clicked.set} onReady={() => {
+          reported.set(`First paint: ${opening.width}, ${outline() ? "populated" : "pending"}`);
+          return firstFrame;
+        }}
         onActionFocus={() => {}}/>
     </View>;
   }

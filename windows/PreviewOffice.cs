@@ -32,7 +32,8 @@ internal sealed partial class PreviewOffice
         internal readonly int Index;
         internal readonly bool First;
         internal readonly List<string> Names = new List<string>();
-        internal bool More;
+        internal bool More, FullDeck;
+        internal Func<byte[], int, int, object> FirstFrame;
         internal CatalogItem[] Catalog;
         internal Window(int index, bool first) { Index = index; First = first; }
     }
@@ -93,8 +94,10 @@ internal sealed partial class PreviewOffice
         using (var zip = new ZipArchive(file, ZipArchiveMode.Read, true))
         {
             if (zip.Entries.Count != flags.Count) throw new InvalidDataException();
-            var office = new PreviewOffice(zip, checksums, zh, current, clock, stageImage, window);
+            var office = new PreviewOffice(zip, checksums, zh, current, clock, stageImage,
+                window != null && window.FullDeck ? null : window);
             office.stageFrame = stageFrame;
+            office.firstFrame = window == null ? null : window.FirstFrame;
             try
             {
                 if (ext == "docx") office.Word();
@@ -103,7 +106,7 @@ internal sealed partial class PreviewOffice
             }
             catch (XmlLimit)
             {
-                if (window != null) return "office-limit"; // Never publish an unchecked prefix.
+                if (office.window != null) return "office-limit"; // Never publish an unchecked prefix.
                 if (office.output.Empty) return "office-limit";
                 office.output.Truncated = true;
             }

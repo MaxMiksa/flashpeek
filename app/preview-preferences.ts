@@ -9,12 +9,16 @@ let encoder: TextEncoder | undefined;
 const utf8 = (value:string) => (encoder ??= new TextEncoder()).encode(value);
 const code = (error:unknown) => (error as {code?:string})?.code ?? "";
 
-async function readDocument(path:string) {
+async function preferenceStat(path:string) {
   const info = await lstat(path).catch(error => {
     if (error?.code === "ENOENT") return null;
     throw error;
   });
   if (info && (!info.isFile() || info.size < 1 || info.size > limit)) throw Error("Invalid preferences file");
+  return info;
+}
+
+async function readDocument(path:string, info:Awaited<ReturnType<typeof preferenceStat>>) {
   const raw = info ? await readFile(path, "utf8") : "{}";
   if (info && utf8(raw).length > limit) throw Error("Preferences file too large");
   const json = raw.replace(/^\uFEFF/, "");
@@ -23,13 +27,35 @@ async function readDocument(path:string) {
   return {raw, value};
 }
 
+type Snapshot = Readonly<{pinHeader?:boolean; overviewSort:OverviewSort | null}>;
+const stamp = (info: NonNullable<Awaited<ReturnType<typeof preferenceStat>>>) =>
+  `${info.mtimeMs}:${info.size}:${info.birthtimeMs}`;
+let cached: {path:string; stamp:string; snapshot:Snapshot} | undefined;
+let writes = 0;
 export async function readPreferences(path:string, legacyPin = false): Promise<PreviewPreferences> {
-  const {value} = path ? await readDocument(path) : {value:{}};
-  const mode = value.overviewSort;
+  const revision = writes;
+  const info = path ? await preferenceStat(path) : null;
+  if (!info) {
+    if (cached?.path === path) cached = undefined;
+    return {pinHeader:legacyPin,overviewSort:null};
+  }
+  const key = stamp(info);
+  let snapshot = cached?.path === path && cached.stamp === key ? cached.snapshot : undefined;
+  if (!snapshot) {
+    if (cached?.path === path) cached = undefined;
+    const {value} = await readDocument(path,info);
+    const mode = value.overviewSort;
+    snapshot = {
+      pinHeader:typeof value.pinHeader === "boolean" ? value.pinHeader : undefined,
+      overviewSort:mode && (mode.key === "name" || mode.key === "size" || mode.key === "modified") &&
+        typeof mode.asc === "boolean" ? {key:mode.key, asc:mode.asc} : null,
+    };
+    const after = await preferenceStat(path);
+    if (revision === writes && after && stamp(after) === key) cached = {path,stamp:key,snapshot};
+  }
   return {
-    pinHeader:typeof value.pinHeader === "boolean" ? value.pinHeader : legacyPin,
-    overviewSort:mode && (mode.key === "name" || mode.key === "size" || mode.key === "modified") &&
-      typeof mode.asc === "boolean" ? {key:mode.key, asc:mode.asc} : null,
+    pinHeader:snapshot.pinHeader ?? legacyPin,
+    overviewSort:snapshot.overviewSort ? {...snapshot.overviewSort} : null,
   };
 }
 
@@ -89,12 +115,17 @@ export async function writePreferences(path:string, patch:Partial<PreviewPrefere
   await mkdir(dirname(path), {recursive:true});
   await lockPreferences(lock);
   try {
-    const {raw} = await readDocument(path);
+    const {raw} = await readDocument(path,await preferenceStat(path));
     const bytes = utf8(patchDocument(raw, patch));
     if (bytes.length > limit) throw Error("Preferences file too large");
     await writeFile(temp, bytes);
     for (let attempt = 0; ; attempt++) {
-      try { await rename(temp, path); break; }
+      try {
+        await rename(temp, path);
+        writes++;
+        if (cached?.path === path) cached = undefined;
+        break;
+      }
       catch (error) {
         if (attempt >= 5 || !["EACCES","EPERM","EBUSY"].includes(code(error))) throw error;
         await pause(20);

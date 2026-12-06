@@ -14,6 +14,12 @@ const defaultHeadingSpace = [1.1, 1.6, 1.4, 1.4, 1.4, 1.4];
 const proseRow = 24;
 const sourceRow = 20;
 const layoutBudget = 320;
+const markdownLayoutChars = 32 * 1024;
+export function markdownLayoutSample(body:string) {
+  if (body.length <= markdownLayoutChars) return body;
+  const end = body.lastIndexOf("\n",markdownLayoutChars - 1);
+  return body.slice(0,end < 0 ? markdownLayoutChars : end + 1);
+}
 // TextView's spacing is based on its default 15pt body, not our heading font overrides.
 export const markdownBlockGap = 11.25;
 export const markdownListItemGap = 3.75;
@@ -94,6 +100,7 @@ function documentMetrics(doc: Document, cap: Size, viewportHeight = cap.height) 
   let paragraph = 0, paragraphLines = 0, possibleTableHeader = "";
   let hardBreak = false, afterHeading = false, listMarker = "";
   let fence = "", firstCodeRow = false, tableRows = 0, tableWidth = 0;
+  const body = doc.markdown ? markdownLayoutSample(doc.body) : doc.body;
   function flushTable() {
     if (!tableRows) return;
     add(tableWidth, embeddedGridHeight(tableRows - 1,viewportHeight), markdownBlockGap, 0, false, 0, true);
@@ -132,10 +139,10 @@ function documentMetrics(doc: Document, cap: Size, viewportHeight = cap.height) 
     for (let at = line.indexOf("|"); at >= 0 && pipes < 64; at = line.indexOf("|", at + 1)) pipes++;
     return pipes ? Math.max(1, pipes - Number(line.startsWith("|")) - Number(line.endsWith("|")) + 1) * 20 : 0;
   }
-  while (start < doc.body.length && measured < layoutBudget) {
-    const newline = doc.body.indexOf("\n", start);
-    const end = newline < 0 ? doc.body.length : newline;
-    const raw = doc.body.slice(start, end);
+  while (start < body.length && measured < layoutBudget) {
+    const newline = body.indexOf("\n", start);
+    const end = newline < 0 ? body.length : newline;
+    const raw = body.slice(start, end);
     let line = raw.trimEnd();
     start = end + 1;
     if (!doc.markdown) {
@@ -223,7 +230,7 @@ function documentMetrics(doc: Document, cap: Size, viewportHeight = cap.height) 
       hardBreak = raw.endsWith("  ") || raw.endsWith("  \r") || line.endsWith("\\");
     }
   }
-  const sampled = start < doc.body.length;
+  const sampled = start < body.length || body.length < doc.body.length;
   flushTable();
   flushParagraph();
 

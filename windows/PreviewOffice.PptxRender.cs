@@ -14,6 +14,7 @@ using System.Xml.Linq;
 internal sealed partial class PreviewOffice
 {
     private Func<byte[], string> stageFrame;
+    private Func<byte[], int, int, object> firstFrame;
     private int slideCx = 9144000, slideCy = 6858000, frameBudget = 24 << 20, renderXmlBudget = 12 << 20;
     private readonly Stopwatch renderTime = new Stopwatch();
     private readonly Dictionary<string, XElement> templates = new Dictionary<string, XElement>();
@@ -92,6 +93,12 @@ internal sealed partial class PreviewOffice
     private void RenderSlide(string part, XElement tree, XElement bg, Dictionary<string,object> hint)
     {
         if (stageFrame == null || frameBudget <= 0 || renderTime.ElapsedMilliseconds >= 4200) return;
+        var stageFirst = (int)hint["index"] == 1 ? firstFrame : null;
+        if (stageFirst != null)
+        {
+            var cached = stageFirst(null, 0, 0);
+            if (cached != null) { hint["frame"] = cached; return; }
+        }
         int outlineBudget = remaining;
         remaining = renderXmlBudget;
         clock.Stop(); renderTime.Start();
@@ -121,12 +128,14 @@ internal sealed partial class PreviewOffice
                     PaintShape(g,shape,part,layout,master,colors,box);
                 }
                 RenderCheck();
-                bitmap.Save(bytes,ImageFormat.Png);
+                // The existing viewer's slide-frame contract accepts PNG only.
+                bitmap.Save(bytes, ImageFormat.Png);
                 if (bytes.Length > Math.Min(frameBudget,4 << 20)) return;
                 RenderCheck();
-                string asset = stageFrame(bytes.ToArray());
+                var raster = bytes.ToArray();
+                hint["frame"] = stageFirst == null ?
+                    new { asset = stageFrame(raster), width = w, height = h } : stageFirst(raster, w, h);
                 frameBudget -= (int)bytes.Length;
-                hint["frame"] = new {asset = asset, width = w, height = h};
             }
         }
         catch (IOException) { }

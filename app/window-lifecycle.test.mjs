@@ -63,6 +63,23 @@ test("global preferences merge concurrent writers and preserve every unrelated v
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
 
+test("the preference snapshot follows UI writes, external changes, and the caller's legacy fallback", async () => {
+  const dir = await mkdtemp(join(tmpdir(),"preview-prefs-cache-"));
+  const path = join(dir,"preferences.json");
+  try {
+    await writeFile(path,'{"overviewSort":{"key":"size","asc":true}}');
+    const first = await readPreferences(path,true);
+    first.overviewSort.key = "name";
+    assert.deepEqual(await readPreferences(path,false),{pinHeader:false,overviewSort:{key:"size",asc:true}});
+    await writePreferences(path,{pinHeader:false});
+    assert.equal((await readPreferences(path,true)).pinHeader,false);
+    await writeFile(path,'{"pinHeader":true}');
+    assert.deepEqual(await readPreferences(path),{pinHeader:true,overviewSort:null});
+    await writeFile(path,"{malformed");
+    await assert.rejects(readPreferences(path));
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
 test("standby removes its PID marker before reuse, then expires on the next close", {timeout:1500}, async () => {
   const dir = await mkdtemp(join(tmpdir(),"preview-warm-"));
   const marker = warmMarker(dir,"4321");

@@ -167,9 +167,33 @@ public:
     }
 };
 
+// Only the persistent frame protocol accepts a host-supplied generation.
+// The path is still opened and checked by the ordinary no-reparse disk lane.
+constexpr size_t frameGenerationChars = 88;
+std::wstring_view frameGeneration;
+
 ComPtr<Source> openLocal(const wchar_t* path, ULONGLONG budget) {
     ULONGLONG length = 0;
     File file(openLocalDisk(path, length));
+    if (!frameGeneration.empty()) {
+        BY_HANDLE_FILE_INFORMATION info{};
+        FILE_BASIC_INFO basic{};
+        checkWin(GetFileInformationByHandle(file.handle, &info));
+        checkWin(GetFileInformationByHandleEx(file.handle, FileBasicInfo, &basic, sizeof(basic)));
+        wchar_t generation[frameGenerationChars + 1];
+        const auto chars = swprintf_s(generation, L"%08lx%08lx%08lx%08lx%08lx%08lx%08lx%08lx%08lx%016llx",
+            info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow,
+            info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime,
+            info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime, info.nFileSizeHigh, info.nFileSizeLow,
+            static_cast<ULONGLONG>(basic.ChangeTime.QuadPart));
+        require(chars == static_cast<int>(frameGenerationChars) && frameGeneration == generation);
+        // Transfer from a verified, non-replaceable open to another handle to
+        // the SAME file. Keep writes out of the decoder but permit rename/delete.
+        const auto shared = ReOpenFile(file.handle, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0);
+        checkWin(shared != INVALID_HANDLE_VALUE);
+        CloseHandle(file.handle);
+        file.handle = shared;
+    }
     ComPtr<Source> source;
     source.Attach(new Source(file.handle, length, budget));
     file.handle = INVALID_HANDLE_VALUE;
@@ -242,7 +266,7 @@ ComPtr<IWICBitmapSource> jpegFast(IWICImagingFactory* wic, IWICBitmapFrameDecode
 }
 
 void encodePixels(IWICImagingFactory* wic, IStream* output, Size target, UINT stride, BYTE* pixels,
-    bool jpeg, bool alpha) {
+    bool jpeg, bool alpha, float jpegQuality = .92f) {
     ComPtr<IWICBitmapEncoder> encoder;
     check(wic->CreateEncoder(jpeg ? GUID_ContainerFormatJpeg : GUID_ContainerFormatPng, nullptr, &encoder));
     check(encoder->Initialize(output, WICBitmapEncoderNoCache));
@@ -256,7 +280,7 @@ void encodePixels(IWICImagingFactory* wic, IStream* output, Size target, UINT st
         property.pstrName = jpeg ? quality : filter;
         if (jpeg) {
             value.vt = VT_R4;
-            value.fltVal = .92f;
+            value.fltVal = jpegQuality;
         } else {
             value.vt = VT_UI1;
             value.bVal = WICPngFilterNone;
@@ -405,17 +429,8 @@ Result encodeStill(IWICImagingFactory* wic, ComPtr<IWICBitmapSource> bitmap, Siz
 #include "FontPreview.inl"
 
 Result encodePdf(IWICImagingFactory* wic, IStream* output, const PdfRaster& pdf) {
-    auto pixels = pdf.pixels.get();
-    encodePixels(wic, output, pdf.target, pdf.target.w * 3, pixels, false, false);
-    STATSTG stat{};
-    check(output->Stat(&stat, STATFLAG_NONAME));
-    const bool jpeg = stat.cbSize.QuadPart > 2ull << 20;
-    if (jpeg) {
-        check(output->SetSize({}));
-        seek(output);
-        encodePixels(wic, output, pdf.target, pdf.target.w * 3, pixels, true, false);
-    }
-    return {pdf.full, pdf.target, jpeg ? "jpg" : "png", pdf.pageCount};
+    encodePixels(wic, output, pdf.target, pdf.target.w * 3, pdf.pixels.get(), true, false, .90f);
+    return {pdf.full, pdf.target, "jpg", pdf.pageCount};
 }
 
 Result image(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std::wstring_view mode, HANDLE job, UINT page) {
@@ -1045,7 +1060,15 @@ static int runMedia(int argc, wchar_t** argv) {
     if (mode == L"video-frame-session") {
         if ((argc != 5 && argc != 6) || std::wstring_view(argv[3]) != L"--ext" ||
             (argc == 6 && std::wstring_view(argv[5]) != L"--large-frame")) return 2;
-        return runFrameSession(argv[2], argv[4], argc == 6);
+        const std::wstring_view input(argv[2]), marker(L":flashpeek-frame-"), ext(argv[4]);
+        const auto at = input.rfind(marker);
+        if (at == std::wstring_view::npos) return runFrameSession(argv[2], argv[4], argc == 6);
+        const auto generation = input.substr(at + marker.size());
+        if (generation.size() != frameGenerationChars + 1 + ext.size() || generation[frameGenerationChars] != L'.' ||
+            generation.substr(frameGenerationChars + 1) != ext) return 2;
+        frameGeneration = generation.substr(0, frameGenerationChars);
+        const std::wstring path(input.substr(0, at));
+        return runFrameSession(path.c_str(), ext, argc == 6);
     }
     const bool combined = mode == L"probe-or-poster";
     if (!combined && mode != L"jpeg" && mode != L"png" && mode != L"poster" && mode != L"pdf" &&
@@ -1123,9 +1146,11 @@ static int runMedia(int argc, wchar_t** argv) {
                 check(CreateStreamOnHGlobal(nullptr, TRUE, &bytes));
                 const auto r = encodePdf(wic.Get(), bytes.Get(), raster);
                 publish(bytes.Get(), argv[3]);
+                STATSTG stat{};
+                check(bytes->Stat(&stat, STATFLAG_NONAME));
                 std::printf("{\"width\":%u,\"height\":%u,\"imageWidth\":%u,\"imageHeight\":%u,"
-                    "\"format\":\"%s\",\"pageCount\":%u,\"page\":%u}\n",
-                    r.full.w, r.full.h, r.output.w, r.output.h, r.format, r.pageCount, number);
+                    "\"format\":\"%s\",\"pageCount\":%u,\"page\":%u,\"imageBytes\":%llu}\n",
+                    r.full.w, r.full.h, r.output.w, r.output.h, r.format, r.pageCount, number, stat.cbSize.QuadPart);
                 require(!std::fflush(stdout));
             });
             return 0;
@@ -1155,7 +1180,11 @@ static int runMedia(int argc, wchar_t** argv) {
             result.full.w, result.full.h, result.output.w, result.output.h);
         std::printf(",\"format\":\"%s\"", result.format);
         if (result.stillOnly) std::printf(",\"stillOnly\":true");
-        if (result.pageCount) std::printf(",\"pageCount\":%u,\"page\":%u", result.pageCount, page);
+        if (result.pageCount) {
+            STATSTG stat{};
+            check(bytes->Stat(&stat, STATFLAG_NONAME));
+            std::printf(",\"pageCount\":%u,\"page\":%u,\"imageBytes\":%llu", result.pageCount, page, stat.cbSize.QuadPart);
+        }
         if (mode == L"font") {
             std::printf(",\"font\":{\"name\":"); jsonString(font.name);
             std::printf(",\"family\":"); jsonString(font.family);

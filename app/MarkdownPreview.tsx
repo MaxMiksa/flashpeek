@@ -3,8 +3,9 @@ import { batch, cleanup, computed, effect, keymap, Image, List, openUrl, reduceM
 import type { Bounds, ListRef, ScrollEvent, ViewRef } from "nsh";
 import { Button, Editor, TextView } from "nsh/base";
 import type { EditorRef, TextViewCustomNode, TextViewImage, TextViewStyles, TextViewTable } from "nsh/base";
-import { autoOpenOutline, firstMarkdownFrame, hasMarkdownHeadingSyntax, inlineLabel, markdownOptions, plainBlockName, plainBlockText,
-  sectionSize, stageMarkdownPreview, tableBlockName, type MarkdownPlan, type OutlineEntry, type Section } from "./markdown-preview-plan";
+import { autoOpenOutline, firstMarkdownFrame, hasMarkdownHeadingSyntax, inlineLabel, markdownOpeningSource, markdownOptions,
+  openingMarkdownHeadings, plainBlockName, plainBlockText,
+  sectionSize, stageMarkdownPreview, tableBlockName, type OutlineEntry, type Section } from "./markdown-preview-plan";
 import { markdownLineCount, markdownRowAt, markdownRowLines, placeMarkdownEditor, type MarkdownPositionReader } from "./markdown-reading-position";
 import { activeMarkdownSection, buildMarkdownOutline, markdownAtMeasuredEnd, markdownReadingEdge } from "./markdown-outline-tree";
 import { dirname, join } from "path";
@@ -35,42 +36,14 @@ const plainViewport = { ...column, minWidth: 0, height: 200 };
 const officeOptions = { ...markdownOptions, links: false, math: false };
 
 type MarkdownStages = ReturnType<typeof stageMarkdownPreview>;
-type FormattedMarkdown = Extract<MarkdownPlan,{kind:"formatted"}>;
-type MarkdownSeed = Pick<FormattedMarkdown,"sections" | "plainBlocks" | "tables"> & {outline?:OutlineEntry[]};
-export type MarkdownOpening = {
-  width: number;
-  stages?: MarkdownStages;
-  seed?: MarkdownSeed;
-};
+export type MarkdownOpening = {width:number};
 
-export function prepareMarkdownOpening(source: string, size: Bounds["size"], trackPosition: boolean,
-    restoreOpen?: boolean, restoreLine?: number): MarkdownOpening {
-  if (restoreOpen === false || !hasMarkdownHeadingSyntax(source)) return {width:0};
-  const options = {...markdownOptions,math:source.includes("$")};
-  const parse:typeof TextView.parse = options.math || source.includes("mermaid") ?
-    (body,opts) => prepareRichMarkdown(parseMarkdownTables(body,opts),false) : parseMarkdownTables;
-  let width = 0;
-  const stages = stageMarkdownPreview(source,parse,options,true,trackPosition,headings => {
-    if (!headings.length || !(restoreOpen || autoOpenOutline(headings.length,headings.length <= 5 &&
-      documentExceedsViewports({body:source,markdown:true,lineNumbers:false},size,3)))) return;
-    width = markdownOutlineWidth(buildMarkdownOutline(headings));
-  });
-  if (stages.next().done) return {width:0};
-  if (!width) return {width,stages};
-  // Build enough of the actual virtual list for the opening viewport. The
-  // continuation appends to these same rows; it never swaps a prefix TextView
-  // for a differently measured document or changes the rail's width.
-  const sections:Section[] = [];
-  let budget = restoreLine ? Infinity : Math.ceil(size.height / 16);
-  for (;;) {
-    const step = stages.next();
-    if (step.done) return step.value.kind === "formatted" ? {width,seed:step.value} : {width:0};
-    if (!step.value) continue;
-    const {section,plainBlocks,tables} = step.value;
-    sections.push(section);
-    budget -= section.document.blocks.length + (section.document.footnotes?.length ?? 0);
-    if (budget <= 0) return {width,stages,seed:{sections,plainBlocks,tables}};
-  }
+export function prepareMarkdownOpening(source: string, size: Bounds["size"], restoreOpen?: boolean): MarkdownOpening {
+  if (restoreOpen === false) return {width:0};
+  const headings = openingMarkdownHeadings(source);
+  const show = restoreOpen || autoOpenOutline(headings.length,headings.length > 0 && headings.length <= 5 &&
+    documentExceedsViewports({body:source,markdown:true,lineNumbers:false},size,3));
+  return {width:show ? markdownOutlineWidth(buildMarkdownOutline(headings)) : 0};
 }
 
 function LazyMermaid(props:Parameters<typeof import("./ui/MermaidPreview").MermaidPreview>[0]) {
@@ -120,7 +93,7 @@ type PreviewProps = { keyboard?:()=>boolean; headerInset?:number; railWidth?:num
   initialOutlineOpen?: boolean;
   takeOpening?: () => MarkdownOpening | undefined;
   readingPosition?: { line?:number; register:(reader:MarkdownPositionReader) => void };
-  onReady: (plain: boolean) => void; onActionFocus: (focused: boolean) => void };
+  onReady: (plain: boolean) => void | Promise<void>; onActionFocus: (focused: boolean) => void };
 
 // Keep NSH's rich cells, but override its minmax(rem, auto) tracks: auto
 // otherwise gives a short label spare room that the prose beside it needs.
@@ -180,11 +153,11 @@ export function MarkdownPreview(props: PreviewProps) {
 
 function ReadingPreview(props: PreviewProps) {
   const source = props.body;
-  const {width:plannedWidth, seed, stages:preparedStages} = props.takeOpening?.() ?? {};
-  const seeded = Boolean(seed);
+  const plannedWidth = props.takeOpening?.()?.width;
   const readingPosition = props.readingPosition;
   const targetLine = readingPosition?.line ?? 0;
-  const lineCount = readingPosition ? markdownLineCount(source) : 0;
+  let lineCount: number | undefined;
+  const sourceLines = () => lineCount ??= markdownLineCount(source);
   const zoom = (size:number) => size * props.scale;
   const images = props.officeImages?.length ? new Map(props.officeImages.map(image => ["../" + image.asset,image])) : undefined;
   const resolveImage = (url:string) => {
@@ -201,10 +174,16 @@ function ReadingPreview(props: PreviewProps) {
       ? (props.zh ? "文档内嵌图片" : "Embedded image") : image.alt}
       style={{width:zoom(width),maxWidth:"100%",aspectRatio:width / height,objectFit:"contain"}}/>;
   }
-  const first = seed ? {text:"",complete:false,plain:false} : firstMarkdownFrame(source, props.openingSize.height, props.scale);
+  const first = targetLine ? {text:"",complete:false,plain:false} : firstMarkdownFrame(source, props.openingSize.height, props.scale);
   let firstDocument: ReturnType<typeof TextView.parse> | undefined;
-  if (!targetLine && !first.plain && hasTableBreak(first.text)) {
-    try { firstDocument = parseMarkdownTables(first.text, props.office ? officeOptions : {...markdownOptions,math:false}); }
+  if (!targetLine && !first.plain) {
+    try {
+      const opening = props.office ? first.text : markdownOpeningSource(source, first.text);
+      const options = props.office ? officeOptions : {...markdownOptions,math:opening.includes("$")};
+      const document = parseMarkdownTables(opening,options);
+      firstDocument = !props.office && (options.math || opening.includes("mermaid"))
+        ? prepareRichMarkdown(document,false) : document;
+    }
     catch { first.plain = true; }
   }
   // Only a host that owns the source can resolve document-local file links.
@@ -214,10 +193,10 @@ function ReadingPreview(props: PreviewProps) {
     else if (url && !url.startsWith("#")) props.onFileLink?.(url);
   } : undefined;
   const links = props.office || linkPress ? "report" : "open";
-  const mode = signal<"first" | "short" | "source" | "formatted">(seed ? "formatted" : "first");
+  const mode = signal<"first" | "short" | "source" | "formatted">("first");
   const shortDocument = signal<ReturnType<typeof TextView.parse> | undefined>(undefined);
-  const sections = signal<Section[]>(seed?.sections ?? []);
-  const outline = signal<OutlineEntry[]>(seed?.outline ?? []);
+  const sections = signal<Section[]>([]);
+  const outline = signal<OutlineEntry[]>([]);
   const outlineTree = computed(() => buildMarkdownOutline(outline()));
   const outlineWidth = computed(() => plannedWidth || markdownOutlineWidth(outlineTree()));
   const activeSection = signal<number | undefined>(undefined);
@@ -240,14 +219,14 @@ function ReadingPreview(props: PreviewProps) {
     onOutline({isOpen:open,toggle:() => toggle(!open())});
     return () => onOutline(null);
   });
-  let plainBlocks: Parameters<typeof plainBlockText>[0] = seed?.plainBlocks ?? [];
-  let tables: TextViewTable[] = seed?.tables ?? [];
+  let plainBlocks: Parameters<typeof plainBlockText>[0] = [];
+  let tables: TextViewTable[] = [];
   let list: ListRef | undefined;
   let readingEnd: ViewRef | undefined;
   let plainEditor: EditorRef | undefined;
   let offset = 0, firstOffset = 0;
   let firstScroll: ScrollEvent | undefined;
-  let initialRow = seed && targetLine ? markdownRowAt(markdownRowLines(seed.sections,lineCount),targetLine) : undefined;
+  let initialRow: ReturnType<typeof markdownRowAt> | undefined;
   let restoreFrame: number | undefined;
   let restored = !targetLine;
   let restoredAt: { index:number; offset:number } | null = null;
@@ -349,7 +328,7 @@ function ReadingPreview(props: PreviewProps) {
         y -= height;
         height = rowHeights.get(rows[++index]);
       }
-      const lines = markdownRowLines(rows,lineCount);
+      const lines = markdownRowLines(rows,sourceLines());
       const start = lines[index], end = lines[index + 1], inset = zoom(rows[index].inset);
       const fraction = height ? Math.max(0,Math.min(1,(y - inset) / Math.max(1,height - inset))) : 0;
       return start + (end - start) * fraction;
@@ -359,7 +338,7 @@ function ReadingPreview(props: PreviewProps) {
     return firstScroll ? Math.max(0,Math.min(1, offset / Math.max(1,firstScroll.contentSize.height))) *
       markdownLineCount(current === "first" ? first.text : source) : 0;
   });
-  let stages = preparedStages;
+  let stages: MarkdownStages | undefined;
   function hydrationOptions() {
     return props.office ? {...officeOptions,images:!!images} : {...markdownOptions,math:source.includes("$")};
   }
@@ -368,7 +347,8 @@ function ReadingPreview(props: PreviewProps) {
   let reported: boolean | undefined;
   let frame: number | undefined, readyFrame: number | undefined;
   cleanup(() => { cancelAnimationFrame(frame); cancelAnimationFrame(readyFrame); cancelAnimationFrame(restoreFrame); stages = undefined; });
-  if (targetLine && !seed) frame = requestAnimationFrame(hydrate);
+  // Reloading at a saved line must not flash the top of the file.
+  if (targetLine) frame = requestAnimationFrame(hydrate);
   function ready({ bounds }: { bounds: Bounds }) {
     const plain = mode() === "source";
     if (bounds.size.width <= 0 || reported === plain) return;
@@ -377,8 +357,10 @@ function ReadingPreview(props: PreviewProps) {
     cancelAnimationFrame(readyFrame);
     readyFrame = requestAnimationFrame(() => {
       readyFrame = undefined;
-      props.onReady(plain);
-      if (firstPaint && !targetLine && (!seeded || stages)) frame = requestAnimationFrame(hydrate);
+      const presented = props.onReady(plain);
+      if (firstPaint && !targetLine) void Promise.resolve(presented).then(() => {
+        if (!disposed) frame = requestAnimationFrame(hydrate);
+      }).catch(() => {});
     });
   }
   function plainReady(event: { bounds:Bounds }) {
@@ -424,8 +406,9 @@ function ReadingPreview(props: PreviewProps) {
       if (step.done) {
         stages = undefined;
         if (step.value.kind === "source") {
-          if (props.initialOutlineOpen) toggle(false,true);
+          if (open()) toggle(false,true);
           mode.set("source");
+          firstDocument = undefined;
           return;
         }
         if (step.value.kind === "formatted") {
@@ -441,12 +424,13 @@ function ReadingPreview(props: PreviewProps) {
           if (props.initialOutlineOpen) toggle(false,true);
           const options = hydrationOptions(); // The "short" plan fits in 4 KiB.
           const rich = !!images || !props.office && (options.math || source.includes("mermaid"));
-          if (!first.complete || rich) {
+          if (!first.complete || (props.office && rich) || first.plain) {
             firstOffset = offset;
             try {
               batch(() => { shortDocument.set(rich ? parseRich(source, options) :
                 hasTableBreak(source) ? parseMarkdownTables(source,options) : undefined); mode.set("short"); });
             } catch { mode.set("source"); }
+            firstDocument = undefined;
           }
         }
         return;
@@ -468,10 +452,11 @@ function ReadingPreview(props: PreviewProps) {
         if (!sections().length) return;
         if (targetLine) {
           if (!done) return;
-          initialRow = markdownRowAt(markdownRowLines(sections(),lineCount),targetLine);
+          initialRow = markdownRowAt(markdownRowLines(sections(),sourceLines()),targetLine);
         } else firstOffset = offset;
       }
       mode.set("formatted");
+      firstDocument = undefined;
     });
   }
   function fallbackToSource() {
@@ -479,6 +464,7 @@ function ReadingPreview(props: PreviewProps) {
     stages = undefined;
     if (open()) toggle(false,true);
     mode.set("source");
+    firstDocument = undefined;
   }
   const renderCustom = (node: TextViewCustomNode) => {
     if (node.name === diagramBlock && typeof node.data === "string") {
@@ -532,24 +518,17 @@ function ReadingPreview(props: PreviewProps) {
     if (current === "first" || current === "short") {
       const document = current === "short" ? shortDocument() : firstDocument;
       const body = current === "short" ? source : first.text;
-      return <Scroll style={viewport} contentOffset={{y:firstOffset}} onScroll={e => { offset = e.offset.y; firstScroll = e; }}
+      return <Scroll testID="markdown-opening" style={{...viewport,width:undefined,minWidth:0}} contentOffset={{y:firstOffset}} onScroll={e => { offset = e.offset.y; firstScroll = e; }}
         contentStyle={{...stack,paddingTop:(props.headerInset ?? chrome.height) + zoom(space.sm),paddingBottom:zoom(space.reading),paddingHorizontal:zoom(readingInset),alignItems:"center"}}>
         <TextView markdown={document ? undefined : body} document={document}
           options={props.office ? officeOptions : {...markdownOptions,math:false}}
-          links={current === "short" || first.complete ? links : "report"}
-          onLinkPress={current === "short" || first.complete ? linkPress : undefined} selectable style={column}
+          links={links} onLinkPress={linkPress} selectable style={column}
           styles={styles()} renderCustom={document ? renderCustom : undefined}
           renderImage={images ? renderImage : undefined} onLayout={ready}/>
       </Scroll>;
     }
-    return <View style={{...viewport,flexDirection:"row"}} selectable onLayout={reported === undefined ? ready : undefined}>
-      <If when={open() || outline().length > 0}>
-        <MarkdownOutline tree={outlineTree()} activeSection={activeSection()} zh={props.zh} onActionFocus={props.onActionFocus}
-          open={open()} width={zoom(props.railWidth ?? (open() ? outlineWidth() : 0))} top={readerTop()}
-          onJump={jumpToSection}/>
-      </If>
-      <List ref={ref => { list = ref; }} testID="markdown-reading" each={sections()} estimatedItemSize={estimatedRowHeight()}
-        onLayout={({bounds}) => readingHeight.set(bounds.size.height)}
+    return <List ref={ref => { list = ref; }} testID="markdown-reading" each={sections()} estimatedItemSize={estimatedRowHeight()}
+        onLayout={({bounds}) => { readingHeight.set(bounds.size.height); if (reported === undefined) ready({bounds}); }}
         onScroll={open() ? onReadingScroll : undefined} onWheel={open() ? releaseOutlineJump : undefined}
         onScrollDragStart={open() ? releaseOutlineJump : undefined}
         initialScrollIndex={initialRow?.index}
@@ -564,7 +543,17 @@ function ReadingPreview(props: PreviewProps) {
               ? {...styles(),root:[styles().root,{color:palette.muted},styles().footnotes,{paddingLeft:zoom(space.md)}]}
               : styles()} renderCustom={renderCustom} renderImage={images ? renderImage : undefined}/>
         </View>}
-      </List>
+      </List>;
+  }
+  return <View style={{...viewport,flexDirection:"row"}} selectable>
+      <If when={open() || outline().length > 0}>
+        <MarkdownOutline tree={outlineTree()} activeSection={activeSection()} zh={props.zh} onActionFocus={props.onActionFocus}
+          open={open()} width={zoom(props.railWidth ?? (open() ? outlineWidth() : 0))} top={readerTop()}
+          onJump={jumpToSection}/>
+      </If>
+      <View style={{flex:1,minWidth:0,minHeight:0,flexDirection:"column"}}>
+        {() => render(mode())}
+      </View>
       <If when={inlineOutline() && outline().length > 0}>
         <View onFocusIn={() => props.onActionFocus(true)} onFocusOut={() => props.onActionFocus(false)}
           style={{position:"absolute",zIndex:1,top:headerInset(),left:space.xs}}>
@@ -572,8 +561,6 @@ function ReadingPreview(props: PreviewProps) {
         </View>
       </If>
     </View>;
-  }
-  return <>{() => render(mode())}</>;
 }
 
 function WorkbookPreview(props: { headerInset?:number; sheets: Worksheet[]; zh: boolean; openingSize: Bounds["size"]; scale:number;
