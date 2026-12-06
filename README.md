@@ -1,11 +1,6 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/icons/preview-dark.svg">
-    <img src="assets/icons/preview-light.svg" alt="FlashPeek Logo" width="64" height="64">
-  </picture>
+  <img src="assets/banners/flashpeek-hero.png" alt="FlashPeek — Press Space to preview any file on Windows in milliseconds" width="100%" />
 </p>
-
-<h1 align="center">FlashPeek</h1>
 
 <p align="center">
   <strong>Press <code>Space</code> to preview any file on Windows in milliseconds — ultra-low memory, zero-dependency formats, and real-time in-place editing.</strong>
@@ -23,12 +18,10 @@
   Select any file or folder in File Explorer or on the desktop and press <strong>Space</strong>, run <code>flashpeek &lt;path&gt;</code> from your terminal, or integrate any app via the standard <a href="docs/host-protocol.md">host protocol</a>.
 </p>
 
+https://github.com/user-attachments/assets/ac43a809-cade-445a-85b0-1be737153946
+
 <p align="center">
-  <a href="assets/videos/flashpeek-promo.mp4">
-    <img src="assets/videos/flashpeek-promo-poster.jpg" alt="Watch the 66s FlashPeek product film" width="780" />
-  </a>
-  <br />
-  <sub>▶ <a href="assets/videos/flashpeek-promo.mp4">Watch the 66s Product Film</a> (1080p · 20 fps · 9.0 MB) · Music: "Chill Wave" by Kevin MacLeod (CC BY 4.0)</sub>
+  <sub>▶ 66s Product Film (1080p · 20 fps) · Music: "Chill Wave" by Kevin MacLeod (CC BY 4.0)</sub>
 </p>
 
 ---

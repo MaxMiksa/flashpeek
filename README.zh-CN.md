@@ -1,11 +1,6 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/icons/preview-dark.svg">
-    <img src="assets/icons/preview-light.svg" alt="FlashPeek Logo" width="64" height="64">
-  </picture>
+  <img src="assets/banners/flashpeek-hero.png" alt="FlashPeek — 按下 Space，毫秒级预览任意 Windows 文件" width="100%" />
 </p>
-
-<h1 align="center">FlashPeek</h1>
 
 <p align="center">
   <strong>按下 <code>Space</code>，毫秒级预览任意 Windows 文件 —— 极低内存、全格式零依赖、支持实时编辑与安全保存。</strong>
@@ -23,12 +18,10 @@
   在资源管理器或桌面选中文件/文件夹按 <strong>Space</strong> 即可预览，也支持终端命令行 <code>flashpeek &lt;路径&gt;</code>，或通过标准<a href="docs/host-protocol.md">宿主协议</a>接入任意外部应用。
 </p>
 
+https://github.com/user-attachments/assets/ac43a809-cade-445a-85b0-1be737153946
+
 <p align="center">
-  <a href="assets/videos/flashpeek-promo.mp4">
-    <img src="assets/videos/flashpeek-promo-poster.jpg" alt="观看 FlashPeek 66 秒产品宣传片" width="780" />
-  </a>
-  <br />
-  <sub>▶ <a href="assets/videos/flashpeek-promo.mp4">观看 66 秒产品宣传片</a>（1080p · 20 fps · 9.0 MB）· 配乐："Chill Wave" by Kevin MacLeod (CC BY 4.0)</sub>
+  <sub>▶ 66 秒产品宣传片（1080p · 20 fps）· 配乐："Chill Wave" by Kevin MacLeod (CC BY 4.0)</sub>
 </p>
 
 ---
