@@ -38,8 +38,8 @@
 | Pillar | What Makes It Different |
 | :--- | :--- |
 | **One-Key Instant Launch** | Press **`Space`** on any file or folder in File Explorer or on the desktop — or invoke the exact same viewer from CLI (`flashpeek`) and external apps via the [host protocol](docs/host-protocol.md). |
-| **34 ms Speed** | Warm small text opens in **34 ms** (`idle-open` **83–113 ms** across text, code, Markdown, images, PDF, and 4K video; up to **12–23× faster** than typical Windows previewers), with bounded local derivative caching (**6–13×** faster repeat media/PDF/4K staging) and **12 ms** continuous stepping in 6,000-file folders. |
-| **9.4 MB Ultra-Low Memory** | **Smart mode** stays at **9.4 MB WS / 1.6 MB private** idle in the background and prewarms automatically when File Explorer comes to focus. Even default **Instant resident** mode now idles at just **27.1 MB private** (**59.7 MB WS**) on NSH 0.8.1. |
+| **34 ms Speed** | Reopens small text in **34 ms**, and opens text, code, long Markdown, 12 MP PNGs, PDFs, and 4K video in **84–113 ms** (`idle-open`, 2026-12-06 benchmark). A bounded local derivative cache delivers **6–13×** repeat media speedups with zero extra worker spawns, 6,000-file folder stepping runs in **12.2 ms**, and resident CLI calls complete in **8.6 ms**. |
+| **8.3 MB Ultra-Low Memory** | **Smart / Low-memory mode** idles at just **8.3 MB WS / 1.5 MB private** in the background and prewarms automatically when File Explorer takes focus. Even default **Instant resident** mode idles at **28.1 MB private / 61.8 MB WS** on NSH 0.8.1 with **0 open cache handles**. |
 | **All Formats, Zero Dependencies** | Built-in rendering for Markdown (offline LaTeX & Mermaid), code, CSV/TSV, Office (`.docx`/`.xlsx`/`.pptx`), PDF, SQLite, Jupyter Notebooks, images/RAW/SVG/fonts, audio/video, folders, and archives — **no Office, WPS, or plugin packs required**. |
 | **Real-Time In-Place Editing** | Press **`Ctrl+E`** or click editable text to fix typos, notes, or configs on the spot without launching a heavy editor — with syntax-checked **autosave**, **`Ctrl+S`** manual save for code, and on-disk conflict protection. |
 
@@ -67,7 +67,7 @@ Verifies SHA-256 against the latest GitHub Release, installs FlashPeek for your 
   powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MaxMiksa/flashpeek/main/install.ps1 | iex"
   ```
 - **Custom options** (via environment variables before `irm ... | iex`, or parameters on a downloaded `install.ps1`):
-  - `FLASHPEEK_VERSION` / `-Version` — install a specific version (e.g. `0.2.6`)
+  - `FLASHPEEK_VERSION` / `-Version` — install a specific version (e.g. `0.2.8`)
   - `FLASHPEEK_INSTALL_DIR` / `-InstallDir` — choose a custom folder
   - `FLASHPEEK_NO_HOTKEY=1` / `-NoHotkey` — skip global Space preview &amp; sign-in startup
   - `FLASHPEEK_NO_PATH=1` / `-NoPath` — do not modify `PATH`
@@ -130,7 +130,7 @@ Select multiple local files in File Explorer and press **`Space`** to start at t
 | **Jupyter Notebooks (Read-only)** | Browse Markdown, code, and saved outputs in v4 `.ipynb` files without executing cells |
 | **PDF** | On-demand multi-page rendering, zoom, page jump, collapsible thumbnail sidebar, and per-page selectable text extraction |
 | **Images, Vector & Fonts** | JPEG (up to 50 MP), PNG, WebP, BMP, GIF, ICO, TIFF, SVG, WIC HEIC/AVIF, RAW thumbnails with zoom, pan, 90° rotation, and `Ctrl+C` copy; opt-in `.ttf` / `.otf` font preview |
-| **Audio & Video** | Local playback for MP3, WAV, M4A, FLAC, OGG, AAC, WMA and MP4, M4V, MOV, WebM, MKV with frame stepping (`,` / `.`), frame copy, seek, and volume controls |
+| **Audio & Video** | Local playback (with on-demand Range streaming) for MP3, WAV, M4A, FLAC, OGG, AAC, WMA and MP4, M4V, MOV, WebM, MKV — featuring **50.6 ms / 97.9 ms** (360p / 4K) frame stepping (`,` / `.`), zero-backjump resume, frame copy, seek, and volume controls |
 | **Folders & Archives** | Progressive paginated folder overview; read-only inspection for `.zip` (OEM/GBK & UTF-8), `.rar`, `.7z`, `.tar`/`.gz`/`.bz2`/`.xz` with bounded single-entry & nested preview without full extraction |
 
 Unsupported, cloud-only, locked, or oversized files show a clean status card explaining why, with one-click **Open** and **Locate** actions.
@@ -186,20 +186,23 @@ Measured on the same Windows 11 machine against QuickLook 4.5.0, PowerToys Peek 
   </picture>
 </p>
 
-| Metric / Capability | FlashPeek | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
+| Metric / Capability | FlashPeek v0.2.8 | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Idle memory** | **27.1 MB private / 59.7 MB WS** *(Low-mem / Smart: **9.4 MB WS**)* | 115.9 MB | 104.7 MB (+ host) | 129.8 MB |
-| **Small text open** | **38 ms** | 475 ms | 876 ms | —* |
-| **Long Markdown open / memory** | **139 ms / 79 MB** *(warm prewarmed)* | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
-| **12 MP PNG open / memory** | **147 ms / 102 MB** *(warm prewarmed)* | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
-| **32 MiB log open** | **42 ms** *(Head/Tail)* | 880 ms | 849 ms | 564 ms |
-| **PDF first page** | **192 ms** | 648 ms | 853 ms | —* |
-| **4K video open / memory** | **244 ms / 115 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
+| **Idle memory** | **28.1 MB private / 61.8 MB WS** *(Low-mem / Smart: **8.3 MB WS / 1.5 MB priv**)* | 115.9 MB | 104.7 MB (+ host) | 129.8 MB |
+| **Small text open** | **34 ms** *(warm)* / **85 ms** *(idle)* | 475 ms | 876 ms | —* |
+| **1,400-line TS open / memory** | **113 ms / 119 MB** *(92 MB priv)* | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB |
+| **Long Markdown open / memory** | **84 ms / 118 MB** *(100 MB priv)* | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
+| **12 MP PNG open / memory** | **85 ms / 111 MB** *(106 MB priv)* | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
+| **32 MiB log open / memory** | **112 ms / 109 MB** *(Head/Tail)* | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
+| **PDF first page** | **111 ms** *(108 MB WS)* | 648 ms | 853 ms | —* |
+| **4K video open / memory** | **113 ms / 221 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
 | **Direct editing & save** | **Yes** *(autosave + `Ctrl+S`)* | No | No | No |
 | **Office & Archives** | **Built-in, zero dependency** | Plugins / handlers | System handlers / none | System handlers / none |
 | **Entry points** | Explorer, CLI, Host Protocol | Explorer + file managers | Explorer (`Ctrl/Shift+Space`) | Explorer |
 
-<sub>*Tested from an unpackaged source build where some formats hit a file-association icon error before rendering. See the full methodology, raw numbers, and feature matrix in <a href="docs/competitor-comparison.md">Competitor Comparison</a>, <a href="docs/preview-performance.md">Performance Strategy</a>, <a href="docs/benchmarks/windows-2026-12-06-perf-optimization.md">2026-12-06 Optimization Benchmark</a>, <a href="docs/benchmarks/windows-2026-12-05-nsh-0.8.1.md">NSH 0.8.1 Benchmark</a>, and <a href="docs/windows-preview-benchmark.md">Windows Benchmark</a>.</sub>
+> **2026-12-06 optimization highlights:** Persistent derivative cache hits accelerate 12 MP PNG / PDF / 4K cover staging by **7.6×–13.4×** (0 media worker spawns), 6,000-file folder stepping runs in **34.9 ms** first / **12.2 ms** continuous, resident CLI pipe calls commit in **8.6 ms** (30/30), and video frame stepping drops by **71–74%** (50.6 ms 360p / 97.9 ms 4K).
+
+<sub>FlashPeek v0.2.8 numbers are 3-trial medians on NSH 0.8.1 with the default persistent derivative cache enabled; memory figures match the chart above (peak Working Set). *WinQuickLook was tested from an unpackaged source build where some formats hit a file-association icon error before rendering. Full methodology, raw numbers, and feature matrix: <a href="docs/benchmarks/windows-2026-12-06-perf-optimization.md">2026-12-06 Optimization Benchmark</a>, <a href="docs/benchmarks/windows-2026-12-05-nsh-0.8.1.md">NSH 0.8.1 Benchmark</a>, <a href="docs/benchmarks/windows-2026-12-05-video-session.md">Video Session Benchmark</a>, <a href="docs/competitor-comparison.md">Competitor Comparison</a>, <a href="docs/preview-performance.md">Performance Strategy</a>, and <a href="docs/windows-preview-benchmark.md">Windows Benchmark</a>.</sub>
 
 ---
 

@@ -6,13 +6,15 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = ROOT / "assets" / "charts"
 
 # Exact same 5 scenarios in the exact same order on both panels (all 4 tools 5/5).
+# FlashPeek v0.2.8 (2026-12-06, NSH 0.8.1): idle-open 3-trial medians (title ms / peak WS MB)
+# with default persistent derivative cache enabled; see docs/benchmarks/windows-2026-12-06-perf-optimization.md.
 SCENARIOS = [
-    # (label, FlashPeek (Instant resident), QuickLook 4.5.0, PowerToys Peek 0.97.2, WinQuickLook 3.11.11)
-    ("1,400-line TS", (88, 471, 851, 88), (170, 428, 572, 212)),
-    ("Long Markdown", (66, 496, 853, 85), (152, 690, 413, 415)),
-    ("32 MiB log", (42, 880, 849, 564), (168, 504, 848, 497)),
-    ("12 MP PNG", (164, 453, 850, 132), (182, 517, 308, 477)),
-    ("4K video", (244, 546, 876, 113), (261, 1202, 516, 686)),
+    # (label, FlashPeek v0.2.8 (idle-open), QuickLook 4.5.0, PowerToys Peek 0.97.2, WinQuickLook 3.11.11)
+    ("1,400-line TS", (113, 471, 851, 88), (119, 428, 572, 212)),
+    ("Long Markdown", (84, 496, 853, 85), (118, 690, 413, 415)),
+    ("32 MiB log", (112, 880, 849, 564), (109, 504, 848, 497)),
+    ("12 MP PNG", (85, 453, 850, 132), (111, 517, 308, 477)),
+    ("4K video", (113, 546, 876, 113), (221, 1202, 516, 686)),
 ]
 
 LATENCY_ROWS = [(label, *lat) for label, lat, _ in SCENARIOS]
@@ -144,7 +146,7 @@ def render_svg(theme_name: str) -> str:
 
   <g transform="translate(418, 23)">
     <rect x="0" y="0" width="13" height="13" rx="3" fill="{t["preview"]}"/>
-    <text x="19" y="11" font-size="12.5" font-weight="800" fill="{t["preview_text"]}">FlashPeek v0.2.0</text>
+    <text x="19" y="11" font-size="12.5" font-weight="800" fill="{t["preview_text"]}">FlashPeek v0.2.8</text>
     <rect x="128" y="1" width="11" height="11" rx="2.5" fill="{t["quicklook"]}"/>
     <text x="145" y="10.5" font-size="11.5" fill="{t["muted"]}">QuickLook 4.5.0</text>
     <rect x="252" y="1" width="11" height="11" rx="2.5" fill="{t["peek"]}"/>
@@ -160,8 +162,8 @@ def render_svg(theme_name: str) -> str:
   {right}
 
   <!-- Footnotes -->
-  <text x="20" y="452" font-size="11" fill="{t["muted"]}">Idle resident (WS / private): <tspan font-weight="800" fill="{t["preview_text"]}">FlashPeek 89.1 / 78.2 MB</tspan> (Low-memory: 9.5 / 1.6 MB) · QuickLook 115.9 / 85.5 MB · Peek 104.7 / 78.4 MB · WinQuickLook 129.8 / 97.0 MB</text>
-  <text x="20" y="468" font-size="10.5" fill="{t["muted"]}">Note: <tspan font-weight="700" fill="{t["text"]}">FlashPeek</tspan> shown in default Instant resident mode (small text 38 ms; reclaims to 80.9 MB private when idle). WinQuickLook measured via Explorer hotkey (raw Markdown; 0/5 on TXT/JPEG/PDF/PPTX).</text>
+  <text x="20" y="452" font-size="11" fill="{t["muted"]}">Idle resident (WS / private): <tspan font-weight="800" fill="{t["preview_text"]}">FlashPeek 61.8 / 28.1 MB</tspan> (Low-mem / Smart: 8.3 / 1.5 MB) · QuickLook 115.9 / 85.5 MB · Peek 104.7 / 78.4 MB · WinQuickLook 129.8 / 97.0 MB</text>
+  <text x="20" y="468" font-size="10.5" fill="{t["muted"]}">Note: <tspan font-weight="700" fill="{t["text"]}">FlashPeek v0.2.8</tspan> (2026-12-06, NSH 0.8.1) idle-open medians with persistent cache (warm reopen 34 ms; memory = peak WS). WinQuickLook via Explorer hotkey (raw Markdown).</text>
 </svg>
 '''
 

@@ -38,8 +38,8 @@
 | 核心能力 | 为什么是 FlashPeek |
 | :--- | :--- |
 | **空格一键即启** | 在资源管理器或桌面选中任意文件/文件夹按 **`Space`** 即开；终端 CLI（`flashpeek`）与外部[宿主协议](docs/host-protocol.md)共享完全一致的预览、编辑与安全规则。 |
-| **34 ms 极致速度** | 热重开小文本仅需 **34 ms**（文本、代码、Markdown、大图、PDF 与 4K 视频空闲打开 **83–113 ms**，比常见 Windows 预览工具快 **12–23 倍**），配合本地有界衍生缓存（媒体/PDF/4K 二次命中提速 **6–13 倍**）与 6,000 文件目录 **12 ms** 连续翻页，超大文件同样丝滑不卡顿。 |
-| **9.4 MB 极低内存** | **智能模式**日常以 **9.4 MB 工作集 / 1.6 MB 私有**静默待机，切回资源管理器时自动毫秒级预热；即便默认**极速常驻模式**，在 NSH 0.8.1 下待机私有内存也已降至 **27.1 MB**（工作集 **59.7 MB**）。 |
+| **34 ms 极致速度** | 小文本热重开仅 **34 ms**，常见文件（文本 / 代码 / 长 Markdown / 12MP 大图 / PDF / 4K 视频）待机打开稳定在 **84–113 ms**（2026-12-06 实测）；本地持久化衍生缓存让重开提速 **6–13 倍**（零额外解码进程），6,000 文件大目录连切仅 **12.2 ms**，常驻 CLI 管道调用仅 **8.6 ms**。 |
+| **8.3 MB 极低内存** | **智能 / 低内存模式**后台托盘仅占 **8.3 MB 工作集 / 1.5 MB 私有**，切回资源管理器时自动预热；即便默认**极速常驻模式**，在 NSH 0.8.1 下待机也仅 **28.1 MB 私有 / 61.8 MB 工作集**，且零缓存文件句柄占用。 |
 | **全格式零依赖** | 原生内置 Markdown（离线数学公式与 Mermaid）、代码、表格、Office（`.docx`/`.xlsx`/`.pptx`）、PDF、SQLite、Jupyter Notebook、图片/RAW/SVG/字体、音视频、文件夹与压缩包 —— **无需安装 Office、WPS 或任何插件包**。 |
 | **实时编辑与安全保存** | 按 **`Ctrl+E`** 或点击正文即可就地改完就走，不必另开编辑器；文档与配置支持语法校验**自动保存**，源码支持 **`Ctrl+S`** 手动保存，并内置磁盘外部修改冲突保护。 |
 
@@ -67,7 +67,7 @@ irm https://raw.githubusercontent.com/MaxMiksa/flashpeek/main/install.ps1 | iex
   powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MaxMiksa/flashpeek/main/install.ps1 | iex"
   ```
 - **自定义选项**（执行 `irm ... | iex` 前设置环境变量，或下载 `install.ps1` 后传参）：
-  - `FLASHPEEK_VERSION` / `-Version` — 安装指定版本（如 `0.2.6`）
+  - `FLASHPEEK_VERSION` / `-Version` — 安装指定版本（如 `0.2.8`）
   - `FLASHPEEK_INSTALL_DIR` / `-InstallDir` — 自定义安装目录
   - `FLASHPEEK_NO_HOTKEY=1` / `-NoHotkey` — 不开启全局空格预览与开机自启
   - `FLASHPEEK_NO_PATH=1` / `-NoPath` — 不修改 `PATH`
@@ -130,7 +130,7 @@ irm https://raw.githubusercontent.com/MaxMiksa/flashpeek/main/install.ps1 | iex
 | **Jupyter Notebook（只读）** | 浏览 `.ipynb` v4 的 Markdown、代码和已保存的输出，不执行单元格 |
 | **PDF** | 多页按需渲染、缩放、页码跳转、可折叠缩略图侧边栏与按页提取可选文本 |
 | **图片、矢量图与字体** | JPEG（最高 50 MP）、PNG、WebP、BMP、GIF、ICO、TIFF、SVG、WIC 支持的 HEIC/AVIF 及相机 RAW 缩略图，支持缩放、拖拽平移、90° 旋转与 `Ctrl+C` 复制；支持在托盘按需开启 `.ttf` / `.otf` 字体预览 |
-| **音频与视频** | 本地播放 MP3、WAV、M4A、FLAC、OGG、AAC、WMA 与 MP4、M4V、MOV、WebM、MKV，支持逐帧步进（`,` / `.`）、复制当前帧、进度条与音量调节 |
+| **音频与视频** | 本地播放（支持按需流式读取）MP3、WAV、M4A、FLAC、OGG、AAC、WMA 与 MP4、M4V、MOV、WebM、MKV，支持 **50.6 ms / 97.9 ms**（360p / 4K）逐帧步进（`,` / `.`）、零回跳恢复播放、复制当前帧、进度条与音量调节 |
 | **文件夹与压缩包（只读）** | 文件夹广度优先分页概览；原生浏览 `.zip`（兼容 Windows OEM/GBK 与 UTF-8 文件名）、`.rar`、`.7z`、`.tar`/`.gz`/`.bz2`/`.xz` 目录，并支持免解压直接预览单个内部文件与一层嵌套压缩包 |
 
 遇到不支持、仅云端占位、被占用或超出体积限制的文件时，FlashPeek 会展示简洁的状态卡片说明原因，并提供一键 **打开** 与 **定位** 操作。
@@ -186,20 +186,23 @@ SQLite 预览使用 Windows 内置引擎。若数据库仍依赖日志或 WAL �
   </picture>
 </p>
 
-| 指标 / 能力 | FlashPeek | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
+| 指标 / 能力 | FlashPeek v0.2.8 | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
 | :--- | :--- | :--- | :--- | :--- |
-| **空闲内存** | **27.1 MB 私有 / 59.7 MB 工作集** *（低内存 / 智能模式：**9.4 MB 工作集**）* | 115.9 MB | 104.7 MB（+ 宿主） | 129.8 MB |
-| **小文本打开** | **38 ms** | 475 ms | 876 ms | —* |
-| **长 Markdown 打开 / 内存** | **139 ms / 79 MB** *（预热热启动）* | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
-| **12MP PNG 打开 / 内存** | **147 ms / 102 MB** *（预热热启动）* | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
-| **32 MiB 日志打开** | **42 ms** *（Head/Tail 分块）* | 880 ms | 849 ms | 564 ms |
-| **PDF 首页渲染** | **192 ms** | 648 ms | 853 ms | —* |
-| **4K 视频打开 / 内存** | **244 ms / 115 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
+| **空闲内存** | **28.1 MB 私有 / 61.8 MB 工作集** *（低内存 / 智能：**8.3 MB 工作集 / 1.5 MB 私有**）* | 115.9 MB | 104.7 MB（+ 宿主） | 129.8 MB |
+| **小文本打开** | **34 ms** *（热重开）* / **85 ms** *（待机打开）* | 475 ms | 876 ms | —* |
+| **1,400 行 TS 打开 / 内存** | **113 ms / 119 MB** *（92 MB 私有）* | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB |
+| **长 Markdown 打开 / 内存** | **84 ms / 118 MB** *（100 MB 私有）* | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
+| **12MP PNG 打开 / 内存** | **85 ms / 111 MB** *（106 MB 私有）* | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
+| **32 MiB 日志打开 / 内存** | **112 ms / 109 MB** *（Head/Tail 分块）* | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
+| **PDF 首页渲染** | **111 ms** *（108 MB 工作集）* | 648 ms | 853 ms | —* |
+| **4K 视频打开 / 内存** | **113 ms / 221 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
 | **直接编辑与保存** | **支持** *（自动保存 + `Ctrl+S`）* | 不支持 | 不支持 | 不支持 |
 | **Office 与压缩包** | **内置零依赖** | 依赖插件 / 系统组件 | 依赖系统组件 / 无 | 依赖系统组件 / 无 |
 | **触发入口** | 资源管理器、CLI、宿主协议 | 资源管理器 + 第三方管理器 | 资源管理器（`Ctrl/Shift+Space`） | 资源管理器 |
 
-<sub>*基于未打包源码构建测试，部分格式在渲染前因文件关联图标错误未弹出窗口。完整功能对比、测试口径与原始数据见 <a href="docs/competitor-comparison.md">竞品详细对比</a>、<a href="docs/preview-performance.md">性能与加载策略</a>、<a href="docs/benchmarks/windows-2026-12-06-perf-optimization.md">2026-12-06 性能优化实测</a>、<a href="docs/benchmarks/windows-2026-12-05-nsh-0.8.1.md">NSH 0.8.1 升级实测</a> 与 <a href="docs/windows-preview-benchmark.md">Windows 基准测试</a>。</sub>
+> **2026-12-06 专项优化实测**：持久化衍生缓存命中后，12MP PNG / PDF / 4K 封面后端准备提速 **7.6–13.4 倍**（零额外解码进程）；6,000 文件大目录切换首跳 **34.9 ms**、连续 **12.2 ms**；常驻 CLI 管道提交 **8.6 ms**（30/30 成功）；视频逐帧步进延迟降幅 **71–74%**（360p 50.6 ms / 4K 97.9 ms）。
+
+<sub>FlashPeek v0.2.8 数值为 NSH 0.8.1 下开启默认持久化衍生缓存的 3 轮中位数，内存列统一为峰值工作集（WS），与上方 SVG 对比图一致。*WinQuickLook 基于未打包源码构建测试，部分格式在渲染前因文件关联图标错误未弹出窗口。完整功能对比、测试口径与原始数据见 <a href="docs/benchmarks/windows-2026-12-06-perf-optimization.md">2026-12-06 性能优化实测</a>、<a href="docs/benchmarks/windows-2026-12-05-nsh-0.8.1.md">NSH 0.8.1 升级实测</a>、<a href="docs/benchmarks/windows-2026-12-05-video-session.md">视频会话复用实测</a>、<a href="docs/competitor-comparison.md">竞品详细对比</a>、<a href="docs/preview-performance.md">性能与加载策略</a> 与 <a href="docs/windows-preview-benchmark.md">Windows 基准测试</a>。</sub>
 
 ---
 
