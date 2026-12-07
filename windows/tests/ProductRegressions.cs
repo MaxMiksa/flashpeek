@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -13,6 +14,8 @@ using System.Web.Script.Serialization;
 
 internal static partial class RequestTests
 {
+    private const string DerivativeRestartProbe = "FLASHPEEK_TEST_DERIVATIVE_RESTART";
+
     private sealed class IsolatedDerivativeCache : PreviewImages
     {
         private readonly string root;
@@ -24,10 +27,20 @@ internal static partial class RequestTests
 
     private static void CheckProductRegressions(string workspace, string worker)
     {
+        if (Environment.GetEnvironmentVariable(DerivativeRestartProbe) == "1")
+        {
+            using (var cache = new IsolatedDerivativeCache(Path.Combine(workspace, "private-derivatives")))
+            using (var request = PreviewRequest.Stage(Path.Combine(workspace, "disk-derivative.png"),
+                Path.Combine(workspace, "requests"), worker, cache: cache))
+                Require(request != null && request.HasImage, "fresh process hits disk without its worker");
+            return;
+        }
         string fixture = Directory.CreateDirectory(Path.Combine(workspace, "product-" + Guid.NewGuid().ToString("N"))).FullName;
         string root = Path.Combine(fixture, "requests");
         try
         {
+            // Start before other media cases can occupy the background writer.
+            CheckDerivativeDisk(fixture, root, worker);
             CheckTextAndActions(fixture, root);
             CheckGraphviz(fixture);
             CheckSaveMailbox(fixture, root);
@@ -47,7 +60,6 @@ internal static partial class RequestTests
             CheckCurrentPdfPage(fixture, root, worker);
             CheckTextChunks(fixture, root);
             CheckDirectRasterReuse(fixture, root);
-            CheckDerivativeDisk(fixture, root, worker);
             CheckRawAndFont(fixture, root, worker);
             CheckOfficeVisualsAndArchive(fixture, root, worker);
             CheckWindowRouting(fixture, root, worker);
@@ -85,8 +97,10 @@ internal static partial class RequestTests
 
     private static void CheckDerivativeDisk(string fixture, string root, string worker)
     {
-        string source = Path.Combine(fixture, "disk-derivative.png");
-        string store = Path.Combine(fixture, "private-derivatives");
+        string probe = Directory.CreateDirectory(Path.Combine(fixture, "derivative-restart")).FullName;
+        string source = Path.Combine(probe, "disk-derivative.png");
+        string store = Path.Combine(probe, "private-derivatives");
+        string noDecoder = Path.Combine(probe, "no-decoder.exe");
         string staging = Directory.CreateDirectory(Path.Combine(root, "disk-test")).FullName;
         Func<string, string, PreviewImages.DiskKey> identify = (path, recipe) => {
             using (var input = PreviewLinkedFile.OpenLocal(path, FileAccess.Read, FileShare.Read))
@@ -113,39 +127,59 @@ internal static partial class RequestTests
             bmp.Save(source, System.Drawing.Imaging.ImageFormat.Png);
         string disabled = Environment.GetEnvironmentVariable("FLASHPEEK_DISABLE_DERIVATIVE_CACHE");
         Environment.SetEnvironmentVariable("FLASHPEEK_DISABLE_DERIVATIVE_CACHE", null);
+        string phase = "source identity";
+        string original = null;
         try
         {
             var key = identify(source, recipeName);
             Require(key != null, "disk cache fixture has stable NTFS/ReFS identity");
-            // Write via the real publish path, then restart both the cache
-            // object and the process. The child has no decoder available.
-            using (var cache = new PreviewImages(false))
-            {
-                using (var request = PreviewRequest.Stage(source, root, worker, cache: cache))
-                    Require(request.HasImage, "cold PNG publishes a worker derivative");
-                Require(SpinWait.SpinUntil(() => hit(cache, key), 5000), "published derivative is committed");
-            }
-            string childRoot = Path.Combine(fixture, "restart-requests");
-            using (var child = Process.Start(new ProcessStartInfo(typeof(RequestTests).Assembly.Location,
-                "--inspect \"" + source + "\" \"" + childRoot + "\" \"" + Path.Combine(fixture, "no-decoder.exe") + "\"") {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
-            }))
-            {
-                var stdout = child.StandardOutput.ReadToEndAsync();
-                Require(child.WaitForExit(5000) && child.ExitCode == 0 && stdout.Wait(1000) &&
-                    new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(stdout.Result).ContainsKey("image"),
-                    "fresh process hits disk without its worker");
-            }
-
             using (var cache = new IsolatedDerivativeCache(store))
             {
+                phase = "publish";
+                using (var request = PreviewRequest.Stage(source, root, worker, cache: cache))
+                    Require(request != null && request.HasImage, "cold PNG publishes a worker derivative");
+                phase = "entry commit";
+                // Observe the commit without taking the gate before the writer.
+                Require(SpinWait.SpinUntil(() => {
+                    if (!Directory.Exists(store)) return false;
+                    original = Directory.GetFiles(store, "*.entry").SingleOrDefault();
+                    return original != null;
+                }, 5000), "published derivative entry is committed");
+                phase = "private file owners and DACLs";
+                using (var identity = WindowsIdentity.GetCurrent())
+                {
+                    RequireDerivativeAcl("root", Directory.GetAccessControl(store), identity.User);
+                    foreach (var file in new[] { Path.Combine(store, "gate"), Path.Combine(store, "key"), original })
+                        RequireDerivativeAcl(file == original ? "entry" : Path.GetFileName(file),
+                            File.GetAccessControl(file), identity.User);
+                }
+                phase = "authenticated read";
+                Require(SpinWait.SpinUntil(() => hit(cache, key), 5000), "committed derivative is readable after request disposal");
+                phase = "decoderless child";
+                var start = new ProcessStartInfo(typeof(RequestTests).Assembly.Location,
+                    "--product-regressions \"" + probe + "\" \"" + noDecoder + "\"") {
+                    UseShellExecute = false, CreateNoWindow = true
+                };
+                start.EnvironmentVariables[DerivativeRestartProbe] = "1";
+                using (var child = Process.Start(start))
+                {
+                    bool exited = child.WaitForExit(5000);
+                    if (!exited && !child.HasExited)
+                    {
+                        try { child.Kill(); }
+                        catch (InvalidOperationException) { }
+                        child.WaitForExit(1000);
+                    }
+                    Require(exited && child.ExitCode == 0, "fresh process hits disk without its worker");
+                }
+
+                phase = "integrity, eviction and invalidation";
                 var other = identify(source, "other");
                 var third = identify(source, "third");
-                using (var request = PreviewRequest.Stage(source, root, worker, cache: cache))
+                using (var request = PreviewRequest.Stage(source, root, noDecoder, cache: cache))
                 {
+                    Require(request != null && request.HasImage, "committed derivative publishes from disk");
                     var data = ReadSessionFile(request, "request.previewreq");
-                    Require(SpinWait.SpinUntil(() => hit(cache, key), 5000), "isolated derivative committed");
-                    string original = Directory.GetFiles(store, "*.entry").Single();
                     cache.ClearIdleCache();
                     foreach (string file in Directory.EnumerateFiles(store))
                         using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None)) { }
@@ -211,11 +245,66 @@ internal static partial class RequestTests
                 }
             }
         }
+        catch
+        {
+            ReportDerivativeFailure(phase, store, original);
+            throw;
+        }
         finally
         {
             Environment.SetEnvironmentVariable("FLASHPEEK_DISABLE_DERIVATIVE_CACHE", disabled);
             Directory.Delete(staging);
         }
+    }
+
+    private static void RequireDerivativeAcl(string kind, FileSystemSecurity acl, SecurityIdentifier user)
+    {
+        Require(user.Equals(acl.GetOwner(typeof(SecurityIdentifier))), kind + " owner is the current user");
+        var allowed = acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).OfType<FileSystemAccessRule>()
+            .Where(rule => rule.AccessControlType == AccessControlType.Allow).ToArray();
+        Require(acl.AreAccessRulesProtected && allowed.Length == 1 && user.Equals(allowed[0].IdentityReference),
+            kind + " DACL is protected and allows only the current user");
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr token, int information, IntPtr buffer, int length, out int needed);
+
+    private static string DerivativeTokenOwner(WindowsIdentity identity)
+    {
+        const int TokenOwner = 4;
+        int bytes;
+        GetTokenInformation(identity.Token, TokenOwner, IntPtr.Zero, 0, out bytes);
+        if (bytes <= 0) return "unavailable";
+        var buffer = Marshal.AllocHGlobal(bytes);
+        try
+        {
+            return GetTokenInformation(identity.Token, TokenOwner, buffer, bytes, out bytes)
+                ? new SecurityIdentifier(Marshal.ReadIntPtr(buffer)).Value : "unavailable";
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    private static string DerivativeObjectOwner(string path, bool directory = false)
+    {
+        if (path == null) return "not observed";
+        try
+        {
+            FileSystemSecurity acl = directory ? (FileSystemSecurity)Directory.GetAccessControl(path, AccessControlSections.Owner)
+                : File.GetAccessControl(path, AccessControlSections.Owner);
+            var owner = acl.GetOwner(typeof(SecurityIdentifier));
+            return owner == null ? "unavailable" : owner.Value;
+        }
+        catch (IOException) { return "unavailable"; }
+        catch (UnauthorizedAccessException) { return "unavailable"; }
+        catch (System.Security.SecurityException) { return "unavailable"; }
+    }
+
+    private static void ReportDerivativeFailure(string phase, string store, string entry)
+    {
+        using (var identity = WindowsIdentity.GetCurrent())
+            Console.Error.WriteLine("Derivative cache phase={0}; user={1}; token owner={2}; root owner={3}; gate owner={4}; key owner={5}; entry owner={6}",
+                phase, identity.User.Value, DerivativeTokenOwner(identity), DerivativeObjectOwner(store, directory: true),
+                DerivativeObjectOwner(Path.Combine(store, "gate")), DerivativeObjectOwner(Path.Combine(store, "key")), DerivativeObjectOwner(entry));
     }
 
     private static void CheckGraphviz(string workspace)

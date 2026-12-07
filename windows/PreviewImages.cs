@@ -541,7 +541,8 @@ internal class PreviewImages : IDisposable
     protected virtual string DiskRoot()
     {
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return local.Length == 0 ? null : Path.Combine(local, "FlashPeek", "cache", "derivatives", "v1");
+        // The old generation can contain files owned by the token's default group.
+        return local.Length == 0 ? null : Path.Combine(local, "FlashPeek", "cache", "derivatives", "v2");
     }
 
     private static bool DiskError(Exception error)
@@ -652,11 +653,23 @@ internal class PreviewImages : IDisposable
                     catch (FileNotFoundException)
                     {
                         if (!create) throw;
-                        mutex = new FileStream(lockPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                        mutex = CreatePrivateFile(lockPath, FileSystemRights.Read | FileSystemRights.Write);
                     }
                 }
                 catch { Dispose(); throw; }
             }
+        }
+
+        internal FileStream CreatePrivateFile(string path, FileSystemRights rights)
+        {
+            // A directory's inheritable DACL does not supply the new file's owner.
+            // Supply both at creation, before writing any key or derivative bytes.
+            var acl = new FileSecurity();
+            acl.SetOwner(user);
+            acl.SetAccessRuleProtection(true, false);
+            acl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
+            return new FileStream(path, FileMode.CreateNew, rights | FileSystemRights.Synchronize,
+                FileShare.None, 4096, FileOptions.None, acl);
         }
 
         internal bool LoadSecret(bool create)
@@ -684,7 +697,7 @@ internal class PreviewImages : IDisposable
             using (var random = RandomNumberGenerator.Create()) random.GetBytes(fresh);
             try
             {
-                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var output = CreatePrivateFile(temporary, FileSystemRights.Write))
                 using (var hash = SHA256.Create())
                 {
                     output.Write(fresh, 0, fresh.Length);
@@ -1069,7 +1082,7 @@ internal class PreviewImages : IDisposable
                 try
                 {
                     using (var input = asset == null ? null : OpenPublished(root, asset))
-                    using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    using (var output = disk.CreatePrivateFile(temp, FileSystemRights.Write))
                     using (var mac = new HMACSHA256(disk.Secret))
                     using (var signed = new CryptoStream(Stream.Null, mac, CryptoStreamMode.Write))
                     {
