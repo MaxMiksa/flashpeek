@@ -16,6 +16,7 @@
 #include "ForegroundActivation.h"
 #include "LaunchArguments.h"
 #include "PolicySync.h"
+#include "PrimeWindow.h"
 
 namespace {
 constexpr std::wstring_view dismissFlag = L"--dismiss-preview=";
@@ -580,6 +581,29 @@ void configureFocusRelay(const std::wstring& installed) {
 #include "RequestChangeHints.inl"
 
 #ifndef PREVIEW_LAUNCHER_TEST
+void primeWarmRunner(const std::wstring& installed, const std::wstring& root,
+                     const std::wstring& runner, HANDLE process, DWORD pid) {
+    FILETIME birth{}, exit{}, kernel{}, user{};
+    if (!GetProcessTimes(process, &birth, &exit, &kernel, &user)) return;
+    const auto warm = root + L"\\resident-" + std::to_wstring(pid);
+    const auto primed = root + L"\\primed-" + std::to_wstring(pid);
+    const auto deadline = GetTickCount64() + 2500;
+    HWND viewer = nullptr;
+    while (GetTickCount64() < deadline && WaitForSingleObject(process, 0) == WAIT_TIMEOUT && residentListener(installed)) {
+        viewer = findViewer(runner, pid, true);
+        if (viewer && readRunnerMarker(warm, birth) == pid) break;
+        viewer = nullptr;
+        Sleep(10);
+    }
+    if (!viewer || !prime_window::begin(viewer, pid, GetCurrentProcessId())) return;
+    const auto until = GetTickCount64() + 450;
+    while (GetTickCount64() < until && WaitForSingleObject(process, 0) == WAIT_TIMEOUT && residentListener(installed) &&
+        GetPropW(viewer, prime_window::ownerName) == ULongToHandle(GetCurrentProcessId()) &&
+        !GetPropW(viewer, prime_window::claimedName) && readRunnerMarker(primed, birth) != pid) Sleep(10);
+    prime_window::finish(viewer, pid, GetCurrentProcessId());
+    DeleteFileW(primed.c_str());
+}
+
 struct ActivationWatch {
     static inline thread_local ActivationWatch* listening{};
     const std::wstring& runner;
@@ -1036,6 +1060,14 @@ int launch(int count, wchar_t** args) try {
     const bool cliNew = begins(relative, L"cli\\") &&
         GetEnvironmentVariableW(preview_launch::cliNewWindowEnv, cliFlag, ARRAYSIZE(cliFlag)) == 1 && cliFlag[0] == L'1';
     const bool forced = arguments.newWindow || cliNew;
+    if (!sync && !request.dismiss && !forced) {
+        if (const auto receiver = findReceiver(runner)) {
+            DWORD owner = 0;
+            if (!GetWindowThreadProcessId(receiver, &owner)) return 1;
+            if (const auto viewer = findViewer(runner, owner, true))
+                if (!prime_window::claim(viewer, owner)) return 1;
+        }
+    }
     wchar_t standby[32]{};
     const auto lengthMs = GetEnvironmentVariableW(warmStandbyEnv, standby, ARRAYSIZE(standby));
     const auto ms = standbyMs(lengthMs < ARRAYSIZE(standby) ? std::wstring_view(standby, lengthMs) : L"");
@@ -1183,6 +1215,7 @@ int launch(int count, wchar_t** args) try {
             auto packet = instancePacket(latest ? L"--preview-resident" : L"--preview-release", false);
             sendInstance(receiver, packet);
         }
+        if (sync && latest) primeWarmRunner(installed, root, runner, process.value, child.dwProcessId);
     }
     // No legacy runner, forwarding child or independent bundle can opt in by
     // just advertising the NSH channel. Bind the marker to our still-live child.

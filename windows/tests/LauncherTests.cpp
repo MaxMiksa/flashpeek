@@ -1,5 +1,6 @@
 #define PREVIEW_LAUNCHER_TEST
 #include "../launch/PreviewLauncher.cpp"
+#include "../launch/PrimeWindow.h"
 #include <algorithm>
 #include <cstdio>
 #include <winioctl.h>
@@ -144,6 +145,26 @@ struct DirectTest {
         wchar_t exe[32768]{};
         if (!GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe)) || !receiver.value || !viewer.value ||
             !SetPropW(receiver.value, runnerChannel, ULongToHandle(1))) return 2;
+        {
+            using namespace prime_window;
+            const auto style = static_cast<DWORD>(GetWindowLongPtrW(viewer.value, GWL_EXSTYLE));
+            if (!SetPropW(viewer.value, ownerName, ULongToHandle(pid)) ||
+                !SetPropW(viewer.value, claimedName, ULongToHandle(1)) ||
+                !finish(viewer.value, pid, pid) || !IsWindowVisible(viewer.value)) return 12;
+            RemovePropW(viewer.value, ownerName);
+            RemovePropW(viewer.value, claimedName);
+            ShowWindow(viewer.value, SW_HIDE);
+            if (!begin(viewer.value, pid, pid) || !IsWindowVisible(viewer.value) ||
+                !finish(viewer.value, pid, pid) || IsWindowVisible(viewer.value) ||
+                static_cast<DWORD>(GetWindowLongPtrW(viewer.value, GWL_EXSTYLE)) != style ||
+                GetPropW(viewer.value, styleName) || GetPropW(viewer.value, ownerName)) return 13;
+            if (!begin(viewer.value, pid, pid) || !claim(viewer.value, pid) ||
+                IsWindowVisible(viewer.value) || !finish(viewer.value, pid, pid) ||
+                GetPropW(viewer.value, styleName) || GetPropW(viewer.value, ownerName) ||
+                begin(viewer.value, pid, pid)) return 14;
+            RemovePropW(viewer.value, claimedName);
+            ShowWindow(viewer.value, SW_SHOWNOACTIVATE);
+        }
         struct Intent {
             HWND reuse;
             std::wstring runner;
@@ -392,6 +413,54 @@ static bool observerInheritsNativeEnvironment() {
     return WaitForSingleObject(received.value,3000) == WAIT_OBJECT_0;
 }
 
+bool primeWindowClaim() {
+    using namespace prime_window;
+    if (!encode(0) || decode(encode(0)) != 0 || decode(encode(0xffffffff)) != 0xffffffff) return false;
+    const auto window = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    if (!window) return false;
+    const auto pid = GetCurrentProcessId();
+    const auto style = static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE));
+    const auto invalid = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(UINT32_MAX) + 2);
+    const bool rejected = SetPropW(window, styleName, invalid) && !claim(window, pid) && GetPropW(window, styleName) == invalid;
+    RemovePropW(window, styleName);
+    RemovePropW(window, claimedName);
+    const bool ok = rejected && !claim(window, 0) &&
+        SetPropW(window, styleName, encode(style)) && SetPropW(window, ownerName, ULongToHandle(pid)) &&
+        claim(window, pid) && GetPropW(window, claimedName) == ULongToHandle(1) &&
+        !GetPropW(window, ownerName) && !GetPropW(window, styleName) &&
+        static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)) == style &&
+        finish(window, pid, pid) && claim(window, pid);
+    RemovePropW(window, claimedName);
+    DestroyWindow(window);
+    return ok;
+}
+
+DWORD WINAPI abandonPrimeMutex(void* value) {
+    const auto name = L"Local\\FlashPeek.PrimeWindow." + std::to_wstring(GetCurrentProcessId());
+    const auto mutex = CreateMutexW(nullptr, FALSE, name.c_str());
+    if (!mutex) return 1;
+    if (WaitForSingleObject(mutex, 1000) != WAIT_OBJECT_0) { CloseHandle(mutex); return 1; }
+    // Keep the mutex object alive in the caller, but exit while owning it.
+    *static_cast<HANDLE*>(value) = mutex;
+    return 0;
+}
+
+bool abandonedPrimeMutex() {
+    HANDLE abandoned = nullptr;
+    const auto thread = CreateThread(nullptr, 0, abandonPrimeMutex, &abandoned, 0, nullptr);
+    if (!thread) return false;
+    const auto done = WaitForSingleObject(thread, 3000) == WAIT_OBJECT_0;
+    if (!done) WaitForSingleObject(thread, INFINITE); // Do not outlive the stack argument.
+    DWORD code = 1;
+    const bool exited = done && GetExitCodeThread(thread, &code) && code == 0;
+    CloseHandle(thread);
+    if (!exited || !abandoned) { if (abandoned) CloseHandle(abandoned); return false; }
+    bool acquired = false;
+    { prime_window::Lock lock(GetCurrentProcessId()); acquired = static_cast<bool>(lock); }
+    CloseHandle(abandoned);
+    return acquired;
+}
+
 int main(int argc, char** argv) {
     if (argc == 4 && std::string_view(argv[1]) == "--internal-request-hints") {
         const auto name = L"Local\\FlashPeek.Test.Hints." + std::to_wstring(strtoul(argv[2],nullptr,10));
@@ -400,6 +469,7 @@ int main(int argc, char** argv) {
         return received.value && GetEnvironmentVariableW(L"PREVIEW_TEST_HINT_ENV",value,ARRAYSIZE(value)) &&
             std::wstring_view(value) == L"native" && SetEvent(received.value) ? 0 : 1;
     }
+    if (!primeWindowClaim() || !abandonedPrimeMutex()) { std::fputs("Prime-window claim regression.\n", stderr); return 1; }
     if (!observerInheritsNativeEnvironment()) return 1;
     if (!cliPipeNames()) { std::fputs("CLI pipe-name regression.\n", stderr); return 1; }
     const std::wstring root = LR"(C:\Users\Example User\AppData\Roaming\dev.flashpeek.windows\requests\)";

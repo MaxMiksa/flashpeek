@@ -9,11 +9,11 @@ namespace {
 bool retries() {
     residency::ForegroundRetry<int> retry;
     retry.begin(1, 100);
-    if (!retry.retry(100) || !retry.retry(299) || retry.retry(300)) return false;
+    if (!retry.retry(100) || !retry.retry(1099) || retry.retry(1100)) return false;
     retry.begin(1, 250); // Duplicate events do not postpone the deadline.
-    if (retry.retry(300)) return false;
+    if (retry.retry(1100)) return false;
     retry.begin(2, 260); // A newer event supersedes the pending one.
-    if (retry.pending() != 2 || !retry.retry(300) || retry.retry(460)) return false;
+    if (retry.pending() != 2 || !retry.retry(1100) || retry.retry(1260)) return false;
     retry.cancel();
     if (retry.pending() || retry.retry(261)) return false;
     retry.begin(1, 500);
@@ -38,7 +38,7 @@ bool retrySequence() {
     if (!retry.retry(200) || residency::classifyForeground(retry.pending(), read, explorer) != Foreground::Recheck)
         return false;
     // Exhaustion samples the actual foreground, not the obsolete event target.
-    return !retry.retry(370) && residency::classifyForeground(0, read, explorer) == Foreground::Other;
+    return !retry.retry(1170) && residency::classifyForeground(0, read, explorer) == Foreground::Other;
 }
 bool explorerBecomesVisible() {
     using residency::Foreground;
@@ -56,7 +56,7 @@ bool explorerBecomesVisible() {
     if (residency::classifyForeground(2, read, explorer, pending) != Foreground::Other) return false;
     visible = false; current = 1;
     return residency::classifyForeground(2, read, explorer, pending) == Foreground::Recheck &&
-        !retry.retry(300) && residency::classifyForeground(0, read, explorer, pending) == Foreground::Other;
+        !retry.retry(1100) && residency::classifyForeground(0, read, explorer, pending) == Foreground::Other;
 }
 bool delayedForeground() {
     using residency::Foreground;

@@ -31,7 +31,7 @@ import { ImagePreview, MarkdownPreview, MediaPreview, NotebookPreview, OverviewP
   prepareMarkdownOpening, prepareVisuals, preloadCommonVisuals } from "./preview-features";
 import type { MarkdownOpening } from "./MarkdownPreview";
 import { readPreferences, writePreferences, type OverviewSort, type PreviewPreferences } from "./preview-preferences";
-import { createWarmStandby, standbyMilliseconds, warmMarker } from "./warm-standby";
+import { createWarmStandby, primedMarker, standbyMilliseconds, warmMarker } from "./warm-standby";
 import { deferPreviewReveal } from "./preview-reveal";
 import { idleVisualPreload } from "./idle-visual-preload";
 import { chrome, motion, shortcuts, space, type } from "./ui/preview-theme";
@@ -275,6 +275,13 @@ function App() {
   const idleMarker = (permanent:boolean) => runnerPid.then(pid =>
     manifest.singleInstance && standbyMs > 0 ? warmMarker(requestRoot,pid,permanent) : undefined);
   const standby = createWarmStandby(standbyMs, idleMarker(false), () => Application.quit(), idleMarker(true));
+  let primeCancelled = false, primeFile:ReturnType<typeof primedMarker>;
+  let primeWrite:Promise<void> = Promise.resolve();
+  const primeCurrent = () => !primeCancelled && serial === 0 && !item() && primingShell();
+  function cancelPrime() {
+    primeCancelled = true;
+    return primeWrite = primeWrite.then(async () => { await primeFile?.remove(); primeFile = undefined; }).catch(() => {});
+  }
   const primeVisuals = idleVisualPreload(() => resident && !item() && !reading && !queued && !recycle,
     () => preloadCommonVisuals());
   const recycleMarks = new Map<string, Promise<void>>();
@@ -1038,6 +1045,7 @@ function App() {
   function receive(path: string, monitor?:string) {
     const request = requestPath(path);
     if (!request || request === lastRequest) return;
+    void cancelPrime();
     primeVisuals.cancel();
     lastRequest = request;
     if (recycle) {
@@ -1351,7 +1359,7 @@ function App() {
     const request = item()?.request;
     primeVisuals.cancel();
     releaseContent();
-    await Promise.all([standby.cancel(), preferenceWrite, ...recycleMarks.values(),
+    await Promise.all([standby.cancel(), cancelPrime(), preferenceWrite, ...recycleMarks.values(),
       request ? syncPin(request, false).then(() => mark(request, "closed")) : pinWrite]);
   });
   win.set({ closeOnPress: false, activate: false, minSize:appliedMinimum });
@@ -1425,6 +1433,19 @@ function App() {
       // Hidden windows do not reliably receive animation frames. Publish the
       // standby marker immediately after sizing; a real request can take over.
       ready();
+      requestAnimationFrame(() => {
+        if (!primeCurrent()) return;
+        requestAnimationFrame(() => {
+          if (!primeCurrent()) return;
+          primeWrite = runnerPid.then(async pid => {
+            if (!primeCurrent()) return;
+            primeFile = primedMarker(requestRoot,pid);
+            if (!primeFile) return;
+            await primeFile.publish(primeCurrent);
+            if (primeCurrent()) primingShell.set(false);
+          }).catch(() => {});
+        });
+      });
     }
     else ready();
   }

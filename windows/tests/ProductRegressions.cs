@@ -39,6 +39,7 @@ internal static partial class RequestTests
         string root = Path.Combine(fixture, "requests");
         try
         {
+            CheckPrimeWindowClaim();
             // Start before other media cases can occupy the background writer.
             CheckDerivativeDisk(fixture, root, worker);
             CheckTextAndActions(fixture, root);
@@ -67,6 +68,48 @@ internal static partial class RequestTests
             Console.WriteLine("Backend product regressions passed.");
         }
         finally { Directory.Delete(fixture, true); }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "CreateWindowExW", SetLastError = true)]
+    private static extern IntPtr PrimeTestCreateWindow(uint ex, string cls, string title, uint style,
+        int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr parameter);
+    [DllImport("user32.dll", EntryPoint = "DestroyWindow")] private static extern bool PrimeTestDestroyWindow(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SetPropW")] private static extern bool PrimeTestSetProp(IntPtr hwnd, string name, IntPtr value);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetPropW")] private static extern IntPtr PrimeTestGetProp(IntPtr hwnd, string name);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)] private static extern IntPtr PrimeTestGetStyle(IntPtr hwnd, int index);
+
+    private static void CheckPrimeWindowClaim()
+    {
+        Require(PrimeWindow.DecodeStyle(PrimeWindow.EncodeStyle(0)) == 0 &&
+            PrimeWindow.DecodeStyle(PrimeWindow.EncodeStyle(uint.MaxValue)) == uint.MaxValue, "prime style encoding");
+        var window = PrimeTestCreateWindow(0, "STATIC", "", 0, 0, 0, 0, 0, new IntPtr(-3), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        Require(window != IntPtr.Zero, "prime test message window");
+        try
+        {
+            var pid = (uint)Process.GetCurrentProcess().Id;
+            var original = unchecked((uint)PrimeTestGetStyle(window, -20).ToInt64());
+            Require(!PrimeWindow.Claim(window, pid == uint.MaxValue ? pid - 1 : pid + 1) &&
+                PrimeTestGetProp(window, PrimeWindow.Claimed) == IntPtr.Zero, "prime rejects another process");
+            Require(PrimeTestSetProp(window, PrimeWindow.Style, new IntPtr(0x100000001L)) &&
+                !PrimeWindow.Claim(window, pid) && PrimeTestGetProp(window, PrimeWindow.Style) != IntPtr.Zero,
+                "prime preserves invalid backup on failure");
+            Require(PrimeTestSetProp(window, PrimeWindow.Style, PrimeWindow.EncodeStyle(original)) &&
+                PrimeTestSetProp(window, PrimeWindow.Owner, new IntPtr(pid)), "prime test properties");
+            Require(!PrimeWindow.Claim(window, 0) && PrimeWindow.Claim(window, pid) &&
+                PrimeTestGetProp(window, PrimeWindow.Claimed) == new IntPtr(1) &&
+                PrimeTestGetProp(window, PrimeWindow.Style) == IntPtr.Zero &&
+                PrimeTestGetProp(window, PrimeWindow.Owner) == IntPtr.Zero &&
+                unchecked((uint)PrimeTestGetStyle(window, -20).ToInt64()) == original, "prime claim restores style");
+            var name = "Local\\FlashPeek.PrimeWindow." + pid.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using (var keeper = new Mutex(false, name))
+            {
+                var thread = new Thread(() => { var orphan = new Mutex(false, name); orphan.WaitOne(); });
+                thread.Start();
+                Require(thread.Join(3000), "prime owner thread exits");
+                Require(PrimeWindow.Claim(window, pid), "prime claim accepts abandoned mutex");
+            }
+        }
+        finally { PrimeTestDestroyWindow(window); }
     }
 
     private static void CheckDirectRasterReuse(string fixture, string root)

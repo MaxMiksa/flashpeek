@@ -342,7 +342,9 @@ internal sealed partial class PreviewRequest
                 if (hook == IntPtr.Zero) return;
                 try
                 {
-                    if (!Permits() || !IsOrdinaryWindow()) return;
+                    if (!Permits() || !PrimeWindow.Claim(window, pid)) return;
+                    hidden = !IsWindowVisible(window);
+                    if (!IsOrdinaryWindow()) return;
                     using (PreviewOverview.PinParents(request.directory))
                     using (PreviewOverview.Pin(request.directory))
                     using (var lease = CreateFile(path, 0xc0000000, 3, IntPtr.Zero, 4, 0x00200080, IntPtr.Zero))
@@ -410,6 +412,7 @@ internal sealed partial class PreviewRequest
 
         private void Present(Process process, SafeFileHandle offer, ChangeHandle changes)
         {
+            if (!PrimeWindow.Claim(window, pid)) return;
             var clock = Stopwatch.StartNew();
             bool revealed = false;
             while (clock.ElapsedMilliseconds < 10000 && Eligible(process, true))

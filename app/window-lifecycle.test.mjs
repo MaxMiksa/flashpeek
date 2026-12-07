@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { readPreferences, writePreferences } from "./preview-preferences.ts";
 import { interpolatePreviewFrame, previewFrame, previewResizeAnchor } from "./preview-zoom.ts";
-import { createWarmStandby, standbyMilliseconds, warmMarker } from "./warm-standby.ts";
+import { createWarmStandby, primedMarker, standbyMilliseconds, warmMarker } from "./warm-standby.ts";
 
 const source = file => readFile(new URL(file, import.meta.url), "utf8");
 
@@ -103,6 +103,25 @@ test("standby removes its PID marker before reuse, then expires on the next clos
     assert.equal(quits,2);
     assert.deepEqual(await readdir(dir),[]);
   } finally { await standby.cancel(); await rm(dir,{recursive:true,force:true}); }
+});
+
+test("primed marker is PID-bound, independently removable, and cancelled publications stay hidden", async () => {
+  const dir = await mkdtemp(join(tmpdir(),"preview-primed-"));
+  try {
+    for (const pid of ["0","../123","4294967296"]) assert.equal(primedMarker(dir,pid),undefined);
+    const marker = primedMarker(dir,"4321");
+    await marker.publish(() => false);
+    assert.deepEqual(await readdir(dir),[]);
+    await marker.publish(() => true);
+    assert.equal(await readFile(join(dir,"primed-4321"),"utf8"),"4321");
+    await marker.remove();
+    assert.deepEqual(await readdir(dir),[]);
+    const app = await source("./App.tsx");
+    assert.match(app,/ready\(\);\s*requestAnimationFrame\(\(\) =>/);
+    assert.match(app,/primeCurrent = \(\) => !primeCancelled && serial === 0 && !item\(\) && primingShell\(\)/);
+    assert.match(app,/function receive\([\s\S]*?void cancelPrime\(\)/);
+    assert.match(app,/primeFile\.publish\(primeCurrent\)/);
+  } finally { await rm(dir,{recursive:true,force:true}); }
 });
 
 test("resident idle has no expiry, switching back restores a finite lease", async () => {

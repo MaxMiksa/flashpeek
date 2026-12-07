@@ -6,8 +6,16 @@ export function standbyMilliseconds(raw?:string) {
 }
 
 export function warmMarker(root:string, pid:string, resident = false) {
+  return namedMarker(root,pid,resident ? "resident-" : "warm-");
+}
+
+export function primedMarker(root:string, pid:string) {
+  return namedMarker(root,pid,"primed-");
+}
+
+function namedMarker(root:string, pid:string, prefix:string) {
   if (!root || !/^[1-9]\d{0,9}$/.test(pid) || Number(pid) > 0xffffffff) return undefined;
-  const marker = join(root, (resident ? "resident-" : "warm-") + pid), temp = marker + ".tmp";
+  const marker = join(root, prefix + pid), temp = marker + ".tmp";
   return {
     async publish(current:() => boolean) {
       try {

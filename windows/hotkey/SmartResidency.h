@@ -5,7 +5,7 @@
 namespace residency {
 enum class Mode { Instant, LowMemory, Smart };
 constexpr unsigned cooldownMs = 5000;
-constexpr unsigned recheckIntervalMs = 20, recheckLimitMs = 200;
+constexpr unsigned recheckIntervalMs = 20, recheckLimitMs = 1000;
 
 enum class Foreground { Other, Explorer, Recheck };
 
