@@ -9,6 +9,22 @@ export let ImagePreview: typeof import("./ui/ImagePreview").ImagePreview;
 export let PreviewGrid: typeof import("./ui/PreviewGrid").PreviewGrid;
 export let NotebookPreview: typeof import("./ui/NotebookPreview").NotebookPreview;
 
+// Only called while the resident shell is idle.  Keep each import independent so
+// a failure in one optional renderer does not prevent the others warming up.
+export async function preloadCommonVisuals() {
+  await Promise.allSettled([
+    import("./ui/ImagePreview").then(module => { ImagePreview ??= module.ImagePreview; }),
+    import("./MarkdownPreview").then(module => {
+      MarkdownPreview ??= module.MarkdownPreview;
+      prepareMarkdownOpening ??= module.prepareMarkdownOpening;
+    }),
+    import("./ui/OverviewPreview").then(module => { OverviewPreview ??= module.OverviewPreview; }),
+    import("./ui/PdfPreview").then(module => { PdfPreview ??= module.PdfPreview; }),
+    import("./ui/PreviewGrid").then(module => { PreviewGrid ??= module.PreviewGrid; }),
+    import("./ui/MediaPreview").then(module => { MediaPreview ??= module.MediaPreview; }),
+  ]);
+}
+
 export async function prepareVisuals(item:Item, markdown = false, grid = false) {
   if (item.notice) return;
   if (item.notebookContent) { NotebookPreview ??= (await import("./ui/NotebookPreview")).NotebookPreview; return; }

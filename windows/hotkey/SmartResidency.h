@@ -5,8 +5,24 @@
 namespace residency {
 enum class Mode { Instant, LowMemory, Smart };
 constexpr unsigned cooldownMs = 5000;
+constexpr unsigned recheckIntervalMs = 20, recheckLimitMs = 200;
 
 enum class Foreground { Other, Explorer, Recheck };
+
+// One pending event at a time. Duplicate notifications cannot extend the bound;
+// a newer window supersedes the old event immediately.
+template <typename Window> class ForegroundRetry {
+    Window target{};
+    std::uint64_t deadline{};
+public:
+    void begin(Window window, std::uint64_t now) {
+        if (!window) { cancel(); return; }
+        if (target != window || !deadline) { target = window; deadline = now + recheckLimitMs; }
+    }
+    void cancel() { target = Window{}; deadline = 0; }
+    Window pending() const { return target; }
+    bool retry(std::uint64_t now) const { return target && now < deadline; }
+};
 
 template <typename Window, typename ReadForeground, typename IsExplorer>
 Foreground classifyForeground(Window eventWindow, ReadForeground readForeground, IsExplorer isExplorer) {

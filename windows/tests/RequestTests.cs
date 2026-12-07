@@ -342,6 +342,16 @@ internal static partial class RequestTests
         Require(selected != null && selected.Current == path && selected.Count == 1 && elapsed >= 350 && attempts > 1,
             "first single-file gesture survives cold Shell registration");
 
+        var retryTimes = new List<int>();
+        elapsed = 0;
+        ShellSelection.ReadStable(() => true, (out ShellPreviewSelection value) => {
+            retryTimes.Add(elapsed);
+            value = null;
+            return false;
+        }, delay => elapsed += delay);
+        Require(retryTimes.SequenceEqual(new[] { 0, 10, 30, 70, 150, 270, 420 }),
+            "Shell retries use the bounded responsive backoff schedule");
+
         attempts = 0;
         Require(ShellSelection.ReadStable(() => true, (out ShellPreviewSelection value) => {
             value = null;
@@ -363,6 +373,18 @@ internal static partial class RequestTests
             focused = false;
             return true;
         }, delay => { }) == null, "COM result is discarded if focus moved during the read");
+        int waits = 0, largestWait = 0;
+        focused = true;
+        attempts = 0;
+        Require(ShellSelection.ReadStable(() => focused, (out ShellPreviewSelection value) => {
+            value = null;
+            attempts++;
+            return false;
+        }, delay => {
+            largestWait = Math.Max(largestWait, delay);
+            if (++waits == 5) focused = false;
+        }) == null && largestWait <= 25 && attempts == 4,
+            "later Shell retry backoff remains responsive to cancellation");
         Console.WriteLine("Cold Shell registration, confirmed empty selection and focus guards passed.");
     }
 

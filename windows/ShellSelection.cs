@@ -122,14 +122,23 @@ internal sealed class ShellSelection : IDisposable
 {
     private static readonly Guid ShellWindowsClass = new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39");
     private static readonly Guid TopLevelBrowser = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837");
-    private static readonly int[] ShellRetryDelays = { 25, 50, 100, 200, 200, 200 };
+    private static readonly int[] ShellRetryDelays = { 10, 20, 40, 80, 120, 150 };
 
     private IShellWindows windows;
 
-    internal ShellPreviewSelection Read(FileView target)
+    internal void Prewarm()
     {
-        return ReadStable(target.StillFocused,
-            (out ShellPreviewSelection value) => TryRead(target, out value), Thread.Sleep);
+        try
+        {
+            if (windows == null) windows = (IShellWindows)Activator.CreateInstance(Type.GetTypeFromCLSID(ShellWindowsClass));
+        }
+        catch (COMException) { Dispose(); } // The normal read can try again after Explorer starts.
+    }
+
+    internal ShellPreviewSelection Read(FileView target, Func<bool> current, Action<int> wait)
+    {
+        return ReadStable(current,
+            (out ShellPreviewSelection value) => TryRead(target, out value), wait);
     }
 
     // False means the captured view wasn't ready. Never retry a confirmed
@@ -145,7 +154,13 @@ internal sealed class ShellSelection : IDisposable
             if (!focused()) return null;
             if (available) return value;
             if (retry == ShellRetryDelays.Length) return null;
-            wait(ShellRetryDelays[retry]);
+            int remaining = ShellRetryDelays[retry];
+            while (remaining > 0 && focused())
+            {
+                int slice = Math.Min(remaining, 25);
+                wait(slice);
+                remaining -= slice;
+            }
         }
         return null;
     }

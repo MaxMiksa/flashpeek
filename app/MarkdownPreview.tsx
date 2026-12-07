@@ -93,6 +93,7 @@ type PreviewProps = { keyboard?:()=>boolean; headerInset?:number; railWidth?:num
   initialOutlineOpen?: boolean;
   takeOpening?: () => MarkdownOpening | undefined;
   readingPosition?: { line?:number; register:(reader:MarkdownPositionReader) => void };
+  onContentReady?: (size:Bounds["size"]) => void;
   onReady: (plain: boolean) => void | Promise<void>; onActionFocus: (focused: boolean) => void };
 
 // Keep NSH's rich cells, but override its minmax(rem, auto) tracks: auto
@@ -130,12 +131,12 @@ export function MarkdownPreview(props: PreviewProps) {
       officeSlides:props.officeSlides,more:dir.more ?? (dir.kind === "xlsx" || dir.count > 1)};
     return <OfficeSessionPreview directory={dir} first={first} request={props.request} zh={props.zh} scale={props.scale}
       keyboard={props.keyboard} onSidebar={props.onSidebar} railWidth={props.railWidth} headerInset={props.headerInset}
-      onReady={props.onReady} onBody={props.onOfficeBody} onActionFocus={props.onActionFocus}
+      onReady={props.onReady} onContentReady={props.onContentReady} onBody={props.onOfficeBody} onActionFocus={props.onActionFocus}
       renderBody={fragment => {
         if (dir.kind === "xlsx") {
           const sheets = fragment === first && props.worksheets ? props.worksheets : worksheetPreview(fragment.body);
           if (sheets.length === 1) return <WorkbookPreview headerInset={0} sheets={sheets} zh={props.zh}
-            openingSize={props.openingSize} scale={props.scale} hints={fragment.officeSheets} onReady={props.onReady}
+            openingSize={props.openingSize} scale={props.scale} hints={fragment.officeSheets} onReady={props.onReady} onContentReady={props.onContentReady}
             onActionFocus={props.onActionFocus}/>;
         }
         return <ReadingPreview {...props} headerInset={0} onSidebar={undefined} railWidth={undefined}
@@ -146,7 +147,7 @@ export function MarkdownPreview(props: PreviewProps) {
   if (props.workbook) {
     const sheets = props.worksheets ?? worksheetPreview(props.body);
     if (sheets.length) return <WorkbookPreview headerInset={props.headerInset} sheets={sheets} zh={props.zh} openingSize={props.openingSize}
-      scale={props.scale} hints={props.officeSheets} onReady={props.onReady} onActionFocus={props.onActionFocus}/>;
+      scale={props.scale} hints={props.officeSheets} onReady={props.onReady} onContentReady={props.onContentReady} onActionFocus={props.onActionFocus}/>;
   }
   return <ReadingPreview {...props}/>;
 }
@@ -351,7 +352,8 @@ function ReadingPreview(props: PreviewProps) {
   if (targetLine) frame = requestAnimationFrame(hydrate);
   function ready({ bounds }: { bounds: Bounds }) {
     const plain = mode() === "source";
-    if (bounds.size.width <= 0 || reported === plain) return;
+    if (bounds.size.width <= 0 || bounds.size.height <= 0 || reported === plain) return;
+    props.onContentReady?.(bounds.size);
     const firstPaint = reported === undefined;
     reported = plain;
     cancelAnimationFrame(readyFrame);
@@ -564,7 +566,7 @@ function ReadingPreview(props: PreviewProps) {
 }
 
 function WorkbookPreview(props: { headerInset?:number; sheets: Worksheet[]; zh: boolean; openingSize: Bounds["size"]; scale:number;
-  hints?:OfficeSheet[]; onReady: (plain: boolean) => void;
+  hints?:OfficeSheet[]; onReady: (plain: boolean) => void; onContentReady?:(size:Bounds["size"]) => void;
   onActionFocus: (focused: boolean) => void }) {
   const index = signal(0), n = (size:number) => size * props.scale;
   const current = () => props.sheets[index()];
@@ -572,6 +574,7 @@ function WorkbookPreview(props: { headerInset?:number; sheets: Worksheet[]; zh: 
   cleanup(() => cancelAnimationFrame(frame));
   return <View style={{...viewport,paddingTop:(props.headerInset ?? chrome.height) + space.sm,paddingHorizontal:n(space.md),paddingBottom:n(space.md),gap:n(space.sm)}}
     onLayout={({bounds}) => {
+      if (bounds.size.width > 0 && bounds.size.height > 0) props.onContentReady?.(bounds.size);
       if (frame === undefined && bounds.size.width > 0) frame = requestAnimationFrame(() => props.onReady(false));
     }}>
     <View style={{flexDirection:"row",alignItems:"center",gap:space.sm}}>
@@ -617,6 +620,7 @@ function SlidesPreview(props:PreviewProps & {slides:OfficeSlide[]}) {
   cleanup(() => { cancelAnimationFrame(ready); if (visual) props.onSidebar?.(0); });
   return <View style={{flex:1,minHeight:0,width:"100%",paddingTop:(props.headerInset ?? chrome.height) + space.xs,flexDirection:"row"}}
     onLayout={({bounds}) => {
+      if (bounds.size.width > 0 && bounds.size.height > 0) props.onContentReady?.(bounds.size);
       if (ready === undefined && bounds.size.width > 0) ready = requestAnimationFrame(() => {
         props.onReady(false);
         if (visual) props.onSidebar?.(150);

@@ -28,11 +28,12 @@ import type { PdfViewPosition } from "./ui/pdf-reading-position";
 import { SearchBar } from "./ui/SearchBar";
 import type { SearchNavigation } from "./ui/SearchBar";
 import { ImagePreview, MarkdownPreview, MediaPreview, NotebookPreview, OverviewPreview, PdfPreview, PreviewGrid,
-  prepareMarkdownOpening, prepareVisuals } from "./preview-features";
+  prepareMarkdownOpening, prepareVisuals, preloadCommonVisuals } from "./preview-features";
 import type { MarkdownOpening } from "./MarkdownPreview";
 import { readPreferences, writePreferences, type OverviewSort, type PreviewPreferences } from "./preview-preferences";
 import { createWarmStandby, standbyMilliseconds, warmMarker } from "./warm-standby";
 import { deferPreviewReveal } from "./preview-reveal";
+import { idleVisualPreload } from "./idle-visual-preload";
 import { chrome, motion, shortcuts, space, type } from "./ui/preview-theme";
 import { markdownStyles, palette } from "./ui/preview-colors";
 import { configExtension, createNavigationIntent, hasUnsavedDraft, isNewVersion, launchMonitor,
@@ -203,7 +204,7 @@ function App() {
   // Hide it before the first native show; the IPC host stays available.
   win.hide();
   const item = signal<Item | null>(null);
-  const primingShell = signal(process.env.FLASHPEEK_RESIDENT === "renew");
+  const primingShell = signal(process.env.FLASHPEEK_RESIDENT === "renew" || process.env.FLASHPEEK_RESIDENT === "prewarm");
   // Only a render model, never an active item or a filesystem request. Prepare
   // the real text layout and toolbar glyphs on the hidden successor.
   const emptyShell: Item = {request:"",name:"",size:0,openable:false,locatable:false,zh:false,body:""};
@@ -274,6 +275,8 @@ function App() {
   const idleMarker = (permanent:boolean) => runnerPid.then(pid =>
     manifest.singleInstance && standbyMs > 0 ? warmMarker(requestRoot,pid,permanent) : undefined);
   const standby = createWarmStandby(standbyMs, idleMarker(false), () => Application.quit(), idleMarker(true));
+  const primeVisuals = idleVisualPreload(() => resident && !item() && !reading && !queued && !recycle,
+    () => preloadCommonVisuals());
   const recycleMarks = new Map<string, Promise<void>>();
   function markRecycle(request: string) {
     const sent = recycleMarks.get(request) ?? runnerPid.then(pid => mark(request, "recycle", pid));
@@ -577,6 +580,7 @@ function App() {
       supersedes && syncPin(supersedes, false).then(() => mark(supersedes, "closed"))]);
     if (!recycle && closing === serial) await standby.enter(() => closing === serial && !item() && !recycle,
       runnerBudget.shouldRecycleOnHide(), resident);
+    if (closing === serial && !runnerBudget.shouldRecycleOnHide()) primeVisuals.schedule();
   }
   function setStatus(edit: Draft, status: SaveStatus) {
     edit.status = status;
@@ -967,6 +971,10 @@ function App() {
     const presentation = awaitingPresentation;
     if (presentation?.item === f && item() === f && !dismissing()) presentation.reveal.laidOut(size);
   }
+  function previewContentReady(f: Item) {
+    const presentation = awaitingPresentation;
+    if (presentation?.item === f && item() === f && !dismissing()) presentation.reveal.contentReady();
+  }
   // External ShowWindow can become visible before a filesystem hint arrives.
   // Wake the already-authorized handoff; visibility is not a paint receipt.
   effect(() => {
@@ -1013,6 +1021,10 @@ function App() {
       const notice: Item = {...f, image:undefined, notice:{kind:"failed", code:f.page === undefined ? "invalid-image" : "invalid-pdf"}};
       activateSessionParts();
       imageZoomed.set(false);
+      if (awaitingPresentation?.item === f) {
+        awaitingPresentation.reveal.cancel();
+        awaitingPresentation = {item:notice, reveal:deferPreviewReveal(() => presentWithLauncher(notice))};
+      }
       item.set(notice);
       requestAnimationFrame(() => painted(notice));
       return;
@@ -1026,6 +1038,7 @@ function App() {
   function receive(path: string, monitor?:string) {
     const request = requestPath(path);
     if (!request || request === lastRequest) return;
+    primeVisuals.cancel();
     lastRequest = request;
     if (recycle) {
       void markRecycle(request);
@@ -1121,8 +1134,7 @@ function App() {
         throw Error("Invalid Explorer replacement");
       const sep = next.body !== undefined && !next.textPaging ? delimiter(next) : undefined;
       const markdown = isMarkdown(next) && next.visualSource?.kind !== "svg" && !next.textPaging && !sep;
-      const [stopped, present, focusOffer] = await Promise.all([requestCancelled(request), optionalStat(request),
-        handoff ? undefined : optionalStat(join(dirname(request), "focus-offer")).catch(() => null)]);
+      const [stopped, present] = await Promise.all([requestCancelled(request), optionalStat(request)]);
       if (stopped || !present) { abandon(); return; }
       if (stale()) return;
       if (handoff?.reload && (next.name !== handoff.from.name || next.notice || next.overview?.kind === "folder" ||
@@ -1194,7 +1206,7 @@ function App() {
         : undefined;
       const previousRail = sidebar;
       sidebar = markdownOpening?.width ? (inPlace && previousRail || markdownOpening.width) : 0;
-      const deferShow = !handoff && !state?.visible && focusOffer?.isFile();
+      const deferShow = !handoff && (!state?.visible || state.minimized);
       const cap = windowCap(screen,work?.size);
       const frameSize = sidebarSize(size,sidebar,cap);
       if (!inPlace) rootBase = size;
@@ -1282,7 +1294,7 @@ function App() {
       if (!handoff && !deferShow && (!state?.visible || state.minimized)) win.show();
       // Editor-only surfaces have no image onLoad receipt. Keep the paint
       // frame and a fresh Editor per request (including undo/selection state).
-      if (keepSource || (!next.image && !markdown && !next.svgPreview && !next.media?.cover)) {
+      if (!deferShow && (keepSource || (!next.image && !markdown && !next.svgPreview && !next.media?.cover))) {
         requestAnimationFrame(() => { if (item() === next) void painted(next); });
       }
     } catch {
@@ -1312,10 +1324,13 @@ function App() {
       const next = standbyMs > 0 && arg === "--preview-resident";
       if (next === resident) return;
       resident = next;
+      primeVisuals.cancel();
       if (!item() && !reading && !queued && !recycle) {
         clearTimeout(timer);
         const ticket = ++serial;
-        void standby.cancel().then(() => standby.enter(() => ticket === serial && !item(), false, next));
+        void standby.cancel().then(() => standby.enter(() => ticket === serial && !item(), false, next)).then(() => {
+          if (ticket === serial) primeVisuals.schedule();
+        });
       }
       return;
     }
@@ -1334,6 +1349,7 @@ function App() {
   });
   Application.on("quit", async () => {
     const request = item()?.request;
+    primeVisuals.cancel();
     releaseContent();
     await Promise.all([standby.cancel(), preferenceWrite, ...recycleMarks.values(),
       request ? syncPin(request, false).then(() => mark(request, "closed")) : pinWrite]);
@@ -1399,7 +1415,9 @@ function App() {
       {when:"notEditing", repeat:true});
   });
   if (!reading && (process.env.FLASHPEEK_RESIDENT === "prewarm" || primingShell())) {
-    const ready = () => { void standby.enter(() => serial === 0 && !item(), false, resident); };
+    const ready = () => { void standby.enter(() => serial === 0 && !item(), false, resident).then(() => {
+      if (serial === 0) primeVisuals.schedule();
+    }); };
     if (primingShell()) {
       // A real hidden resize initializes the native text surface and its swap
       // chain (WM_SIZE); mounting an editor alone does not allocate that surface.
@@ -1529,7 +1547,10 @@ function App() {
             reconsiderSource(f);
           } : undefined}
           onLayout={restore || !searchOnly && awaitingPresentation?.item === f ? ({bounds}) => {
-            if (!searchOnly && textMode()) previewLaidOut(f,bounds.size);
+            if (!searchOnly && textMode()) {
+              if (bounds.size.width > 0 && bounds.size.height > 0) previewContentReady(f);
+              if (bounds.size.width > 0 && bounds.size.height > 0) requestAnimationFrame(() => void painted(f));
+            }
             if (!restore || editorRestored || bounds.size.height <= 0 || searchOnly !== formattedSearch()) return;
             editorRestored = true;
             requestAnimationFrame(() => {
@@ -1560,7 +1581,16 @@ function App() {
         onReady={() => painted(f)} onError={() => f.image ? failed(f) : painted(f)}
         onFeedback={showFeedback} onActionFocus={actionFocused.set} onZoomChange={imageZoomed.set}/>;
       const switchable = () => svgMode || !!sep && (Boolean(grid()) || Boolean(f.editable)) || markdown && Boolean(f.editable);
-      return <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",position:"relative"}}>
+      return <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",position:"relative"}}
+        onLayout={awaitingPresentation?.item === f ? ({bounds}) => {
+            previewLaidOut(f,bounds.size);
+            if (bounds.size.width > 0 && bounds.size.height > 0 && (f.notice || f.notebookContent || f.sqlite || f.overview ||
+                f.media && !f.media.cover || svgMode && !f.svgPreview ||
+                !f.image && !f.svgPreview && !markdown && !textMode())) {
+              previewContentReady(f);
+              requestAnimationFrame(() => void painted(f));
+            }
+          } : undefined}>
         <View style={{position:autoHide() ? "absolute" : "relative",top:0,left:0,width:"100%",
           height:chrome.height,flexShrink:0,zIndex:2,pointerEvents:"box-none"}}>
         <PreviewChrome name={f.name} size={f.overview?.kind === "folder" ? "" : sizeLabel(f.size)} zh={f.zh}
@@ -1652,11 +1682,6 @@ function App() {
             onFeedback={showFeedback} scale={scale()}/> :
           f.image ? imageView() : <>
           {() => !sourceMode() && markdown ? <View accessibilityElementsHidden={formattedSearch()}
-            // Ordinary Markdown mounts its opening content with this viewport.
-            // Its own frame callback still owns presentation and hydration.
-            onLayout={awaitingPresentation?.item === f && !isOfficeMarkdown(f) ? ({bounds}) => {
-              if (!formattedSearch()) previewLaidOut(f,bounds.size);
-            } : undefined}
             style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex"}}>
             <MarkdownPreview onFileLink={childKind === "markdown" && !isOfficeMarkdown(f) ?
               href => void openChild({href}) : undefined} keyboard={() => ext === "pptx" && !searchOpen()} onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles()}
@@ -1679,6 +1704,7 @@ function App() {
               officeParts={f.officeParts} onOfficeBody={officeSearchBody?.set}
               openingSize={isOfficeMarkdown(f) ? openingSize : openingReadingSize} zh={f.zh} onActionFocus={actionFocused.set}
               request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides} scale={scale()}
+              onContentReady={size => { if (!formattedSearch() && size.width > 0 && size.height > 0) previewContentReady(f); }}
               onReady={plain => { if (item() === f) plainMarkdown.set(plain); return painted(f); }}/>
           </View> : null}
           {() => !sourceMode() && !formattedSearch() && svgMode ? svg ? imageView() :

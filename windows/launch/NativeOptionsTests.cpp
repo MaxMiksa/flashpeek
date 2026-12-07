@@ -4,9 +4,39 @@
 #include <shellapi.h>
 #include <cstdio>
 #include "LaunchArguments.h"
+#include "PolicySync.h"
 #include "../hotkey/Preferences.h"
 
 namespace {
+struct LeaseProbe { const wchar_t* name; HANDLE started; bool acquired{}; };
+DWORD WINAPI probeLease(void* data) {
+    auto& probe = *static_cast<LeaseProbe*>(data);
+    SetEvent(probe.started);
+    PolicySyncLease lease(true, probe.name, 100);
+    probe.acquired = lease.acquired;
+    return 0;
+}
+bool policyCoordination() {
+    const auto name = L"Local\\FlashPeek.ResidencySync.Test." + std::to_wstring(GetCurrentProcessId());
+    const HANDLE started = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!started) return false;
+    LeaseProbe probe{name.c_str(), started};
+    bool ok = false;
+    {
+        PolicySyncLease first(true, name.c_str(), 1000);
+        PolicySyncLease request(false, name.c_str(), 0);
+        const HANDLE thread = CreateThread(nullptr, 0, probeLease, &probe, 0, nullptr);
+        if (thread) {
+            ok = first.acquired && request.acquired && WaitForSingleObject(started, 1000) == WAIT_OBJECT_0 &&
+                WaitForSingleObject(thread, 2000) == WAIT_OBJECT_0 && !probe.acquired;
+            WaitForSingleObject(thread, INFINITE);
+            CloseHandle(thread);
+        }
+    }
+    PolicySyncLease next(true, name.c_str(), 1000);
+    CloseHandle(started);
+    return ok && next.acquired;
+}
 bool parse(const wchar_t* line, bool expected, bool newWindow = false,
     std::initializer_list<std::wstring_view> values = {}) {
     int count = 0;
@@ -86,6 +116,7 @@ bool settings() {
 }
 
 int main() {
+    if (!policyCoordination()) { std::fputs("Policy coordination tests failed\n", stderr); return 1; }
     if (!arguments()) { std::fputs("Launcher argument tests failed\n", stderr); return 1; }
     if (!settings()) { std::fputs("Preferences tests failed\n", stderr); return 1; }
     std::puts("Launcher argument and preferences tests passed.");

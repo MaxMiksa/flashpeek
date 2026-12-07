@@ -399,6 +399,7 @@ internal unsafe sealed class PreviewRequestHost
     {
         Input deferred = null, lastSpace = null;
         long deferredDue = 0, lastSpaceAt = 0;
+        bool shellPrewarmed = false;
         cli = CliPipe.Start(Wake);
         PreviewRequest.ChildServicesDrained += Wake;
         try
@@ -448,6 +449,13 @@ internal unsafe sealed class PreviewRequestHost
                     if (Volatile.Read(ref shared->Resident) != 0 || PreviewRequest.HasChildServices || cli.HasClients)
                     {
                         images.ClearIdleCache();
+                        if (!shellPrewarmed && Volatile.Read(ref shared->Resident) != 0)
+                        {
+                            if (wake.WaitOne(0)) continue;
+                            shellPrewarmed = true;
+                            selection.Prewarm(); // Owned and released on this same STA.
+                            continue;
+                        }
                         if (WaitHandle.WaitAny(signals) == 0) return;
                     }
                     else if (!wake.WaitOne(0) && cli.TryStopIdle()) return;
@@ -489,10 +497,15 @@ internal unsafe sealed class PreviewRequestHost
 
     private bool Focused(Input input) { return !stop.WaitOne(0) && Current(input) && input.View.StillFocused(); }
 
+    private ShellPreviewSelection ReadSelection(Input input)
+    {
+        return selection.Read(input.View, () => Focused(input), delay => WaitHandle.WaitAny(signals, delay));
+    }
+
     private bool Authorized(Input input, string original, ShellPreviewSelection multi)
     {
         if (!Focused(input)) return false;
-        var selected = selection.Read(input.View);
+        var selected = ReadSelection(input);
         return (multi != null ? multi.SameAs(selected) :
             selected != null && selected.Count == 1 && String.Equals(selected.Current, original, StringComparison.OrdinalIgnoreCase))
             && Focused(input);
@@ -507,7 +520,7 @@ internal unsafe sealed class PreviewRequestHost
         try
         {
             if (!Current(input) || !view.StillFocused()) return;
-            var captured = selection.Read(view);
+            var captured = ReadSelection(input);
             string selected = captured == null ? null : captured.Current;
             var multi = captured != null && captured.Count > 1 ? captured : null;
             if (!Current(input) || !view.StillFocused()) return;

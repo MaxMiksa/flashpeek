@@ -32,7 +32,6 @@ constexpr UINT trayCallback = WM_APP + 1, duplicateNotice = WM_APP + 2, iconAppe
 constexpr UINT residencyForegroundChanged = WM_APP + 4;
 constexpr UINT clipboardFinished = WM_APP + 5;
 constexpr int clipboardHotkeyId = 2;
-constexpr UINT foregroundRecheckMs = 200;
 
 struct Handle {
     HANDLE value{};
@@ -253,6 +252,7 @@ struct Tray {
     std::wstring statePath, preferencesPath, pending, lastShown;
     HWND window{};
     residency::Policy residencyPolicy;
+    residency::ForegroundRetry<HWND> foregroundRetry;
     bool cooldownTimer{}, foregroundRecheckTimer{};
     HICON icon{};
     UINT taskbarCreated{}, iconDpi{};
@@ -461,20 +461,27 @@ struct Tray {
     void cancelForegroundRecheck() {
         if (foregroundRecheckTimer) KillTimer(window, ForegroundRecheck);
         foregroundRecheckTimer = false;
+        foregroundRetry.cancel();
     }
 
     void updateResidency(HWND eventWindow = nullptr) {
         using residency::Foreground;
         auto foreground = Foreground::Other;
+        const auto now = GetTickCount64();
         if (residencyWindow) {
+            if (eventWindow) foregroundRetry.begin(eventWindow, now);
+            else if (foregroundRetry.pending()) eventWindow = foregroundRetry.pending();
             foreground = residency::classifyForeground(eventWindow, GetForegroundWindow, isExplorerWindow);
             if (foreground == Foreground::Recheck) {
-                foregroundRecheckTimer = SetTimer(window, ForegroundRecheck, foregroundRecheckMs, nullptr) != 0;
-                if (foregroundRecheckTimer) return;
+                if (foregroundRetry.retry(now)) {
+                    if (!foregroundRecheckTimer)
+                        foregroundRecheckTimer = SetTimer(window, ForegroundRecheck, residency::recheckIntervalMs, nullptr) != 0;
+                    if (foregroundRecheckTimer) return;
+                }
                 foreground = residency::classifyForeground(HWND{}, GetForegroundWindow, isExplorerWindow);
             }
         }
-        const auto now = GetTickCount64();
+        cancelForegroundRecheck();
         bool warm = residencyPolicy.observe(foreground == Foreground::Explorer, watchesForeground, now);
         if (const auto remaining = residencyPolicy.remaining(now)) {
             if (!cooldownTimer) {
@@ -648,15 +655,12 @@ struct Tray {
             self->updateResidency();
         } else if (message == WM_TIMER && wParam == ForegroundRecheck) {
             if (self->foregroundRecheckTimer) {
-                self->cancelForegroundRecheck();
-                // Read the actual foreground once; a superseded event must not warm Explorer.
                 self->updateResidency();
             }
         } else if (message == residencyForegroundChanged) {
             const auto eventWindow = residencyEventWindow;
             residencyEventWindow = nullptr;
             residencyCheckPosted = false;
-            self->cancelForegroundRecheck();
             if (residencyWindow) self->updateResidency(eventWindow);
         } else if (message == duplicateNotice) {
             if (!self->added) self->addIcon();

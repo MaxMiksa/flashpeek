@@ -13,6 +13,7 @@ type Props = {
   directory:OfficeDirectory; request:string; first:OfficeFragment; zh:boolean; scale:number;
   railWidth?:number; headerInset?:number; keyboard?:()=>boolean; onSidebar?:(width:number) => void;
   onReady:(plain:boolean) => void; onBody?:(body:string) => void; onActionFocus:(active:boolean) => void;
+  onContentReady?:(size:{width:number;height:number}) => void;
   renderBody:(part:OfficeFragment) => import("nsh").JSX.Element;
 };
 
@@ -47,6 +48,7 @@ export function OfficeSessionPreview(props:Props) {
   const next = sheets ? (zh ? "下一批行" : "Next rows") : slides ? (zh ? "下一张幻灯片" : "Next slide") : (zh ? "下一段" : "Next section");
   return <View style={{flex:1,width:"100%",minHeight:0,flexDirection:"row",paddingTop:props.headerInset ?? chrome.height}}
     onLayout={({bounds}) => {
+      if (bounds.size.width > 0 && bounds.size.height > 0) props.onContentReady?.(bounds.size);
       if (ready === undefined && bounds.size.width > 0) ready = requestAnimationFrame(() => {
         props.onReady(false); if (rail) props.onSidebar?.(150);
       });

@@ -15,6 +15,7 @@
 #include "../ShellIconTheme.h"
 #include "ForegroundActivation.h"
 #include "LaunchArguments.h"
+#include "PolicySync.h"
 
 namespace {
 constexpr std::wstring_view dismissFlag = L"--dismiss-preview=";
@@ -146,18 +147,6 @@ std::wstring cliPipeName(const std::wstring& host, DWORD session) {
 }
 
 #ifndef PREVIEW_LAUNCHER_TEST
-struct PolicySyncLease {
-    Handle mutex;
-    bool acquired{};
-    explicit PolicySyncLease(bool sync) : mutex(sync ? CreateMutexW(nullptr, FALSE, L"Local\\FlashPeek.ResidencySync") : nullptr) {
-        if (!sync) { acquired = true; return; }
-        if (!mutex.value) return;
-        const auto result = WaitForSingleObject(mutex.value, 15000);
-        acquired = result == WAIT_OBJECT_0 || result == WAIT_ABANDONED;
-    }
-    ~PolicySyncLease() { if (mutex.value && acquired) ReleaseMutex(mutex.value); }
-};
-
 bool redirected(HANDLE handle) {
     DWORD mode = 0;
     return handle && handle != INVALID_HANDLE_VALUE && GetFileType(handle) != FILE_TYPE_UNKNOWN &&

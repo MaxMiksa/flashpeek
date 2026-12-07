@@ -6,6 +6,40 @@ using residency::Mode;
 using residency::Policy;
 
 namespace {
+bool retries() {
+    residency::ForegroundRetry<int> retry;
+    retry.begin(1, 100);
+    if (!retry.retry(100) || !retry.retry(299) || retry.retry(300)) return false;
+    retry.begin(1, 250); // Duplicate events do not postpone the deadline.
+    if (retry.retry(300)) return false;
+    retry.begin(2, 260); // A newer event supersedes the pending one.
+    if (retry.pending() != 2 || !retry.retry(300) || retry.retry(460)) return false;
+    retry.cancel();
+    if (retry.pending() || retry.retry(261)) return false;
+    retry.begin(1, 500);
+    retry.begin(0, 501);
+    return !retry.pending() && !retry.retry(501);
+}
+bool retrySequence() {
+    using residency::Foreground;
+    residency::ForegroundRetry<int> retry;
+    int current = 1;
+    const auto read = [&] { return current; };
+    const auto explorer = [](int window) { return window == 2; };
+    retry.begin(2, 100);
+    for (unsigned now = 120; now <= 160; now += 20) {
+        if (!retry.retry(now) || residency::classifyForeground(retry.pending(), read, explorer) != Foreground::Recheck)
+            return false;
+    }
+    current = 2;
+    if (residency::classifyForeground(retry.pending(), read, explorer) != Foreground::Explorer) return false;
+    retry.begin(3, 170);
+    current = 1;
+    if (!retry.retry(200) || residency::classifyForeground(retry.pending(), read, explorer) != Foreground::Recheck)
+        return false;
+    // Exhaustion samples the actual foreground, not the obsolete event target.
+    return !retry.retry(370) && residency::classifyForeground(0, read, explorer) == Foreground::Other;
+}
 bool delayedForeground() {
     using residency::Foreground;
     constexpr int other = 1, explorer = 2, superseded = 3;
@@ -83,7 +117,7 @@ bool overrides() {
 }
 
 int main() {
-    if (!delayedForeground() || !foreground() || !returning() || !overrides()) {
+    if (!retries() || !retrySequence() || !delayedForeground() || !foreground() || !returning() || !overrides()) {
         std::fputs("Smart residency policy failed.\n", stderr);
         return 1;
     }
