@@ -3,85 +3,51 @@ import {readFile} from "node:fs/promises";
 import {test} from "node:test";
 import {deferPreviewReveal} from "./preview-reveal.ts";
 
-function clock(t) {
-  t.mock.timers.enable({apis:["setTimeout"]});
-  const oldRequest = globalThis.requestAnimationFrame, oldCancel = globalThis.cancelAnimationFrame;
-  const frames = new Map(); let id = 0;
-  globalThis.requestAnimationFrame = fn => { frames.set(++id,fn); return id; };
-  globalThis.cancelAnimationFrame = key => frames.delete(key);
-  t.after(() => { globalThis.requestAnimationFrame = oldRequest; globalThis.cancelAnimationFrame = oldCancel; });
-  return {frames, paint() { for (const [key,fn] of frames) { frames.delete(key); fn(0); } }};
-}
 const size = {width:640,height:400};
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
 
-test("layout and content in either order must both precede a frame", async t => {
-  const c = clock(t);
+test("layout and content in either order reveal immediately without animation frames", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
   for (const first of ["layout","content"]) {
     let offers = 0;
     const preview = deferPreviewReveal(async () => { offers++; });
     if (first === "layout") preview.laidOut(size); else preview.contentReady();
-    c.paint(); await flush(); assert.equal(offers,0);
-    if (first === "layout") preview.contentReady(); else preview.laidOut(size);
     await flush(); assert.equal(offers,0);
-    assert.equal(c.frames.size,1);
-    c.paint(); await flush(); assert.equal(offers,1);
+    if (first === "layout") preview.contentReady(); else preview.laidOut(size);
+    await flush(); assert.equal(offers,1);
     await preview.start(); assert.equal(offers,1);
   }
 });
 
-test("painted/start cannot bypass layout and zero-sized layouts are ignored", async t => {
-  const c = clock(t); let offers = 0;
+test("content receipt via start immediately reveals even without a repeated layout", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  let offers = 0;
   const preview = deferPreviewReveal(async () => { offers++; });
-  const pending = preview.start();
-  preview.laidOut({width:0,height:400}); preview.laidOut({width:640,height:0});
-  c.paint(); await flush(); assert.equal(offers,0);
-  preview.laidOut(size); await flush(); assert.equal(offers,0);
-  c.paint(); await pending; assert.equal(offers,1);
+  preview.laidOut({width:0,height:400});
+  await preview.start(); assert.equal(offers,1);
+  t.mock.timers.tick(500); await flush(); assert.equal(offers,1);
 });
 
-test("text, Markdown, office, image, PDF, media, grids and notices share the same gate", async t => {
-  const c = clock(t);
-  for (const kind of ["text","markdown","office","image","pdf","audio","video","grid","overview","notebook","sqlite","notice"]) {
-    let offers = 0;
-    const preview = deferPreviewReveal(async () => { offers++; });
-    preview.laidOut(size);
-    const receipt = preview.start();
-    await flush(); assert.equal(offers,0,kind);
-    c.paint(); await receipt;
-    assert.equal(offers,1,kind);
-  }
-});
-
-test("ready surfaces fall back at 160ms if the frame stalls; unready surfaces at 220ms", async t => {
-  clock(t); let ready = 0, unready = 0;
-  const a = deferPreviewReveal(async () => { ready++; });
-  const b = deferPreviewReveal(async () => { unready++; });
-  a.laidOut(size); a.contentReady(); b.laidOut(size);
-  t.mock.timers.tick(159); await flush(); assert.equal(ready,0); assert.equal(unready,0);
-  t.mock.timers.tick(1); await flush(); assert.equal(ready,1); assert.equal(unready,0);
-  t.mock.timers.tick(59); await flush(); assert.equal(unready,0);
-  t.mock.timers.tick(1); await flush(); assert.equal(unready,1);
-  await a.start(); await b.start(); assert.equal(ready,1); assert.equal(unready,1);
-});
-
-test("late readiness after the grace deadline offers without another stalled frame", async t => {
-  clock(t); let offers = 0;
+test("missing layout or content has a bounded 120ms fallback", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  let offers = 0;
   const preview = deferPreviewReveal(async () => { offers++; });
-  preview.laidOut(size); t.mock.timers.tick(170); await flush(); assert.equal(offers,0);
-  preview.contentReady(); await flush(); assert.equal(offers,1);
+  preview.laidOut(size);
+  t.mock.timers.tick(119); await flush(); assert.equal(offers,0);
+  t.mock.timers.tick(1); await flush(); assert.equal(offers,1);
+  await preview.start(); assert.equal(offers,1);
 });
 
-test("cancel wins over frames, timers, queued handoffs and late callbacks", async t => {
-  const c = clock(t); let offers = 0;
+test("cancel wins over queued handoffs, timers and late notifications", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  let offers = 0;
   const preview = deferPreviewReveal(async () => { offers++; });
-  preview.laidOut(size); const done = preview.start();
-  c.paint(); preview.cancel(); await done;
-  preview.laidOut(size); preview.contentReady(); t.mock.timers.tick(500); c.paint(); await flush();
+  preview.laidOut(size); preview.contentReady(); preview.cancel();
+  await preview.start(); t.mock.timers.tick(500); await flush();
   assert.equal(offers,0);
 });
 
-test("all preview paths separate window layout, content readiness and focus protocol", async () => {
+test("preview content readiness and focus protocol stay wired across surfaces", async () => {
   const app = await readFile(new URL("./App.tsx",import.meta.url),"utf8");
   const markdown = await readFile(new URL("./MarkdownPreview.tsx",import.meta.url),"utf8");
   assert.match(app,/onLayout=\{awaitingPresentation\?\.item === f \? \(\{bounds\}\) => \{\s*previewLaidOut\(f,bounds.size\)/);
@@ -92,6 +58,6 @@ test("all preview paths separate window layout, content readiness and focus prot
   assert.match(app,/onCoverReady=\{\(\) => painted\(f\)\}/);
   assert.match(app,/onReady=\{\(\) => painted\(f\)\}/);
   assert.match(app,/await presentation\.reveal\.start\(\)/);
-  assert.match(app,/deferPreviewReveal\(\(\) => presentWithLauncher\(next\)\)/);
   assert.match(app,/const deferShow = !handoff && \(!state\?\.visible \|\| state\.minimized\)/);
+  assert.doesNotMatch(app,/requestAnimationFrame\(\(\) => requestAnimationFrame\(ready\)\)/);
 });

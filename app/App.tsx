@@ -1422,7 +1422,9 @@ function App() {
       // A real hidden resize initializes the native text surface and its swap
       // chain (WM_SIZE); mounting an editor alone does not allocate that surface.
       win.setBounds({size:previewWindowSize({body:"",markdown:false,lineNumbers:false})});
-      requestAnimationFrame(() => requestAnimationFrame(ready));
+      // Hidden windows do not reliably receive animation frames. Publish the
+      // standby marker immediately after sizing; a real request can take over.
+      ready();
     }
     else ready();
   }
