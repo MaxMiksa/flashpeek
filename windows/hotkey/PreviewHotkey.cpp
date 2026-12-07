@@ -118,6 +118,14 @@ bool isExplorerWindow(HWND window) {
         static_cast<int>(explorer.size()), TRUE) == CSTR_EQUAL && !IsIconic(window);
 }
 
+bool pendingExplorerWindow(HWND window) {
+    // Explorer can become foreground before its top-level window is made visible.
+    // Never treat this as trusted Explorer: retry the complete validation instead.
+    return window && GetAncestor(window, GA_ROOT) == window && !IsWindowVisible(window) &&
+        !IsIconic(window) && IsWindowEnabled(window) &&
+        (named(window, L"CabinetWClass") || named(window, L"ExploreWClass"));
+}
+
 bool capture(View& out) {
     GUITHREADINFO info{};
     info.cbSize = sizeof(info);
@@ -469,9 +477,13 @@ struct Tray {
         auto foreground = Foreground::Other;
         const auto now = GetTickCount64();
         if (residencyWindow) {
+            if (!eventWindow && !foregroundRetry.pending()) {
+                const auto current = GetForegroundWindow();
+                if (pendingExplorerWindow(current)) eventWindow = current;
+            }
             if (eventWindow) foregroundRetry.begin(eventWindow, now);
             else if (foregroundRetry.pending()) eventWindow = foregroundRetry.pending();
-            foreground = residency::classifyForeground(eventWindow, GetForegroundWindow, isExplorerWindow);
+            foreground = residency::classifyForeground(eventWindow, GetForegroundWindow, isExplorerWindow, pendingExplorerWindow);
             if (foreground == Foreground::Recheck) {
                 if (foregroundRetry.retry(now)) {
                     if (!foregroundRecheckTimer)

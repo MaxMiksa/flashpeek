@@ -24,15 +24,21 @@ public:
     bool retry(std::uint64_t now) const { return target && now < deadline; }
 };
 
-template <typename Window, typename ReadForeground, typename IsExplorer>
-Foreground classifyForeground(Window eventWindow, ReadForeground readForeground, IsExplorer isExplorer) {
+template <typename Window, typename ReadForeground, typename IsExplorer, typename IsPendingExplorer>
+Foreground classifyForeground(Window eventWindow, ReadForeground readForeground, IsExplorer isExplorer, IsPendingExplorer isPendingExplorer) {
     const auto window = readForeground();
     // A foreground event can arrive before the new window is visible to the query.
     if (eventWindow && window != eventWindow) return Foreground::Recheck;
     const bool explorer = isExplorer(window);
     if ((eventWindow || explorer) && window != readForeground())
         return eventWindow ? Foreground::Recheck : Foreground::Other;
+    if (!explorer && eventWindow && isPendingExplorer(window)) return Foreground::Recheck;
     return explorer ? Foreground::Explorer : Foreground::Other;
+}
+
+template <typename Window, typename ReadForeground, typename IsExplorer>
+Foreground classifyForeground(Window eventWindow, ReadForeground readForeground, IsExplorer isExplorer) {
+    return classifyForeground(eventWindow, readForeground, isExplorer, [](Window) { return false; });
 }
 
 // Deliberately based on the foreground window, not every open Explorer window.

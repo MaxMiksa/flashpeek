@@ -40,6 +40,24 @@ bool retrySequence() {
     // Exhaustion samples the actual foreground, not the obsolete event target.
     return !retry.retry(370) && residency::classifyForeground(0, read, explorer) == Foreground::Other;
 }
+bool explorerBecomesVisible() {
+    using residency::Foreground;
+    int current = 2;
+    bool visible = false, trusted = true;
+    const auto read = [&] { return current; };
+    const auto explorer = [&](int w) { return w == 2 && visible && trusted; };
+    const auto pending = [&](int w) { return w == 2 && !visible; };
+    residency::ForegroundRetry<int> retry;
+    retry.begin(2, 100);
+    if (residency::classifyForeground(2, read, explorer, pending) != Foreground::Recheck) return false;
+    visible = true;
+    if (residency::classifyForeground(2, read, explorer, pending) != Foreground::Explorer) return false;
+    trusted = false;
+    if (residency::classifyForeground(2, read, explorer, pending) != Foreground::Other) return false;
+    visible = false; current = 1;
+    return residency::classifyForeground(2, read, explorer, pending) == Foreground::Recheck &&
+        !retry.retry(300) && residency::classifyForeground(0, read, explorer, pending) == Foreground::Other;
+}
 bool delayedForeground() {
     using residency::Foreground;
     constexpr int other = 1, explorer = 2, superseded = 3;
@@ -117,7 +135,7 @@ bool overrides() {
 }
 
 int main() {
-    if (!retries() || !retrySequence() || !delayedForeground() || !foreground() || !returning() || !overrides()) {
+    if (!retries() || !retrySequence() || !explorerBecomesVisible() || !delayedForeground() || !foreground() || !returning() || !overrides()) {
         std::fputs("Smart residency policy failed.\n", stderr);
         return 1;
     }
