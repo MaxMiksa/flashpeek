@@ -124,16 +124,19 @@ void servePdf(IStream* source, const std::function<void(PdfRaster,UINT)>& consum
     RenderDevice gpu;
     char line[32];
     for (unsigned i = 0; i < 64 && std::fgets(line, sizeof(line), stdin); ++i) {
-        require(line[0] == 'P' || line[0] == 'T');
+        const char* command = line;
+        // .NET Framework may write a UTF-8 preamble when redirecting stdin.
+        if (i == 0 && std::strncmp(command, "\xef\xbb\xbf", 3) == 0) command += 3;
+        require(command[0] == 'P' || command[0] == 'T');
         UINT number = 0;
-        char* p = line + 1;
+        const char* p = command + 1;
         for (; *p >= '0' && *p <= '9'; ++p) {
             const UINT digit = *p - '0';
             require(number <= (INT_MAX - digit) / 10);
             number = number * 10 + digit;
         }
         require(number && (*p == '\n' || std::strcmp(p, "\r\n") == 0));
-        consume(rasterize(doc, gpu, number, line[0] == 'T'), number);
+        consume(rasterize(doc, gpu, number, command[0] == 'T'), number);
     }
 } catch (const winrt::hresult_error& error) {
     throw static_cast<HRESULT>(error.code());

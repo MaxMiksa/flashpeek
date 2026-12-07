@@ -49,9 +49,12 @@ internal static class PdfPartTests
     private static int FakeLease(string scratch)
     {
         string line;
-        while ((line = Console.ReadLine()) != null)
+        // Consume only the optional UTF-8 preamble at the start of the pipe.
+        using (var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(true, true), false))
+        while ((line = input.ReadLine()) != null)
         {
-            if (line.StartsWith("T"))
+            if (line.Length == 0 || (line[0] != 'P' && line[0] != 'T')) return 1;
+            if (line[0] == 'T')
             {
                 File.WriteAllText(scratch + ".signal", Process.GetCurrentProcess().Id.ToString());
                 File.Move(scratch + ".signal",scratch + ".started");

@@ -236,8 +236,8 @@ internal sealed partial class PreviewRequest
             try
             {
                 helperCalls++;
-                // The worker reads a tiny ASCII command, independent of the shell
-                // input encoding (in particular, no UTF-8/UTF-16 preamble).
+                // Write ASCII commands directly. The worker handles a one-time UTF-8
+                // preamble that .NET Framework can emit during Process.Start.
                 var command = Encoding.ASCII.GetBytes((body ? "P" : "T") + page.ToString(CultureInfo.InvariantCulture) + "\n");
                 var pipe = helper.StandardInput.BaseStream;
                 pipe.Write(command, 0, command.Length);

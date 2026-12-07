@@ -1592,5 +1592,55 @@ internal static partial class RequestTests
                 workers().Except(prior).SequenceEqual(new[] { lease }), "distinct page miss reuses the same PDF worker");
         }
         Require(!workers().Contains(lease), "closing the document synchronously revokes its renderer");
+        CheckPdfLeaseBom(path, Path.Combine(fixture, "pdf-lease-bom.tmp"), worker);
+    }
+
+    private static void CheckPdfLeaseBom(string source, string output, string worker)
+    {
+        foreach (bool repeated in new[] { false, true })
+        using (var process = Process.Start(new ProcessStartInfo(worker, "pdf-lease \"" + source + "\" \"" + output + "\"")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.ASCII, StandardErrorEncoding = Encoding.ASCII
+        }))
+        {
+            try
+            {
+                var input = process.StandardInput;
+                var pipe = input.BaseStream;
+                Action<string> send = command => {
+                    var bytes = Encoding.UTF8.GetBytes(command);
+                    pipe.Write(bytes, 0, bytes.Length);
+                    pipe.Flush();
+                };
+                // Count the preamble Process.Start may already have written, so
+                // this sends exactly one or two BOMs on any console code page.
+                const string bom = "\uFEFF";
+                string prefix = input.Encoding.GetPreamble().SequenceEqual(Encoding.UTF8.GetPreamble()) ? "" : bom;
+                var errors = process.StandardError.ReadToEndAsync();
+                send(prefix + (repeated ? bom : "") + "P2\n");
+                if (!repeated)
+                {
+                    var reply = process.StandardOutput.ReadLineAsync();
+                    Require(reply.Wait(5000) && reply.Result != null && File.Exists(output) &&
+                        Object.Equals(new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(reply.Result)["page"], 2),
+                        "a single leading UTF-8 BOM renders page two");
+                    File.Delete(output); // The second request must not fail on an existing file.
+                    send(bom + "P3\n");
+                }
+                input.Close();
+                var remaining = process.StandardOutput.ReadToEndAsync();
+                Require(process.WaitForExit(6000) && process.ExitCode == 1 &&
+                    remaining.Wait(1000) && remaining.Result.Length == 0 &&
+                    errors.Wait(1000) && errors.Result.Trim() == "FlashPeekMedia error 80070057" && !File.Exists(output),
+                    repeated ? "a second BOM in the first frame is rejected" : "a BOM in a later frame is rejected");
+            }
+            finally
+            {
+                if (!process.HasExited) { process.Kill(); process.WaitForExit(); }
+                File.Delete(output);
+            }
+        }
     }
 }
