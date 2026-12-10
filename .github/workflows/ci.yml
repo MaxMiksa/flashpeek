@@ -26,9 +26,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  NSH_VERSION: '0.8.1'
-  NSH_LINUX_SHA256: '3c75ac3c33a3e1b589a920e7c13899b412e403387e4882f9ebca5d73a144b076'
-  NSH_WINDOWS_SHA256: '8f9f818b5fa36c576adc910689842fe241c919b59fe4fff51d45caacda79d274'
+  NSH_VERSION: '0.9.0'
+  NSH_LINUX_SHA256: 'd6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200'
+  NSH_WINDOWS_SHA256: '2fded0e8d9634a81e4d9cabba297a7e1a17786664f318eb19851c873e856a8c4'
 
 jobs:
   preview-checks:

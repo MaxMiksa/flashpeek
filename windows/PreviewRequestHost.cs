@@ -7,6 +7,7 @@ using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
@@ -14,6 +15,7 @@ using Microsoft.Win32.SafeHandles;
 internal unsafe sealed class PreviewRequestHost
 {
     private const int Space = 0x20, Escape = 0x1B, KeyDown = 0x0100, KeyUp = 0x0101, NoReplay = -1;
+    private const int IdleReclaimDelayMs = 1350;
     private static readonly int[] Modifiers = { 0x10, 0x11, 0x12, 0x5B, 0x5C };
     private readonly string viewer, mediaWorker;
     private readonly EventWaitHandle wake, stop;
@@ -34,6 +36,7 @@ internal unsafe sealed class PreviewRequestHost
     private RecycleWait recycling;
     private bool scheduledCleanup;
     private CliPipe cli;
+    private bool reclaimNeeded;
     private readonly Stopwatch clock = Stopwatch.StartNew();
 
     // Matches the native listener's fixed ABI; no file names cross this mapping.
@@ -132,7 +135,7 @@ internal unsafe sealed class PreviewRequestHost
         private PipeSecurity security;
         private uint session;
         private NamedPipeServerStream listener;
-        private int clients, admitted;
+        private int clients, admitted, completed;
         private bool stopped;
 
         private CliPipe(Action wake) { this.wake = wake; }
@@ -304,8 +307,12 @@ internal unsafe sealed class PreviewRequestHost
                 var commit = new byte[1];
                 Read(pipe, commit, deadline);
                 if (commit[0] != 0xA2) return;
-                using (var reply = new PreviewCli.Reply(pipe))
-                    reply.Write(10 + PreviewCli.Run(args, reply: reply, cwd: cwd, newWindow: newWindow, source: source));
+                try
+                {
+                    using (var reply = new PreviewCli.Reply(pipe))
+                        reply.Write(10 + PreviewCli.Run(args, reply: reply, cwd: cwd, newWindow: newWindow, source: source));
+                }
+                finally { Interlocked.Increment(ref completed); }
             }
             catch (Exception error) { if (!PreviewCli.Expected(error)) throw; }
             finally
@@ -332,6 +339,7 @@ internal unsafe sealed class PreviewRequestHost
         }
 
         internal bool HasClients { get { lock (gate) return admitted != 0; } }
+        internal int Completed { get { return Volatile.Read(ref completed); } }
 
         internal bool TryStopIdle()
         {
@@ -398,7 +406,8 @@ internal unsafe sealed class PreviewRequestHost
     private void Work()
     {
         Input deferred = null, lastSpace = null;
-        long deferredDue = 0, lastSpaceAt = 0;
+        long deferredDue = 0, lastSpaceAt = 0, reclaimDue = 0;
+        int reclaimedCli = 0;
         bool shellPrewarmed = false;
         cli = CliPipe.Start(Wake);
         PreviewRequest.ChildServicesDrained += Wake;
@@ -456,11 +465,53 @@ internal unsafe sealed class PreviewRequestHost
                             selection.Prewarm(); // Owned and released on this same STA.
                             continue;
                         }
+                        bool idle = !PreviewRequest.HasChildServices && !cli.HasClients;
+                        int completedCli = cli.Completed;
+                        if (idle && (reclaimNeeded || completedCli != reclaimedCli))
+                        {
+                            long now = clock.ElapsedMilliseconds;
+                            if (reclaimDue == 0) reclaimDue = now + IdleReclaimDelayMs;
+                            int waitForIdle = (int)Math.Max(0, reclaimDue - now);
+                            // Retiring requests and the write-behind cache can
+                            // still own the large buffers we want to reclaim.
+                            if (waitForIdle == 0 &&
+                                (PreviewRequest.HasRetirements || images.HasIdleWork)) waitForIdle = 100;
+                            int signal = WaitHandle.WaitAny(signals, waitForIdle);
+                            if (signal == 0) return;
+                            if (signal == 1) { reclaimDue = 0; continue; }
+                            if (waitForIdle != 0) continue;
+                            if (Volatile.Read(ref shared->Resident) == 0 ||
+                                Volatile.Read(ref shared->Sequence) != Volatile.Read(ref shared->Acknowledged) ||
+                                PreviewRequest.HasChildServices || cli.HasClients || cli.Completed != completedCli)
+                            {
+                                reclaimDue = 0;
+                                continue;
+                            }
+
+                            reclaimDue = 0;
+                            reclaimNeeded = false;
+                            reclaimedCli = completedCli;
+                            lastSpace = null;
+                            // Background GC where possible; CompactOnce is
+                            // honored by the next blocking full collection.
+                            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                            GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
+                            // A wake racing the GC must not also pay for a trim.
+                            signal = WaitHandle.WaitAny(signals, 0);
+                            if (signal == 0) return;
+                            if (signal == 1) continue;
+                            if (Volatile.Read(ref shared->Resident) != 0 &&
+                                Volatile.Read(ref shared->Sequence) == Volatile.Read(ref shared->Acknowledged) &&
+                                !cli.HasClients && cli.Completed == completedCli)
+                                SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
+                        }
+                        reclaimDue = 0;
                         if (WaitHandle.WaitAny(signals) == 0) return;
                     }
                     else if (!wake.WaitOne(0) && cli.TryStopIdle()) return;
                     continue;
                 }
+                reclaimDue = 0;
                 var waitSignals = recycling != null && recycling.ProcessExit != null
                     ? new[] { stop, wake, recycling.ProcessExit } : signals;
                 long time = clock.ElapsedMilliseconds;
@@ -539,6 +590,7 @@ internal unsafe sealed class PreviewRequestHost
             if (pending != null) DropPending();
             fileTarget = PreviewRequest.IsLocalTarget(selected);
             if (!fileTarget) return;
+            reclaimNeeded = true;
             bool startedEarly = false;
             // Stage only calls begin when a format actually starts a worker.
             Action<PreviewRequest> begin = recycling == null
@@ -809,6 +861,8 @@ internal unsafe sealed class PreviewRequestHost
     [DllImport("kernel32.dll")] private static extern bool UnmapViewOfFile(IntPtr view);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll")] private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+    [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr minimum, IntPtr maximum);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);

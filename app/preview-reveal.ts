@@ -1,20 +1,14 @@
-// Do not wait for animation frames while hidden: Windows may not deliver them.
-export function deferPreviewReveal(reveal: () => Promise<void>, delay = 120) {
-  let cancelled = false, layout = false, content = false;
-  let pending: Promise<void> | undefined;
+// The layout receipt normally wins. Some native surfaces only emit layout
+// after mapping; the watchdog lets those surfaces map without certifying paint.
+export function deferPreviewReveal(reveal: () => Promise<boolean>, delay = 64) {
+  let cancelled = false;
+  let pending: Promise<boolean> | undefined;
   const timer = setTimeout(() => { void start().catch(() => {}); }, delay);
 
   function start() {
     clearTimeout(timer);
-    return pending ??= Promise.resolve().then(() => {
-      if (!cancelled) return reveal();
-    });
+    return pending ??= Promise.resolve().then(() => !cancelled && reveal());
   }
-  function check() { if (layout && content) void start().catch(() => {}); }
-  function laidOut({width,height}: {width:number;height:number}) {
-    if (width > 0 && height > 0) { layout = true; check(); }
-  }
-  function contentReady() { content = true; check(); }
   function cancel() { cancelled = true; clearTimeout(timer); }
-  return {start, contentReady, laidOut, cancel};
+  return {start, cancel};
 }

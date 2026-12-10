@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-1. Download [NSH 0.8.1 for Windows x64](https://github.com/longbridge/nsh/releases/tag/v0.8.1), verify its published SHA-256 checksum, and extract the distribution containing both `bin` and `runtime`.
+1. Download [NSH 0.9.0 for Windows x64](https://github.com/longbridge/nsh/releases/tag/v0.9.0), verify its published SHA-256 checksum, and extract the distribution containing both `bin` and `runtime`.
 2. Install the Visual Studio C++ x64 Build Tools and a Windows 10 or 11 SDK (used to compile the launcher, shortcut listener, and media helper).
 
 ## Run tests and build

@@ -335,6 +335,22 @@ internal static partial class RequestTests
             Require((string)d["body"] == ascii.Substring(0,limit) &&
                 (int)ObjectAt(d,"textPaging")["chunkEnd"] == limit, "unchanged ASCII page and exact next offset");
         }
+        var clipped = "first\tline\r\n" + new string('x', PreviewEdit.ColumnLimit);
+        var overlong = clipped + "next\r\n" + ascii;
+        File.WriteAllText(path, overlong, new UTF8Encoding(false));
+        using (var r = PreviewRequest.Stage(path, root))
+        {
+            var d = ReadSessionFile(r, "request.previewreq");
+            Require((string)d["body"] == clipped && (int)ObjectAt(d, "textPaging")["chunkEnd"] == clipped.Length,
+                "ASCII head preserves CRLF and stops at the first overlong column");
+            WriteSessionFile(r, "ready", "");
+            Require(((string)Chunk(r, 1, "next")["body"]).StartsWith("next\r\n", StringComparison.Ordinal),
+                "next begins exactly where the bounded ASCII head stopped");
+        }
+        File.WriteAllText(path, overlong.Insert(clipped.Length + 50, "\u007f"), new UTF8Encoding(false));
+        using (var r = PreviewRequest.Stage(path, root))
+            Require(ReadSessionFile(r, "request.previewreq").ContainsKey("notice"),
+                "a control behind the clipped ASCII head still invalidates the sample");
         File.WriteAllText(path, ascii.Insert(limit - 1,"\u007f"),new UTF8Encoding(false));
         using (var r = PreviewRequest.Stage(path,root))
         {

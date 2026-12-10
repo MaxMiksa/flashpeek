@@ -76,6 +76,8 @@ internal sealed partial class PreviewRequest
     private static readonly Queue<Action> retirements = new Queue<Action>();
     private static Thread retirementWorker;
 
+    internal static bool HasRetirements { get { lock (retirements) return retirementWorker != null; } }
+
     internal void Retire()
     {
         retiring = true;

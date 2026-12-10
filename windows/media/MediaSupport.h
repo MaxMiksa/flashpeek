@@ -48,7 +48,40 @@ struct DecodedRaster {
     Orientation orientation = Orientation::normal;
     bool stillOnly = false;
 };
-struct PdfRaster { Size full, target; std::unique_ptr<BYTE[]> pixels; UINT pageCount; };
+
+template<class WriteRows>
+void encodeRows(IWICImagingFactory* wic, IStream* output, Size target, bool jpeg, bool alpha,
+    float jpegQuality, WriteRows write) {
+    ComPtr<IWICBitmapEncoder> encoder;
+    check(wic->CreateEncoder(jpeg ? GUID_ContainerFormatJpeg : GUID_ContainerFormatPng, nullptr, &encoder));
+    check(encoder->Initialize(output, WICBitmapEncoderNoCache));
+    ComPtr<IWICBitmapFrameEncode> frame;
+    ComPtr<IPropertyBag2> properties;
+    check(encoder->CreateNewFrame(&frame, &properties));
+    if (properties) {
+        PROPBAG2 property{};
+        wchar_t quality[] = L"ImageQuality", filter[] = L"FilterOption";
+        VARIANT value{};
+        property.pstrName = jpeg ? quality : filter;
+        if (jpeg) {
+            value.vt = VT_R4;
+            value.fltVal = jpegQuality;
+        } else {
+            value.vt = VT_UI1;
+            value.bVal = WICPngFilterNone;
+        }
+        check(properties->Write(1, &property, &value));
+    }
+    check(frame->Initialize(properties.Get()));
+    check(frame->SetSize(target.w, target.h));
+    const auto& pixelFormat = alpha ? GUID_WICPixelFormat32bppBGRA : GUID_WICPixelFormat24bppBGR;
+    auto format = pixelFormat;
+    check(frame->SetPixelFormat(&format));
+    require(format == pixelFormat);
+    write(frame.Get());
+    check(frame->Commit());
+    check(encoder->Commit());
+}
 
 struct BitmapWrite {
     ComPtr<IWICBitmap> bitmap;
@@ -113,11 +146,12 @@ HANDLE openLocalDisk(const wchar_t* path, ULONGLONG& length, bool sequential = f
 HANDLE startLimits(SIZE_T memory, DWORD milliseconds = 5000);
 void stagePlayback(const wchar_t* source, const wchar_t* output, BYTE* digest = nullptr);
 void limitMemory(HANDLE job, SIZE_T bytes);
+// bytes is the completed CreateStreamOnHGlobal result, not an input stream.
 void publish(IStream* bytes, const wchar_t* output, const std::function<void()>& beforeCommit = {});
 ComPtr<IWICBitmapSource> jpegReduced(IWICImagingFactory* wic, IWICBitmapFrameDecode* frame, Size full, Size target);
 bool extendedMode(std::wstring_view mode);
 DecodedRaster decodeExtended(IWICImagingFactory* wic, IStream* source, ULONGLONG length, std::wstring_view mode);
-void servePdf(IStream* source, const std::function<void(PdfRaster,UINT)>& consume);
-PdfRaster renderPdf(IStream* source, UINT pageNumber);
+void servePdf(IWICImagingFactory* wic, IStream* source, const wchar_t* output);
+Result renderPdf(IWICImagingFactory* wic, IStream* source, IStream* output, UINT pageNumber);
 const char* extractPdfText(IStream* source, const wchar_t* output, UINT page);
 }

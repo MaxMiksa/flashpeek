@@ -237,20 +237,21 @@ void stagePlayback(const wchar_t* source, const wchar_t* output, BYTE* digest) {
 void publish(IStream* bytes, const wchar_t* output, const std::function<void()>& beforeCommit) {
     STATSTG stat{};
     check(bytes->Stat(&stat, STATFLAG_NONAME));
-    auto left = stat.cbSize.QuadPart;
-    require(left != 0);
-    if (left > maxOutputBytes) throw Limit::Bytes;
-    seek(bytes);
+    const auto length = stat.cbSize.QuadPart;
+    require(length != 0);
+    if (length > maxOutputBytes) throw Limit::Bytes;
+    // All callers encode into an HGLOBAL stream. Publish its logical bytes
+    // directly, not another series of 16 KiB copies and syscalls.
+    HGLOBAL memory = nullptr;
+    check(GetHGlobalFromStream(bytes, &memory));
+    struct Locked {
+        HGLOBAL memory;
+        const BYTE* data;
+        ~Locked() { if (data) GlobalUnlock(memory); }
+    } locked{memory, static_cast<const BYTE*>(GlobalLock(memory))};
+    require(locked.data && GlobalSize(memory) >= length);
     const File file(createOutput(output));
-    BYTE buffer[16384];
-    while (left) {
-        const auto n = static_cast<DWORD>(std::min<ULONGLONG>(left, sizeof(buffer)));
-        readExact(bytes, buffer, n);
-        DWORD written = 0;
-        checkWin(WriteFile(file.handle, buffer, n, &written, nullptr));
-        require(written == n);
-        left -= n;
-    }
+    writeBlock(file.handle, locked.data, static_cast<DWORD>(length));
     if (beforeCommit) beforeCommit();
     commitOutput(file.handle);
 }

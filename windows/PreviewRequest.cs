@@ -396,7 +396,7 @@ internal sealed partial class PreviewRequest : IDisposable
         PreviewEdit.Version version, PreviewImages cache, Func<bool> current, Action start,
         Dictionary<string, object> data, WaitHandle[] cancellationSignals)
     {
-        long size = source.Length;
+        long size = version.Length;
         bool video = mode == "poster";
         if (!video && mode != "raw" && size > MediaWorker.SourceByteLimit) return "too-large";
         if (video && size < 12) return "media-failed";
@@ -460,9 +460,17 @@ internal sealed partial class PreviewRequest : IDisposable
         }
         else
         {
-            var bytes = new byte[(int)size];
-            if (Read(source, bytes) != bytes.Length || source.Length != size) return "invalid-image";
-            image = cache.Stage(root, kind, bytes, null);
+            if (size > 65536)
+            {
+                image = cache.StageSource(root, directory, kind, source, (int)size, current);
+                if (image == null) return "invalid-image";
+            }
+            else
+            {
+                var bytes = new byte[(int)size];
+                if (Read(source, bytes) != bytes.Length || source.Length != size) return "invalid-image";
+                image = cache.Stage(root, kind, bytes, null);
+            }
             data["imageWidth"] = data["width"];
             data["imageHeight"] = data["height"];
         }
@@ -652,7 +660,7 @@ internal sealed partial class PreviewRequest : IDisposable
     {
         if (!current()) return false;
         string temp = Path.Combine(directory, "request.tmp");
-        File.WriteAllText(temp, new JavaScriptSerializer().Serialize(data), Utf8);
+        using (var writer = new StreamWriter(temp, false, Utf8)) WritePayload(writer, data);
         if (!current()) return false;
         if (Preparing) File.Replace(temp, RequestPath, null);
         else File.Move(temp, RequestPath);
@@ -667,19 +675,53 @@ internal sealed partial class PreviewRequest : IDisposable
             using (new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete)) { }
     }
 
-    // Common read-only log pages need neither charset conversion nor line
-    // rewriting. Recognize only the exact unchanged projection; every other
-    // input still takes the strict decoder/normalizer below.
-    private static string PlainPagedHead(byte[] bytes, int count)
+    // Keep the Framework serializer's escaping and size checks, but don't
+    // flatten a multi-chunk text payload to a second large UTF-16 string.
+    private static void WritePayload(StreamWriter writer, object payload)
     {
+        var serializer = new JavaScriptSerializer();
+        var fields = payload as Dictionary<string, object>;
+        object body;
+        if (fields == null || !fields.TryGetValue("body", out body) || !(body is string) || ((string)body).Length < 16384)
+        {
+            writer.Write(serializer.Serialize(payload));
+            return;
+        }
+        var json = new StringBuilder();
+        serializer.Serialize(payload, json);
+        var buffer = new char[8192];
+        for (int at = 0; at < json.Length;)
+        {
+            int count = Math.Min(buffer.Length, json.Length - at);
+            json.CopyTo(at, buffer, 0, count);
+            writer.Write(buffer, 0, count);
+            at += count;
+        }
+    }
+
+    // ASCII paging needs no intermediate char array. As in BoundedHead,
+    // validate even the hidden suffix and preserve CR/LF byte offsets.
+    private static string PlainPagedHead(byte[] bytes, int count, out int end)
+    {
+        end = count;
         int lines = 1, column = 0;
         for (int i = 0; i < count; i++)
         {
             byte c = bytes[i];
-            if (c == 10) { if (++lines > PreviewEdit.LineLimit) return null; column = 0; }
-            else if ((c < 32 && c != 9) || c >= 127 || ++column > PreviewEdit.ColumnLimit) return null;
+            if (c == '\r' || c == '\n')
+            {
+                if (lines == PreviewEdit.LineLimit && i < end) end = i;
+                if (c == '\r' && i + 1 < count && bytes[i + 1] == '\n') ++i;
+                ++lines;
+                column = 0;
+            }
+            else
+            {
+                if ((c < 32 && c != '\t') || c >= 127) { end = count; return null; }
+                if (++column > PreviewEdit.ColumnLimit && i < end) end = i;
+            }
         }
-        return Encoding.ASCII.GetString(bytes, 0, count);
+        return Encoding.ASCII.GetString(bytes, 0, end);
     }
 
     private static bool AsciiTextByte(byte value)
@@ -761,11 +803,11 @@ internal sealed partial class PreviewRequest : IDisposable
         var page = paged ? new TextSession { Encoding = encodingName, Bom = bom, Size = size, Version = version } : null;
         int headEnd = count;
         string body = paged && bom == 0 && encoding == Utf8 && !probe
-            ? PlainPagedHead(bytes, count) : null;
+            ? PlainPagedHead(bytes, count, out headEnd) : null;
         bool lf = false, crlf = false, cr = false;
         if (body == null)
         {
-            var chars = new char[sample - bom];
+            var chars = new char[encoding == Utf8 ? sample - bom : (sample - bom) / 2];
             int length;
             try
             {
@@ -817,7 +859,14 @@ internal sealed partial class PreviewRequest : IDisposable
                         column++;
                     }
                 }
-                body = new string(chars, 0, write);
+                if (fullSvg && !truncated && size > PreviewEdit.TextLimit)
+                {
+                    using (var writer = new StreamWriter(Path.Combine(directory, "source.txt"), false, Utf8))
+                        writer.Write(chars, 0, write);
+                    data["visualSource"] = new { kind = "svg", staged = true };
+                    body = "";
+                }
+                else body = new string(chars, 0, write);
             }
         }
         if (paged)
@@ -835,16 +884,8 @@ internal sealed partial class PreviewRequest : IDisposable
         data["truncated"] = truncated;
         data["body"] = body;
         data["encoding"] = encodingName;
-        if (fullSvg && !truncated)
-        {
-            if (size > PreviewEdit.TextLimit)
-            {
-                File.WriteAllText(Path.Combine(directory, "source.txt"), (string)data["body"], Utf8);
-                data["body"] = "";
-                data["visualSource"] = new { kind = "svg", staged = true };
-            }
-            else data["visualSource"] = new { kind = "svg" };
-        } // Inert text; consumer must sanitize before rendering.
+        if (fullSvg && !truncated && size <= PreviewEdit.TextLimit)
+            data["visualSource"] = new { kind = "svg" }; // Inert text; the consumer must sanitize before rendering.
         // The caller has already pinned and validated the path used to open it.
         string reason = redirected ? "directory-link" :
             encodingName != "utf-8" ? "non-utf8" : truncated ? "truncated" :

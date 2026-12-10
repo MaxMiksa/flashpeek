@@ -82,7 +82,7 @@ export function MarkdownOutline(props: { tree: readonly OutlineRow[]; activeSect
       return next;
     });
   }
-  return <View style={{width:props.width,maxWidth:`${maxShare * 100}%`,flexShrink:0,flexDirection:"column",
+  return <View style={{width:props.width,height:"100%",maxWidth:`${maxShare * 100}%`,minHeight:0,flexShrink:0,overflow:"hidden",flexDirection:"column",
     paddingTop:props.top,borderRightWidth:props.width ? 1 : 0,borderColor:palette.line}}>
     <If when={props.open && props.tree.length > 0}>
       <List ref={list.set} each={rows()} keyExtractor={row => String(row.section)} estimatedItemSize={rowHeight}

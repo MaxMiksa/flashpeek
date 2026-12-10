@@ -145,14 +145,14 @@ internal static class MediaWorker
 
     internal static string Probe(string worker, string source, string ext, string kind, Func<bool> current,
         Dictionary<string, object> data, WaitHandle[] cancellation, out int duration, string poster, string asset = null,
-        Action started = null, bool seekCover = false)
+        Action started = null, bool seekCover = false, long? sourceLength = null)
     {
         duration = 0;
         Dictionary<string, object> result;
         string status = Run(worker, "probe-or-poster \"" + source + "\" \"" + poster + "\" --ext " + ext +
             (asset == null ? (seekCover ? " --cover" : "") : " --stage \"" + asset + "\""), "media-failed", current,
             out result, started, cancellation, asset != null ? 6500 :
-                seekCover || new FileInfo(source).Length >= 8 * 1024 * 1024 ? 4000 : 1600);
+                seekCover || (sourceLength ?? new FileInfo(source).Length) >= 8 * 1024 * 1024 ? 4000 : 1600);
         if (status != null) return status;
         object decision;
         if (kind == "video" && result.TryGetValue("poster", out decision) && Object.Equals(decision, true))

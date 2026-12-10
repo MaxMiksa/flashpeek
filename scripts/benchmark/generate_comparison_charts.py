@@ -6,27 +6,27 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = ROOT / "assets" / "charts"
 
 # Smart mode standard mapping (per AGENTS.md):
-# - Background idle memory: cold standby (tray listener only, 8.3 MB WS / 1.5 MB private)
-# - File open latency: warm prewarmed open (Explorer in foreground, 2026-12-06 v0.2.8 medians)
+# - Background idle memory: cold standby (tray listener only, 9.4 MB WS / 1.6 MB private)
+# - File open latency: warm prewarmed open (Explorer in foreground, 2026-12-08 v0.2.8 medians)
 # Order: FlashPeek (Smart) -> WinQuickLook -> QuickLook -> PowerToys Peek
-# See docs/benchmarks/windows-2026-12-06-perf-optimization.md (Sections 3 & 5.3).
+# See docs/benchmarks/windows-2026-12-08-smart-prewarm.md.
 LATENCY_ROWS = [
     # (label, FlashPeek, WinQuickLook, QuickLook, PowerToys Peek, badge)
-    ("1,400-line TS", 59, 88, 471, 851, "14× faster"),
-    ("Long Markdown", 34, 85, 496, 853, "25× faster"),
-    ("32 MiB log", 34, 564, 880, 849, "26× faster"),
-    ("12 MP PNG", 34, 132, 453, 850, "25× faster"),
-    ("4K video", 33, 113, 546, 876, "27× faster"),
+    ("1,400-line TS", 61, 88, 471, 851, "14× faster"),
+    ("Long Markdown", 35, 85, 496, 853, "25× faster"),
+    ("32 MiB log", 40, 564, 880, 849, "22× faster"),
+    ("12 MP PNG", 39, 132, 453, 850, "22× faster"),
+    ("4K video", 65, 113, 546, 876, "14× faster"),
 ]
 
 MEMORY_ROWS = [
     # (label, FlashPeek, WinQuickLook, QuickLook, PowerToys Peek, badge)
-    ("Idle (bg)", 8.3, 129.8, 115.9, 104.7, "16× less"),
-    ("1,400-line TS", 119, 212, 428, 572, "4.8× less"),
-    ("Long Markdown", 106, 415, 690, 413, "6.5× less"),
-    ("32 MiB log", 114, 497, 504, 848, "7.4× less"),
-    ("12 MP PNG", 100, 477, 517, 308, "5.2× less"),
-    ("4K video", 257, 686, 1202, 516, "4.7× less"),
+    ("Idle (bg)", 9.4, 129.8, 115.9, 104.7, "14× less"),
+    ("1,400-line TS", 118, 212, 428, 572, "4.8× less"),
+    ("Long Markdown", 107, 415, 690, 413, "6.5× less"),
+    ("32 MiB log", 113, 497, 504, 848, "7.5× less"),
+    ("12 MP PNG", 107, 477, 517, 308, "4.8× less"),
+    ("4K video", 238, 686, 1202, 516, "5.1× less"),
 ]
 
 THEMES = {
@@ -192,7 +192,7 @@ def render_svg(theme_name: str) -> str:
   {bot}
 
   <!-- Footnote -->
-  <text x="24" y="{H - 12}" font-size="10.5" fill="{t["muted"]}">Smart mode: 8.3 MB cold idle (1.5 MB private) · warm open on Explorer focus · peak WS memory</text>
+  <text x="24" y="{H - 12}" font-size="10.5" fill="{t["muted"]}">Smart mode: 9.4 MB cold idle (1.6 MB private) · warm open on Explorer focus · peak WS memory</text>
 </svg>
 '''
 

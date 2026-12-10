@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
-using System.Web.Script.Serialization;
 
 internal sealed partial class PreviewRequest
 {
@@ -264,7 +263,7 @@ internal sealed partial class PreviewRequest
         File.Delete(temp);
         using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         using (var writer = new StreamWriter(stream, Utf8))
-            writer.Write(new JavaScriptSerializer().Serialize(reply));
+            WritePayload(writer, reply);
         if (File.Exists(result)) File.Replace(temp, result, null);
         else File.Move(temp, result);
     }

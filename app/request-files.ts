@@ -40,11 +40,13 @@ export function requestChanges() {
 export async function waitForRequest(request: string, current: () => boolean) {
   const changes = requestChanges();
   try {
-    const status = await optionalStat(request);
-    if (!current() || !status || !status.isFile() || status.size !== 0) return status;
+    const [cancelled, status] = await Promise.all([requestCancelled(request), optionalStat(request)]);
+    if (!current() || cancelled) return null;
+    if (!status || !status.isFile() || status.size !== 0) return status;
     const marker = await optionalStat(join(dirname(request), "preparing"));
     if (!marker?.isFile() || marker.size !== 0) {
-      if (await requestCancelled(request) || !await optionalStat(request)) return null;
+      const [cancelled, present] = await Promise.all([requestCancelled(request), optionalStat(request)]);
+      if (cancelled || !present) return null;
       throw Error("Invalid staging marker");
     }
     // A cross-volume media probe plus bounded copy can run for up to 6.5 s.
@@ -79,11 +81,15 @@ export function saveReply(value:unknown, revision:number) {
   return status === "saved" || status === "conflict" || status === "limit" || status === "invalid" ? status : "error";
 }
 
-export async function publishReady(request:string) {
+export async function publishReady(request:string, current:() => boolean = () => true) {
   const dir = dirname(request), tmp = join(dir, "ready.tmp");
   try {
-    await writeFile(tmp, "dismiss-v1");
-    await rename(tmp, join(dir, "ready"));
+    // Prepare the atomic receipt concurrently, but never expose ready before
+    // the launcher has its presented marker. Wait for both before cleanup.
+    const outcomes = await Promise.allSettled([writeFile(join(dir, "presented"), ""), writeFile(tmp, "dismiss-v1")]);
+    for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason;
+    if (current()) await rename(tmp, join(dir, "ready"));
+    else await unlink(tmp);
   } catch (error) {
     await unlink(tmp).catch(() => {});
     throw error;

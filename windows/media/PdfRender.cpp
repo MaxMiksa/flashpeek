@@ -34,7 +34,8 @@ struct RenderDevice {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IPdfRendererNative> renderer;
-    RenderDevice() {
+    void ensure() {
+        if (renderer) return;
         check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context));
         ComPtr<IDXGIDevice> dxgi;
@@ -43,7 +44,8 @@ struct RenderDevice {
     }
 };
 
-std::unique_ptr<BYTE[]> renderPage(RenderDevice& gpu, const PdfPage& page, Size target) {
+void renderPage(RenderDevice& gpu, const PdfPage& page, Size target, IWICImagingFactory* wic, IStream* output) {
+    gpu.ensure();
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = target.w;
     desc.Height = target.h;
@@ -65,17 +67,34 @@ std::unique_ptr<BYTE[]> renderPage(RenderDevice& gpu, const PdfPage& page, Size 
     ComPtr<ID3D11Texture2D> staging;
     check(gpu.device->CreateTexture2D(&desc, nullptr, &staging));
     gpu.context->CopyResource(staging.Get(), texture.Get());
-    auto pixels = std::make_unique<BYTE[]>(target.w * target.h * 3);
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    check(gpu.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
-    for (UINT y = 0; y < target.h; ++y) {
-        const auto* src = static_cast<const BYTE*>(mapped.pData) + y * mapped.RowPitch;
-        auto* dst = pixels.get() + y * target.w * 3;
-        for (UINT x = 0; x < target.w; ++x)
-            std::copy_n(src + x * 4, 3, dst + x * 3);
-    }
-    gpu.context->Unmap(staging.Get(), 0);
-    return pixels;
+    surface.Reset();
+    texture.Reset();
+    encodeRows(wic, output, target, true, false, .90f, [&](IWICBitmapFrameEncode* frame) {
+        const UINT stride = target.w * 3;
+        constexpr UINT rows = 16; // A JPEG MCU row, at most 96 KiB of BGR.
+        const std::unique_ptr<BYTE[]> strip(new BYTE[stride * std::min(rows, target.h)]);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(gpu.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+        {
+            struct Unmap {
+                ID3D11DeviceContext* context;
+                ID3D11Texture2D* texture;
+                ~Unmap() { context->Unmap(texture, 0); }
+            } unmap{gpu.context.Get(), staging.Get()};
+            page.Close(); // Readback has synchronized with the render.
+            for (UINT top = 0; top < target.h; top += rows) {
+                const UINT count = std::min(rows, target.h - top);
+                for (UINT y = 0; y < count; ++y) {
+                    const auto* src = static_cast<const BYTE*>(mapped.pData) + (top + y) * mapped.RowPitch;
+                    auto* dst = strip.get() + y * stride;
+                    for (UINT x = 0; x < target.w; ++x)
+                        std::copy_n(src + x * 4, 3, dst + x * 3);
+                }
+                check(frame->WritePixels(count, stride, count * stride, strip.get()));
+            }
+        }
+        staging.Reset(); // Don't retain the readback through JPEG finalization.
+    });
 }
 
 PdfDocument openPdf(IStream* source) {
@@ -88,7 +107,8 @@ PdfDocument openPdf(IStream* source) {
     return PdfDocument::LoadFromStreamAsync(randomAccess(source)).get();
 }
 
-PdfRaster rasterize(const PdfDocument& doc, RenderDevice& gpu, UINT pageNumber, bool thumbnail) {
+Result rasterize(const PdfDocument& doc, RenderDevice& gpu, UINT pageNumber, bool thumbnail,
+    IWICImagingFactory* wic, IStream* output) {
     const UINT pageCount = doc.PageCount();
     require(pageNumber > 0 && pageNumber <= pageCount && pageCount <= INT_MAX);
     const auto page = doc.GetPage(pageNumber - 1);
@@ -101,25 +121,22 @@ PdfRaster rasterize(const PdfDocument& doc, RenderDevice& gpu, UINT pageNumber, 
         const double ratio = std::min({1., 176. / full.w, 208. / full.h});
         target = {std::max(1u, UINT(full.w * ratio)), std::max(1u, UINT(full.h * ratio))};
     }
-    auto pixels = renderPage(gpu, page, target);
-    page.Close();
-    return {full, target, std::move(pixels), pageCount};
+    renderPage(gpu, page, target, wic, output);
+    return {full, target, "jpg", pageCount};
 }
 }
 
-PdfRaster renderPdf(IStream* source, UINT pageNumber) try {
-    Apartment apartment;
+Result renderPdf(IWICImagingFactory* wic, IStream* source, IStream* output, UINT pageNumber) try {
     const auto doc = openPdf(source);
     RenderDevice gpu;
-    return rasterize(doc, gpu, pageNumber, false);
+    return rasterize(doc, gpu, pageNumber, false, wic, output);
 } catch (const winrt::hresult_error& error) {
     throw static_cast<HRESULT>(error.code());
 }
 
 // The host can revoke even a synchronous RenderPageToSurface by terminating this
 // dedicated process. Input is strictly numeric, never an asset name or source path.
-void servePdf(IStream* source, const std::function<void(PdfRaster,UINT)>& consume) try {
-    Apartment apartment;
+void servePdf(IWICImagingFactory* wic, IStream* source, const wchar_t* output) try {
     const auto doc = openPdf(source);
     RenderDevice gpu;
     char line[32];
@@ -136,7 +153,16 @@ void servePdf(IStream* source, const std::function<void(PdfRaster,UINT)>& consum
             number = number * 10 + digit;
         }
         require(number && (*p == '\n' || std::strcmp(p, "\r\n") == 0));
-        consume(rasterize(doc, gpu, number, command[0] == 'T'), number);
+        ComPtr<IStream> bytes;
+        check(CreateStreamOnHGlobal(nullptr, TRUE, &bytes));
+        const auto r = rasterize(doc, gpu, number, command[0] == 'T', wic, bytes.Get());
+        publish(bytes.Get(), output);
+        STATSTG stat{};
+        check(bytes->Stat(&stat, STATFLAG_NONAME));
+        std::printf("{\"width\":%u,\"height\":%u,\"imageWidth\":%u,\"imageHeight\":%u,"
+            "\"format\":\"%s\",\"pageCount\":%u,\"page\":%u,\"imageBytes\":%llu}\n",
+            r.full.w, r.full.h, r.output.w, r.output.h, r.format, r.pageCount, number, stat.cbSize.QuadPart);
+        require(!std::fflush(stdout));
     }
 } catch (const winrt::hresult_error& error) {
     throw static_cast<HRESULT>(error.code());

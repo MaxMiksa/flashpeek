@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -113,6 +113,7 @@ test("nested ready, pinned PID and large text broker replies use the staged atom
   try {
     await publishReady(request);
     assert.equal(await readFile(join(dir,"ready"),"utf8"),"dismiss-v1");
+    assert.equal(await readFile(join(dir,"presented"),"utf8"),"");
     await writePinned(request,"34568");
     assert.equal(await readFile(join(dir,"pinned"),"utf8"),"34568");
     let first = true;
@@ -136,5 +137,20 @@ test("nested ready, pinned PID and large text broker replies use the staged atom
     await writeFile(result + ".tmp",JSON.stringify({revision:7,body}));
     await rename(result + ".tmp",result);
     assert.equal(await pending,body);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+test("ready is withheld for a superseded request or failed presented write", async () => {
+  const dir = await mkdtemp(join(tmpdir(),"preview-ready-test-"));
+  const request = join(dir,"request.previewreq");
+  try {
+    await publishReady(request,() => false);
+    await assert.rejects(readFile(join(dir,"ready")));
+    await assert.rejects(readFile(join(dir,"ready.tmp")));
+    await rm(join(dir,"presented"));
+    await mkdir(join(dir,"presented"));
+    await assert.rejects(publishReady(request));
+    await assert.rejects(readFile(join(dir,"ready")));
+    await assert.rejects(readFile(join(dir,"ready.tmp")));
   } finally { await rm(dir,{recursive:true,force:true}); }
 });

@@ -116,19 +116,27 @@ internal static partial class RequestTests
     {
         string source = Path.Combine(fixture, "direct-cache.png");
         string store = Path.Combine(fixture, "direct-cache-private");
-        using (var bitmap = new System.Drawing.Bitmap(64, 48))
+        using (var bitmap = new System.Drawing.Bitmap(256, 256))
+        {
+            var random = new Random(17);
+            for (int y = 0; y < bitmap.Height; y++)
+                for (int x = 0; x < bitmap.Width; x++)
+                    bitmap.SetPixel(x, y, System.Drawing.Color.FromArgb(random.Next() | unchecked((int)0xff000000)));
             bitmap.Save(source, System.Drawing.Imaging.ImageFormat.Png);
+        }
+        var bytes = File.ReadAllBytes(source);
+        Require(bytes.Length > 65536, "fixture exercises streamed direct staging");
         using (var cache = new IsolatedDerivativeCache(store, keepDerivatives: true))
         {
             string asset;
             using (var cold = PreviewRequest.Stage(source, root, cache: cache))
                 asset = (string)ReadRequest(root)["image"];
-            Require(File.Exists(Path.Combine(root, asset)), "direct small PNG retains a validated cache entry after closing");
+            Require(File.ReadAllBytes(Path.Combine(root, asset)).SequenceEqual(bytes),
+                "streamed direct PNG retains exactly the authenticated source bytes after closing");
             Require(!Directory.Exists(store), "direct small PNG never enters the persistent cache");
             using (var hot = PreviewRequest.Stage(source, root, cache: cache, cliActions: true))
                 Require((string)ReadRequest(root)["image"] == asset, "direct small PNG is reused through the CLI lane");
             var timestamp = File.GetLastWriteTimeUtc(source);
-            var bytes = File.ReadAllBytes(source);
             bytes[0] ^= 1; // Break the magic without altering length.
             File.WriteAllBytes(source, bytes);
             File.SetLastWriteTimeUtc(source, timestamp);

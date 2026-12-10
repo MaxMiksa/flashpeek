@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <tlhelp32.h>
 #include <psapi.h>
+#include <algorithm>
 #include <functional>
 #include <cstdio>
 #include <string>
@@ -910,6 +911,8 @@ void activate(ActivationWatch& watch, const std::wstring& folder, bool alreadyRe
     watch.offer.value = INVALID_HANDLE_VALUE;
     Change changes(folder);
     const auto deadline = GetTickCount64() + 10000; // Match the broker's presentation budget.
+    ULONGLONG pollingSince = 0;
+    Handle pollTimer(nullptr);
     bool revealed = false;
     for (;;) {
         watch.refresh();
@@ -951,13 +954,31 @@ void activate(ActivationWatch& watch, const std::wstring& folder, bool alreadyRe
         }
         const auto now = GetTickCount64();
         if (now >= deadline) return;
-        const DWORD count = changes.value != INVALID_HANDLE_VALUE ? 1 : 0;
+        DWORD count = changes.value != INVALID_HANDLE_VALUE ? 1 : 0;
+        HANDLE signals[]{changes.value, nullptr};
         const auto remaining = static_cast<DWORD>(deadline - now);
         // The file marker can arrive before the window is visible. There may
         // be no second filesystem change to wake the watcher in that case.
-        const DWORD wait = (presented || preparedPid || !count) && remaining > 25 ? 25 : remaining;
-        const auto signal = MsgWaitForMultipleObjectsEx(count, &changes.value, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-        if (signal == WAIT_FAILED || (count && signal == WAIT_OBJECT_0 && !FindNextChangeNotification(changes.value)))
+        DWORD wait = remaining;
+        if (presented || preparedPid || revealed || !count) {
+            if (!pollingSince) {
+                pollingSince = now;
+                // Use a local, one-shot timer; never change the system timer resolution.
+                pollTimer.value = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_MODIFY_STATE | SYNCHRONIZE);
+            }
+            const auto fast = now - pollingSince < 60;
+            wait = (std::min)(remaining, fast ? 3ul : 12ul);
+            LARGE_INTEGER due{};
+            due.QuadPart = -static_cast<LONGLONG>(wait) * 10000;
+            if (fast && pollTimer.value && SetWaitableTimer(pollTimer.value, &due, 0, nullptr, nullptr, FALSE)) {
+                signals[count++] = pollTimer.value;
+                wait = remaining;
+            }
+        }
+        const auto signal = MsgWaitForMultipleObjectsEx(count, signals, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (signal == WAIT_FAILED || (changes.value != INVALID_HANDLE_VALUE && signal == WAIT_OBJECT_0 &&
+                !FindNextChangeNotification(changes.value)))
             return;
     }
 }

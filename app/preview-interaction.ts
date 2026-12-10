@@ -208,13 +208,14 @@ export function parseDelimited(body: string, separator: "," | "\t") {
 // never use the save/ack revision: typing in manual-save mode doesn't change it.
 export function delimitedRevision(separator: "," | "\t") {
   let revision: string | undefined, value: ReturnType<typeof parseDelimited>;
-  return (body:string) => {
+  const parse = (body:string) => {
     if (revision !== body) {
       value = parseDelimited(body, separator);
       revision = body;
     }
     return value;
   };
+  return Object.assign(parse, {clear() { revision = undefined; value = null; }});
 }
 
 export function isNewVersion(candidate: unknown, current: string): candidate is string {

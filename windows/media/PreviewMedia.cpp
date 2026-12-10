@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 #include <dwrite_3.h>
+#include <roapi.h>
 #pragma comment(lib, "dwrite.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
@@ -28,8 +29,11 @@ using namespace preview_media;
 namespace {
 constexpr ULONGLONG maxVideoRead = 48ull << 20;
 struct ComApartment {
-    ComApartment() { check(CoInitializeEx(nullptr, COINIT_MULTITHREADED)); }
-    ~ComApartment() { CoUninitialize(); }
+    const bool winrt;
+    explicit ComApartment(bool useWinrt = false) : winrt(useWinrt) {
+        check(winrt ? RoInitialize(RO_INIT_MULTITHREADED) : CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    }
+    ~ComApartment() { if (winrt) RoUninitialize(); else CoUninitialize(); }
 };
 
 // Media Foundation gets a seekable handle, not a URL it can reopen or resolve.
@@ -89,6 +93,15 @@ public:
         return result;
     }
     HRESULT STDMETHODCALLTYPE Read(void* buffer, ULONG count, ULONG* read) override {
+        return readBytes(buffer, count, read, true);
+    }
+    // Container header walks don't need the 64 KiB read-ahead intended for
+    // decoders, but still spend both of the ordinary source's read budgets.
+    HRESULT ReadSparse(void* buffer, ULONG count, ULONG* read) {
+        return readBytes(buffer, count, read, false);
+    }
+private:
+    HRESULT readBytes(void* buffer, ULONG count, ULONG* read, bool readAhead) {
         Lock guard(state->lock);
         if (read) *read = 0;
         if (!count) return S_OK;
@@ -105,7 +118,7 @@ public:
                 // the buffer. Large requests already amortize the syscall.
                 const auto start = at & ~(ULONGLONG(sizeof(s.cache)) - 1);
                 const auto length = static_cast<DWORD>(std::min<ULONGLONG>(sizeof(s.cache), s.size - start));
-                if (wanted - done >= sizeof(s.cache) || length > s.ioBudget) {
+                if (!readAhead || wanted - done >= sizeof(s.cache) || length > s.ioBudget) {
                     const auto hr = s.readAt(at, destination + done, wanted - done, n);
                     if (FAILED(hr)) return hr;
                 } else {
@@ -128,6 +141,7 @@ public:
         }
         return done == count ? S_OK : S_FALSE;
     }
+public:
     HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER* position) override {
         Lock guard(state->lock);
         if (origin > STREAM_SEEK_END) return STG_E_INVALIDFUNCTION;
@@ -267,35 +281,9 @@ ComPtr<IWICBitmapSource> jpegFast(IWICImagingFactory* wic, IWICBitmapFrameDecode
 
 void encodePixels(IWICImagingFactory* wic, IStream* output, Size target, UINT stride, BYTE* pixels,
     bool jpeg, bool alpha, float jpegQuality = .92f) {
-    ComPtr<IWICBitmapEncoder> encoder;
-    check(wic->CreateEncoder(jpeg ? GUID_ContainerFormatJpeg : GUID_ContainerFormatPng, nullptr, &encoder));
-    check(encoder->Initialize(output, WICBitmapEncoderNoCache));
-    ComPtr<IWICBitmapFrameEncode> frame;
-    ComPtr<IPropertyBag2> properties;
-    check(encoder->CreateNewFrame(&frame, &properties));
-    if (properties) {
-        PROPBAG2 property{};
-        wchar_t quality[] = L"ImageQuality", filter[] = L"FilterOption";
-        VARIANT value{};
-        property.pstrName = jpeg ? quality : filter;
-        if (jpeg) {
-            value.vt = VT_R4;
-            value.fltVal = jpegQuality;
-        } else {
-            value.vt = VT_UI1;
-            value.bVal = WICPngFilterNone;
-        }
-        check(properties->Write(1, &property, &value));
-    }
-    check(frame->Initialize(properties.Get()));
-    check(frame->SetSize(target.w, target.h));
-    const auto& pixelFormat = alpha ? GUID_WICPixelFormat32bppBGRA : GUID_WICPixelFormat24bppBGR;
-    auto format = pixelFormat;
-    check(frame->SetPixelFormat(&format));
-    require(format == pixelFormat);
-    check(frame->WritePixels(target.h, stride, stride * target.h, pixels));
-    check(frame->Commit());
-    check(encoder->Commit());
+    encodeRows(wic, output, target, jpeg, alpha, jpegQuality, [&](IWICBitmapFrameEncode* frame) {
+        check(frame->WritePixels(target.h, stride, stride * target.h, pixels));
+    });
 }
 
 Result encode(IWICImagingFactory* wic, Raster& raster, Size full, IStream* output, bool alpha,
@@ -319,7 +307,7 @@ Result encode(IWICImagingFactory* wic, Raster& raster, Size full, IStream* outpu
 void staticPng(Source* source) {
     BYTE header[33]{};
     ULONG n = 0;
-    check(source->Read(header, sizeof(header), &n));
+    check(source->ReadSparse(header, sizeof(header), &n));
     require(n == sizeof(header) && bigEndian(header) == 0x89504e47 && bigEndian(header + 4) == 0x0d0a1a0a &&
         bigEndian(header + 8) == 13 && bigEndian(header + 12) == 0x49484452);
     bounded({bigEndian(header + 16), bigEndian(header + 20)});
@@ -328,7 +316,7 @@ void staticPng(Source* source) {
         LARGE_INTEGER offset{};
         offset.QuadPart = static_cast<LONGLONG>(at);
         check(source->Seek(offset, STREAM_SEEK_SET, nullptr));
-        check(source->Read(header, 8, &n));
+        check(source->ReadSparse(header, 8, &n));
         require(n == 8);
         const UINT size = bigEndian(header), type = bigEndian(header + 4);
         require(size <= length - at - 12);
@@ -428,11 +416,6 @@ Result encodeStill(IWICImagingFactory* wic, ComPtr<IWICBitmapSource> bitmap, Siz
 #include "RawPreview.inl"
 #include "FontPreview.inl"
 
-Result encodePdf(IWICImagingFactory* wic, IStream* output, const PdfRaster& pdf) {
-    encodePixels(wic, output, pdf.target, pdf.target.w * 3, pdf.pixels.get(), true, false, .90f);
-    return {pdf.full, pdf.target, "jpg", pdf.pageCount};
-}
-
 Result image(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std::wstring_view mode, HANDLE job, UINT page) {
     if (mode == L"raw") {
         auto source = openLocal(path, 96ull << 20);
@@ -440,10 +423,7 @@ Result image(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std:
     }
     auto source = openLocal(path, maxImageBytes * 4);
     if (source->Length() > maxImageBytes) throw Limit::Bytes;
-    if (mode == L"pdf") {
-        const auto pdf = renderPdf(source.Get(), page);
-        return encodePdf(wic, output, pdf);
-    }
+    if (mode == L"pdf") return renderPdf(wic, source.Get(), output, page);
     if (extendedMode(mode)) {
         const auto decoded = decodeExtended(wic, source.Get(), source->Length(), mode);
         auto result = encodeStill(wic, decoded.bitmap, decoded.size, bounded(decoded.size), output, decoded.orientation,
@@ -646,7 +626,8 @@ ComPtr<IMFMediaType> decodedType(bool video) {
 constexpr DWORD videoStream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
 struct VideoLayout { Size original; WICRect nativeArea; UINT rotation; };
 
-VideoLayout configureVideo(IMFSourceReader* reader, bool exact, bool nv12Rejected, HANDLE frameJob) {
+VideoLayout configureVideo(IMFSourceReader* reader, bool exact, bool nv12Rejected, HANDLE frameJob,
+    bool nv12Ready = false) {
     constexpr DWORD video = videoStream;
     check(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE));
     check(reader->SetStreamSelection(video, TRUE));
@@ -661,14 +642,16 @@ VideoLayout configureVideo(IMFSourceReader* reader, bool exact, bool nv12Rejecte
     const Size original = full;
     const auto nativeArea = visibleArea(native.Get(), original);
     const UINT rotation = MFGetAttributeUINT32(native.Get(), MF_MT_VIDEO_ROTATION, 0);
-    auto outputType = decodedType(true);
-    const auto status = nv12Rejected ? MF_E_INVALIDMEDIATYPE : reader->SetCurrentMediaType(video, nullptr, outputType.Get());
-    if (FAILED(status)) {
-        if (exact) throw status;
-        // A decoder that can't negotiate the playback format may still
-        // supply packed 4:2:2 for a still, on the very same reader.
-        check(outputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_YUY2));
-        check(reader->SetCurrentMediaType(video, nullptr, outputType.Get()));
+    if (!nv12Ready) {
+        auto outputType = decodedType(true);
+        const auto status = nv12Rejected ? MF_E_INVALIDMEDIATYPE : reader->SetCurrentMediaType(video, nullptr, outputType.Get());
+        if (FAILED(status)) {
+            if (exact) throw status;
+            // A decoder that can't negotiate the playback format may still
+            // supply packed 4:2:2 for a still, on the very same reader.
+            check(outputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_YUY2));
+            check(reader->SetCurrentMediaType(video, nullptr, outputType.Get()));
+        }
     }
     ComPtr<ICodecAPI> codecApi;
     if (SUCCEEDED(reader->GetServiceForStream(video, GUID_NULL, IID_PPV_ARGS(&codecApi)))) {
@@ -723,11 +706,12 @@ Raster rasterizeVideo(IMFSourceReader* reader, IMFSample* sample, const VideoLay
             : videoRaster<false>(buffer.Get(), outputType.Get(), full, crop, target, orientation));
 }
 
-Result renderPoster(IWICImagingFactory* wic, ComPtr<IMFSourceReader>& reader, IStream* output,
+Result renderPoster(ComPtr<IMFSourceReader>& reader, IStream* output,
     FrameInfo* frame, LONGLONG editOffset, bool nv12Rejected = false, bool playbackCover = false,
     HANDLE frameJob = nullptr) {
     constexpr DWORD video = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
-    const auto layout = configureVideo(reader.Get(), frame != nullptr, nv12Rejected, frameJob);
+    // A playback cover is only requested after playable() has negotiated NV12.
+    const auto layout = configureVideo(reader.Get(), frame != nullptr, nv12Rejected, frameJob, playbackCover);
     ComPtr<IMFSample> sample;
     if (frame) sample = seekFrame(reader.Get(), video, *frame, editOffset);
     else for (int i = 0; i < 12 && !sample; ++i) {
@@ -741,12 +725,15 @@ Result renderPoster(IWICImagingFactory* wic, ComPtr<IMFSourceReader>& reader, IS
     auto raster = rasterizeVideo(reader.Get(), sample.Get(), layout, playbackCover, visible, orientation);
     sample.Reset();
     reader.Reset();
-    const auto result = encode(wic, raster, visible, output, false, orientation);
+    // The JPEG codec never needs to coexist with the full-resolution decoder.
+    ComPtr<IWICImagingFactory> wic;
+    check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
+    const auto result = encode(wic.Get(), raster, visible, output, false, orientation);
     if (frame && frame->copy) frame->raster = std::make_unique<Raster>(std::move(raster));
     return result;
 }
 
-Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std::wstring_view ext,
+Result poster(const wchar_t* path, IStream* output, std::wstring_view ext,
     FrameInfo* frame, HANDLE frameJob) {
     require(videoExtension(ext));
     auto source = openLocal(path, frame ? 128ull << 20 : maxVideoRead);
@@ -755,7 +742,7 @@ Result poster(IWICImagingFactory* wic, const wchar_t* path, IStream* output, std
     const auto mime = mediaMime(source.Get(), ext, frame ? &editOffset : nullptr);
     Foundation media;
     auto reader = sourceReader(source.Get(), ext, mime, !frame || frameJob != nullptr, false);
-    return renderPoster(wic, reader, output, frame, editOffset, false, false, frameJob);
+    return renderPoster(reader, output, frame, editOffset, false, false, frameJob);
 }
 
 DWORD be32(const BYTE* p) {
@@ -951,9 +938,7 @@ void probeOrPoster(const wchar_t* path, std::wstring_view ext, const wchar_t* ou
         require(fallback);
         ComPtr<IStream> bytes;
         check(CreateStreamOnHGlobal(nullptr, TRUE, &bytes));
-        ComPtr<IWICImagingFactory> wic;
-        check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
-        const auto result = renderPoster(wic.Get(), reader, bytes.Get(), nullptr, -1, decoderRejected);
+        const auto result = renderPoster(reader, bytes.Get(), nullptr, -1, decoderRejected);
         publish(bytes.Get(), output);
         std::printf("{\"poster\":true,\"width\":%u,\"height\":%u,\"imageWidth\":%u,\"imageHeight\":%u,\"format\":\"jpg\"}\n",
             result.full.w, result.full.h, result.output.w, result.output.h);
@@ -967,9 +952,7 @@ void probeOrPoster(const wchar_t* path, std::wstring_view ext, const wchar_t* ou
         try {
             ComPtr<IStream> bytes;
             check(CreateStreamOnHGlobal(nullptr, TRUE, &bytes));
-            ComPtr<IWICImagingFactory> wic;
-            check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
-            cover = renderPoster(wic.Get(), reader, bytes.Get(), nullptr, -1, false, true);
+            cover = renderPoster(reader, bytes.Get(), nullptr, -1, false, true);
             publish(bytes.Get(), output);
             published = true;
         } catch (HRESULT) {
@@ -1126,7 +1109,7 @@ static int runMedia(int argc, wchar_t** argv) {
             mode == L"video-frame" ? (largeFrame ? 3200 : 1100) : 5000;
         const File job(startLimits((combined || mode == L"poster" || mode == L"probe" || mode == L"video-frame" ||
             mode == L"raw" ? 256ull : 160ull) << 20, milliseconds));
-        ComApartment apartment;
+        ComApartment apartment(mode == L"pdf" || mode == L"pdf-lease");
         if (combined || mode == L"probe") {
             probeOrPoster(argv[2], combined ? posterExt : std::wstring_view(argv[3]),
                 combined ? argv[3] : nullptr, combined && argc == 8 ? argv[7] : nullptr, combined && argc == 7);
@@ -1141,18 +1124,7 @@ static int runMedia(int argc, wchar_t** argv) {
             if (source->Length() > maxImageBytes) throw Limit::Bytes;
             ComPtr<IWICImagingFactory> wic;
             check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
-            servePdf(source.Get(), [&](PdfRaster raster, UINT number) {
-                ComPtr<IStream> bytes;
-                check(CreateStreamOnHGlobal(nullptr, TRUE, &bytes));
-                const auto r = encodePdf(wic.Get(), bytes.Get(), raster);
-                publish(bytes.Get(), argv[3]);
-                STATSTG stat{};
-                check(bytes->Stat(&stat, STATFLAG_NONAME));
-                std::printf("{\"width\":%u,\"height\":%u,\"imageWidth\":%u,\"imageHeight\":%u,"
-                    "\"format\":\"%s\",\"pageCount\":%u,\"page\":%u,\"imageBytes\":%llu}\n",
-                    r.full.w, r.full.h, r.output.w, r.output.h, r.format, r.pageCount, number, stat.cbSize.QuadPart);
-                require(!std::fflush(stdout));
-            });
+            servePdf(wic.Get(), source.Get(), argv[3]);
             return 0;
         }
         if (mode == L"pdf-text") {
@@ -1165,13 +1137,13 @@ static int runMedia(int argc, wchar_t** argv) {
         ComPtr<IStream> bytes;
         check(CreateStreamOnHGlobal(nullptr, TRUE, &bytes));
         Result result{};
-        {
+        if (mode == L"poster" || mode == L"video-frame") {
+            result = poster(argv[2], bytes.Get(), posterExt, mode == L"video-frame" ? &frame : nullptr,
+                largeFrame ? job.handle : nullptr);
+        } else {
             ComPtr<IWICImagingFactory> wic;
             check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
             result = mode == L"font" ? fontPreview(wic.Get(), argv[2], bytes.Get(), font) :
-                mode == L"poster" || mode == L"video-frame" ?
-                    poster(wic.Get(), argv[2], bytes.Get(), posterExt, mode == L"video-frame" ? &frame : nullptr,
-                        largeFrame ? job.handle : nullptr) :
                 image(wic.Get(), argv[2], bytes.Get(), mode, job.handle, page);
         }
         // Codecs are released before publishing. A stopped worker cannot leave a partial file.

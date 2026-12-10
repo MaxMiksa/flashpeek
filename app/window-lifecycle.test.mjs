@@ -165,11 +165,11 @@ test("closing hides and drops the active document before publishing its terminal
   const app = await source("./App.tsx");
   const release = app.slice(app.indexOf("function releaseContent()"),app.indexOf("async function hide("));
   for (const statement of ["draft = undefined","tableRevision = undefined","resetChrome()","item.set(null)",
-    'viewBody.set("")',"chunk.set(undefined)","cancelAnimationFrame(resizeFrame)"])
+    'viewBody.set("")',"chunk.set(undefined)","cancelAnimationFrame(resizeFrame)","cancelContentFrames()","oldTable?.clear()"])
     assert.ok(release.includes(statement), statement);
   assert.match(app,/win.hide\(\);\s*if \(fullScreen\(\)\) win.setMode\("normal"\);\s*win.set\(\{level:"normal"\}\);\s*releaseContent\(\);[\s\S]*?mark\(request, action\)[\s\S]*?closing === serial\) await standby.enter/);
   assert.match(app,/ticket:\+\+serial, wake:standby.cancel\(\)[\s\S]*?if \(ticket === serial\) await load\(request, ticket, undefined, monitor, wake\)/);
-  assert.match(app,/await Promise\.all\(\[waitForRequest\([^.]*?\), wake\]\);[\s\S]*?if \(stale\(\)\) return;[\s\S]*?await readFile\(request/);
+  assert.match(app,/await waitForRequest\(request,[^]*?if \(!status\.isFile\(\)[^]*?await Promise\.all\(\[readFile\(request, "utf8"\), wake\]\);\s*if \(stale\(\)\) return;[^]*?JSON\.parse\(payload\)/);
 });
 
 test("the first rail animates from the opening frame, not a stale hidden frame", () => {

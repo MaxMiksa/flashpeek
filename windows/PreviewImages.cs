@@ -148,6 +148,40 @@ internal class PreviewImages : IDisposable
     internal Lease Stage(string root, string kind, byte[] bytes, string temp)
     { return Stage(root, kind, bytes, temp, null, 0, null, false); }
 
+    internal Lease StageSource(string root, string staging, string kind, FileStream source, int length, Func<bool> current)
+    {
+        if (length <= 0 || length > ByteLimit) throw new IOException("Invalid source image length.");
+        string temp = null;
+        using (PreviewOverview.PinParents(Path.Combine(staging, "direct.tmp")))
+        try
+        {
+            string digest;
+            using (var hash = Hasher())
+            using (var copy = NewRasterCopy(staging, out temp))
+            {
+                var buffer = new byte[Math.Min(65536, length)];
+                for (int left = length; left != 0;)
+                {
+                    if (!current()) return null;
+                    int count = source.Read(buffer, 0, Math.Min(left, buffer.Length));
+                    if (count == 0) return null;
+                    copy.Write(buffer, 0, count);
+                    hash.TransformBlock(buffer, 0, count, buffer, 0);
+                    left -= count;
+                }
+                if (source.Length != length || !current()) return null;
+                hash.TransformFinalBlock(buffer, 0, 0);
+                digest = Hex(hash.Hash);
+            }
+            // Reopen and authenticate the moved copy before leasing it.
+            var lease = Stage(root, kind, null, temp, digest, length, null,
+                String.Equals(Path.GetFullPath(root), Path.GetDirectoryName(staging), StringComparison.OrdinalIgnoreCase));
+            temp = null;
+            return lease;
+        }
+        finally { if (temp != null) DeleteDiskTemp(temp, pin: false); }
+    }
+
     private Lease Stage(string root, string kind, byte[] bytes, string temp, string verifiedDigest, int verifiedLength,
         Func<FileStream, bool> verify, bool rootPinned)
     {
@@ -446,6 +480,10 @@ internal class PreviewImages : IDisposable
         foreach (var lease in leases) if (lease != null) lease.Dispose();
     }
 
+    internal bool HasIdleWork
+    {
+        get { lock (gate) return reclaiming || Volatile.Read(ref writing) != 0; }
+    }
 
 
     // The disk backend has no live index, held handle or timer. L1 and the
@@ -891,7 +929,7 @@ internal class PreviewImages : IDisposable
                         try
                         {
                             var expected = new byte[TagBytes];
-                            using (var output = length == 0 ? null : NewDiskCopy(staging, out temp))
+                            using (var output = length == 0 ? null : NewRasterCopy(staging, out temp))
                             {
                                 if (!Transfer(input, output, signed, (int)length, current)) return false;
                                 signed.FlushFinalBlock();
@@ -931,9 +969,9 @@ internal class PreviewImages : IDisposable
         catch (Exception e) { if (!DiskError(e)) throw; return false; }
     }
 
-    private static FileStream NewDiskCopy(string staging, out string path)
+    private static FileStream NewRasterCopy(string staging, out string path)
     {
-        string candidate = Path.Combine(staging, "disk-" + Guid.NewGuid().ToString("N") + ".tmp");
+        string candidate = Path.Combine(staging, "raster-" + Guid.NewGuid().ToString("N") + ".tmp");
         var output = new FileStream(candidate, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
         path = candidate;
         return output;

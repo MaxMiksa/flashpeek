@@ -110,7 +110,7 @@ internal sealed partial class PreviewRequest
             if (!hit)
             {
                 string status = MediaWorker.Probe(worker, decoderPath, ext, kind, current, probe, cancellation, out duration,
-                    poster, split ? null : staged, started, seekCover: split && video);
+                    poster, split ? null : staged, started, seekCover: split && video, sourceLength: length);
                 if (status != null || !current()) return status ?? "media-failed";
                 if (probe.ContainsKey("poster"))
                 {
@@ -164,7 +164,7 @@ internal sealed partial class PreviewRequest
             {
                 PreviewEdit.Version stagedVersion;
                 if (!PreviewEdit.IsLocalHandle(input, staged, out stagedVersion) || stagedVersion.Links != 1 ||
-                    input.Length != length) return "media-failed";
+                    stagedVersion.Length != length) return "media-failed";
                 playbackAsset = staged;
                 playbackLease = input;
                 input = null;
@@ -243,7 +243,7 @@ internal sealed partial class PreviewRequest
         using (PreviewOverview.Pin(directory))
         using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
-            byte[] buffer = new byte[128 * 1024];
+            byte[] buffer = new byte[64 * 1024];
             int count;
             while (current() && (count = source.Read(buffer, 0, buffer.Length)) != 0)
                 output.Write(buffer, 0, count);

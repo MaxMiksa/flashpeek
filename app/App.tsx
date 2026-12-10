@@ -83,10 +83,9 @@ function requestPath(input: string) {
   return join(requestRoot, ...relative.split("/"));
 }
 
-function mark(request: string, kind: "presented" | "ready" | "failed" | DismissAction | "recycle" | "blocked",
+function mark(request: string, kind: "failed" | DismissAction | "recycle" | "blocked",
     pid = "") {
   const dir = dirname(request);
-  if (kind === "ready") return publishReady(request).catch(() => {});
   if (kind !== "recycle") return writeFile(join(dir, kind), "").catch(() => {});
   const tmp = join(dir, kind + ".tmp");
   return writeFile(tmp, pid)
@@ -248,6 +247,18 @@ function App() {
   let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
   let updateTimer: ReturnType<typeof setTimeout> | undefined;
   let resizeFrame: number | undefined;
+  const contentFrames = new Set<number>();
+  function afterContentFrame(callback:() => void) {
+    const frame = requestAnimationFrame(() => {
+      contentFrames.delete(frame);
+      callback();
+    });
+    contentFrames.add(frame);
+  }
+  function cancelContentFrames() {
+    for (const frame of contentFrames) cancelAnimationFrame(frame);
+    contentFrames.clear();
+  }
   let updateCheckedAt = -Infinity;
   let viewportHeight = 0;
   let rootView:ViewRef | undefined;
@@ -400,9 +411,10 @@ function App() {
         value => parseTextReply(value, revision, page.totalBytes, action), current);
       if (!current()) return;
       if (response.status === "ok") {
-        batch(() => { viewBody.set(response.body); chunk.set(response.paging); searchCount.set({count:0,current:0}); });
-        requestAnimationFrame(() => {
-          if (item() !== f || chunk() !== response.paging) return;
+        const paging = response.paging;
+        batch(() => { viewBody.set(response.body); chunk.set(paging); searchCount.set({count:0,current:0}); });
+        afterContentFrame(() => {
+          if (item() !== f || chunk() !== paging) return;
           if (action === "tail") sourceEditor?.run("moveDocumentEnd");
           else sourceEditor?.run("moveDocumentStart");
         });
@@ -432,7 +444,7 @@ function App() {
   function closeSearch() {
     const focus = returnFocus, active = item();
     batch(resetSearch);
-    if (focus) requestAnimationFrame(() => { if (item() === active) focus.focus(); });
+    if (focus) afterContentFrame(() => { if (item() === active) focus.focus(); });
   }
   function openSearch() {
     if (searchOpen()) searchFocus?.();
@@ -476,6 +488,14 @@ function App() {
     await preferenceWrite;
     const fallback = await legacyPin;
     return {revision, fallback, value:await readPreferences(preferencesPath, fallback).catch(() => undefined)};
+  }
+  function applyPreferences(settings:Awaited<ReturnType<typeof loadPreferences>>) {
+    if (settings.revision !== preferenceRevision) return;
+    if (settings.value) {
+      autoHide.set(!settings.value.pinHeader);
+      overviewSort.set(settings.value.overviewSort);
+    } else if (!preferencesInitialized) autoHide.set(!settings.fallback);
+    preferencesInitialized = true;
   }
   function clearHover() {
     clearTimeout(leaveTimer);
@@ -522,20 +542,25 @@ function App() {
     sourceWatch?.close();
     sourceWatch = undefined;
     sourceChange = reloadPosition = undefined;
+    childHandoff = undefined;
     markdownOpening = undefined;
     readImagePosition = readMediaPosition = readPdfPosition = undefined;
     activateSessionParts();
     clearTimeout(timer);
     clearTimeout(updateTimer);
+    cancelContentFrames();
     cancelAnimationFrame(resizeFrame);
     resizeFrame = undefined;
     openingPlacement = undefined;
+    railBase = undefined;
+    sidebar = 0;
     if (draft) clearTimeout(draft.timer);
     draft = undefined;
     sourceEditor = undefined;
     readOutlineOpen = undefined;
     readMarkdownLine = markdownLine = lastMarkdownEditorLine = undefined;
     editorBookmark = undefined;
+    const oldTable = tableRevision;
     tableRevision = undefined;
     paintedRequest = "";
     navigationReady = "";
@@ -555,11 +580,18 @@ function App() {
       chunk.set(undefined);
       chunkBusy.set(false);
       chunkChanged.set(false);
+      railWidth.set(0);
+      nestedArrowKeys.set(false);
+      keepingDraft.set(false);
+      conflictHasDraft.set(false);
+      sourceUnavailable.set(false);
+      sourceReloadFailed.set(false);
       saveStatus.set("editable");
       dismissing.set(false);
       zoom.set(100);
       pinned.set(false);
     });
+    oldTable?.clear();
   }
   async function hide(action: DismissAction = "closed") {
     const active = item();
@@ -642,7 +674,7 @@ function App() {
         sourceEditorMounted.set(true);
         sourceMode.set(true);
       });
-      requestAnimationFrame(() => {
+      afterContentFrame(() => {
         if (item() !== f || !sourceMode() || modeChange !== change) return;
         const target = sourceEditor;
         if (!target) return;
@@ -954,33 +986,38 @@ function App() {
       const [cancelled, request] = await Promise.all([requestCancelled(f.request), optionalStat(f.request)]);
       return current() && !cancelled && !!request?.isFile();
     };
-    const changes = requestChanges();
-    const visible = () => changes.close();
+    if (!current()) return false;
+    if (win.state()?.visible && !win.state()?.minimized) return live();
+    const changes = requestChanges(), visible = () => changes.close();
     try {
-      const pid = await runnerPid;
-      if (pid && await optionalStat(offer) && await live()) {
+      const [pid, offered, active] = await Promise.all([runnerPid, optionalStat(offer), live()]);
+      if (!active || !current()) return false;
+      if (pid && offered?.isFile()) {
         visibleHandoff = visible;
         await writeFile(join(folder, "focus-ready"), pid);
         // The launcher shows the prepared window, then hands off focus.
         // A cancelled/old launcher can never leave a rendered preview hidden.
         const deadline = Date.now() + 240;
-        while (current() && !win.state()?.visible && Date.now() < deadline &&
-               await optionalStat(offer)) await changes.wait(deadline);
+        let open = true;
+        while (current() && !win.state()?.visible && Date.now() < deadline && open) {
+          await changes.wait(deadline);
+          if (win.state()?.visible) break;
+          open = !!await optionalStat(offer);
+        }
+        if (!current()) return false;
+        if (win.state()?.visible && !win.state()?.minimized) return true;
+      } else {
+        win.show();
+        return true;
       }
     } catch { /* Present without taking focus if the handoff failed. */ }
     finally {
       if (visibleHandoff === visible) visibleHandoff = undefined;
       changes.close();
     }
-    if (!win.state()?.visible && await live().catch(() => false) && current() && !win.state()?.visible) win.show();
-  }
-  function previewLaidOut(f: Item, size: {width:number;height:number}) {
-    const presentation = awaitingPresentation;
-    if (presentation?.item === f && item() === f && !dismissing()) presentation.reveal.laidOut(size);
-  }
-  function previewContentReady(f: Item) {
-    const presentation = awaitingPresentation;
-    if (presentation?.item === f && item() === f && !dismissing()) presentation.reveal.contentReady();
+    if (!await live().catch(() => false) || !current()) return false;
+    if (!win.state()?.visible || win.state()?.minimized) win.show();
+    return true;
   }
   // External ShowWindow can become visible before a filesystem hint arrives.
   // Wake the already-authorized handoff; visibility is not a paint receipt.
@@ -1005,14 +1042,13 @@ function App() {
     return (async () => {
       const presentation = awaitingPresentation;
       if (presentation?.item === f) {
-        await presentation.reveal.start();
+        const shown = await presentation.reveal.start();
         if (awaitingPresentation === presentation) awaitingPresentation = undefined;
+        if (!shown) return;
       }
       if (item() !== f) return;
       if (win.state()?.focused) confirmKeyTarget();
-      await mark(f.request, "presented");
-      if (item() !== f) return;
-      await mark(f.request, "ready");
+      await publishReady(request, () => item() === f).catch(() => {});
       if (item() === f) {
         navigationReady = request;
         if (f.sourceChanges) sourceWatch = watchSourceChange(f.request, change => reconsiderSource(f,change));
@@ -1033,7 +1069,7 @@ function App() {
         awaitingPresentation = {item:notice, reveal:deferPreviewReveal(() => presentWithLauncher(notice))};
       }
       item.set(notice);
-      requestAnimationFrame(() => painted(notice));
+      if (!awaitingPresentation) afterContentFrame(() => painted(notice));
       return;
     }
     win.hide();
@@ -1119,31 +1155,33 @@ function App() {
     // receive() clears it before handing off to the next request.
     const abandon = () => { if (!stale() && !item()) arm(); };
     try {
-      const preferences = loadPreferences();
-      // Removing the previous idle marker and checking the new staged file
-      // touch independent paths. Both must finish before consuming the payload.
-      const [status] = await Promise.all([waitForRequest(request, () => ticket === serial && !recycle), wake]);
+      let settings:Awaited<ReturnType<typeof loadPreferences>> | undefined;
+      const preferences = loadPreferences().then(value => settings = value);
+      const status = await waitForRequest(request, () => ticket === serial && !recycle);
       if (stale()) return;
       if (!status) { abandon(); return; }
       if (!status.isFile() || !status.size || status.size > 1024 * 1024) throw Error("Invalid request");
-      let payload = await readFile(request, "utf8");
+      // Read only after the type/size check. Idle marker cleanup may overlap
+      // the bounded read, but must finish before this request takes ownership.
+      let [payload] = await Promise.all([readFile(request, "utf8"), wake]);
       if (stale()) return;
+      if (payload.length > 1024 * 1024) throw Error("Invalid request");
       const value = JSON.parse(payload);
       payload = "";
-      const [next, settings] = await Promise.all([previewPayload(value, request, handoff?.from.request, false,
+      const [next] = await Promise.all([previewPayload(value, request, handoff?.from.request, false,
         () => ticket === serial && !recycle, candidate => {
           const grid = candidate.body !== undefined && !candidate.textPaging && !!delimiter(candidate);
           const markdown = isMarkdown(candidate) && candidate.visualSource?.kind !== "svg" && !candidate.textPaging && !grid;
           if (grid || markdown || candidate.image || candidate.svgPreview || candidate.media ||
               candidate.overview || candidate.notebookContent) return prepareVisuals(candidate,markdown,grid);
-        }), preferences]);
+        }), preferencesInitialized ? undefined : preferences]);
       if (stale()) return;
       if (handoff && !matchesExplorerReplacement(handoff.from.explorerSelection, next.explorerSelection, handoff.direction, handoff.steps))
         throw Error("Invalid Explorer replacement");
       const sep = next.body !== undefined && !next.textPaging ? delimiter(next) : undefined;
       const markdown = isMarkdown(next) && next.visualSource?.kind !== "svg" && !next.textPaging && !sep;
       const [stopped, present] = await Promise.all([requestCancelled(request), optionalStat(request)]);
-      if (stopped || !present) { abandon(); return; }
+      if (stopped || !present?.isFile()) { abandon(); return; }
       if (stale()) return;
       if (handoff?.reload && (next.name !== handoff.from.name || next.notice || next.overview?.kind === "folder" ||
           !handoff.from.sourceChanges && (next.body === undefined || next.truncated)))
@@ -1171,6 +1209,8 @@ function App() {
         return;
       }
       clearTimeout(timer);
+      cancelContentFrames();
+      const oldTable = tableRevision;
       if (inPlace) {
         cancelAnimationFrame(resizeFrame);
         resizeFrame = undefined;
@@ -1202,7 +1242,7 @@ function App() {
       const initialTable = tableRevision?.(next.body!);
       const invalidTable = initialTable === null;
       const keepSource = inPlace && sourceMode() && (markdown && next.editable || !!sep || next.visualSource?.kind === "svg");
-      const headerPinned = settings.revision === preferenceRevision
+      const headerPinned = settings?.revision === preferenceRevision
         ? settings.value?.pinHeader ?? (!preferencesInitialized ? settings.fallback : !autoHide()) : !autoHide();
       const content = openingContent(next,headerPinned,initialTable);
       const work = preferred?.work ?? display?.visibleBounds;
@@ -1247,7 +1287,8 @@ function App() {
       if (preposition) positionWindow();
       activateSessionParts(request,next.sessionParts);
       awaitingPresentation?.reveal.cancel();
-      awaitingPresentation = deferShow ? {item:next, reveal:deferPreviewReveal(() => presentWithLauncher(next))} : undefined;
+      awaitingPresentation = deferShow ? {item:next, reveal:deferPreviewReveal(() => presentWithLauncher(next),
+        next.image || next.svgPreview || next.media?.cover ? 120 : undefined)} : undefined;
       const title = next.name + " — FlashPeek";
       // A hidden native layout callback may arrive as soon as the new body mounts.
       if (deferShow) win.set({title});
@@ -1270,13 +1311,7 @@ function App() {
         keepingDraft.set(false);
         sourceUnavailable.set(false);
         sourceReloadFailed.set(false);
-        if (settings.revision === preferenceRevision) {
-          if (settings.value) {
-            autoHide.set(!settings.value.pinHeader);
-            overviewSort.set(settings.value.overviewSort);
-          } else if (!preferencesInitialized) autoHide.set(!settings.fallback);
-          preferencesInitialized = true;
-        }
+        if (settings) applyPreferences(settings);
         railWidth.set(sidebar);
         item.set(next);
         nestedArrowKeys.set(false);
@@ -1291,6 +1326,12 @@ function App() {
         chunkRevision = 0;
         viewBody.set(next.body ?? "");
       });
+      oldTable?.clear();
+      // A slow settings read/write cannot hold a warm preview. External edits
+      // still apply to this window, unless superseded by a local edit.
+      if (!settings) void preferences.then(loaded => {
+        if (item() === next) batch(() => applyPreferences(loaded));
+      });
       if (!handoff && old && old.request !== request) {
         void syncPin(old.request, false).then(() => mark(old.request, "closed"));
         if (old.supersedes) void syncPin(old.supersedes, false).then(() => mark(old.supersedes!, "closed"));
@@ -1302,13 +1343,15 @@ function App() {
       if (!handoff && !deferShow && (!state?.visible || state.minimized)) win.show();
       // Editor-only surfaces have no image onLoad receipt. Keep the paint
       // frame and a fresh Editor per request (including undo/selection state).
-      if (!deferShow && (keepSource || (!next.image && !markdown && !next.svgPreview && !next.media?.cover))) {
-        requestAnimationFrame(() => { if (item() === next) void painted(next); });
+      if (!deferShow && (!next.image && !markdown && !next.svgPreview && !next.media?.cover) &&
+          next.body === undefined) {
+        afterContentFrame(() => { if (item() === next) void painted(next); });
       }
     } catch {
       if (stale()) return;
-      if (await requestCancelled(request).catch(() => false) ||
-          await optionalStat(request).then(info => !info, () => false)) { abandon(); return; }
+      const [cancelled, missing] = await Promise.all([requestCancelled(request).catch(() => false),
+        optionalStat(request).then(info => !info, () => false)]);
+      if (cancelled || missing) { abandon(); return; }
       if (stale()) return;
       await mark(request, "failed");
       if (ticket === serial && !item()) arm();
@@ -1451,7 +1494,7 @@ function App() {
   }
   else if (!reading) arm();
 
-  return <View ref={ref => { rootView = ref; }} focusable style={{flex:1,width:"100%",flexDirection:"column",overflow:"hidden",backgroundColor:palette.canvas}}
+  return <View ref={ref => { rootView = ref; }} focusable style={{width:"100%",height:"100%",flexDirection:"column",overflow:"hidden",backgroundColor:palette.canvas}}
     onKeyDown={event => {
       if (event.repeat || event.defaultPrevented || !event.modifiers.control || event.modifiers.alt || event.modifiers.platform) return;
       const direction = physicalZoomKey(event.code,event.key);
@@ -1569,14 +1612,12 @@ function App() {
             if (draft?.status === "conflict") conflictHasDraft.set(hasUnsavedDraft(draft));
             reconsiderSource(f);
           } : undefined}
-          onLayout={restore || !searchOnly && awaitingPresentation?.item === f ? ({bounds}) => {
-            if (!searchOnly && textMode()) {
-              if (bounds.size.width > 0 && bounds.size.height > 0) previewContentReady(f);
-              if (bounds.size.width > 0 && bounds.size.height > 0) requestAnimationFrame(() => void painted(f));
-            }
-            if (!restore || editorRestored || bounds.size.height <= 0 || searchOnly !== formattedSearch()) return;
+          onLayout={restore || !searchOnly ? ({bounds}) => {
+            if (bounds.size.width <= 0 || bounds.size.height <= 0) return;
+            if (!searchOnly && textMode()) void painted(f);
+            if (!restore || editorRestored || searchOnly !== formattedSearch()) return;
             editorRestored = true;
-            requestAnimationFrame(() => {
+            afterContentFrame(() => {
               if (item() !== f || searchOnly !== formattedSearch()) return;
               const ref = searchOnly ? searchEditor : sourceEditor;
               if (!ref) return;
@@ -1604,16 +1645,14 @@ function App() {
         onReady={() => painted(f)} onError={() => f.image ? failed(f) : painted(f)}
         onFeedback={showFeedback} onActionFocus={actionFocused.set} onZoomChange={imageZoomed.set}/>;
       const switchable = () => svgMode || !!sep && (Boolean(grid()) || Boolean(f.editable)) || markdown && Boolean(f.editable);
-      return <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",position:"relative"}}
-        onLayout={awaitingPresentation?.item === f ? ({bounds}) => {
-            previewLaidOut(f,bounds.size);
+      return <View style={{width:"100%",height:"100%",flexDirection:"column",position:"relative"}}
+        onLayout={({bounds}) => {
             if (bounds.size.width > 0 && bounds.size.height > 0 && (f.notice || f.notebookContent || f.sqlite || f.overview ||
                 f.media && !f.media.cover || svgMode && !f.svgPreview ||
                 !f.image && !f.svgPreview && !markdown && !textMode())) {
-              previewContentReady(f);
-              requestAnimationFrame(() => void painted(f));
+              void painted(f);
             }
-          } : undefined}>
+          }}>
         <View style={{position:autoHide() ? "absolute" : "relative",top:0,left:0,width:"100%",
           height:chrome.height,flexShrink:0,zIndex:2,pointerEvents:"box-none"}}>
         <PreviewChrome name={f.name} size={f.overview?.kind === "folder" ? "" : sizeLabel(f.size)} zh={f.zh}
@@ -1652,6 +1691,7 @@ function App() {
           <ChromeTextButton label={f.zh ? "下一段" : "Next"} disabled={chunkBusy() || chunkChanged() || !page().hasNext} onPress={() => void changeChunk("next")}/>
           <ChromeTextButton label={f.zh ? "尾部" : "Tail"} disabled={chunkBusy() || chunkChanged()} onPress={() => void changeChunk("tail")}/>
         </View>}</If>
+        <View style={{flex:1,minWidth:0,minHeight:0,width:"100%",flexDirection:"column",overflow:"hidden"}}>
         {f.notice ? <PreviewStatus name={f.name} size={sizeLabel(f.size)} reason={noticeReason(f.notice, f.zh)} detail={f.noticeDetail}/> :
           f.notebookContent ? <NotebookPreview book={f.notebookContent} zh={f.zh} scale={scale()} headerInset={headerInset()}/> :
           f.sqlite ? <SqlitePreview content={f.sqlite} request={f.request} zh={f.zh} scale={scale()} headerInset={headerInset()}
@@ -1727,8 +1767,11 @@ function App() {
               officeParts={f.officeParts} onOfficeBody={officeSearchBody?.set}
               openingSize={isOfficeMarkdown(f) ? openingSize : openingReadingSize} zh={f.zh} onActionFocus={actionFocused.set}
               request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides} scale={scale()}
-              onContentReady={size => { if (!formattedSearch() && size.width > 0 && size.height > 0) previewContentReady(f); }}
-              onReady={plain => { if (item() === f) plainMarkdown.set(plain); return painted(f); }}/>
+              onReady={plain => {
+                if (item() !== f || formattedSearch()) return;
+                plainMarkdown.set(plain);
+                return painted(f);
+              }}/>
           </View> : null}
           {() => !sourceMode() && !formattedSearch() && svgMode ? svg ? imageView() :
             <PreviewStatus name={f.name} size={sizeLabel(f.size)}
@@ -1752,6 +1795,7 @@ function App() {
           </View> : null}
           {() => formattedSearch() ? textEditor(true) : null}
         </>}
+        </View>
         {notice}
         {feedback() ? <PreviewNotice label={feedback()}/> : null}
       </View>;

@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 $archive = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
-$uri = 'https://github.com/longbridge/nsh/releases/download/v0.8.1/nsh-windows-x86_64.zip'
+$uri = 'https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-windows-x86_64.zip'
 Invoke-WebRequest -Uri $uri -OutFile $archive -MaximumRetryCount 3 -TimeoutSec 180
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ine '8f9f818b5fa36c576adc910689842fe241c919b59fe4fff51d45caacda79d274') {
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ine '2fded0e8d9634a81e4d9cabba297a7e1a17786664f318eb19851c873e856a8c4') {
     throw 'NSH Windows SDK checksum mismatch.'
 }
 $root = Join-Path $env:RUNNER_TEMP 'nsh-sdk'

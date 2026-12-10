@@ -31,8 +31,8 @@ https://github.com/user-attachments/assets/517e9235-564e-4878-a099-95667c4eca1e
 | 核心能力 | 为什么是 FlashPeek |
 | :--- | :--- |
 | **空格一键即启** | 在资源管理器或桌面选中任意文件/文件夹按 **`Space`** 即开；终端 CLI（`flashpeek`）与外部[宿主协议](docs/host-protocol.md)共享完全一致的预览、编辑与安全规则。 |
-| **33 ms 极致速度** | **智能模式**下，小文本、长 Markdown、32 MiB 日志、12MP 大图、PDF 与 4K 视频热打开均仅 **33–34 ms**，1,400 行 TS 代码 **59 ms**（比常见 Windows 预览工具快 **2–25 倍**）；6,000 文件大目录连切仅 **12.2 ms**，常驻 CLI 管道调用仅 **8.6 ms**。 |
-| **8.3 MB 极低内存** | **智能模式**日常以冷态静默待机，仅占 **8.3 MB 工作集 / 1.5 MB 私有**（仅原生托盘监听，零缓存文件句柄），切回资源管理器时自动无感切换为热态。 |
+| **34 ms 极致速度** | **智能模式**下，小文本、长 Markdown、PDF、12MP 大图与 32 MiB 日志热打开均仅 **34–40 ms**，1,400 行 TS 代码 **61 ms**，4K 视频 **65 ms**（比常见 Windows 预览工具快 **2–25 倍**）；6,000 文件大目录连切仅 **12.2 ms**，常驻 CLI 管道调用仅 **8.6 ms**。 |
+| **9.4 MB 极低内存** | **智能模式**日常以冷态静默待机，仅占 **9.4 MB 工作集 / 1.6 MB 私有**（仅原生托盘监听，零缓存文件句柄），切回资源管理器时自动无感切换为热态。 |
 | **全格式零依赖** | 原生内置 Markdown（离线数学公式与 Mermaid）、代码、表格、Office（`.docx`/`.xlsx`/`.pptx`）、PDF、SQLite、Jupyter Notebook、图片/RAW/SVG/字体、音视频、文件夹与压缩包 —— **无需安装 Office、WPS 或任何插件包**。 |
 | **实时编辑与安全保存** | 按 **`Ctrl+E`** 或点击正文即可就地改完就走，不必另开编辑器；文档与配置支持语法校验**自动保存**，源码支持 **`Ctrl+S`** 手动保存，并内置磁盘外部修改冲突保护。 |
 
@@ -181,19 +181,19 @@ SQLite 预览使用 Windows 内置引擎。若数据库仍依赖日志或 WAL �
 
 | 指标 / 能力 | FlashPeek v0.2.8（智能模式） | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
 | :--- | :--- | :--- | :--- | :--- |
-| **空闲内存（后台）** | **8.3 MB 工作集 / 1.5 MB 私有** | 115.9 MB | 104.7 MB（+ 宿主） | 129.8 MB |
+| **空闲内存（后台）** | **9.4 MB 工作集 / 1.6 MB 私有** | 115.9 MB | 104.7 MB（+ 宿主） | 129.8 MB |
 | **小文本打开** | **34 ms** | 475 ms | 876 ms | —* |
-| **1,400 行 TS 打开 / 内存** | **59 ms / 119 MB** | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB |
-| **长 Markdown 打开 / 内存** | **34 ms / 106 MB** | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
-| **12MP PNG 打开 / 内存** | **34 ms / 100 MB** | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
-| **32 MiB 日志打开 / 内存** | **34 ms / 114 MB** *（Head/Tail）* | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
-| **PDF 首页渲染** | **33 ms / 105 MB** | 648 ms / 505 MB | 853 ms / 508 MB | —* |
-| **4K 视频打开 / 内存** | **33 ms / 257 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
+| **1,400 行 TS 打开 / 内存** | **61 ms / 118 MB** | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB |
+| **长 Markdown 打开 / 内存** | **35 ms / 107 MB** | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
+| **12MP PNG 打开 / 内存** | **39 ms / 107 MB** | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
+| **32 MiB 日志打开 / 内存** | **40 ms / 113 MB** *（Head/Tail）* | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
+| **PDF 首页渲染** | **36 ms / 109 MB** | 648 ms / 505 MB | 853 ms / 508 MB | —* |
+| **4K 视频打开 / 内存** | **65 ms / 238 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
 | **直接编辑与保存** | **支持** *（自动保存 + `Ctrl+S`）* | 不支持 | 不支持 | 不支持 |
 | **Office 与压缩包** | **内置零依赖** | 依赖插件 / 系统组件 | 依赖系统组件 / 无 | 依赖系统组件 / 无 |
 | **触发入口** | 资源管理器、CLI、宿主协议 | 资源管理器 + 第三方管理器 | 资源管理器（`Ctrl/Shift+Space`） | 资源管理器 |
 
-<sub>FlashPeek 智能模式平时为冷态低内存待机，切回资源管理器自动切换热态打开（内存为峰值工作集）。详细数据：<a href="docs/benchmarks/windows-2026-12-06-perf-optimization.md">2026-12-06 实测</a> · <a href="docs/benchmarks/windows-2026-12-05-video-session.md">视频会话复用</a> · <a href="docs/competitor-comparison.md">竞品详细对比</a> · <a href="docs/preview-performance.md">性能策略</a>。</sub>
+<sub>FlashPeek 智能模式平时为冷态低内存待机，切回资源管理器自动切换热态打开（内存为峰值工作集）。详细数据：<a href="docs/benchmarks/windows-2026-12-08-smart-prewarm.md">2026-12-08 实测</a> · <a href="docs/benchmarks/windows-2026-12-06-perf-optimization.md">2026-12-06 实测</a> · <a href="docs/benchmarks/windows-2026-12-05-video-session.md">视频会话复用</a> · <a href="docs/competitor-comparison.md">竞品详细对比</a> · <a href="docs/preview-performance.md">性能策略</a>。</sub>
 
 ---
 
@@ -217,7 +217,7 @@ flashpeek --close                    # 关闭当前活动预览窗口
 
 ## 本地构建与开源协议
 
-本地构建仅需 [NSH 0.8.1 (Windows x64)](https://github.com/longbridge/nsh/releases/tag/v0.8.1) 与 Visual Studio C++ x64 生成工具（标准构建无需本地 Rust 环境）。完整构建、测试与数据集生成步骤见 [**docs/development.md**](docs/development.md)。
+本地构建仅需 [NSH 0.9.0 (Windows x64)](https://github.com/longbridge/nsh/releases/tag/v0.9.0) 与 Visual Studio C++ x64 生成工具（标准构建无需本地 Rust 环境）。完整构建、测试与数据集生成步骤见 [**docs/development.md**](docs/development.md)。
 
 FlashPeek 源码采用 [MIT 协议](LICENSE)开源。发行包中附带 NSH 预构建运行器（Apache-2.0）与[内置配置解析器](docs/CONFIG-PARSER-LICENSES.txt)的开源许可声明。
 

@@ -13,7 +13,6 @@
     "title": "FlashPeek",
     "titleBar": {"style":"hidden","height":44},
     "frame": "none",
-    "defaultVisible": false,
     "activate": false,
     "defaultSize": {"width":280,"height":200},
     "minSize": {"width":280,"height":200},

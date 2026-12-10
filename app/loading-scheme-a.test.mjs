@@ -22,6 +22,8 @@ test("edit validation and displayed CSV/TSV grid share only an identical body re
     const body = ["name","value"].join(separator) + "\n" + ["item","1"].join(separator);
     const validated = parse(body);
     assert.equal(parse(body),validated);
+    parse.clear();
+    assert.notEqual(parse(body),validated);
     assert.equal(parse(body + '"'),null);
     assert.deepEqual(parse(body + "2").rows,[["item","12"]]);
   }

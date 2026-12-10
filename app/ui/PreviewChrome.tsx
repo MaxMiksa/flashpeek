@@ -168,7 +168,7 @@ export function PreviewChrome(props: {
       style={{position:"absolute",top:0,left:0,right:right + actionSpace(),height:12,zIndex:2,
         pointerEvents:props.visible ? "none" : "auto"}}/>
     <View accessibilityElementsHidden={!props.visible}
-      style={{position:"absolute",top:0,left:0,right:0,height:chrome.height,zIndex:2,
+      style={{position:"absolute",top:0,left:0,right:0,height:chrome.height,overflow:"hidden",zIndex:2,
         pointerEvents:props.visible ? "box-none" : "none",
         opacity:props.visible ? 1 : 0,
         transitionProperty:"opacity",
