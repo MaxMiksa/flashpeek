@@ -167,6 +167,7 @@ void PreviewWindow::reloadDevTokens() {
     if (!dev_ || !dev_->readTokens(candidate)) return;
     const bool fontsChanged = differentTypography(tokens_, candidate);
     tokens_ = candidate;
+    markdown_.invalidateLayout();
     if (fontsChanged) {
         gfx_.clearFonts();
         text_.releaseDevice();
@@ -218,6 +219,7 @@ bool PreviewWindow::makeDeviceResources() {
 void PreviewWindow::releaseDevice() noexcept {
     frameDirty_ = true;
     text_.releaseDevice();
+    overlay_.releaseDevice();
     gfx_.reset();
 }
 
@@ -471,6 +473,7 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
 
         const auto layout = qpcNow();
         sizeLabel_ = humanSize(doc_.fileSize, doc_.zh);
+        overlay_.invalidateText();
         const std::wstring title = doc_.displayName + L" — FlashPeek";
         if (windowTitle_ != title && SetWindowTextW(window_, title.c_str())) windowTitle_ = title;
         RECT client{};
@@ -1351,7 +1354,7 @@ bool PreviewWindow::renderFrame() {
     else
         status_.draw(gfx_, palette(), doc_, sizeLabel_);
     if (overlayShown_ && headerAlpha_ > 0)
-        overlay_.draw(gfx_, palette(), viewport_.right, doc_, sizeLabel_, headerAlpha_);
+        overlay_.draw(gfx_, palette(), viewport_.right, doc_, headerAlpha_);
     if (sourceNotice_ != SourceNotice::None) {
         gfx_.fill(sourceNoticeBounds_, palette().warningSurface);
         const auto& r = sourceNoticeBounds_;
@@ -1364,7 +1367,7 @@ bool PreviewWindow::renderFrame() {
         drawLabel(gfx_, UiFont::Title, label, sourceNoticeLabel_, palette().warningFg);
     }
     const bool keyFocused = GetFocus() == window_;
-    buttons_.draw(gfx_, palette(), hover_, pressed_, keyFocused ? focus_ : Action::None, headerAlpha_);
+    buttons_.draw(gfx_, palette(), hover_, pressed_, keyFocused ? focus_ : Action::None, overlay_, headerAlpha_);
     if (overlayShown_) {
         const Action hint = keyFocused && overlay_.isAction(focus_) ? focus_ : tipShown_ ? hover_ : Action::None;
         if (overlay_.isAction(hint)) {
@@ -1480,7 +1483,6 @@ void PreviewWindow::action(Action command) {
     switch (command) {
     case Action::Previous: navigate(-1); break;
     case Action::Next: navigate(1); break;
-    case Action::Pin: overlay_.togglePin(); break;
     case Action::WindowPin:
         if (SetWindowPos(window_, windowPinned_ ? HWND_NOTOPMOST : HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) windowPinned_ = !windowPinned_;
@@ -1551,7 +1553,10 @@ void PreviewWindow::action(Action command) {
         }
         if (wasDirty && !text_.dirty()) sourceWatcher_.markSelfSave(doc_.identity);
         if (markdownSource_ && wasDirty && !text_.dirty()) markdownStale_ = true;
-        if (doc_.fileSize != oldSize) sizeLabel_ = humanSize(doc_.fileSize, doc_.zh);
+        if (doc_.fileSize != oldSize) {
+            sizeLabel_ = humanSize(doc_.fileSize, doc_.zh);
+            overlay_.invalidateText();
+        }
         break;
     }
     case Action::Discard:
@@ -1623,6 +1628,13 @@ bool PreviewWindow::key(WPARAM keyCode, LPARAM detail, bool system) {
         if (!repeated(detail)) action(Action::WindowPin);
         return true;
     }
+    if (ctrl && shift && keyCode == 'B') {
+        if (!repeated(detail)) {
+            overlay_.toggleAutoHide();
+            redraw();
+        }
+        return true;
+    }
     if (ctrl && doc_.kind == PreviewKind::Pdf) {
         if (keyCode == 'C') { if (!repeated(detail)) copyPdfPage(); return true; }
         if (keyCode == 'A' && pdf_.selectAllText()) { redraw(); return true; }
@@ -1688,7 +1700,7 @@ bool PreviewWindow::key(WPARAM keyCode, LPARAM detail, bool system) {
     }
     if (keyCode == VK_TAB && !ctrl) {
         if (!overlayShown_) {
-            focus_ = Action::Pin;
+            focus_ = Action::WindowPin;
             arrange();
             focus_ = Action::None;
         }

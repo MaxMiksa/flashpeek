@@ -64,6 +64,7 @@ struct TypographyTokens {
     float markdownH4Size;
     float markdownH5Size;
     float markdownH6Size;
+    float markdownBadgeSize;
     float markdownInlineCodeSize;
     float markdownFormulaSize;
     float markdownSmallFormulaSize;
@@ -114,6 +115,9 @@ struct MetricTokens {
     float topBarControlsInset;
     float outlineRailWidth;
     float outlineRailMinWidth;
+    float outlineRowHeight;
+    float markdownPadX;
+    float markdownMaxWidth;
     float pdfThumbRailWidth;
     float pdfThumbRailMinWidth;
     float pillHeight;
@@ -215,14 +219,15 @@ inline constexpr TypographyTokens typography{
     .textSize = 15.0f,
     .textLineHeightScale = 1.4f,
     .pdfLineHeight = 2E+01f,
-    .markdownBodySize = 16.0f,
-    .markdownCodeSize = 14.0f,
-    .markdownH1Size = 38.0f,
-    .markdownH2Size = 24.0f,
-    .markdownH3Size = 19.0f,
-    .markdownH4Size = 17.0f,
-    .markdownH5Size = 16.0f,
-    .markdownH6Size = 15.0f,
+    .markdownBodySize = 14.0f,
+    .markdownCodeSize = 13.0f,
+    .markdownH1Size = 26.0f,
+    .markdownH2Size = 19.0f,
+    .markdownH3Size = 15.5f,
+    .markdownH4Size = 15.0f,
+    .markdownH5Size = 14.0f,
+    .markdownH6Size = 13.0f,
+    .markdownBadgeSize = 12.0f,
     .markdownInlineCodeSize = 13.0f,
     .markdownFormulaSize = 21.0f,
     .markdownSmallFormulaSize = 12.0f,
@@ -247,7 +252,7 @@ inline constexpr RadiusTokens radius{
     .lg = 8.0f,
     .xl = 1E+01f,
     .xxl = 14.0f,
-    .pill = 21.0f,
+    .pill = 19.0f,
 };
 
 inline constexpr ElevationTokens elevation{
@@ -268,16 +273,19 @@ inline constexpr ElevationTokens elevation{
 };
 
 inline constexpr MetricTokens metrics{
-    .topBarHeight = 48.0f,
+    .topBarHeight = 44.0f,
     .topBarPadX = 12.0f,
     .topBarControlsInset = 9.0f,
-    .outlineRailWidth = 2.1E+02f,
+    .outlineRailWidth = 228.0f,
     .outlineRailMinWidth = 1.4E+02f,
-    .pdfThumbRailWidth = 132.0f,
+    .outlineRowHeight = 28.0f,
+    .markdownPadX = 32.0f,
+    .markdownMaxWidth = 8.8E+02f,
+    .pdfThumbRailWidth = 144.0f,
     .pdfThumbRailMinWidth = 82.0f,
-    .pillHeight = 42.0f,
-    .pillPadX = 1E+01f,
-    .pillGap = 2.0f,
+    .pillHeight = 38.0f,
+    .pillPadX = 14.0f,
+    .pillGap = 6.0f,
     .pillBottomMargin = 18.0f,
     .mediaTimelineHeight = 22.0f,
     .scrollbarWidth = 6.0f,
@@ -352,6 +360,7 @@ inline constexpr TokenField<TypographyTokens, float> TypographyTokensFields[]{
     {"markdownH4Size", &TypographyTokens::markdownH4Size},
     {"markdownH5Size", &TypographyTokens::markdownH5Size},
     {"markdownH6Size", &TypographyTokens::markdownH6Size},
+    {"markdownBadgeSize", &TypographyTokens::markdownBadgeSize},
     {"markdownInlineCodeSize", &TypographyTokens::markdownInlineCodeSize},
     {"markdownFormulaSize", &TypographyTokens::markdownFormulaSize},
     {"markdownSmallFormulaSize", &TypographyTokens::markdownSmallFormulaSize},
@@ -402,6 +411,9 @@ inline constexpr TokenField<MetricTokens, float> MetricTokensFields[]{
     {"topBarControlsInset", &MetricTokens::topBarControlsInset},
     {"outlineRailWidth", &MetricTokens::outlineRailWidth},
     {"outlineRailMinWidth", &MetricTokens::outlineRailMinWidth},
+    {"outlineRowHeight", &MetricTokens::outlineRowHeight},
+    {"markdownPadX", &MetricTokens::markdownPadX},
+    {"markdownMaxWidth", &MetricTokens::markdownMaxWidth},
     {"pdfThumbRailWidth", &MetricTokens::pdfThumbRailWidth},
     {"pdfThumbRailMinWidth", &MetricTokens::pdfThumbRailMinWidth},
     {"pillHeight", &MetricTokens::pillHeight},

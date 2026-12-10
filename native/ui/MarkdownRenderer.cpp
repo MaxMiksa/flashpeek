@@ -12,10 +12,10 @@ using Kind = MarkdownBlockKind;
 using View = std::wstring_view;
 constexpr UINT proseFlags = DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
 constexpr UINT labelFlags = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | DT_VCENTER;
-constexpr float railRow = 31, railHeader = 47, railIndent = 16;
+constexpr float railHeader = 42, railIndent = 14;
 constexpr size_t noIndex = std::numeric_limits<size_t>::max();
 constexpr size_t bodyFont = 0, codeFont = 1, boldFont = 2, italicFont = 9,
-    linkFont = 10, inlineFont = 11, mathFont = 12, mathSmall = 13, codeMeta = 14;
+    linkFont = 10, inlineFont = 11, mathFont = 12, mathSmall = 13, codeMeta = 14, badgeFont = 15;
 
 int write(D2DContext& gfx, View text, D2D1_RECT_F bounds, UINT flags = proseFlags) {
     if (text.empty() || bounds.right <= bounds.left) return 0;
@@ -36,6 +36,15 @@ void roundedCard(D2DContext& gfx, D2D1_RECT_F bounds, float radius, D2D1_COLOR_F
     // shared rounded primitive gives them AA without a multi-pass shadow.
     gfx.rounded(bounds, radius, &fill, &edge);
 }
+void cardHeader(D2DContext& gfx, D2D1_RECT_F card, float bottom, float radius, D2D1_COLOR_F color) {
+    const float px = gfx.pixelDip();
+    bottom = std::min(bottom, card.bottom - px);
+    const float arc = std::max(0.0f, radius - px);
+    if (bottom <= card.top + px || card.right <= card.left + 2 * px) return;
+    DcClip clip(gfx.dc(), gfx.pixels({card.left, card.top, card.right, bottom}));
+    // Extend the rounded fill below the clip; only the frame's top corners round.
+    gfx.rounded({card.left + px, card.top + px, card.right - px, bottom + arc}, arc, &color);
+}
 bool codeCard(Kind kind) { return kind == Kind::CodeBlock || kind == Kind::Mermaid; }
 size_t fontIndex(const MarkdownBlock& block) {
     if (block.kind == Kind::Heading) return static_cast<size_t>(2 + std::clamp(block.level, 1, 6));
@@ -52,8 +61,9 @@ float gap(const MarkdownBlock& block, float zoom) {
     if (block.kind == Kind::ListItem) return 3 * zoom;
     return (block.kind == Kind::Paragraph ? 12 : 10) * zoom;
 }
-void line(D2DContext& gfx, D2D1_POINT_2F from, D2D1_POINT_2F to, D2D1_COLOR_F color, bool dotted = false) {
-    const auto pen = dotted ? CreatePen(PS_DOT, 1, rgb(color)) : nullptr;
+void line(D2DContext& gfx, D2D1_POINT_2F from, D2D1_POINT_2F to, D2D1_COLOR_F color, bool dotted = false,
+          int thickness = 1) {
+    const auto pen = dotted || thickness > 1 ? CreatePen(dotted ? PS_DOT : PS_SOLID, thickness, rgb(color)) : nullptr;
     const auto old = SelectObject(gfx.dc(), pen ? pen : GetStockObject(DC_PEN));
     if (!pen) SetDCPenColor(gfx.dc(), rgb(color));
     MoveToEx(gfx.dc(), gfx.px(from.x), gfx.px(from.y), nullptr);
@@ -152,8 +162,18 @@ MarkdownRenderer::RichText MarkdownRenderer::parseInline(std::wstring& text) {
                         }
                     }
                     if (end > start && close < tail.size() && tail[close] == L')') {
-                        if (badge) append(tail.substr(start, end - start), Badge);
-                        else self(self, tail.substr(start, end - start), Link, depth + 1);
+                        const auto label = tail.substr(start, end - start);
+                        if (badge && label.find(L'\\') != label.npos) {
+                            std::wstring literal;
+                            literal.reserve(label.size());
+                            for (size_t n = 0; n < label.size(); ++n) {
+                                if (label[n] == L'\\' && n + 1 < label.size() &&
+                                    View(L"\\[]").find(label[n + 1]) != label.npos) ++n;
+                                literal += label[n];
+                            }
+                            append(literal, Badge);
+                        } else if (badge) append(label, Badge);
+                        else self(self, label, Link, depth + 1);
                         i += close + 1;
                         continue;
                     }
@@ -218,7 +238,7 @@ void MarkdownRenderer::reset() noexcept {
     anchor_.reset();
     anchorInset_ = 0;
     width_ = dpiScale_ = scroll_ = outlineScroll_ = total_ = layoutZoom_ = 0;
-    article_ = rail_ = {};
+    article_ = rail_ = articleTrack_ = {};
     zoom_ = 1;
     outline_ = partial_ = false;
 }
@@ -323,7 +343,7 @@ void MarkdownRenderer::clampOutline() noexcept {
     const auto body = outlineBody();
     const float visible = std::max(0.0f, body.bottom - body.top);
     outlineScroll_ = std::clamp(outlineScroll_, 0.0f,
-        std::max(0.0f, static_cast<float>(outlineRows_.size()) * railRow - visible));
+        std::max(0.0f, static_cast<float>(outlineRows_.size()) * std::max(1.0f, tokens_.metrics.outlineRowHeight) - visible));
 }
 void MarkdownRenderer::outlineRows() {
     outlineRows_.clear();
@@ -355,13 +375,13 @@ void MarkdownRenderer::ensureFonts(D2DContext& gfx) {
     const float sizes[] = {t.markdownBodySize, t.markdownCodeSize, t.markdownBodySize,
         t.markdownH1Size, t.markdownH2Size, t.markdownH3Size, t.markdownH4Size, t.markdownH5Size, t.markdownH6Size,
         t.markdownBodySize, t.markdownBodySize, t.markdownInlineCodeSize, t.markdownFormulaSize,
-        t.markdownBodySize, t.markdownSmallFormulaSize};
+        t.markdownSmallFormulaSize, t.uiMetaSize, t.markdownBadgeSize};
     DcClip state(gfx.dc(), gfx.pixels(article_));
     for (size_t i = 0; i < fonts_.size(); ++i) {
         const auto* family = i == codeFont || i == inlineFont ? L"Consolas" :
             i == mathFont || i == mathSmall ? L"Cambria Math" : L"Segoe UI";
         fonts_[i] = CreateFontW(-std::max(1, gfx.px(sizes[i] * zoom_)), 0, 0, 0,
-            i >= 2 && i <= 8 ? (i <= 4 ? FW_BOLD : FW_SEMIBOLD) : FW_NORMAL,
+            i >= 2 && i <= 8 ? (i <= 3 ? FW_BOLD : FW_SEMIBOLD) : FW_NORMAL,
             i == italicFont, i == linkFont, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
             CLEARTYPE_QUALITY, DEFAULT_PITCH, family);
         gfx.selectFont(fonts_[i]);
@@ -384,12 +404,18 @@ void MarkdownRenderer::arrange(D2DContext& gfx, D2D1_RECT_F viewport) {
         return splitRail(body, railWidth, gfx.dpi());
     });
     rail_ = panes.rail;
-    const float margin = std::clamp(available * .026f, 12.0f, 29.0f);
-    const float x = panes.main.left + margin;
-    const float right = std::max(x + 1.0f, panes.main.right - margin - tokens_.metrics.scrollbarHotWidth);
-    article_ = {x, top + 10, right, std::max(top + 10, viewport.bottom - (partial_ ? 28 : 14))};
+    const float paneWidth = std::max(0.0f, panes.main.right - panes.main.left);
+    const float margin = std::min(tokens_.metrics.markdownPadX, paneWidth * .15f);
+    const float width = std::max(1.0f, std::min(tokens_.metrics.markdownMaxWidth, paneWidth - 2 * margin));
+    const float x = panes.main.left + std::max(margin, (paneWidth - width) * .5f);
+    const float contentTop = top + tokens_.spacing.md;
+    const float bottom = std::max(contentTop, viewport.bottom - (partial_ ? 28 : 14));
+    const float trackRight = panes.main.right - tokens_.spacing.xs;
+    article_ = {x, contentTop, x + width, bottom};
+    articleTrack_ = {std::max(article_.right, trackRight - tokens_.metrics.scrollbarHotWidth),
+        contentTop, trackRight, bottom};
     ensureFonts(gfx);
-    if (width_ != right - x || dpiScale_ != gfx.pixelDip() || layoutZoom_ != zoom_) reflow(gfx);
+    if (width_ != article_.right - article_.left || dpiScale_ != gfx.pixelDip() || layoutZoom_ != zoom_) reflow(gfx);
     scroll(0);
     clampOutline();
 }
@@ -411,6 +437,7 @@ float MarkdownRenderer::measureRich(D2DContext& gfx, View text, RichText& rich, 
     const float step = static_cast<float>(lineHeights_[font]) * dpiScale_ + tokens_.typography.markdownLineGap * zoom_;
     const auto fontFor = [font](Style style) {
         if (style == InlineCode) return inlineFont;
+        if (style == Badge) return badgeFont;
         if (style == Strong && font == bodyFont) return boldFont;
         if (style == Emphasis && font == bodyFont) return italicFont;
         if (style == Link && font == bodyFont) return linkFont;
@@ -420,7 +447,8 @@ float MarkdownRenderer::measureRich(D2DContext& gfx, View text, RichText& rich, 
         if (start == end) return;
         gfx.selectFont(fonts_[fontFor(style)]);
         const bool chip = style == InlineCode || style == Badge;
-        const float pad = chip ? 5 * zoom_ : 0;
+        const float pad = (style == Badge ? tokens_.spacing.sm : chip ? tokens_.spacing.xs : 0) * zoom_;
+        const float trailing = style == Badge ? tokens_.spacing.xs * zoom_ : 0;
         const auto content = text.substr(start, end - start);
         if (!chip && content.size() <= 512 && content.find_first_of(L"\n\t") == text.npos &&
             !(x == 0 && y > 0 && content.front() == L' ')) {
@@ -466,7 +494,7 @@ float MarkdownRenderer::measureRich(D2DContext& gfx, View text, RichText& rich, 
                 last->length += static_cast<uint32_t>(count);
                 last->width += w;
             } else rich.runs.push_back({static_cast<uint32_t>(start), static_cast<uint32_t>(count), x, y, w, style});
-            x += w;
+            x += w + trailing;
             start += count;
         }
     };
@@ -507,13 +535,15 @@ void MarkdownRenderer::paintRich(D2DContext& gfx, const ThemePalette& p, View te
         }
         const auto content = text.substr(run.start, run.length);
         if (run.style == InlineCode || run.style == Badge) {
-            const float radius = run.style == Badge ? step * .5f : 4 * zoom_;
-            const auto ink = run.style == Badge ? blend(p.codePanel, p.accent, .08f) : p.inlineCode;
-            const auto edge = run.style == Badge ? p.codeBorder : ink;
+            const bool badge = run.style == Badge;
+            const float radius = badge ? step * .5f : tokens_.radius.xs * zoom_;
+            const float pad = (badge ? tokens_.spacing.sm : tokens_.spacing.xs) * zoom_;
+            const auto ink = badge ? blend(p.codePanel, p.accent, .08f) : p.inlineCode;
+            const auto edge = badge ? p.codeBorder : ink;
             roundedCard(gfx, {x, y + 1, x + run.width, y + step - 1}, radius, ink, edge);
-            gfx.selectFont(fonts_[run.style == Badge ? font : inlineFont]);
-            SetTextColor(gfx.dc(), rgb(color));
-            write(gfx, content, {x + 5 * zoom_, y, x + run.width - 4 * zoom_, y + step}, labelFlags);
+            gfx.selectFont(fonts_[badge ? badgeFont : inlineFont]);
+            SetTextColor(gfx.dc(), rgb(badge ? p.link : color));
+            write(gfx, content, {x + pad, y, x + run.width - pad, y + step}, labelFlags);
         } else {
             gfx.selectFont(fonts_[family]);
             const auto clip = gfx.pixels({x, y, bounds.right, y + step});
@@ -806,13 +836,16 @@ void MarkdownRenderer::reflow(D2DContext& gfx) {
         const auto& block = model_.blocks[i];
         auto& box = layout_[i];
         auto* item = decor_[i].get();
+        if (i && block.kind == Kind::Heading && model_.blocks[i - 1].kind != Kind::Heading)
+            top += (block.level <= 2 ? tokens_.spacing.sm : tokens_.spacing.xs) * zoom_;
         box.top = top;
         float height = 0;
         if (block.kind == Kind::ThematicBreak) {
             height = 5 * zoom_;
         } else if (block.kind == Kind::Table && !block.tableHeaders.empty()) {
             const size_t cols = block.tableHeaders.size();
-            box.widths.assign(cols, 64 * zoom_);
+            const float minColumn = 88 * zoom_, padX = tokens_.spacing.md * zoom_;
+            box.widths.assign(cols, minColumn);
             const auto probe = [&](const auto& row, size_t family) {
                 for (size_t c = 0; c < cols && c < row.size(); ++c) {
                     const auto text = View(row[c]).substr(0, 128);
@@ -822,7 +855,7 @@ void MarkdownRenderer::reflow(D2DContext& gfx) {
                         linePixels += ch >= 32 && ch <= 126 ? widths[family][ch - 32] : gfx.px(16 * zoom_);
                     }
                     box.widths[c] = std::max(box.widths[c], std::min(345 * zoom_,
-                        static_cast<float>(std::max(pixels, linePixels)) * dpiScale_ + 25 * zoom_));
+                        static_cast<float>(std::max(pixels, linePixels)) * dpiScale_ + 2 * padX));
                 }
             };
             probe(block.tableHeaders, boldFont);
@@ -832,15 +865,19 @@ void MarkdownRenderer::reflow(D2DContext& gfx) {
                 const float remaining = width_ - box.tableWidth;
                 for (auto& column : box.widths) column += remaining * column / box.tableWidth;
                 box.tableWidth = width_;
+            } else if (const float minimum = minColumn * static_cast<float>(cols); minimum < width_) {
+                const float share = (width_ - minimum) / (box.tableWidth - minimum);
+                for (auto& column : box.widths) column = std::lerp(minColumn, column, share);
+                box.tableWidth = width_;
             }
             box.rowTops.assign(1, 0);
             const auto measureRow = [&](const auto& row, size_t rowIndex, size_t family) {
                 float h = 17 * zoom_;
                 for (size_t c = 0; c < cols && c < row.size(); ++c) {
                     auto* rich = item ? &item->cells[rowIndex * cols + c] : nullptr;
-                    h = std::max(h, measureText(row[c], rich, box.widths[c] - 22 * zoom_, family));
+                    h = std::max(h, measureText(row[c], rich, std::max(1.0f, box.widths[c] - 2 * padX), family));
                 }
-                box.rowTops.push_back(box.rowTops.back() + h + 8 * zoom_);
+                box.rowTops.push_back(box.rowTops.back() + h + 2 * tokens_.spacing.xs * zoom_);
             };
             measureRow(block.tableHeaders, 0, boldFont);
             for (size_t row = 0; row < block.tableRows.size(); ++row) measureRow(block.tableRows[row], row + 1, bodyFont);
@@ -864,8 +901,8 @@ void MarkdownRenderer::reflow(D2DContext& gfx) {
                     static_cast<float>(std::max(1, widths[codeFont][0])) * dpiScale_ + 14 * zoom_;
                 box.codeScroll = std::clamp(box.codeScroll, 0.0f,
                     std::max(0.0f, box.codeWidth - width_ + box.codeGutter));
-                height = (34 * zoom_) + row * static_cast<float>(item->lines.size()) +
-                    (box.codeWidth > width_ - box.codeGutter ? 15 : 10) * zoom_;
+                height = (30 + 2 * tokens_.spacing.sm) * zoom_ + row * static_cast<float>(item->lines.size()) +
+                    (box.codeWidth > width_ - box.codeGutter ? 5 * zoom_ : 0);
             }
         } else if (block.kind == Kind::Math) {
             const auto fraction = fractionOf(block.text);
@@ -885,32 +922,35 @@ void MarkdownRenderer::reflow(D2DContext& gfx) {
     if (!layout_.empty()) scroll_ = std::max(0.0f, layout_[std::min(anchor, layout_.size() - 1)].top + intra);
 }
 D2D1_RECT_F MarkdownRenderer::copyButton(D2D1_RECT_F card) const noexcept {
-    return {card.right - 32 * zoom_, card.top + 4 * zoom_, card.right - 7 * zoom_, card.top + 28 * zoom_};
+    return {card.right - 32 * zoom_, card.top + 3 * zoom_, card.right - 6 * zoom_, card.top + 27 * zoom_};
 }
 void MarkdownRenderer::paintCode(D2DContext& gfx, const ThemePalette& p, const MarkdownBlock& block, const Decor& d,
                                  const BlockLayout& box, D2D1_RECT_F card, D2D1_POINT_2F pointer, bool zh, size_t index) {
     const float z = zoom_;
-    roundedCard(gfx, card, 8 * z, p.codePanel, p.codeBorder);
-    const auto header = blend(p.codePanel, p.accent, .038f);
-    const float cap = card.top + 31 * z;
-    roundedCard(gfx, {card.left + 1, card.top + 1, card.right - 1, cap}, 7 * z, header, header);
-    gfx.fill({card.left + 1, cap - 7 * z, card.right - 1, cap}, header);
-    gfx.fill({card.left + 1, cap, card.right - 1, cap + gfx.pixelDip()}, p.codeBorder);
+    const float radius = tokens_.radius.lg * z, px = gfx.pixelDip();
+    roundedCard(gfx, card, radius, p.codePanel, p.codeBorder);
+    const float cap = card.top + 30 * z;
+    cardHeader(gfx, card, cap, radius, blend(p.codePanel, p.foreground, .032f));
+    gfx.fill({card.left + px, cap - px, card.right - px, cap}, p.codeBorder);
     const auto button = copyButton(card);
     if (cap >= article_.top) {
         View lang = block.lang;
         if (block.kind == Kind::Mermaid) lang = zh ? L"Mermaid · 无法绘制，显示源文" : L"Mermaid · diagram unavailable, showing source";
         else if (lang.empty()) lang = zh ? L"代码" : L"Code";
         else if (lang == L"powershell" || lang == L"ps1") lang = L"PowerShell";
-        drawLabel(gfx, UiFont::Meta, lang, {card.left + 12 * z, card.top, button.left - 4, cap}, p.foreground);
+        else if (lang == L"typescript" || lang == L"ts") lang = L"TypeScript";
+        else if (lang == L"javascript" || lang == L"js") lang = L"JavaScript";
+        else if (lang == L"python" || lang == L"py") lang = L"Python";
+        drawLabel(gfx, UiFont::Meta, lang, {card.left + tokens_.spacing.md * z, card.top, button.left - 4, cap},
+                  p.secondaryForeground);
         const bool hovered = contains(button, pointer);
         const bool copied = index == copiedBlock_ && copiedUntil_ > GetTickCount64();
-        if (hovered) roundedCard(gfx, button, 5 * z, p.pill, p.pillEdge);
-        drawLabel(gfx, UiFont::Icon, copied ? L"\uE73E" : L"\uE8C8", button,
-                  copied ? p.accent : p.secondaryForeground, true);
+        if (hovered) gfx.rounded(button, tokens_.radius.md * z, &p.hover);
+        drawIconLabel(gfx, copied ? L"\uE73E" : L"\uE8C8", copied ? L"✓" : L"▢", button,
+                      copied ? p.accent : p.secondaryForeground);
     }
 
-    const float top = card.top + 36 * z;
+    const float top = cap + tokens_.spacing.sm * z;
     const float rowHeight = static_cast<float>(lineHeights_[codeFont]) * dpiScale_ + tokens_.typography.markdownLineGap * z;
     const float bodyLeft = card.left + box.codeGutter;
     const float firstVisible = std::max(0.0f, article_.top - top);
@@ -918,8 +958,6 @@ void MarkdownRenderer::paintCode(D2DContext& gfx, const ThemePalette& p, const M
     const float bottom = std::min(card.bottom - 4 * z, article_.bottom);
     const float codeRight = card.right - 6 * z;
     const auto clip = gfx.pixels({bodyLeft, top, codeRight, bottom});
-    const auto tint = blend(p.codePanel, p.secondaryForeground, .025f);
-    gfx.fill({card.left + 1, cap + 1, bodyLeft - 5 * z, card.bottom - 5 * z}, tint);
     const D2D1_COLOR_F colors[]{p.foreground, p.synKeyword, p.synString, p.synComment, p.synNumber, p.synType};
     gfx.selectFont(fonts_[codeFont]);
     const float glyph = std::max(gfx.pixelDip(), textWidth(gfx, L" "));
@@ -991,8 +1029,7 @@ void MarkdownRenderer::paintCode(D2DContext& gfx, const ThemePalette& p, const M
 }
 
 D2D1_RECT_F MarkdownRenderer::scrollbar() const noexcept {
-    const float x = article_.right + 10;
-    return {x, article_.top + 1, x + tokens_.metrics.scrollbarHotWidth, article_.bottom};
+    return articleTrack_;
 }
 
 void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDocument& doc, D2D1_POINT_2F pointer) {
@@ -1052,10 +1089,10 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
                 const float tableRight = std::min(r, x + box.tableWidth);
                 const float header = box.rowTops[1];
                 const auto panel = blend(p.background, p.codePanel, .25f);
-                const auto headerColor = blend(p.codePanel, p.accent, .042f);
-                roundedCard(gfx, {x, y, tableRight, bottom}, 8 * z, panel, p.codeBorder);
-                roundedCard(gfx, {x + 1, y + 1, tableRight - 1, y + header}, 7 * z, headerColor, headerColor);
-                gfx.fill({x + 1, y + header - 7 * z, tableRight - 1, y + header}, headerColor);
+                const float radius = tokens_.radius.lg * z, px = gfx.pixelDip();
+                const D2D1_RECT_F card{x, y, tableRight, bottom};
+                roundedCard(gfx, card, radius, panel, p.codeBorder);
+                cardHeader(gfx, card, y + header, radius, p.codePanel);
                 const auto drawRow = [&](const auto& row, size_t rowIndex, float top, bool heading) {
                     const float h = box.rowTops[rowIndex + 1] - box.rowTops[rowIndex];
                     float left = x - box.tableScrollX;
@@ -1063,7 +1100,8 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
                         const float right = left + box.widths[c];
                         if (right > x) {
                             if (c < row.size()) {
-                                const auto bounds = D2D1_RECT_F{left + 10 * z, top + 4 * z, right - 10 * z, top + h};
+                                const float padX = tokens_.spacing.md * z, padY = tokens_.spacing.xs * z;
+                                const auto bounds = D2D1_RECT_F{left + padX, top + padY, right - padX, top + h};
                                 if (item) paintRich(gfx, p, row[c], item->cells[rowIndex * box.widths.size() + c],
                                                    bounds, heading ? boldFont : bodyFont, p.foreground);
                                 else {
@@ -1072,16 +1110,14 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
                                     write(gfx, row[c], bounds);
                                 }
                             }
-                            if (right < tableRight - 1)
-                                gfx.fill({right - gfx.pixelDip(), top, right, top + h}, p.codeBorder);
                         }
                         left = right;
                     }
-                    if (top + h < bottom - 1)
-                        gfx.fill({x + 1, top + h - gfx.pixelDip(), tableRight - 1, top + h}, p.codeBorder);
+                    if (top + h < bottom - px)
+                        gfx.fill({x + px, top + h - px, tableRight - px, top + h}, p.codeBorder);
                 };
                 {
-                    DcClip table(gfx.dc(), gfx.pixels({x + 1, y + header, tableRight - 1, bottom - 1}));
+                    DcClip table(gfx.dc(), gfx.pixels({x + px, y + header, tableRight - px, bottom - px}));
                     const auto first = std::upper_bound(box.rowTops.begin() + 1, box.rowTops.end(),
                         header + std::max(0.0f, article_.top - y - header) + box.tableScrollY);
                     const auto start = static_cast<size_t>(first - box.rowTops.begin() - 1);
@@ -1092,7 +1128,7 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
                     }
                 }
                 if (y + header > article_.top) {
-                    DcClip headerClip(gfx.dc(), gfx.pixels({x + 1, y + 2, tableRight - 1, y + header}));
+                    DcClip headerClip(gfx.dc(), gfx.pixels({x + px, y + px, tableRight - px, y + header}));
                     drawRow(b.tableHeaders, 0, y, true);
                 }
                 continue;
@@ -1106,16 +1142,18 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
             } else if (b.kind == Kind::ListItem) {
                 const float edge = x + indent(b, z);
                 if (b.isTask) {
-                    const float left = edge - 21 * z, top = y + 3 * z, size = 13 * z;
-                    const auto face = b.taskChecked ? p.accent : p.background;
-                    const auto border = b.taskChecked ? p.accent : p.secondaryForeground;
-                    roundedCard(gfx, {left, top, left + size, top + size}, 3 * z, face, border);
+                    const float size = 14 * z, left = edge - 21 * z;
+                    const float top = y + std::max(0.0f, (static_cast<float>(lineHeights_[bodyFont]) * dpiScale_ - size) * .5f);
+                    const float luminance = .2126f * p.accent.r + .7152f * p.accent.g + .0722f * p.accent.b;
+                    const auto accent = luminance < .52f ? p.accent : p.brandAccent;
+                    const auto border = b.taskChecked ? accent : p.border;
+                    gfx.rounded({left, top, left + size, top + size}, tokens_.radius.xs * z,
+                                b.taskChecked ? &accent : nullptr, &border);
                     if (b.taskChecked) {
-                        const float luminance = .2126f * face.r + .7152f * face.g + .0722f * face.b;
-                        const auto ink = luminance < .58f ? rgba(255, 255, 255) : rgba(14, 23, 39);
+                        const int stroke = std::max(1, gfx.px(1.5f * z));
                         const D2D1_POINT_2F elbow{left + size * .41f, top + size * .71f};
-                        line(gfx, {left + size * .22f, top + size * .51f}, elbow, ink);
-                        line(gfx, elbow, {left + size * .79f, top + size * .28f}, ink);
+                        line(gfx, {left + size * .22f, top + size * .51f}, elbow, p.onAccent, false, stroke);
+                        line(gfx, elbow, {left + size * .79f, top + size * .28f}, p.onAccent, false, stroke);
                     }
                 } else {
                     gfx.selectFont(fonts_[bodyFont]);
@@ -1127,7 +1165,7 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
             } else if (b.kind == Kind::Heading && (b.level == 2 || b.level == 3)) {
                 // A consistent section marker gives headings the mock's icon
                 // gutter without guessing what a section is about.
-                const float cy = y + (b.level == 2 ? 15 : 12) * z;
+                const float cy = y + static_cast<float>(lineHeights_[fontIndex(b)]) * dpiScale_ * .5f;
                 const float a = x + 3 * z, m = x + 8 * z, e = x + 17 * z;
                 const float step = 4 * z;
                 for (int bar = -1; bar <= (b.level == 2 ? 1 : 0); ++bar) {
@@ -1163,7 +1201,7 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
                 roundedCard(gfx, collapse, 5, p.pill, p.pillEdge);
             drawLabel(gfx, UiFont::Icon, L"\uE8FD", {rail_.left + 13, rail_.top, rail_.left + 31, body.top},
                       p.secondaryForeground);
-            drawLabel(gfx, UiFont::Heading, doc.zh ? L"大纲" : L"Outline",
+            drawLabel(gfx, UiFont::Title, doc.zh ? L"大纲" : L"Outline",
                       {rail_.left + 37, rail_.top, collapse.left, body.top}, p.foreground);
             drawLabel(gfx, UiFont::Icon, L"\uE76B", collapse, p.secondaryForeground, true);
         }
@@ -1173,6 +1211,7 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
             std::upper_bound(outlineRows_.begin(), outlineRows_.end(), current);
         const size_t active = outlineRows_.empty() ? noIndex :
             next == outlineRows_.begin() ? outlineRows_.front() : *std::prev(next);
+        const float railRow = std::max(1.0f, tokens_.metrics.outlineRowHeight);
         size_t row = static_cast<size_t>(outlineScroll_ / railRow);
         for (float top = body.top + static_cast<float>(row) * railRow - outlineScroll_;
              row < outlineRows_.size() && top < body.bottom; ++row, top += railRow) {
@@ -1180,17 +1219,17 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
             const auto& h = model_.outline[i];
             const float x = body.left + 11 + railIndent * static_cast<float>(std::clamp(h.level, 1, 6) - 1);
             const D2D1_RECT_F highlight{x - 2, top + 1, body.right - 11, top + railRow - 1};
-            if (i == active) {
-                roundedCard(gfx, highlight, 6, p.selected, p.selected);
-                roundedCard(gfx, {x - 2, top + 5, x + 1, top + railRow - 5}, 1.5f, p.accent, p.accent);
-            } else if (contains(highlight, pointer)) {
-                const auto fill = blend(p.rail, p.accent, .09f);
-                roundedCard(gfx, highlight, 6, fill, fill);
-            }
             for (unsigned level = 0; level < 6; ++level) {
                 if (!(outlineGuides_[row] & (1u << level))) continue;
                 const float at = body.left + 18 + railIndent * static_cast<float>(level);
                 gfx.fill({at, top, at + gfx.pixelDip(), top + railRow}, p.codeBorder);
+            }
+            if (i == active) {
+                gfx.rounded(highlight, tokens_.radius.md, &p.selected);
+                gfx.rounded({x + 2, top + 5, x + 5, top + railRow - 5}, 1.5f, &p.accent);
+            } else if (contains(highlight, pointer)) {
+                const auto fill = blend(p.rail, p.accent, .09f);
+                gfx.rounded(highlight, tokens_.radius.md, &fill);
             }
             const bool branch = i + 1 < model_.outline.size() && model_.outline[i + 1].level > h.level;
             if (branch) {
@@ -1201,7 +1240,7 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
                 line(gfx, a, b, p.secondaryForeground);
                 line(gfx, b, c, p.secondaryForeground);
             }
-            drawLabel(gfx, i == active || h.level == 1 ? UiFont::Title : UiFont::Normal, h.text,
+            drawLabel(gfx, UiFont::Normal, h.text,
                       {x + 21, top, body.right - 12, top + railRow}, p.foreground);
         }
         const float total = static_cast<float>(outlineRows_.size()) * railRow, visible = body.bottom - body.top;
@@ -1254,6 +1293,7 @@ bool MarkdownRenderer::click(D2D1_POINT_2F point, HWND owner) {
             if (point.x >= rail_.right - 39) toggleOutline();
             return true;
         }
+        const float railRow = std::max(1.0f, tokens_.metrics.outlineRowHeight);
         const size_t row = static_cast<size_t>((point.y - body.top + outlineScroll_) / railRow);
         if (row >= outlineRows_.size()) return true;
         const auto i = outlineRows_[row];

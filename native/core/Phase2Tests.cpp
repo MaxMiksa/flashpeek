@@ -74,6 +74,46 @@ void markdown() {
     const auto wide = parseMarkdownDocument(header + L'\n' + separator);
     require(wide.truncated && wide.blocks.size() == 1 && wide.blocks[0].tableHeaders.size() == 64,
         "Markdown table column cap");
+
+    const auto html = parseMarkdownDocument(
+        L"<p align=\"center\"><a href=\"local\"><img src=\"assets/hero.png\" alt=\"Decorative title\"></a></p>\n\n"
+        L"<p align='center'>\n"
+        L"<a href='https://example.test/?a>b'><IMG alt=\"Windows 11\" src=\"https://img.shields.io/badge/os-win\" /></a>\n"
+        L"<img src=assets/badges/license.svg alt=MIT/>\n"
+        L"<img class='compact badge' src='data:image/svg+xml,stub' alt='简体中文 &amp; more'>\n"
+        L"<img src='https://img.shields.io.example.test/badge/x' alt='Not a badge'>\n</p>\n\n"
+        L"<P><strong>Press <code>Space</code> now.</strong><BR />\n"
+        L"<a href='docs/quickstart.md'>Docs</a>&nbsp;&amp;&mdash; <code>&lt;path&gt; $x_2$</code></P>\n\n"
+        L"<!-- hidden note -->\n\n# <strong>Heading</strong>\n");
+    require(html.blocks.size() == 3 && html.blocks[0].kind == Kind::Paragraph &&
+        html.blocks[0].text == L"![Windows 11](badge) ![MIT](badge) ![简体中文 & more](badge)",
+        "README badge alt labels only; no hero, tracking links, or remote image destinations");
+    require(html.blocks[1].text == L"**Press** `Space` **now.**\nDocs\u00a0&\u2014 `<path> $x_2$`",
+        "HTML strong, code, breaks, paragraph and anchor wrappers, and entities");
+    require(html.outline.size() == 1 && html.outline[0].blockIndex == 2 &&
+        html.outline[0].text == L"**Heading**", "skipped decorative paragraphs do not shift the outline incorrectly");
+
+    const auto literal = parseMarkdownDocument(
+        L"```html\n<p><strong>&amp;</strong><br></p>\n```\n\n"
+        L"`<strong>&amp;</strong>` &lt;img&gt; &amp;lt; \\&nbsp; <code>one`two</code>\n\n"
+        L"<script>alert(1)</script> <stronger>inert</stronger> <img alt='unterminated>\n\n"
+        L"<strong>one<br>two</strong><p>third</p><p>fourth</p>\n");
+    require(literal.blocks.size() == 4 && literal.blocks[0].kind == Kind::CodeBlock &&
+        literal.blocks[0].text == L"<p><strong>&amp;</strong><br></p>\n" &&
+        literal.blocks[1].text == L"`<strong>&amp;</strong>` <img> &lt; &nbsp; ``one`two``",
+        "fenced and backtick code remain literal, HTML code picks a safe delimiter, and entities decode only once");
+    require(literal.blocks[2].text == L"<script>alert(1)</script> <stronger>inert</stronger> <img alt='unterminated>" &&
+        literal.blocks[3].text == L"**one**\n**two**\nthird\nfourth",
+        "unsupported and malformed tags remain inert; strong and paragraphs handle line boundaries");
+
+    const auto htmlTable = parseMarkdownDocument(
+        L"| <strong>Format</strong> | Example |\n| --- | --- |\n"
+        L"| &nbsp;CLI | <code>flashpeek</code><code>&lt;path&gt;</code><br/>Preview |\n");
+    require(htmlTable.blocks.size() == 1 && htmlTable.blocks[0].kind == Kind::Table &&
+        htmlTable.blocks[0].tableHeaders.size() == 2 && htmlTable.blocks[0].tableRows.size() == 1 &&
+        htmlTable.blocks[0].tableRows[0].size() == 2 &&
+        htmlTable.blocks[0].tableHeaders[0] == L"**Format**" && htmlTable.blocks[0].tableRows[0][0] == L"\u00a0CLI" &&
+        htmlTable.blocks[0].tableRows[0][1] == L"`flashpeek` `<path>`\nPreview", "HTML inline styles work in table cells");
 }
 
 void richMarkdown(const wchar_t* readmePath) {
@@ -130,6 +170,10 @@ void richMarkdown(const wchar_t* readmePath) {
     std::wstring readme(static_cast<size_t>(units), L'\0');
     require(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), count, readme.data(), units) == units,
         "decode README benchmark fixture");
+    const auto realReadme = parseMarkdownDocument(readme);
+    require(realReadme.blocks.size() >= 2 && realReadme.blocks[0].text.find(L"![简体中文](badge)") != std::wstring::npos &&
+        realReadme.blocks[1].text.find(L"`flashpeek <path>`") != std::wstring::npos,
+        "real README opens with an offline badge strip, followed by properly styled introductory prose");
     std::array<double, 31> ms{};
     for (auto& sample : ms) {
         const auto start = std::chrono::steady_clock::now();

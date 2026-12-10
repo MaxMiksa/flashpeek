@@ -46,10 +46,13 @@ public:
     void clear(D2D1_COLOR_F color) const noexcept;
     void fill(D2D1_RECT_F rect, D2D1_COLOR_F color) const noexcept;
     void rounded(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F* fill,
-                 const D2D1_COLOR_F* edge = nullptr) const noexcept;
+                 const D2D1_COLOR_F* edge = nullptr, unsigned edgePixels = 1) const noexcept;
     // Shadow strength is independent of the surface's opacity (zero means no shadow).
     void floatingPill(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F& fill,
                       const D2D1_COLOR_F& edge, float shadow) const noexcept;
+    void frostedCapsule(D2D1_RECT_F rect, const D2D1_COLOR_F& fill,
+                        const D2D1_COLOR_F& edge, float shadow) const noexcept;
+    void pillDivider(D2D1_RECT_F pill, float center, D2D1_COLOR_F ink) const noexcept;
     void thinScrollbar(D2D1_RECT_F track, D2D1_RECT_F thumb, const ThemePalette& palette,
                        bool hot) const noexcept;
     void gradient(float width, float height, D2D1_COLOR_F top, D2D1_COLOR_F bottom,
@@ -81,6 +84,10 @@ public:
 private:
     const DesignTokens& tokens_;
     RECT rasterBounds(D2D1_RECT_F bounds, bool& complexClip) const noexcept;
+    template<bool FrostedEdge>
+    void rasterRounded(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F* fill,
+                       const D2D1_COLOR_F* edge, float edgePixels) const noexcept;
+    void capsuleShadow(D2D1_RECT_F rect, float radius, float opacity) const noexcept;
     HWND window_ = nullptr;
     HDC memoryDC_ = nullptr;
     HBITMAP dib_ = nullptr;
@@ -100,7 +107,8 @@ COLORREF rgb(D2D1_COLOR_F color) noexcept;
 uint32_t bgra(D2D1_COLOR_F color) noexcept;
 void drawLabel(D2DContext& gfx, UiFont font, std::wstring_view text,
                D2D1_RECT_F bounds, D2D1_COLOR_F color, bool centered = false);
-void drawIconLabel(D2DContext& gfx, std::wstring_view glyph, std::wstring_view fallback,
+// The first character is an icon glyph; optional trailing text uses the UI text font.
+void drawIconLabel(D2DContext& gfx, std::wstring_view iconAndText, std::wstring_view fallback,
                    D2D1_RECT_F bounds, D2D1_COLOR_F color);
 bool contains(D2D1_RECT_F rect, D2D1_POINT_2F point) noexcept;
 

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <numeric>
 #include <propvarutil.h>
 #include <wincodec.h>
 
@@ -628,7 +629,6 @@ float ImageRenderer::nativePixelDip(float pixelDip) const noexcept {
 void ImageRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocument& doc,
                             D2D1_RECT_F viewport, bool svgSource) {
     pill_ = {};
-    const float w = std::min(348.0f, viewport.right - viewport.left - 16.0f);
     const float wide = viewport.right - viewport.left, tall = viewport.bottom - viewport.top;
     if (svgSource || !pixels_ || wide <= 0.0f || tall <= 0.0f) return;
     const auto iw = intrinsicWidth_ ? intrinsicWidth_ : width_;
@@ -639,15 +639,17 @@ void ImageRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocu
     const float fit = std::min(wide / sw, tall / sh);
     actualZoom_ = (nativePixelDip(gfx.pixelDip()) * static_cast<float>(sideways ? ih : iw) / sw) / fit;
     const auto& m = tokens_.metrics;
+    constexpr std::array<float, maxPillButtons> widths{36.0f, 48.0f, 36.0f, 62.0f, 40.0f, 60.0f};
+    constexpr float controlsWidth = std::accumulate(widths.begin(), widths.end(), 0.0f);
+    const float w = std::min(controlsWidth + 2.0f * m.pillPadX + 5.0f * m.pillGap, wide - tokens_.spacing.lg);
     if (w < 155.0f || tall < m.pillHeight + m.pillBottomMargin) return;
     zoomLabel_ = std::to_wstring(std::lround(std::clamp(scale() * 100.0f, 1.0f, 99999.0f))) + L"%";
-    const float cell = w / 6.0f;
     const PillKey key{LayoutBox(viewport), gfx.dpi(), w, m.pillHeight, m.pillBottomMargin,
-        m.pillPadX, m.pillGap, tokens_.spacing.xs, tokens_.spacing.xs, {cell, cell, cell, cell, cell, cell}, 6};
+        m.pillPadX, m.pillGap, tokens_.spacing.xs, tokens_.spacing.xs, widths, 6};
     const auto& layout = pillLayout_.get(key, [&] { return arrangePill(viewport, key); });
     pill_ = layout.bounds;
-    for (size_t i = 0; i < dividers_.size(); ++i)
-        dividers_[i] = (layout.buttons[i + 2].right + layout.buttons[i + 3].left) * .5f;
+    dividers_[0] = (layout.buttons[2].right + layout.buttons[3].left) * .5f;
+    dividers_[1] = (layout.buttons[4].right + layout.buttons[5].left) * .5f;
     size_t index = 0;
     const auto add = [&](Action action, const wchar_t* label, const wchar_t* glyph, const wchar_t* en,
                          const wchar_t* zh, bool active = false) {
@@ -660,9 +662,9 @@ void ImageRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocu
         actualSize_ ? L"Fit to window" : L"Actual size (1:1)",
         actualSize_ ? L"适应窗口" : L"原始大小 (1:1)", actualSize_);
     add(Action::ImageZoomIn, L"+", L"\uE8A3", L"Zoom in", L"放大");
-    add(Action::ImageRotate, L"90°", L"\uE7AD", L"Rotate (R / L)", L"旋转 (R / L)");
+    add(Action::ImageRotate, L"90°", L"\uE7AD" L"90°", L"Rotate (R / L)", L"旋转 (R / L)");
     add(Action::ImageCopy, L"Copy", L"\uE8C8", L"Copy image (Ctrl+C)", L"复制图片 (Ctrl+C)");
-    add(Action::ImageInfo, L"EXIF", L"\uE946", L"Image information", L"图片信息", showInfo_);
+    add(Action::ImageInfo, L"EXIF", L"\uE946" L"EXIF", L"Image information", L"图片信息", showInfo_);
     if (showInfo_) {
         if (!exifRead_) loadExif(doc);
         dimensionLabel_ = std::to_wstring((rotation_ & 1u) ? ih : iw) + L" × " +
@@ -677,9 +679,9 @@ void ImageRenderer::draw(D2DContext& gfx, const ThemePalette& palette, D2D1_RECT
     if (pill_.right <= pill_.left) return;
     const auto& m = tokens_.metrics;
     const auto& e = tokens_.elevation;
-    gfx.floatingPill(pill_, tokens_.radius.pill, palette.pill, palette.pillEdge, e.pillShadowAlpha);
+    gfx.frostedCapsule(pill_, palette.pill, palette.pillEdge, e.pillShadowAlpha);
     for (const auto x : dividers_)
-        if (x > pill_.left) gfx.fill({x, pill_.top + 11, x + gfx.pixelDip(), pill_.bottom - 11}, palette.codeBorder);
+        gfx.pillDivider(pill_, x, palette.secondaryForeground);
     if (!showInfo_) return;
     const float bottom = pill_.top - tokens_.spacing.sm;
     const float available = bottom - (viewport.top + m.topBarHeight);

@@ -265,10 +265,11 @@ void D2DContext::fill(D2D1_RECT_F rect, D2D1_COLOR_F color) const noexcept {
     FillRect(memoryDC_, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
 }
 
-void D2DContext::rounded(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F* fillColor,
-                         const D2D1_COLOR_F* edge) const noexcept {
+template<bool FrostedEdge>
+void D2DContext::rasterRounded(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F* fillColor,
+                               const D2D1_COLOR_F* edge, float edgePixels) const noexcept {
     const unsigned fillAlpha = fillColor ? channel(fillColor->a) : 0u;
-    const unsigned edgeAlpha = edge ? channel(edge->a) : 0u;
+    const unsigned edgeAlpha = edge && edgePixels > 0.0f ? channel(edge->a) : 0u;
     if (!fillAlpha && !edgeAlpha) return;
     bool complexClip = false;
     const auto r = rasterBounds(rect, complexClip);
@@ -276,7 +277,8 @@ void D2DContext::rounded(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F* fil
     const float d = pixelDip();
     const D2D1_RECT_F shape{rect.left / d, rect.top / d, rect.right / d, rect.bottom / d};
     radius = std::min(std::max(0.0f, radius / d), std::min(shape.right - shape.left, shape.bottom - shape.top) * 0.5f);
-    const D2D1_RECT_F inset{shape.left + 1, shape.top + 1, shape.right - 1, shape.bottom - 1};
+    const D2D1_RECT_F inset{shape.left + edgePixels, shape.top + edgePixels,
+                           shape.right - edgePixels, shape.bottom - edgePixels};
     const uint32_t fill = fillAlpha ? bgra(*fillColor) : 0;
     const uint32_t border = edgeAlpha ? bgra(*edge) : 0;
     const auto blend = [=](uint32_t p, unsigned body, unsigned rim) {
@@ -292,8 +294,13 @@ void D2DContext::rounded(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F* fil
     auto* dst = writablePixels() + static_cast<size_t>(r.top) * width_;
     for (LONG y = r.top; y < r.bottom; ++y, dst += width_) {
         const auto outer = scan(shape, radius, static_cast<float>(y));
-        const auto inner = edgeAlpha ? scan(inset, std::max(0.0f, radius - 1.0f), static_cast<float>(y))
+        const auto inner = edgeAlpha ? scan(inset, std::max(0.0f, radius - edgePixels), static_cast<float>(y))
                                      : Scanline{};
+        auto rimAlpha = static_cast<float>(edgeAlpha);
+        if constexpr (FrostedEdge) {
+            const float t = (static_cast<float>(y) + .5f - shape.top) / (shape.bottom - shape.top);
+            rimAlpha *= std::clamp(1.0f - t * 1.35f, .18f, 1.0f);
+        }
         // Opaque card interiors are contiguous spans, not per-pixel blends.
         const auto& interior = edgeAlpha ? inner : outer;
         LONG firstSolid = r.right, lastSolid = r.right;
@@ -306,9 +313,12 @@ void D2DContext::rounded(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F* fil
                 const float outerArea = outer.coverage(static_cast<float>(x));
                 if (outerArea == 0.0f || (complexClip && !PtVisible(memoryDC_, x, y))) continue;
                 const float innerArea = edgeAlpha ? std::min(outerArea, inner.coverage(static_cast<float>(x))) : outerArea;
-                const auto body = static_cast<unsigned>(innerArea * static_cast<float>(fillAlpha) + 0.5f);
-                const auto rim = std::min(255u - body,
-                    static_cast<unsigned>((outerArea - innerArea) * static_cast<float>(edgeAlpha) + 0.5f));
+                const float rimWeight = (outerArea - innerArea) * rimAlpha;
+                // On glass, the highlight sits on the tinted surface rather than exposing
+                // the background through the rim (particularly noticeable on white PDF pages).
+                const float bodyArea = FrostedEdge ? outerArea - rimWeight / 255.0f : innerArea;
+                const auto body = static_cast<unsigned>(bodyArea * static_cast<float>(fillAlpha) + 0.5f);
+                const auto rim = std::min(255u - body, static_cast<unsigned>(rimWeight + 0.5f));
                 if (body || rim) dst[x] = blend(dst[x], body, rim);
             }
         };
@@ -316,6 +326,11 @@ void D2DContext::rounded(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F* fil
         std::fill(dst + firstSolid, dst + lastSolid, fill);
         raster(lastSolid, r.right);
     }
+}
+
+void D2DContext::rounded(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F* fill,
+                         const D2D1_COLOR_F* edge, unsigned edgePixels) const noexcept {
+    rasterRounded<false>(rect, radius, fill, edge, static_cast<float>(edgePixels));
 }
 
 void D2DContext::floatingPill(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F& fill,
@@ -336,6 +351,65 @@ void D2DContext::floatingPill(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F
         }
     }
     rounded(rect, radius, &fill, &edge);
+}
+
+void D2DContext::capsuleShadow(D2D1_RECT_F rect, float radius, float opacity) const noexcept {
+    const auto& e = tokens_.elevation;
+    const float spread = e.shadowOuterSpread * 2.2f;
+    opacity = unit(opacity);
+    if (opacity == 0.0f || !(spread > 0.0f)) return;
+    const float offsetY = e.shadowOffsetY;
+    bool complexClip = false;
+    const auto clip = rasterBounds({rect.left - spread, rect.top + offsetY - spread,
+                                    rect.right + spread, rect.bottom + offsetY + spread}, complexClip);
+    if (IsRectEmpty(&clip)) return;
+    const float d = pixelDip();
+    const float low = (rect.left + radius) / d, high = (rect.right - radius) / d;
+    const float centerY = ((rect.top + rect.bottom) * .5f + offsetY) / d;
+    const float inner = std::max(0.0f, radius - spread * .75f) / d;
+    const float outer = (radius + spread) / d;
+    const float inner2 = inner * inner, outer2 = outer * outer;
+    const float invFalloff = 1.0f / (outer2 - inner2);
+    const float peak = opacity * 255.0f;
+    const auto alpha = [&](float distance2) noexcept {
+        if (distance2 >= outer2) return 0u;
+        const float t = std::min(1.0f, (outer2 - distance2) * invFalloff);
+        return static_cast<unsigned>(peak * t * t * (3.0f - 2.0f * t) + .5f);
+    };
+    // A single smooth falloff, composited as black so a shadow can never lighten
+    // the underlying page. No layer buffers or blur kernel allocations.
+    auto* dst = writablePixels() + static_cast<size_t>(clip.top) * width_;
+    for (LONG y = clip.top; y < clip.bottom; ++y, dst += width_) {
+        const float dy = static_cast<float>(y) + .5f - centerY;
+        const float rowDistance2 = dy * dy;
+        const auto centerAlpha = alpha(rowDistance2);
+        if (!centerAlpha) continue;
+        for (LONG x = clip.left; x < clip.right; ++x) {
+            const auto centerX = static_cast<float>(x) + .5f;
+            const float dx = std::max(low - centerX, centerX - high);
+            const auto amount = dx <= 0.0f ? centerAlpha : alpha(rowDistance2 + dx * dx);
+            if (amount && (!complexClip || PtVisible(memoryDC_, x, y))) dst[x] = mixRgb(dst[x], 0, amount);
+        }
+    }
+}
+
+void D2DContext::frostedCapsule(D2D1_RECT_F rect, const D2D1_COLOR_F& fill,
+                                const D2D1_COLOR_F& edge, float shadow) const noexcept {
+    if (rect.left >= rect.right || rect.top >= rect.bottom) return;
+    const float radius = std::min(rect.right - rect.left, rect.bottom - rect.top) * .5f;
+    capsuleShadow(rect, radius, shadow);
+    rasterRounded<true>(rect, radius, &fill, &edge, 1.0f);
+}
+
+void D2DContext::pillDivider(D2D1_RECT_F pill, float center, D2D1_COLOR_F ink) const noexcept {
+    if (center <= pill.left || center >= pill.right || pill.bottom <= pill.top) return;
+    const float dip = pixelDip();
+    const float inset = std::round((pill.bottom - pill.top) * .27f / dip) * dip;
+    const float x = static_cast<float>(px(center)) * dip;
+    const float top = static_cast<float>(px(pill.top + inset)) * dip;
+    const float bottom = static_cast<float>(px(pill.bottom - inset)) * dip;
+    ink.a *= tokens_.elevation.glassDividerAlpha;
+    rounded({x, top, x + dip, bottom}, 0.0f, &ink);
 }
 
 void D2DContext::thinScrollbar(D2D1_RECT_F track, D2D1_RECT_F thumb, const ThemePalette& p, bool hot) const noexcept {
@@ -489,15 +563,42 @@ void drawLabel(D2DContext& gfx, UiFont kind, std::wstring_view value, D2D1_RECT_
     drawSelectedLabel(gfx, value, bounds, color, centered);
 }
 
-void drawIconLabel(D2DContext& gfx, std::wstring_view glyph, std::wstring_view fallback,
+void drawIconLabel(D2DContext& gfx, std::wstring_view iconAndText, std::wstring_view fallback,
                    D2D1_RECT_F bounds, D2D1_COLOR_F color) {
-    if (glyph.empty()) return drawLabel(gfx, UiFont::Normal, fallback, bounds, color, true);
+    if (iconAndText.empty()) return drawLabel(gfx, UiFont::Normal, fallback, bounds, color, true);
+    const auto glyph = iconAndText.substr(0, 1);
+    const auto caption = iconAndText.substr(1);
     const auto tryGlyph = [&](HFONT font) {
         if (!font) return false;
         gfx.selectFont(font);
         WORD index = 0xFFFFu;
         if (GetGlyphIndicesW(gfx.dc(), glyph.data(), 1, &index, GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR &&
             index != 0xFFFFu) {
+            if (!caption.empty()) {
+                SIZE iconSize{}, captionSize{};
+                const bool measuredIcon = GetTextExtentPoint32W(gfx.dc(), glyph.data(), 1, &iconSize) != FALSE;
+                const auto normal = gfx.font(UiFont::Normal);
+                gfx.selectFont(normal);
+                const int gap = gfx.px(gfx.tokens().spacing.xs);
+                const auto area = gfx.pixels(bounds);
+                if (measuredIcon && GetTextExtentPoint32W(gfx.dc(), caption.data(),
+                        static_cast<int>(caption.size()), &captionSize)) {
+                    const auto total = iconSize.cx + gap + captionSize.cx;
+                    if (total <= area.right - area.left) {
+                        const auto left = area.left + (area.right - area.left - total) / 2;
+                        const float dip = gfx.pixelDip();
+                        const float iconLeft = static_cast<float>(left) * dip;
+                        const float iconRight = static_cast<float>(left + iconSize.cx) * dip;
+                        gfx.selectFont(font);
+                        drawSelectedLabel(gfx, glyph, {iconLeft, bounds.top, iconRight, bounds.bottom}, color, true);
+                        gfx.selectFont(normal);
+                        drawSelectedLabel(gfx, caption, {static_cast<float>(left + iconSize.cx + gap) * dip,
+                            bounds.top, static_cast<float>(left + total) * dip, bounds.bottom}, color, false);
+                        return true;
+                    }
+                }
+                gfx.selectFont(font); // Keep the icon if a narrow cell cannot fit both.
+            }
             drawSelectedLabel(gfx, glyph, bounds, color, true);
             return true;
         }

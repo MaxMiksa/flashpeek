@@ -130,6 +130,312 @@ bool digit(wchar_t c) { return c >= L'0' && c <= L'9'; }
 bool white(wchar_t c) { return space(c) || c == L'\n' || c == L'\r'; }
 bool idChar(wchar_t c) { return asciiLetter(c) || digit(c) || c == L'_' || c >= 0x80; }
 
+bool asciiEqual(View a, View b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const auto c = a[i];
+        if ((c >= L'A' && c <= L'Z' ? c + (L'a' - L'A') : c) != b[i]) return false;
+    }
+    return true;
+}
+
+bool htmlSpace(wchar_t c) { return white(c) || c == L'\f'; }
+bool displaySpace(wchar_t c) { return htmlSpace(c) || c == L'\u00a0'; }
+
+// A fixed allowlist for common README markup, not a general HTML parser. No
+// URLs, attributes, or executable content are handed to a browser or loader.
+enum class HtmlKind { None, Container, Wrapper, Strong, Code, Break, Image, Source };
+struct HtmlTag {
+    HtmlKind kind = HtmlKind::None;
+    size_t length = 0;
+    bool closing = false, selfClosing = false;
+    View alt, src, classes;
+};
+
+HtmlTag htmlTag(View text) {
+    text = text.substr(0, 4096); // Bound work on malformed tags and attribute values.
+    if (text.size() < 3 || text.front() != L'<') return {};
+    HtmlTag tag;
+    tag.closing = text[1] == L'/';
+    const size_t start = tag.closing ? 2 : 1;
+    size_t i = start;
+    while (i < text.size() && asciiLetter(text[i])) ++i;
+    const auto name = text.substr(start, i - start);
+    if (asciiEqual(name, L"p") || asciiEqual(name, L"details") || asciiEqual(name, L"summary") ||
+        asciiEqual(name, L"picture")) tag.kind = HtmlKind::Container;
+    else if (asciiEqual(name, L"a") || asciiEqual(name, L"sub")) tag.kind = HtmlKind::Wrapper;
+    else if (asciiEqual(name, L"strong")) tag.kind = HtmlKind::Strong;
+    else if (asciiEqual(name, L"code")) tag.kind = HtmlKind::Code;
+    else if (asciiEqual(name, L"br")) tag.kind = HtmlKind::Break;
+    else if (asciiEqual(name, L"img")) tag.kind = HtmlKind::Image;
+    else if (asciiEqual(name, L"source")) tag.kind = HtmlKind::Source;
+    else return {};
+    const auto attrChar = [](wchar_t c) { return asciiLetter(c) || digit(c) || c == L'-' || c == L'_' || c == L':'; };
+    while (i < text.size()) {
+        if (text[i] == L'>') { tag.length = i + 1; return tag; }
+        if (!tag.closing && text.substr(i).starts_with(L"/>")) {
+            tag.length = i + 2;
+            tag.selfClosing = true;
+            return tag;
+        }
+        if (!htmlSpace(text[i])) return {};
+        do { ++i; } while (i < text.size() && htmlSpace(text[i]));
+        if (i == text.size()) return {};
+        if (text[i] == L'>' || (!tag.closing && text.substr(i).starts_with(L"/>"))) continue;
+        if (tag.closing) return {};
+        const size_t keyStart = i;
+        while (i < text.size() && attrChar(text[i])) ++i;
+        if (i == keyStart) return {};
+        const auto key = text.substr(keyStart, i - keyStart);
+        size_t equals = i;
+        while (equals < text.size() && htmlSpace(text[equals])) ++equals;
+        if (equals == text.size() || text[equals] != L'=') continue; // Boolean attribute.
+        i = equals + 1;
+        while (i < text.size() && htmlSpace(text[i])) ++i;
+        if (i == text.size()) return {};
+        View value;
+        if (text[i] == L'\'' || text[i] == L'"') {
+            const auto end = text.find(text[i], i + 1);
+            if (end == text.npos) return {};
+            value = text.substr(i + 1, end - i - 1);
+            i = end + 1;
+        } else {
+            const auto valueStart = i;
+            while (i < text.size() && !htmlSpace(text[i]) && text[i] != L'>' &&
+                !text.substr(i).starts_with(L"/>")) {
+                if (text[i] == L'<' || text[i] == L'\'' || text[i] == L'"' || text[i] == L'`') return {};
+                ++i;
+            }
+            if (i == valueStart) return {};
+            value = text.substr(valueStart, i - valueStart);
+        }
+        if (tag.kind == HtmlKind::Image) {
+            if (asciiEqual(key, L"alt") && tag.alt.empty()) tag.alt = value;
+            else if (asciiEqual(key, L"src") && tag.src.empty()) tag.src = value;
+            else if (asciiEqual(key, L"class") && tag.classes.empty()) tag.classes = value;
+        }
+    }
+    return {};
+}
+
+constexpr std::pair<View, wchar_t> htmlEntities[] = {
+    {L"&nbsp;", L'\u00a0'}, {L"&amp;", L'&'}, {L"&mdash;", L'\u2014'}, {L"&ndash;", L'\u2013'},
+    {L"&lt;", L'<'}, {L"&gt;", L'>'}, {L"&quot;", L'"'}, {L"&apos;", L'\''}, {L"&#39;", L'\''},
+};
+
+std::pair<size_t, wchar_t> htmlEntity(View text) {
+    for (const auto& [name, value] : htmlEntities) if (text.starts_with(name)) return {name.size(), value};
+    return {};
+}
+
+std::wstring decodeHtmlText(View text) {
+    std::wstring out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size();) {
+        if (text[i] == L'&') {
+            const auto [length, value] = htmlEntity(text.substr(i));
+            if (length) { out += value; i += length; continue; }
+        }
+        out += text[i++];
+    }
+    return out;
+}
+
+bool isBadge(const HtmlTag& tag) {
+    if (trim(tag.alt).empty()) return false;
+    // An explicit badge class also allows local and self-contained badges.
+    auto classes = trim(tag.classes);
+    while (!classes.empty()) {
+        const auto n = classes.find_first_of(L" \t\r\n\f");
+        if (asciiEqual(classes.substr(0, n), L"badge")) return true;
+        if (n == classes.npos) break;
+        classes.remove_prefix(n + 1);
+    }
+    auto src = trim(tag.src);
+    const auto colon = src.find(L':');
+    if (src.starts_with(L"//") || colon != src.npos) {
+        if (src.starts_with(L"//")) src.remove_prefix(2);
+        else if ((asciiEqual(src.substr(0, colon), L"https") || asciiEqual(src.substr(0, colon), L"http")) &&
+                 src.substr(colon + 1).starts_with(L"//")) src.remove_prefix(colon + 3);
+        else return false;
+        const auto host = src.substr(0, src.find_first_of(L"/?#"));
+        return asciiEqual(host, L"img.shields.io") || asciiEqual(host, L"shields.io");
+    }
+    // Local badge assets commonly live under badges/ or are named foo-badge.svg.
+    src = src.substr(0, src.find_first_of(L"?#"));
+    while (!src.empty()) {
+        const auto n = src.find_first_of(L"/._-");
+        const auto part = src.substr(0, n);
+        if (asciiEqual(part, L"badge") || asciiEqual(part, L"badges")) return true;
+        if (n == src.npos) break;
+        src.remove_prefix(n + 1);
+    }
+    return false;
+}
+
+size_t markdownCodeEnd(View text, size_t start, size_t count) {
+    for (size_t i = text.find(L'`', start + count); i != text.npos; i = text.find(L'`', i)) {
+        const auto length = run(text.substr(i), L'`');
+        i += length;
+        if (length == count) return i;
+    }
+    return text.npos;
+}
+
+std::wstring inlineCodeMarkup(View source) {
+    const auto code = decodeHtmlText(source);
+    if (code.empty()) return {};
+    size_t longest = 0;
+    std::array<bool, 9> used{};
+    for (size_t i = code.find(L'`'); i != code.npos; i = code.find(L'`', i)) {
+        const auto count = run(View(code).substr(i), L'`');
+        if (count < used.size()) used[count] = true;
+        longest = std::max(longest, count);
+        i += count;
+    }
+    const auto next = std::find(used.begin() + 1, used.end(), false);
+    const auto delimiter = next == used.end() ? longest + 1 : static_cast<size_t>(next - used.begin());
+    const bool pad = code.starts_with(L'`') || code.ends_with(L'`');
+    std::wstring marked(delimiter, L'`');
+    if (pad) marked += L' ';
+    marked += code;
+    if (pad) marked += L' ';
+    marked.append(delimiter, L'`');
+    return marked;
+}
+
+// Lower known HTML into the existing renderer's inline Markdown dialect. Scan
+// the original text only: decoded entities and badge labels cannot become HTML.
+void normalizeInlineHtml(std::wstring& text) {
+    if (text.find_first_of(L"<&") == text.npos) return;
+    const View input(text);
+    std::wstring out;
+    out.reserve(input.size());
+    size_t strongDepth = 0, strongStart = input.npos;
+    bool boundary = false, noCommentEnd = false, noCodeEnd = false;
+    const auto closeStrong = [&] {
+        if (strongStart == input.npos) return;
+        auto end = out.size();
+        while (end > strongStart && displaySpace(out[end - 1])) --end;
+        out.insert(end, L"**");
+        strongStart = input.npos;
+    };
+    const auto lineBreak = [&](bool explicitBreak) {
+        closeStrong();
+        while (!out.empty() && htmlSpace(out.back()) && out.back() != L'\n') out.pop_back();
+        if (explicitBreak || (!out.empty() && !out.ends_with(L'\n'))) out += L'\n';
+        boundary = false;
+    };
+    const auto append = [&](View part, bool literal = false) {
+        if (boundary || out.empty() || out.ends_with(L'\n'))
+            while (!part.empty() && htmlSpace(part.front())) part.remove_prefix(1);
+        if (part.empty()) return;
+        if (boundary) lineBreak(false);
+        if (literal) closeStrong();
+        else if (strongDepth && strongStart == input.npos) {
+            size_t start = 0;
+            while (start < part.size() && displaySpace(part[start])) ++start;
+            out.append(part.substr(0, start));
+            part.remove_prefix(start);
+            if (!part.empty()) {
+                out += L"**";
+                strongStart = out.size();
+            }
+        }
+        out.append(part);
+    };
+    for (size_t i = 0; i < input.size();) {
+        const auto tail = input.substr(i);
+        if (tail.front() == L'\\' && tail.size() > 1 && (tail[1] == L'<' || tail[1] == L'&')) {
+            append(tail.substr(1, 1));
+            i += 2;
+            continue;
+        }
+        if (tail.front() == L'\\' && tail.size() > 1 && (tail[1] == L'`' || tail[1] == L'\\')) {
+            append(tail.substr(0, 2));
+            i += 2;
+            continue;
+        }
+        if (tail.front() == L'`') {
+            const auto length = run(tail, L'`');
+            const auto end = markdownCodeEnd(input, i, length);
+            if (end != input.npos) { append(input.substr(i, end - i), true); i = end; }
+            else { append(tail.substr(0, length)); i += length; }
+            continue;
+        }
+        if (tail.front() == L'<') {
+            if (!noCommentEnd && tail.starts_with(L"<!--")) {
+                const auto end = input.find(L"-->", i + 4);
+                if (end != input.npos) { i = end + 3; continue; }
+                noCommentEnd = true;
+            }
+            const auto tag = htmlTag(tail);
+            if (tag.length) {
+                i += tag.length;
+                switch (tag.kind) {
+                case HtmlKind::Container:
+                    boundary = true;
+                    break;
+                case HtmlKind::Strong:
+                    if (tag.closing) {
+                        if (strongDepth && !--strongDepth) closeStrong();
+                    } else if (!tag.selfClosing) ++strongDepth;
+                    break;
+                case HtmlKind::Break:
+                    if (!tag.closing) lineBreak(true);
+                    break;
+                case HtmlKind::Image:
+                    if (!tag.closing && isBadge(tag)) {
+                        const auto label = decodeHtmlText(trim(tag.alt));
+                        if (!std::all_of(label.begin(), label.end(), displaySpace)) {
+                            if (out.ends_with(L"](badge)")) append(L" ");
+                            std::wstring badge = L"![";
+                            for (const auto c : label) {
+                                if (c == L'[' || c == L']' || c == L'\\') badge += L'\\';
+                                badge += htmlSpace(c) ? L' ' : c;
+                            }
+                            badge += L"](badge)";
+                            append(badge, true);
+                        }
+                    }
+                    break;
+                case HtmlKind::Code:
+                    if (!tag.closing && !tag.selfClosing && !noCodeEnd) {
+                        for (auto end = input.find(L"</", i);; end = input.find(L"</", end + 2)) {
+                            if (end == input.npos) { noCodeEnd = true; break; }
+                            const auto closing = htmlTag(input.substr(end));
+                            if (closing.kind != HtmlKind::Code) continue;
+                            const auto marked = inlineCodeMarkup(input.substr(i, end - i));
+                            if (!marked.empty()) {
+                                if (out.ends_with(L'`')) append(L" ");
+                                append(marked, true);
+                            }
+                            i = end + closing.length;
+                            break;
+                        }
+                    }
+                    break;
+                default:
+                    break;
+                }
+                continue;
+            }
+        } else if (tail.front() == L'&') {
+            const auto [length, value] = htmlEntity(tail);
+            if (length) { append(View(&value, 1)); i += length; continue; }
+        } else if (tail.front() == L'\n') {
+            lineBreak(true);
+            ++i;
+            continue;
+        }
+        append(tail.substr(0, 1));
+        ++i;
+    }
+    closeStrong();
+    while (boundary && !out.empty() && htmlSpace(out.back()) && out.back() != L'\n') out.pop_back();
+    text.swap(out);
+}
+
 void inlineMath(std::wstring& text) {
     if (text.find(L'$') == text.npos) return;
     size_t open = text.npos, copied = 0, code = 0;
@@ -656,15 +962,30 @@ MarkdownDocument parseMarkdownDocument(const std::wstring& body) {
         block.kind = MarkdownBlockKind::Paragraph;
         block.text.insert(0, L"$$\n"); // Retain unmatched input as prose.
     }
-    for (auto& block : doc.blocks) {
+    size_t kept = 0, nextHeading = 0;
+    for (size_t i = 0; i < doc.blocks.size(); ++i) {
+        auto& block = doc.blocks[i];
         if (block.kind == MarkdownBlockKind::Mermaid) {
             block.mermaid = std::make_shared<const MermaidDiagram>(parseMermaidDiagram(block.text));
         } else if (block.kind == MarkdownBlockKind::Table) {
-            for (auto& cell : block.tableHeaders) inlineMath(cell);
-            for (auto& row : block.tableRows) for (auto& cell : row) inlineMath(cell);
-        } else if (block.kind != MarkdownBlockKind::Math && block.kind != MarkdownBlockKind::CodeBlock) inlineMath(block.text);
+            const auto normalizeCell = [](std::wstring& text) { normalizeInlineHtml(text); inlineMath(text); };
+            for (auto& cell : block.tableHeaders) normalizeCell(cell);
+            for (auto& row : block.tableRows) for (auto& cell : row) normalizeCell(cell);
+        } else if (block.kind != MarkdownBlockKind::Math && block.kind != MarkdownBlockKind::CodeBlock) {
+            normalizeInlineHtml(block.text);
+            if (block.kind == MarkdownBlockKind::Paragraph &&
+                std::all_of(block.text.begin(), block.text.end(), displaySpace)) continue;
+            inlineMath(block.text);
+            if (block.kind == MarkdownBlockKind::Heading) {
+                auto& heading = doc.outline[nextHeading++];
+                heading.blockIndex = static_cast<int>(kept);
+                heading.text = block.text;
+            }
+        }
+        if (kept != i) doc.blocks[kept] = std::move(block);
+        ++kept;
     }
-    for (auto& heading : doc.outline) inlineMath(heading.text);
+    doc.blocks.resize(kept);
     return doc;
 }
 

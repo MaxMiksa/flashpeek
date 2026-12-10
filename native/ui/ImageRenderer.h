@@ -52,7 +52,7 @@ public:
 private:
     const DesignTokens& tokens_;
     LayoutCache<PillKey, PillLayout> pillLayout_;
-    std::array<float, 3> dividers_{};
+    std::array<float, 2> dividers_{};
     struct Animation;
     HRESULT beginAnimation(PreviewDocument& doc, std::unique_ptr<Animation> state, IWICBitmapFrameDecode* first);
     HRESULT loadFrame(PreviewDocument& doc, IWICImagingFactory* wic, IWICBitmapSource* source,

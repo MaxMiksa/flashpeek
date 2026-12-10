@@ -6,6 +6,10 @@
 
 namespace fp {
 
+// parseMarkdownDocument reduces supported README HTML to the same inline
+// Markdown used by the renderer: strong, code, line breaks, and image labels.
+// Generated image labels use the inert destination `badge`, never a source URL.
+
 enum class MermaidKind { Unknown, Flowchart, Sequence, State, Class, EntityRelationship, Pie };
 struct MermaidNode {
     std::wstring id, label;

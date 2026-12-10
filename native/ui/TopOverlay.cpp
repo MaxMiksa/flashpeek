@@ -1,6 +1,6 @@
 #include "TopOverlay.h"
-#include "../core/YogaLayout.h"
 #include <algorithm>
+#include <cwchar>
 
 #pragma comment(lib, "advapi32.lib")
 
@@ -8,19 +8,43 @@ namespace fp::ui {
 namespace {
 constexpr wchar_t settingsKey[] = L"Software\\FlashPeek\\NativePreview";
 constexpr wchar_t pinKey[] = L"OverlayPinned";
+constexpr wchar_t wordmark[] = L"FlashPeek";
 
-float labelWidth(D2DContext& gfx, UiFont font, std::wstring_view value) {
+float labelWidth(D2DContext& gfx, HFONT font, std::wstring_view value) noexcept {
     if (value.empty()) return 0.0f;
-    gfx.selectFont(gfx.font(font));
+    const auto previous = SelectObject(gfx.dc(), font ? font : GetStockObject(DEFAULT_GUI_FONT));
     SIZE measured{};
-    if (!GetTextExtentPoint32W(gfx.dc(), value.data(), static_cast<int>(value.size()), &measured)) return 0.0f;
+    GetTextExtentPoint32W(gfx.dc(), value.data(), static_cast<int>(value.size()), &measured);
+    if (previous && previous != HGDI_ERROR) SelectObject(gfx.dc(), previous);
     return static_cast<float>(measured.cx) * gfx.pixelDip();
 }
 
-void divider(D2DContext& gfx, float x, const ThemePalette& palette) {
-    auto ink = palette.mutedForeground;
-    ink.a *= design_tokens::elevation.glassDividerAlpha;
-    gfx.rounded({x, 14, x + gfx.pixelDip(), 34}, 0, &ink);
+HFONT fontVariant(HFONT base, int pixels, LONG weight) noexcept {
+    LOGFONTW style{};
+    if (!base || !GetObjectW(base, static_cast<int>(sizeof(style)), &style)) return nullptr;
+    style.lfHeight = -pixels;
+    style.lfWeight = weight;
+    return CreateFontIndirectW(&style);
+}
+
+bool drawWithFont(D2DContext& gfx, HFONT font, std::wstring_view label, D2D1_RECT_F bounds,
+                  D2D1_COLOR_F ink, bool icon) noexcept {
+    if (!font || label.empty() || boxWidth(bounds) <= 0 || boxHeight(bounds) <= 0) return false;
+    const auto previous = SelectObject(gfx.dc(), font);
+    if (!previous || previous == HGDI_ERROR) return false;
+    WORD glyph = 0xffffu;
+    const bool available = !icon ||
+        (GetGlyphIndicesW(gfx.dc(), label.data(), 1, &glyph, GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR &&
+            glyph != 0xffffu);
+    if (available) {
+        auto rect = gfx.pixels(bounds);
+        SetTextColor(gfx.dc(), rgb(ink));
+        const UINT alignment = icon ? DT_CENTER : DT_LEFT;
+        DrawTextW(gfx.dc(), label.data(), static_cast<int>(label.size()), &rect,
+                  alignment | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    SelectObject(gfx.dc(), previous);
+    return available;
 }
 }
 
@@ -49,21 +73,14 @@ const Button* Buttons::find(Action action) const noexcept {
 }
 
 void Buttons::draw(D2DContext& gfx, const ThemePalette& palette, Action hot, Action pressed, Action focus,
-                   float overlayAlpha) const {
+                   const TopOverlay& overlay, float overlayAlpha) const {
     for (size_t i = 0; i < count_; ++i) {
         const auto& button = items_[i];
         const bool header = TopOverlay::isAction(button.action);
         const bool pillLabel = button.action == Action::ImageFit || button.action == Action::PdfJump ||
                                button.action == Action::MediaSpeed;
         if (header && overlayAlpha <= 0.0f) continue;
-        auto shape = button.bounds;
-        if (header) {
-            shape.left += 2;
-            shape.right -= 2;
-            const float inset = std::min(gfx.tokens().spacing.sm, boxHeight(shape) * .25f);
-            shape.top += inset;
-            shape.bottom -= inset;
-        }
+        const auto shape = button.bounds;
         D2DContext::ScopedAlpha fade(gfx, button.bounds, header ? overlayAlpha : 1.0f);
         const float radius = header ? gfx.tokens().radius.md : gfx.tokens().radius.sm;
         auto ink = !button.enabled ? palette.mutedForeground
@@ -84,14 +101,78 @@ void Buttons::draw(D2DContext& gfx, const ThemePalette& palette, Action hot, Act
             if (button.action == focus)
                 gfx.rounded(shape, radius, nullptr, &palette.ring);
         }
-        if (button.glyph) drawIconLabel(gfx, button.glyph, button.label, button.bounds, ink);
+        if (button.glyph && header) overlay.drawActionIcon(gfx, button, ink);
+        else if (button.glyph) drawIconLabel(gfx, button.glyph, button.label, button.bounds, ink);
         else drawLabel(gfx, UiFont::Normal, button.label, button.bounds, ink, true);
     }
 }
 
 bool TopOverlay::visible(float clientHeight, D2D1_POINT_2F pointer, bool inside, bool buttonsFocused) const noexcept {
-    return pinned_ || buttonsFocused || (inside && pointer.y >= 0.0f &&
+    return alwaysShow_ || buttonsFocused || (inside && pointer.y >= 0.0f &&
            pointer.y <= std::max(tokens_.metrics.topBarHeight, clientHeight * 0.25f));
+}
+
+void TopOverlay::releaseDevice() noexcept {
+    if (brandFont_) DeleteObject(brandFont_);
+    brandFont_ = nullptr;
+    for (auto& font : actionFonts_) {
+        if (font) DeleteObject(font);
+        font = nullptr;
+    }
+    brandPixels_ = customIconPixels_ = 0;
+    current_ = nullptr;
+    invalidateText();
+}
+
+void TopOverlay::prepareFonts(D2DContext& gfx) noexcept {
+    const int brandPixels = gfx.px(tokens_.typography.uiTitleSize);
+    if (brandPixels_ != brandPixels) {
+        if (brandFont_) DeleteObject(brandFont_);
+        brandFont_ = fontVariant(gfx.font(UiFont::Title), brandPixels, FW_BOLD);
+        brandPixels_ = brandPixels;
+    }
+    const int iconPixels = gfx.px(14.0f);
+    sharedIconSize_ = iconPixels == gfx.px(tokens_.typography.uiIconSize);
+    if (!sharedIconSize_ && iconPixels != customIconPixels_) {
+        for (auto font : actionFonts_) if (font) DeleteObject(font);
+        const auto preferred = gfx.font(UiFont::Icon);
+        const auto legacy = gfx.font(UiFont::LegacyIcon);
+        actionFonts_[0] = fontVariant(preferred, iconPixels, FW_NORMAL);
+        actionFonts_[1] = legacy != preferred ? fontVariant(legacy, iconPixels, FW_NORMAL) : nullptr;
+        customIconPixels_ = iconPixels;
+    }
+}
+
+void TopOverlay::measureText(D2DContext& gfx, const PreviewDocument& doc, std::wstring_view size) noexcept {
+    const TextKey key{gfx.dpi(), tokens_.typography.uiTitleSize, tokens_.typography.uiMetaSize};
+    if (measuredText_ == key) return;
+    measuredText_ = key;
+    // humanSize uses a 48-character formatting buffer; leave room for selection counts as well.
+    const int length = static_cast<int>(std::min<size_t>(size.size(), 48));
+    const wchar_t* value = length ? size.data() : L"";
+    int written = 0;
+    if (doc.selectionCount > 1)
+        written = swprintf_s(meta_.data(), meta_.size(), L" · %d / %d%ls%.*ls",
+            doc.selectionPosition, doc.selectionCount, length ? L" · " : L"", length, value);
+    else if (length)
+        written = swprintf_s(meta_.data(), meta_.size(), L" · %.*ls", length, value);
+    metaLength_ = written > 0 ? static_cast<size_t>(written) : 0;
+    const auto titleFont = gfx.font(UiFont::Title);
+    // One pixel of slack keeps the GDI labels from ellipsizing at fractional DPI.
+    brandWidth_ = labelWidth(gfx, brandFont_ ? brandFont_ : titleFont, wordmark) + gfx.pixelDip();
+    titleWidth_ = labelWidth(gfx, titleFont, doc.displayName) + gfx.pixelDip();
+    metaWidth_ = metaLength_ ?
+        labelWidth(gfx, gfx.font(UiFont::Meta), {meta_.data(), metaLength_}) + gfx.pixelDip() : 0;
+}
+
+void TopOverlay::drawActionIcon(D2DContext& gfx, const Button& button, D2D1_COLOR_F ink) const {
+    if (sharedIconSize_) {
+        drawIconLabel(gfx, button.glyph, button.label, button.bounds, ink);
+        return;
+    }
+    for (auto font : actionFonts_)
+        if (drawWithFont(gfx, font, button.glyph, button.bounds, ink, true)) return;
+    drawLabel(gfx, UiFont::Normal, button.label, button.bounds, ink, true);
 }
 
 void TopOverlay::arrange(D2DContext& gfx, Buttons& buttons, float width, const PreviewDocument& doc,
@@ -101,44 +182,13 @@ void TopOverlay::arrange(D2DContext& gfx, Buttons& buttons, float width, const P
     const bool markdown = doc.kind == PreviewKind::Markdown;
     const bool svg = doc.kind == PreviewKind::Image && doc.extension == L"svg";
     const bool pdf = doc.kind == PreviewKind::Pdf;
-    const size_t count = (nav ? 8u : 6u) + (markdown || svg || pdf ? 1u : 0u) + (outlineAvailable ? 1u : 0u);
+    const size_t count = (nav ? 7u : 5u) + (markdown || svg || pdf ? 1u : 0u) + (outlineAvailable ? 1u : 0u);
     const auto& m = tokens_.metrics;
-    const Key key{width, m.topBarHeight, gfx.dpi(), m.topBarPadX, m.topBarControlsInset, tokens_.spacing.xxs,
-                  count, !size.empty() || nav};
-    current_ = &layout_.get(key, [&] {
-        Layout laidOut{};
-        if (width <= 0 || key.height <= 0) return laidOut;
-        const float usable = width - std::min(key.padX, width * .1f) - std::min(key.rightPad, width * .1f);
-        const float gap = std::min(key.gap, usable / static_cast<float>(count * 3));
-        const float controlsWidth = std::min(38.0f * static_cast<float>(count) + gap * static_cast<float>(count - 1),
-                                             usable - std::min(64.0f, usable * .20f));
-        const float titleRoom = usable - controlsWidth - gap;
-        const float titleGap = std::min(8.0f, gap + 4.0f);
-        FlexTree tree(key.dpi);
-        const auto root = tree.root().row().padding(std::min(key.padX, width * .1f), 0,
-            std::min(key.rightPad, width * .1f), 0).gap(gap);
-        const auto identity = root.child().row().flexGrow(1).minWidth(0).alignItems(YGAlignCenter).gap(titleGap);
-        const auto badge = identity.child().width(titleRoom >= 54 ? 22.0f : 0.0f).height(std::min(key.height, 22.0f));
-        // A zero-width optional item must not reserve a gap.
-        if (titleRoom < 54) badge.absolute(0, 0, YGUndefined, YGUndefined);
-        const auto brand = identity.child().width(titleRoom >= 270 ? 68.0f : 0.0f).height(key.height);
-        if (titleRoom < 270) brand.absolute(0, 0, YGUndefined, YGUndefined);
-        const auto title = identity.child().width(120).flexGrow(1).flexShrink(1).minWidth(0).height(key.height);
-        const auto meta = identity.child().width(key.meta && titleRoom >= 160 ? 110.0f : 0.0f)
-            .flexShrink(1).minWidth(0).height(key.height);
-        if (!key.meta || titleRoom < 160) meta.absolute(0, 0, YGUndefined, YGUndefined);
-        const auto strip = root.child().row().width(controlsWidth).gap(gap);
-        std::array<std::optional<NodeId>, 10> ids;
-        for (size_t i = 0; i < count; ++i)
-            ids[i] = strip.child().width(0).flexGrow(1).minWidth(0).id();
-        tree.compute(width, key.height);
-        laidOut.badge = tree.rect(badge.id());
-        laidOut.brand = tree.rect(brand.id());
-        laidOut.title = tree.rect(title.id());
-        laidOut.meta = tree.rect(meta.id());
-        for (size_t i = 0; i < count; ++i) laidOut.buttons[i] = tree.rect(*ids[i]);
-        return laidOut;
-    });
+    prepareFonts(gfx);
+    measureText(gfx, doc, size);
+    const TopBarKey key{width, m.topBarHeight, gfx.dpi(), m.topBarPadX, m.topBarControlsInset, tokens_.spacing.xs,
+                        brandWidth_, titleWidth_, metaWidth_, count};
+    current_ = &layout_.get(key, [&] { return arrangeTopBar(key); });
     size_t index = 0;
     const auto button = [&](Action action, const wchar_t* en, const wchar_t* zh, const wchar_t* glyph,
                             const wchar_t* fallback, bool enabled = true, bool active = false) {
@@ -168,8 +218,6 @@ void TopOverlay::arrange(D2DContext& gfx, Buttons& buttons, float width, const P
         button(Action::Previous, L"Previous (Alt+←)", L"上一项 (Alt+←)", L"\uE72B", L"←");
         button(Action::Next, L"Next (Alt+→)", L"下一项 (Alt+→)", L"\uE72A", L"→");
     }
-    button(Action::Pin, pinned_ ? L"Unpin toolbar" : L"Pin toolbar", pinned_ ? L"取消固定工具栏" : L"固定工具栏",
-           pinned_ ? L"\uE77A" : L"\uE718", pinned_ ? L"•" : L"○", true, pinned_);
     button(Action::WindowPin, windowPinned ? L"Unpin window (Ctrl+Shift+T)" : L"Keep on top (Ctrl+Shift+T)",
            windowPinned ? L"取消置顶 (Ctrl+Shift+T)" : L"窗口置顶 (Ctrl+Shift+T)",
            L"\uE840", L"↑", true, windowPinned);
@@ -181,40 +229,33 @@ void TopOverlay::arrange(D2DContext& gfx, Buttons& buttons, float width, const P
 }
 
 void TopOverlay::draw(D2DContext& gfx, const ThemePalette& palette, float width,
-                      const PreviewDocument& doc, std::wstring_view size, float alpha) const {
+                      const PreviewDocument& doc, float alpha) const {
     if (alpha <= 0.0f || !current_) return;
     const float height = tokens_.metrics.topBarHeight;
     D2DContext::ScopedAlpha fade(gfx, {0, 0, width, height}, alpha);
+    // The gradient composites its edge only onto the bottom device-pixel row.
     gfx.gradient(width, height, palette.glassTop, palette.glassBottom, palette.glassEdge);
     const auto& layout = *current_;
     if (boxWidth(layout.badge) > 0) {
         gfx.rounded(layout.badge, tokens_.metrics.brandBadgeRadius, &palette.brandAccent, &palette.glassEdge);
         drawIconLabel(gfx, L"\uE945", L"⚡", layout.badge, palette.onAccent);
     }
-    if (boxWidth(layout.brand) > 0)
-        drawLabel(gfx, UiFont::Title, L"FlashPeek", layout.brand, palette.foreground);
-    drawLabel(gfx, UiFont::Title, doc.displayName, layout.title, palette.foreground);
-    if (boxWidth(layout.meta) > 0) {
-        std::wstring detail;
-        if (doc.selectionCount > 1) {
-            detail = std::to_wstring(doc.selectionPosition) + L" / " + std::to_wstring(doc.selectionCount);
-            if (!size.empty()) detail += L" · ";
-        }
-        detail.append(size);
-        drawLabel(gfx, UiFont::Meta, detail, layout.meta, palette.secondaryForeground);
-    }
-    if (boxWidth(layout.title) > 0 && boxWidth(layout.brand) > 0) {
+    if (boxWidth(layout.brand) > 0 &&
+        !drawWithFont(gfx, brandFont_, wordmark, layout.brand, palette.foreground, false))
+        drawLabel(gfx, UiFont::Title, wordmark, layout.brand, palette.foreground);
+    if (boxWidth(layout.divider) > 0) {
         auto ink = palette.mutedForeground;
         ink.a *= tokens_.elevation.glassDividerAlpha;
-        const float x = (layout.brand.right + layout.title.left) * .5f;
-        gfx.fill({x, height * .3f, x + gfx.pixelDip(), height * .7f}, ink);
+        gfx.rounded(layout.divider, 0, &ink);
     }
+    drawLabel(gfx, UiFont::Title, doc.displayName, layout.title, palette.foreground);
+    drawLabel(gfx, UiFont::Meta, {meta_.data(), metaLength_}, layout.meta, palette.mutedForeground);
 }
 
 void TopOverlay::drawTip(D2DContext& gfx, const ThemePalette& palette, float width, const Button& button,
                          float alpha) const {
     if (alpha <= 0.0f || width <= 12.0f || !*button.tip) return;
-    const float extent = std::min(width - 12.0f, labelWidth(gfx, UiFont::Normal, button.tip) + 22.0f);
+    const float extent = std::min(width - 12.0f, labelWidth(gfx, gfx.font(UiFont::Normal), button.tip) + 22.0f);
     const float center = (button.bounds.left + button.bounds.right) * 0.5f;
     const float left = std::clamp(center - extent * 0.5f, 6.0f, std::max(6.0f, width - extent - 6.0f));
     const float height = tokens_.metrics.topBarHeight;
@@ -233,13 +274,13 @@ bool TopOverlay::isAction(Action action) noexcept {
 
 void TopOverlay::readPreference() noexcept {
     DWORD value = 0, bytes = sizeof(value);
-    pinned_ = RegGetValueW(HKEY_CURRENT_USER, settingsKey, pinKey, RRF_RT_REG_DWORD, nullptr,
-                           &value, &bytes) == ERROR_SUCCESS && value != 0;
+    alwaysShow_ = RegGetValueW(HKEY_CURRENT_USER, settingsKey, pinKey, RRF_RT_REG_DWORD, nullptr,
+                              &value, &bytes) == ERROR_SUCCESS && value != 0;
 }
 
-void TopOverlay::togglePin() noexcept {
-    pinned_ = !pinned_;
-    const DWORD value = pinned_ ? 1u : 0u;
+void TopOverlay::toggleAutoHide() noexcept {
+    alwaysShow_ = !alwaysShow_;
+    const DWORD value = alwaysShow_ ? 1u : 0u;
     RegSetKeyValueW(HKEY_CURRENT_USER, settingsKey, pinKey, REG_DWORD, &value, sizeof(value));
 }
 }  // namespace fp::ui

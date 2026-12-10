@@ -18,6 +18,7 @@ public:
     void load(const PreviewDocument& doc, bool preserve = false);
     void load(MarkdownDocument model, bool partial, bool preserve = false);
     void reset() noexcept;
+    void invalidateLayout() noexcept { layoutZoom_ = 0; }
     void invalidateTypography() noexcept { fontsReset(); layoutZoom_ = 0; }
     bool cacheable() const noexcept { return identity_.valid; }
     void idle() noexcept;
@@ -81,7 +82,7 @@ private:
     size_t blockAt(float y) const noexcept;
     size_t headingAt(size_t block) const noexcept;
     float maximum() const noexcept;
-    D2D1_RECT_F article_{}, rail_{};
+    D2D1_RECT_F article_{}, rail_{}, articleTrack_{};
     MarkdownDocument model_;
     std::vector<std::unique_ptr<Decor>> decor_;
     std::vector<BlockLayout> layout_;
@@ -90,8 +91,8 @@ private:
     std::vector<unsigned> outlineGuides_;
     std::optional<size_t> anchor_;
     float anchorInset_ = 0;
-    std::array<HFONT, 15> fonts_{};
-    std::array<int, 15> lineHeights_{};
+    std::array<HFONT, 16> fonts_{};
+    std::array<int, 16> lineHeights_{};
     std::wstring path_;
     FileIdentity identity_{};
     ULONGLONG deadline_ = 0, copiedUntil_ = 0;

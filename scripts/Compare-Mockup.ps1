@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory)][string]$MockupPath,
     [Parameter(Mandatory)][string]$OutputPath,
     [ValidateRange(128, 4096)][int]$Width = 1180,
-    [ValidateRange(128, 4096)][int]$Height = 760
+    [ValidateRange(128, 4096)][int]$Height = 760,
+    [string]$LiveOutputPath,
+    [ValidateRange(0, 5000)][int]$SettleMilliseconds = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,11 +18,19 @@ $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPat
 if ($output -ieq $mockup -or $output -ieq $fixture -or $output -ieq $exe) {
     throw 'Choose a different path for the comparison PNG.'
 }
+$liveOutput = if ($LiveOutputPath) {
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LiveOutputPath)
+} else { '' }
+if ($liveOutput -in @($output, $mockup, $fixture, $exe)) {
+    throw 'Choose a different path for the live PNG.'
+}
 
 # Use the inbox .NET Framework GDI+ references without installing a module.
 if ($PSVersionTable.PSEdition -eq 'Core') {
     $launchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-ExePath', $exe,
-        '-FixturePath', $fixture, '-MockupPath', $mockup, '-OutputPath', $output, '-Width', $Width, '-Height', $Height)
+        '-FixturePath', $fixture, '-MockupPath', $mockup, '-OutputPath', $output, '-Width', $Width, '-Height', $Height,
+        '-SettleMilliseconds', $SettleMilliseconds)
+    if ($liveOutput) { $launchArgs += @('-LiveOutputPath', $liveOutput) }
     & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" @launchArgs
     if ($LASTEXITCODE -ne 0) { throw 'The mockup comparison failed.' }
     return
@@ -87,7 +97,7 @@ public static class FlashPeekMockupComparison
             throw new InvalidOperationException("Could not size the preview client to the requested dimensions.");
     }
 
-    private static void Capture(string exe, string fixture, Bitmap live)
+    private static void Capture(string exe, string fixture, Bitmap live, int settleMilliseconds)
     {
         // Double any trailing separators so they don't escape the closing quote.
         string trimmed = fixture.TrimEnd('\\');
@@ -110,6 +120,8 @@ public static class FlashPeekMockupComparison
                     hwnd = FindPreview(process.Id);
                     if (hwnd == IntPtr.Zero) throw new InvalidOperationException("No native FlashPeek preview was found.");
                     ResizeClient(hwnd, live.Width, live.Height);
+                    // The initial content frame need not include asynchronous secondary surfaces such as PDF thumbnails.
+                    if (settleMilliseconds > 0) System.Threading.Thread.Sleep(settleMilliseconds);
                     using (var g = Graphics.FromImage(live))
                     {
                         g.Clear(Color.Magenta);
@@ -187,7 +199,8 @@ public static class FlashPeekMockupComparison
         return new[] { (double)sum / (first.Length * 3), 100.0 * similar / first.Length };
     }
 
-    public static double[] Run(string exe, string fixture, string mockup, string output, int w, int h)
+    public static double[] Run(string exe, string fixture, string mockup, string output,
+        string liveOutput, int w, int h, int settleMilliseconds)
     {
         const int pad = 12, header = 42;
         using (var live = new Bitmap(w, h, PixelFormat.Format32bppRgb))
@@ -195,7 +208,12 @@ public static class FlashPeekMockupComparison
         using (var diff = new Bitmap(w, h, PixelFormat.Format32bppRgb))
         using (var board = new Bitmap(3 * w + 4 * pad, h + header + pad, PixelFormat.Format32bppRgb))
         {
-            Capture(exe, fixture, live);
+            Capture(exe, fixture, live, settleMilliseconds);
+            if (!String.IsNullOrEmpty(liveOutput))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(liveOutput));
+                live.Save(liveOutput, ImageFormat.Png);
+            }
             Fit(reference, mockup);
             var metrics = Diff(live, reference, diff);
             using (var g = Graphics.FromImage(board))
@@ -220,6 +238,7 @@ public static class FlashPeekMockupComparison
 '@
 }
 
-$metrics = [FlashPeekMockupComparison]::Run($exe, $fixture, $mockup, $output, $Width, $Height)
+$metrics = [FlashPeekMockupComparison]::Run($exe, $fixture, $mockup, $output, $liveOutput, $Width, $Height, $SettleMilliseconds)
 "Comparison: $output"
+if ($liveOutput) { "Live capture: $liveOutput" }
 'MAE: {0:N3} / 255; pixels with max RGB delta <= 12: {1:N2}%' -f $metrics[0], $metrics[1]

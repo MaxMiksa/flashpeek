@@ -3,12 +3,13 @@
 #include <atomic>
 #include <climits>
 #include <cmath>
+#include <numeric>
 #include <thread>
 #include <utility>
 
 namespace fp::ui {
 namespace {
-constexpr float thumbPitch = 119.0f, thumbInset = 5.0f, numberHeight = 19.0f;
+constexpr float thumbPitch = 128.0f, thumbInset = 5.0f, numberHeight = 18.0f;
 constexpr uint32_t thumbWidth = 128, thumbHeight = 152;
 constexpr size_t maxQuery = 256, maxLineRun = 512;
 
@@ -42,23 +43,26 @@ bool textExtents(D2DContext& gfx, std::wstring_view line, std::array<int, maxLin
         INT_MAX, &fit, extents.data(), &size) && fit == static_cast<int>(line.size());
 }
 
-void drawThumbnail(D2DContext& gfx, const void* pixels, const SharedBitmapHeader& frame, D2D1_RECT_F bounds) {
-    // Clip the fitted page, not the entire slot; landscape and portrait cards keep their aspect ratios.
+void drawThumbnail(D2DContext& gfx, const void* pixels, const SharedBitmapHeader& frame,
+                   D2D1_RECT_F bounds, float radius) {
+    if (!frame.width || !frame.height || width(bounds) <= 0 || height(bounds) <= 0) return;
+    // Bottom-align the fitted page so its number stays directly beneath it, even in landscape.
     const float w = static_cast<float>(frame.width), h = static_cast<float>(frame.height);
     const auto scale = std::min(width(bounds) / w, height(bounds) / h);
     const auto x = (bounds.left + bounds.right - w * scale) / 2;
-    const auto y = (bounds.top + bounds.bottom - h * scale) / 2;
-    const auto rect = gfx.pixels({x, y, x + w * scale, y + h * scale});
+    const D2D1_RECT_F fitted{x, bounds.bottom - h * scale, x + w * scale, bounds.bottom};
+    const auto rect = gfx.pixels(fitted);
+    if (IsRectEmpty(&rect)) return;
     const auto dc = gfx.dc();
     const auto saved = SaveDC(dc);
     if (saved) {
-        const auto curve = gfx.px(8);
-        if (const auto corners = CreateRoundRectRgn(rect.left, rect.top, rect.right + 1, rect.bottom + 1, curve, curve)) {
+        const auto curve = gfx.px(2.0f * radius);
+        if (const auto corners = CreateRoundRectRgn(rect.left, rect.top, rect.right, rect.bottom, curve, curve)) {
             ExtSelectClipRgn(dc, corners, RGN_AND);
             DeleteObject(corners);
         }
     }
-    RasterView{}.draw(gfx, pixels, frame.width, frame.height, bounds);
+    RasterView{}.draw(gfx, pixels, frame.width, frame.height, fitted);
     if (saved) RestoreDC(dc, saved);
 }
 } // namespace
@@ -201,7 +205,8 @@ PdfRenderer::PageRange PdfRenderer::visibleThumbs(bool bounded) const noexcept {
 D2D1_RECT_F PdfRenderer::thumbCard(uint32_t n) const noexcept {
     const auto top = thumbViewport_.top + thumbInset +
         static_cast<float>((static_cast<double>(n) - 1) * thumbPitch - thumbScroll_);
-    return {thumbViewport_.left + 6, top, thumbViewport_.right - 4,
+    const auto inset = std::min(tokens_.spacing.md, width(thumbViewport_) * .15f);
+    return {thumbViewport_.left + inset, top, thumbViewport_.right - inset,
         top + thumbPitch - 2 * thumbInset};
 }
 
@@ -333,7 +338,8 @@ void PdfRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocume
     rail_ = thumbViewport_ = thumbTrack_ = {};
     const D2D1_RECT_F body{r.left, bodyTop, r.right, r.bottom};
     const float railWidth = thumbs() && width(r) >= 260 && height(body) > 34 ?
-        std::clamp(width(r) * .213f, m.pdfThumbRailMinWidth, m.pdfThumbRailWidth) : 0.0f;
+        std::clamp(width(r) - 116.0f, std::min(m.pdfThumbRailMinWidth, m.pdfThumbRailWidth),
+                   m.pdfThumbRailWidth) : 0.0f;
     const auto& panes = split_.get({LayoutBox(body), railWidth, gfx.dpi()}, [&] { return splitRail(body, railWidth, gfx.dpi()); });
     const auto main = panes.main;
     if (width(panes.rail) > 0) {
@@ -353,19 +359,21 @@ void PdfRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocume
     }
 
     const auto room = std::max(0.0f, width(main) - tokens_.spacing.md);
-    const auto step = std::clamp(room * .118f, 18.0f, 43.0f);
-    const auto labelWidth = std::clamp(room - step * 5 - 2 * m.pillPadX, 22.0f, 111.0f);
-    const auto pillWidth = std::min(room, 5 * step + labelWidth + 2 * m.pillPadX + 5 * m.pillGap);
+    constexpr std::array<float, maxPillButtons> widths{34.0f, 93.0f, 34.0f, 34.0f, 34.0f, 34.0f};
+    constexpr float controlsWidth = std::accumulate(widths.begin(), widths.end(), 0.0f);
+    const auto pillWidth = std::min(room, controlsWidth + 2.0f * m.pillPadX + 5.0f * m.pillGap);
     pill_ = {};
     dividers_ = {};
     if (room >= 118 && height(main) >= m.pillHeight + m.pillBottomMargin) {
         const PillKey key{LayoutBox(main), gfx.dpi(), pillWidth, m.pillHeight, m.pillBottomMargin,
-            m.pillPadX, m.pillGap, tokens_.spacing.xs, tokens_.spacing.xs,
-            {step, labelWidth, step, step, step, step}, 6};
+            m.pillPadX, m.pillGap, tokens_.spacing.xs, tokens_.spacing.xs, widths, 6};
         const auto& layout = pillLayout_.get(key, [&] { return arrangePill(main, key); });
         pill_ = layout.bounds;
         jumpLabel_ = pages_ ? std::to_wstring(page()) + L" / " + std::to_wstring(pages_) : L"—";
-        if (pages_ && width(layout.buttons[1]) >= 83) jumpLabel_.insert(0, doc.zh ? L"页 " : L"Page ");
+        if (pages_ && width(layout.buttons[1]) >= 83) {
+            jumpLabel_.insert(0, doc.zh ? L"第 " : L"Page ");
+            if (doc.zh) jumpLabel_ += L" 页";
+        }
         if (pending_ && pages_) jumpLabel_ += L" …";
         if (failed_ && page_) jumpLabel_ += doc.zh ? L" 页面不可用" : L" Page unavailable";
         size_t index = 0;
@@ -382,7 +390,7 @@ void PdfRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocume
         add(Action::PdfZoomOut, L"−", L"\uE71F", L"Zoom out", L"缩小", page_ != 0 && raster_.scale() > .35f);
         add(Action::PdfZoomIn, L"+", L"\uE8A3", L"Zoom in", L"放大", page_ != 0 && raster_.scale() < 5.0f);
         dividers_[1] = (layout.buttons[4].right + layout.buttons[5].left) * .5f;
-        add(Action::PdfSearch, L"Find", L"\uE721", L"Find on this page (Ctrl+F)", L"在当前页查找 (Ctrl+F)",
+        add(Action::PdfSearch, L"Search", L"\uE721", L"Find on this page (Ctrl+F)", L"在当前页查找 (Ctrl+F)",
             page_ != 0, searchOpen_);
     }
 
@@ -407,27 +415,32 @@ void PdfRenderer::drawThumbs(D2DContext& gfx, const ThemePalette& p) {
     gfx.fill({rail_.right - gfx.pixelDip(), rail_.top, rail_.right, rail_.bottom}, p.codeBorder);
     const DcClip clip(gfx.dc(), gfx.pixels(thumbViewport_));
     const auto hot = thumbPage(pointer_);
+    const auto radius = tokens_.radius.md;
+    const auto dip = gfx.pixelDip();
     for (uint64_t n = range.first; n <= range.last; ++n) {
         const auto index = static_cast<uint32_t>(n);
-        const auto card = thumbCard(index);
+        const auto aligned = gfx.pixels(thumbCard(index));
+        const D2D1_RECT_F card{static_cast<float>(aligned.left) * dip, static_cast<float>(aligned.top) * dip,
+                               static_cast<float>(aligned.right) * dip, static_cast<float>(aligned.bottom) * dip};
         const bool active = page() == index;
-        if (active) gfx.rounded(card, tokens_.radius.lg, &p.selected, &p.accent);
-        else if (hot == index) gfx.rounded(card, tokens_.radius.lg, &p.hover);
-        const D2D1_RECT_F image{card.left + 6, card.top + 4, card.right - 6, card.bottom - numberHeight};
+        if (active) gfx.rounded(card, radius, &p.selected, &p.accent, 2);
+        else if (hot == index) gfx.rounded(card, radius, &p.hover);
+        const auto pad = std::max(tokens_.spacing.xs, 2.0f * dip);
+        const D2D1_RECT_F image{card.left + pad, card.top + pad, card.right - pad, card.bottom - numberHeight};
         auto* cached = findThumb(index);
         if (cached) cached->used = ++thumbClock_;
         if (cached && cached->result) {
             const auto& frame = cached->result.frame;
-            drawThumbnail(gfx, frame.pixels().data(), frame.header(), image);
+            drawThumbnail(gfx, frame.pixels().data(), frame.header(), image, radius);
         } else if (page_ == index && cache_.pixels()) {
-            drawThumbnail(gfx, cache_.pixels(), cache_.frame, image);
+            drawThumbnail(gfx, cache_.pixels(), cache_.frame, image, radius);
         } else {
             const auto mid = (image.left + image.right) / 2;
             const auto halfWidth = std::min(height(image) * .33f, width(image) / 2);
-            gfx.rounded({mid - halfWidth, image.top, mid + halfWidth, image.bottom}, 5, &p.codePanel, &p.codeBorder);
+            gfx.rounded({mid - halfWidth, image.top, mid + halfWidth, image.bottom}, radius, &p.codePanel, &p.codeBorder);
         }
         drawLabel(gfx, UiFont::Meta, std::to_wstring(index),
-            {card.left, image.bottom, card.right, card.bottom}, active ? p.foreground : p.secondaryForeground, true);
+            {card.left, image.bottom, card.right, card.bottom - dip}, p.mutedForeground, true);
     }
 }
 
@@ -446,10 +459,9 @@ void PdfRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDocu
             p, contains(rail_, pointer_));
     if (searchOpen_) drawPageText(gfx, p, doc.zh);
     if (width(pill_) > 0) {
-        gfx.floatingPill(pill_, std::min(tokens_.radius.pill, height(pill_) * .5f), p.pill, p.pillEdge,
-                         tokens_.elevation.pillShadowAlpha);
+        gfx.frostedCapsule(pill_, p.pill, p.pillEdge, tokens_.elevation.pillShadowAlpha);
         for (const auto x : dividers_)
-            if (x > pill_.left) gfx.fill({x, pill_.top + 11, x + gfx.pixelDip(), pill_.bottom - 11}, p.pillEdge);
+            gfx.pillDivider(pill_, x, p.secondaryForeground);
     }
 }
 

@@ -192,6 +192,19 @@ void yogaLayout() {
 
 void chromeLayout() {
     using namespace fp::ui;
+    TopBarKey barKey{1000, 44, 96, 12, 12, 4, 61, 71, 60, 4};
+    const auto bar = arrangeTopBar(barKey);
+    require(boxWidth(bar.badge) > 0 && bar.brand.left >= bar.badge.right &&
+        bar.divider.left > bar.brand.right && boxWidth(bar.divider) == 1 &&
+        bar.title.left > bar.divider.right && bar.meta.left == bar.title.right &&
+        bar.buttons[0].left > bar.meta.right + 100, "identity stays together before the growing spacer");
+    requireRect(bar.buttons[0], 864, 8, 892, 36, "standard 28 DIP action target");
+    requireRect(bar.buttons[1], 896, 8, 924, 36, "four DIP action gutter");
+    barKey.width = 205;
+    const auto narrow = arrangeTopBar(barKey);
+    require(narrow.title.right <= narrow.buttons[0].left && boxWidth(narrow.meta) == 0 &&
+        narrow.buttons[3].right <= barKey.width, "narrow bar drops metadata before overlapping an action");
+
     const D2D1_RECT_F viewport{20, 40, 260, 200};
     const auto panes = splitRail(viewport, 80, 144);
     requireRect(panes.rail, 20, 40, 100, 200, "rail tracks the viewport origin");
