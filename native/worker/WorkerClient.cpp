@@ -57,7 +57,7 @@ std::vector<BYTE> tokenInfo(HANDLE token, TOKEN_INFORMATION_CLASS info) {
     return value;
 }
 
-Handle makeToken(HANDLE primary, PSID user) {
+Handle makeToken(HANDLE primary, PSID user, bool lowIntegrity) {
     alignas(DWORD) std::array<BYTE, SECURITY_MAX_SID_SIZE> admin{}, low{};
     DWORD size = static_cast<DWORD>(admin.size());
     if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, admin.data(), &size)) return {};
@@ -80,22 +80,25 @@ Handle makeToken(HANDLE primary, PSID user) {
     if (!CreateRestrictedToken(primary, DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
         1, &disable, 0, nullptr, count, restrictTo, &raw)) return {};
     Handle token(raw);
-    SID_IDENTIFIER_AUTHORITY mandatory = SECURITY_MANDATORY_LABEL_AUTHORITY;
-    if (!InitializeSid(low.data(), &mandatory, 1)) return {};
-    *GetSidSubAuthority(low.data(), 0) = SECURITY_MANDATORY_LOW_RID;
-    TOKEN_MANDATORY_LABEL label{{low.data(), SE_GROUP_INTEGRITY}};
-    if (!SetTokenInformation(token.get(), TokenIntegrityLevel, &label,
-        static_cast<DWORD>(sizeof(label)) + GetLengthSid(low.data()))) return {};
+    if (lowIntegrity) {
+        SID_IDENTIFIER_AUTHORITY mandatory = SECURITY_MANDATORY_LABEL_AUTHORITY;
+        if (!InitializeSid(low.data(), &mandatory, 1)) return {};
+        *GetSidSubAuthority(low.data(), 0) = SECURITY_MANDATORY_LOW_RID;
+        TOKEN_MANDATORY_LABEL label{{low.data(), SE_GROUP_INTEGRITY}};
+        if (!SetTokenInformation(token.get(), TokenIntegrityLevel, &label,
+            static_cast<DWORD>(sizeof(label)) + GetLengthSid(low.data()))) return {};
+    }
     return token;
 }
 
-Local workerSecurity(PSID userSid) {
+Local workerSecurity(PSID userSid, bool lowIntegrity) {
     PWSTR user = nullptr;
     if (!ConvertSidToStringSidW(userSid, &user)) return {};
     Local sid(user);
-    // The worker retains the user SID but runs at Low IL. Allow only this
-    // user (and SYSTEM) to access the worker's private objects.
-    const auto sddl = std::wstring(L"D:P(A;;GA;;;SY)(A;;GA;;;") + user + L")S:(ML;;NW;;;LW)";
+    // The worker retains the user SID. On interactive WinSta0 it runs at Low IL;
+    // non-interactive service window stations (e.g. headless CI) reject Low IL user32 init.
+    auto sddl = std::wstring(L"D:P(A;;GA;;;SY)(A;;GA;;;") + user + L")";
+    if (lowIntegrity) sddl += L"S:(ML;;NW;;;LW)";
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
         return {};
@@ -211,9 +214,13 @@ WorkerResult WorkerClient::run(const std::wstring& path, Mode mode, uint32_t pag
     const auto userInfo = tokenInfo(primary.get(), TokenUser);
     if (userInfo.empty()) return error(WorkerStatus::LaunchFailed, GetLastError());
     const auto user = reinterpret_cast<const TOKEN_USER*>(userInfo.data())->User.Sid;
-    const auto token = makeToken(primary.get(), user);
+    wchar_t station[256]{};
+    if (!GetUserObjectInformationW(GetProcessWindowStation(), UOI_NAME, station, sizeof(station), nullptr))
+        return error(WorkerStatus::LaunchFailed, GetLastError());
+    const bool lowIntegrity = _wcsicmp(station, L"WinSta0") == 0;
+    const auto token = makeToken(primary.get(), user, lowIntegrity);
     if (!token) return error(WorkerStatus::LaunchFailed, GetLastError());
-    const auto descriptor = workerSecurity(user);
+    const auto descriptor = workerSecurity(user, lowIntegrity);
     if (!descriptor) return error(WorkerStatus::LaunchFailed, GetLastError());
     SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), descriptor.get(), FALSE};
     const Handle mapping(CreateFileMappingW(INVALID_HANDLE_VALUE, &security, PAGE_READWRITE,
@@ -264,9 +271,6 @@ WorkerResult WorkerClient::run(const std::wstring& path, Mode mode, uint32_t pag
         CreateDesktopW(desktopName.c_str(), nullptr, nullptr, 0, DESKTOP_CREATEWINDOW, &security));
     if (!desktop) return error(WorkerStatus::LaunchFailed, GetLastError());
     if (GetThreadDesktop(GetCurrentThreadId()) != original && !SetThreadDesktop(original))
-        return error(WorkerStatus::LaunchFailed, GetLastError());
-    wchar_t station[256]{};
-    if (!GetUserObjectInformationW(GetProcessWindowStation(), UOI_NAME, station, sizeof(station), nullptr))
         return error(WorkerStatus::LaunchFailed, GetLastError());
     auto desktopPath = std::wstring(station) + L'\\' + desktopName;
     startup.StartupInfo.lpDesktop = desktopPath.data();
