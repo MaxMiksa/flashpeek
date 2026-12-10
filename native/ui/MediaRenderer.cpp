@@ -129,14 +129,15 @@ void MediaRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocu
     const float width = r.right - r.left;
     const float middle = (r.left + r.right) * .5f;
     const float pillHalf = std::max(0.0f, std::min(width - 20.0f, video_ ? 480.0f : 388.0f)) * .5f;
-    const float top = r.bottom - 76.0f;
-    footer_ = {middle - pillHalf, top, middle + pillHalf, r.bottom - 12};
+    constexpr auto m = design_tokens::metrics;
+    const float top = r.bottom - (m.mediaPillHeight + m.mediaPillBottomMargin);
+    footer_ = {middle - pillHalf, top, middle + pillHalf, r.bottom - m.mediaPillBottomMargin};
     content_ = {r.left, std::min(r.bottom, r.top + TopOverlay::height), r.right, top - (video_ ? 22.0f : 8.0f)};
     if (content_.bottom < content_.top) content_.bottom = content_.top;
     videoBounds_ = content_;
     playBar_ = clock_ = audioCard_ = {};
     if (width >= 166 && top >= r.top) {
-        const float left = footer_.left + 12, right = footer_.right - 12;
+        const float left = footer_.left + m.mediaPillPadX, right = footer_.right - m.mediaPillPadX;
         const float clockWidth = std::min(118.0f, (right - left) * .49f);
         playBar_ = {left + 2, top + 5, right - clockWidth - 6, top + 28};
         clock_ = {right - clockWidth, top + 5, right, top + 28};
@@ -191,7 +192,8 @@ void MediaRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDo
         }
     } else if (hasRect(audioCard_)) {
         gfx.fill({0, 0, size.width, hasRect(footer_) ? footer_.bottom + 12 : content_.bottom}, p.mediaMatte);
-        gfx.floatingPill(audioCard_, 14, p.rail, p.pillEdge, .15f);
+        gfx.floatingPill(audioCard_, design_tokens::radius.xxl, p.rail, p.pillEdge,
+                         design_tokens::elevation.audioCardShadowAlpha);
         const auto& r = audioCard_;
         const float center = (r.top + r.bottom) * .5f;
         const bool wide = r.right - r.left > 168;
@@ -218,7 +220,7 @@ void MediaRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDo
         drawLabel(gfx, UiFont::Meta, label, {textLeft, center + 3, r.right - 12, center + 23}, p.secondaryForeground);
     }
     if (!hasRect(footer_)) return;
-    gfx.floatingPill(footer_, 19.0f, p.pill, p.pillEdge, .24f);
+    gfx.floatingPill(footer_, 19.0f, p.pill, p.pillEdge, design_tokens::elevation.pillShadowAlpha);
     const float y = (playBar_.top + playBar_.bottom) / 2;
     gfx.rounded({playBar_.left, y - 1.5f, playBar_.right, y + 1.5f}, 1.5f, &p.codeBorder);
     const double progress = duration_ ? std::clamp(static_cast<double>(position_) / static_cast<double>(duration_), 0.0, 1.0) : 0.0;

@@ -39,7 +39,7 @@ private:
 
 class TopOverlay {
 public:
-    static constexpr float height = 48.0f;
+    static constexpr float height = design_tokens::metrics.topBarHeight;
     bool visible(float clientHeight, D2D1_POINT_2F pointer, bool inside, bool buttonsFocused) const noexcept;
     void arrange(Buttons& buttons, float width, const PreviewDocument& doc, bool fullscreen,
                  bool source = false, bool outlineAvailable = false, bool outlineVisible = false,

@@ -97,11 +97,11 @@ void TextRenderer::reflow(D2DContext& gfx, const PreviewDocument& doc, float wid
     const bool hadRows = !rows_.empty();
     const size_t oldTop = hadRows ?
         rows_[std::min(rows_.size() - 1, static_cast<size_t>(scroll_ / lineHeight_))].begin : 0;
-    const float fontSize = 15.0f * zoom_;
+    const float fontSize = design_tokens::typography.textSize * zoom_;
     gfx.selectFont(gfx.bodyFont(doc.lineNumbers, fontSize));
     TEXTMETRICW tm{};
     GetTextMetricsW(gfx.dc(), &tm);
-    lineHeight_ = std::max(std::ceil(fontSize * 1.4f), static_cast<float>(tm.tmHeight) * gfx.pixelDip());
+    lineHeight_ = std::max(std::ceil(fontSize * design_tokens::typography.textLineHeightScale), static_cast<float>(tm.tmHeight) * gfx.pixelDip());
     textTop_ = std::max(0, (gfx.px(lineHeight_) - static_cast<int>(tm.tmHeight)) / 2);
     tabPx_ = std::max(1, gfx.px(fontSize * (doc.lineNumbers ? 2.45f : 2.0f)));
     monoPx_ = doc.lineNumbers && (tm.tmPitchAndFamily & TMPF_FIXED_PITCH) == 0 ? tm.tmAveCharWidth : 0;
@@ -255,7 +255,7 @@ void TextRenderer::draw(D2DContext& gfx, const ThemePalette& palette, const Prev
         const auto value = body(doc);
         const auto x = textX();
         const int pixelX = gfx.px(x);
-        const auto font = gfx.bodyFont(doc.lineNumbers, 15.0f * zoom_);
+        const auto font = gfx.bodyFont(doc.lineNumbers, design_tokens::typography.textSize * zoom_);
         const HFONT gutterFont = doc.lineNumbers ? gfx.font(UiFont::Meta) : nullptr;
         const RECT clip = gfx.pixels(viewport_);
         DcClip clipped(gfx.dc(), clip);
@@ -556,7 +556,7 @@ size_t TextRenderer::rowAt(size_t offset) const noexcept {
 size_t TextRenderer::hitOffset(D2DContext& gfx, const PreviewDocument& doc, size_t index, float x) {
     const auto& row = rows_[index];
     const auto line = body(doc).substr(row.begin, row.end - row.begin);
-    gfx.selectFont(gfx.bodyFont(doc.lineNumbers, 15.0f * zoom_));
+    gfx.selectFont(gfx.bodyFont(doc.lineNumbers, design_tokens::typography.textSize * zoom_));
     Advances offsets;
     positions(gfx, line, offsets);
     const int at = gfx.px(x);
@@ -569,7 +569,7 @@ size_t TextRenderer::hitOffset(D2DContext& gfx, const PreviewDocument& doc, size
 }
 float TextRenderer::caretX(D2DContext& gfx, const PreviewDocument& doc, size_t index) {
     const auto& row = rows_[index];
-    gfx.selectFont(gfx.bodyFont(doc.lineNumbers, 15.0f * zoom_));
+    gfx.selectFont(gfx.bodyFont(doc.lineNumbers, design_tokens::typography.textSize * zoom_));
     Advances offsets;
     positions(gfx, body(doc).substr(row.begin, row.end - row.begin), offsets);
     return static_cast<float>(offsets[std::clamp(caret_, row.begin, row.end) - row.begin]) * gfx.pixelDip();

@@ -60,6 +60,14 @@ For a visual check of the packaged build on Windows:
 2. Spot-check a PDF, an Office file, a transparent image, and a video in each mode. The controls and surrounding matte should switch; the document, picture and video pixels should not. Check the auto-hidden title bar over both bright and dark content.
 3. In Windows' **Custom** color mode, choose opposite app and Windows modes. The preview should match the app mode, and the tray icon and freshly opened tray menu should match the Windows mode.
 
+## Native design tokens and layout
+
+Edit [design-tokens.json](../native/theme/design-tokens.json) to change the v7 theme. Dimensions are in DIPs; font line heights measured by Windows still use the active font metrics. Palette colors use `#RRGGBB` or `#RRGGBBAA`; the last two digits hold glass opacity when present. The native build runs `scripts/Generate-DesignTokens.ps1` automatically. Commit the regenerated header with the JSON; don't edit the header by hand.
+
+Development tools can start with `defaultDesignTokens()` and overlay a UTF-8 file with `loadDesignTokensFile()`. For example, `{"metrics":{"topBarHeight":52},"light":{"accent":"#005FB8"}}` leaves all other tokens intact. Unknown or duplicate keys and invalid values reject the entire override. The release uses compiled constants; it does not load a theme file or watch for theme edits.
+
+The native build uses the [vendored Yoga 3.2.2 sources](../native/third_party/yoga), with separate LTCG and test libraries cached in `dist/.cache/yoga/`. `FlexTree` owns its nodes; keep the tree alive while using its handles, and call `compute()` before reading pixel-aligned rectangles in root-relative DIPs. Phase 6A provides the helper without replacing the v7 layout algorithms. Run `.\scripts\Build-Native.ps1 -Phase4TestsOnly` to verify the token round trip and layout behavior.
+
 ## Related docs
 
 - [Host Protocol](host-protocol.md)

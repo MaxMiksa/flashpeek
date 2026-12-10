@@ -9,7 +9,7 @@
 namespace fp::ui {
 namespace {
 constexpr float thumbPitch = 119.0f, thumbInset = 5.0f, numberHeight = 19.0f;
-constexpr float lineHeight = 20.0f;
+constexpr float lineHeight = design_tokens::typography.pdfLineHeight;
 constexpr uint32_t thumbWidth = 128, thumbHeight = 152;
 constexpr size_t maxQuery = 256, maxLineRun = 512;
 
@@ -332,8 +332,9 @@ void PdfRenderer::arrange(Buttons& buttons, const PreviewDocument& doc, D2D1_REC
     const float bodyTop = std::min(r.bottom, std::max(r.top, TopOverlay::height));
     rail_ = thumbViewport_ = thumbTrack_ = {};
     auto main = D2D1_RECT_F{r.left, bodyTop, r.right, r.bottom};
+    constexpr auto m = design_tokens::metrics;
     if (thumbs() && width(r) >= 260 && height(main) > 34) {
-        const auto right = r.left + std::clamp(width(r) * .213f, 82.0f, 132.0f);
+        const auto right = r.left + std::clamp(width(r) * .213f, m.pdfThumbRailMinWidth, m.pdfThumbRailWidth);
         rail_ = {r.left, r.top, right, r.bottom};
         thumbViewport_ = {r.left, bodyTop, right - 11, r.bottom};
         thumbTrack_ = {right - 10, bodyTop + 6, right - 2, r.bottom - 6};
@@ -350,24 +351,24 @@ void PdfRenderer::arrange(Buttons& buttons, const PreviewDocument& doc, D2D1_REC
 
     const auto room = std::max(0.0f, width(main) - 12);
     const auto step = std::clamp(room * .118f, 18.0f, 43.0f);
-    const auto labelWidth = std::max(0.0f, std::min(111.0f, room - step * 5 - 10));
-    const auto pillWidth = 5 * step + labelWidth + 10;
+    const auto labelWidth = std::max(0.0f, std::min(111.0f, room - step * 5 - 2 * m.pdfPillPadX));
+    const auto pillWidth = 5 * step + labelWidth + 2 * m.pdfPillPadX;
     const auto x = (main.left + main.right - pillWidth) / 2;
     pill_ = {};
     if (room >= 118 && height(main) >= 52)
-        pill_ = {x, r.bottom - 50, x + pillWidth, r.bottom - 10};
+        pill_ = {x, r.bottom - (m.pdfPillHeight + m.pdfPillBottomMargin), x + pillWidth, r.bottom - m.pdfPillBottomMargin};
     dividers_ = {};
     if (width(pill_) > 0) {
         jumpLabel_ = pages_ ? std::to_wstring(page()) + L" / " + std::to_wstring(pages_) : L"—";
         if (pages_ && labelWidth >= 83) jumpLabel_.insert(0, doc.zh ? L"页 " : L"Page ");
         if (pending_ && pages_) jumpLabel_ += L" …";
         if (failed_ && page_) jumpLabel_ = doc.zh ? L"页面不可用" : L"Page unavailable";
-        float left = x + 5;
+        float left = x + m.pdfPillPadX;
         const auto add = [&](Action action, const wchar_t* label, const wchar_t* glyph,
                              const wchar_t* en, const wchar_t* zh, bool enabled, bool active = false,
                              float span = 0) {
             if (!span) span = step;
-            buttons.add({action, {left + 1, pill_.top + 4, left + span - 1, pill_.bottom - 4},
+            buttons.add({action, {left + m.pillGap * .5f, pill_.top + 4, left + span - m.pillGap * .5f, pill_.bottom - 4},
                 label, doc.zh ? zh : en, glyph, enabled, active});
             left += span;
         };
@@ -442,7 +443,8 @@ void PdfRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDocu
             p, contains(rail_, pointer_));
     if (searchOpen_) drawPageText(gfx, p, doc.zh);
     if (width(pill_) > 0) {
-        gfx.floatingPill(pill_, 20, p.pill, p.pillEdge, .24f);
+        gfx.floatingPill(pill_, design_tokens::metrics.pdfPillHeight * .5f, p.pill, p.pillEdge,
+                         design_tokens::elevation.pillShadowAlpha);
         for (const auto x : dividers_)
             if (x > pill_.left) gfx.fill({x, pill_.top + 11, x + gfx.pixelDip(), pill_.bottom - 11}, p.pillEdge);
     }

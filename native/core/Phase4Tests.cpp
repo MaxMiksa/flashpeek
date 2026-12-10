@@ -1,5 +1,8 @@
+#include "DesignTokens.h"
 #include "SourceWatcher.h"
+#include "ThemeTokens.h"
 #include "Updater.h"
+#include "YogaLayout.h"
 #include "../worker/WorkerClient.h"
 
 #include <objidl.h>
@@ -8,6 +11,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
@@ -49,6 +53,140 @@ void write(const fs::path& path, std::string_view text) {
     file.write(text.data(), static_cast<std::streamsize>(text.size()));
     file.close();
     require(static_cast<bool>(file), "write fixture");
+}
+
+bool sameColor(D2D1_COLOR_F a, D2D1_COLOR_F b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+void designTokens(const fs::path& dir, const wchar_t* canonicalJson) {
+    using namespace fp::design_tokens::detail;
+    const auto& defaults = fp::defaultDesignTokens();
+    const auto light = fp::lightPalette(), dark = fp::darkPalette();
+    for (const auto& field : ThemePaletteFields) {
+        require(sameColor(defaults.light.*field.member, light.*field.member) &&
+                sameColor(defaults.dark.*field.member, dark.*field.member), "legacy palettes match generated defaults");
+    }
+    require(sameColor(light.background, fp::rgba(255, 255, 255)) &&
+            sameColor(dark.glassEdge, fp::rgba(255, 255, 255, 0x26)), "v7 colors retain RGB and glass opacity");
+    const auto positive = [](const auto& group, const auto& fields) {
+        for (const auto& field : fields) {
+            const auto value = group.*field.member;
+            require(std::isfinite(value) && value > 0 && (!field.unitInterval || value <= 1),
+                    "valid positive numeric token defaults");
+        }
+    };
+    positive(defaults.typography, TypographyTokensFields);
+    positive(defaults.spacing, SpacingTokensFields);
+    positive(defaults.radius, RadiusTokensFields);
+    positive(defaults.elevation, ElevationTokensFields);
+    positive(defaults.metrics, MetricTokensFields);
+
+    std::wstring error;
+    if (canonicalJson) {
+        fp::DesignTokens loaded{};
+        require(fp::loadDesignTokensFile(canonicalJson, loaded, error) && error.empty(), "read canonical JSON");
+        for (const auto& field : ThemePaletteFields) {
+            require(sameColor(loaded.light.*field.member, defaults.light.*field.member) &&
+                    sameColor(loaded.dark.*field.member, defaults.dark.*field.member), "canonical palette round trip");
+        }
+        const auto sameNumbers = [](const auto& loadedGroup, const auto& defaultGroup, const auto& fields) {
+            for (const auto& field : fields)
+                require(loadedGroup.*field.member == defaultGroup.*field.member, "canonical numeric token round trip");
+        };
+        sameNumbers(loaded.typography, defaults.typography, TypographyTokensFields);
+        sameNumbers(loaded.spacing, defaults.spacing, SpacingTokensFields);
+        sameNumbers(loaded.radius, defaults.radius, RadiusTokensFields);
+        sameNumbers(loaded.elevation, defaults.elevation, ElevationTokensFields);
+        sameNumbers(loaded.metrics, defaults.metrics, MetricTokensFields);
+    }
+
+    auto tokens = defaults;
+    error = L"stale error";
+    require(fp::parseDesignTokensJson(R"({
+        "light": {"background":"#12345678"}, "spacing":{"sm": 6.5},
+        "radius":{"md":0}, "metrics":{"topBarHeight":5.2e1}
+    })", tokens, error) && error.empty(), "partial token overlay");
+    require(sameColor(tokens.light.background, fp::rgba(0x12, 0x34, 0x56, 0x78)) &&
+            sameColor(tokens.dark.background, dark.background) && tokens.spacing.sm == 6.5f &&
+            tokens.spacing.md == defaults.spacing.md && tokens.radius.md == 0 && tokens.metrics.topBarHeight == 52,
+            "partial overlay changes only the requested fields");
+
+    for (const auto* malformed : {"", "[]", "{", R"({"metrics":{"topBarHeight":99},})",
+        R"({"metrics":{"topBarHeight":99},"light":{"ring":"#zz9910"}})",
+        R"({"metrics":{"topBarHeight":99,"pillGap":1e99}})", R"({"metrics":{"topBarHeight":01}})",
+        R"({"metrics":{"topBarHeight":"99"}})", R"({"metrics":{"topBarHeight":-2}})",
+        R"({"metrics":{"topBarHeight":99,"topBarHeight":100}})", R"({"metrics":{},"metrics":{}})",
+        R"({"metrics":{"topbarHeight":99}})", R"({"metrics":{"topBarHeight":99}}extra)",
+        R"({"elevation":{"pillShadowAlpha":1.1}})", R"({"light":{"background":"#123456\"})"}) {
+        require(!fp::parseDesignTokensJson(malformed, tokens, error) && !error.empty(), "reject invalid token JSON");
+        require(tokens.metrics.topBarHeight == 52 && tokens.spacing.sm == 6.5f &&
+                sameColor(tokens.light.background, fp::rgba(0x12, 0x34, 0x56, 0x78)), "failed overlay is atomic");
+    }
+
+    const auto path = dir / L"主题覆盖.json";
+    write(path, "\xef\xbb\xbf" R"({"dark":{"\u0072ing":"#ABCDEF"}})");
+    require(fp::loadDesignTokensFile(path.native(), tokens, error) && error.empty() &&
+            sameColor(tokens.dark.ring, fp::rgba(0xab, 0xcd, 0xef)) && tokens.metrics.topBarHeight == 52,
+            "load UTF-8 BOM and preserve existing overrides");
+    write(path, std::string(64 * 1024 + 1, ' '));
+    require(!fp::loadDesignTokensFile(path.native(), tokens, error) && !error.empty() &&
+            sameColor(tokens.dark.ring, fp::rgba(0xab, 0xcd, 0xef)), "reject oversized token files atomically");
+    require(sameColor(defaults.light.background, light.background), "overrides never mutate compiled defaults");
+}
+
+void requireRect(D2D1_RECT_F rect, float l, float t, float r, float b, const char* message) {
+    const auto closeEnough = [](float a, float expected) { return std::abs(a - expected) < .001f; };
+    require(closeEnough(rect.left, l) && closeEnough(rect.top, t) && closeEnough(rect.right, r) &&
+            closeEnough(rect.bottom, b), message);
+}
+
+void yogaLayout() {
+    fp::FlexTree nested;
+    const auto row = nested.root().row().padding(10, 8).gap(6);
+    const auto rail = row.child().column().width(40).padding(4, 5, 6, 7).gap(3);
+    const auto first = rail.child().height(12);
+    const auto second = rail.child().height(10).margin(2, 1);
+    const auto main = row.child().flexGrow(1);
+    const auto inset = main.child().absolute(3, 4, 5, 6);
+    nested.compute(160, 90);
+    requireRect(nested.rect(row.id()), 0, 0, 160, 90, "root rect in DIPs");
+    requireRect(nested.rect(first.id()), 14, 13, 44, 25, "nested column with four-edge padding");
+    requireRect(nested.rect(second.id()), 16, 29, 42, 39, "nested gap and margin");
+    requireRect(nested.rect(main.id()), 56, 8, 150, 82, "row padding, gap and flexible width");
+    requireRect(nested.rect(inset.id()), 59, 12, 145, 76, "absolute insets accumulate parent offsets");
+
+    fp::FlexTree resize;
+    const auto strip = resize.root().row().gap(10).alignItems(YGAlignCenter);
+    const auto left = strip.child().width(60).height(16).minWidth(50).maxWidth(70)
+        .minHeight(20).flexGrow(1).flexShrink(1);
+    const auto right = strip.child().width(60).height(30).maxHeight(22).flexGrow(1).flexShrink(1);
+    resize.compute(160, 40);
+    requireRect(resize.rect(left.id()), 0, 10, 70, 30, "grow clamps at max width and honors min height");
+    requireRect(resize.rect(right.id()), 80, 9, 160, 31, "grow redistributes extra space");
+    resize.compute(100, 40);
+    requireRect(resize.rect(left.id()), 0, 10, 50, 30, "shrink clamps at min width");
+    requireRect(resize.rect(right.id()), 60, 9, 100, 31, "shrink redistributes the space deficit");
+
+    fp::FlexTree wrapping;
+    const auto wrap = wrapping.root().row().wrap(true).padding(2).gap(4).justifyContent(YGJustifyCenter);
+    const auto a = wrap.child().width(30).height(10);
+    const auto b = wrap.child().width(30).height(10);
+    const auto c = wrap.child().width(30).height(10);
+    wrapping.compute(68, 40);
+    requireRect(wrapping.rect(a.id()), 2, 2, 32, 12, "first wrapped row");
+    requireRect(wrapping.rect(b.id()), 36, 2, 66, 12, "wrapped row horizontal gap");
+    requireRect(wrapping.rect(c.id()), 19, 16, 49, 26, "wrapped row vertical gap and centering");
+
+    fp::FlexTree scaled(144);
+    const auto root = scaled.root().width(50).height(40).padding(.8f).margin(2.0f);
+    const auto group = root.child().padding(.8f).height(20);
+    const auto leaf = group.child().width(10.2f).height(5.1f);
+    scaled.compute(60, 60);
+    const auto rect = scaled.rect(leaf.id());
+    requireRect(rect, 2 / 1.5f, 2 / 1.5f, 18 / 1.5f, 10 / 1.5f, "144 DPI layout relative to root, not its margin");
+    for (const float edge : {rect.left, rect.top, rect.right, rect.bottom})
+        require(std::abs(edge * 1.5f - std::round(edge * 1.5f)) < .001f, "each DIP edge maps to a whole physical pixel");
 }
 
 fp::FileIdentity identity(const fs::path& path) {
@@ -295,7 +433,9 @@ int wmain(int argc, wchar_t** argv) {
         updater();
         rawWorker(fixtures.path);
         fontWorker();
-        std::cout << "Phase4Tests: 4/4 suites passed (SourceWatcher, Updater, RAW worker, Font worker).\n";
+        designTokens(fixtures.path, argc == 2 ? argv[1] : nullptr);
+        yogaLayout();
+        std::cout << "Phase4Tests: 6/6 suites passed (SourceWatcher, Updater, RAW worker, Font worker, DesignTokens, YogaLayout).\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Phase4Tests: " << error.what() << '\n';

@@ -64,8 +64,9 @@ void StatusRenderer::arrange(Buttons& buttons, D2D1_RECT_F viewport, const Previ
 
 void StatusRenderer::draw(D2DContext& gfx, const ThemePalette& palette, const PreviewDocument& doc,
                           std::wstring_view size) const {
-    gfx.rounded(card_, 10, &palette.noticeSurface, &palette.border);
-    const float x = card_.left + 12, right = card_.right - 12, y = card_.top;
+    constexpr auto m = design_tokens::metrics;
+    gfx.rounded(card_, m.cardRadius, &palette.noticeSurface, &palette.border);
+    const float x = card_.left + m.cardPadding, right = card_.right - m.cardPadding, y = card_.top;
     drawLabel(gfx, UiFont::Heading, doc.displayName, {x, y + 10, right, y + 34}, palette.foreground, true);
     drawLabel(gfx, UiFont::Meta, size, {x, y + 33, right, y + 51}, palette.mutedForeground, true);
     drawLabel(gfx, UiFont::Normal, reason(doc), {x, y + 52, right, y + 80}, palette.secondaryForeground, true);

@@ -20,7 +20,8 @@ $sources = @()
 $libraries = @('user32.lib', 'shell32.lib', 'advapi32.lib', 'ole32.lib', 'oleaut32.lib', 'uuid.lib', 'shlwapi.lib')
 $phase3Sources = @('Phase3Tests.cpp', 'SqliteParser.cpp', 'NotebookParser.cpp', 'GraphvizParser.cpp',
     'OfficeParser.cpp', 'HostProtocolV1.cpp', 'Deflate.cpp')
-$phase4Sources = @('Phase4Tests.cpp', 'SourceWatcher.cpp', 'Updater.cpp', 'HostProtocolV1.cpp', 'NotebookParser.cpp')
+$phase4Sources = @('Phase4Tests.cpp', 'SourceWatcher.cpp', 'Updater.cpp', 'HostProtocolV1.cpp', 'NotebookParser.cpp',
+    'DesignTokens.cpp', 'YogaLayout.cpp')
 if ($CoreTestsOnly) {
     $name = 'CoreTests.exe'
     $subsystem = 'CONSOLE'
@@ -54,7 +55,8 @@ if ($CoreTestsOnly) {
     $uiSources = @(Get-ChildItem -LiteralPath $uiDir -Filter '*.cpp' -File)
     if (!$uiSources.Count) { throw 'The native UI sources are not present.' }
     $sources += @($uiSources | ForEach-Object { "..\native\ui\$($_.Name)" })
-    $coreSources = @($coreSources | Where-Object Name -NotLike '*Tests.cpp')
+    # Overrides are development-only; the release UI uses the generated constants.
+    $coreSources = @($coreSources | Where-Object { $_.Name -notlike '*Tests.cpp' -and $_.Name -ne 'DesignTokens.cpp' })
     $libraries += @('gdi32.lib', 'dwmapi.lib', 'windowscodecs.lib', 'uxtheme.lib', 'xmllite.lib')
 }
 $sources += @($coreSources | ForEach-Object { "..\native\core\$($_.Name)" })
@@ -65,6 +67,7 @@ $output = Join-Path $targetDir $name
 
 # The shared builder supplies SDK/toolchain discovery and the standard warning flags.
 # CL prepends compiler options; LINK prepends linker options.
+$release = !$testModes.Count
 $oldOptions = @{}
 foreach ($key in @('CL', '_CL_', 'LINK', '_LINK_')) {
     $oldOptions[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
@@ -74,17 +77,14 @@ try {
     $env:LINK = '/WX'
     $env:_CL_ = $null
     $env:_LINK_ = $null
-    if (!$testModes.Count) {
-        $env:CL += ' /GL'
-        $env:LINK += ' /LTCG'
-    }
     if (!$CoreTestsOnly -and !$Phase3TestsOnly) {
         $workerLibraries = @('ole32.lib', 'oleaut32.lib', 'runtimeobject.lib', 'mfplat.lib', 'mfreadwrite.lib', 'mfuuid.lib',
             'windowscodecs.lib', 'd3d11.lib', 'shcore.lib', 'Windows.Data.Pdf.lib', 'dwrite.lib', 'gdi32.lib', 'user32.lib')
         Build-PreviewNative -OutputFile (Join-Path $targetDir 'FlashPeekWorker.exe') `
-            -Sources @('..\native\worker\WorkerMain.cpp', '..\native\core\PdfPageText.cpp', '..\native\core\Deflate.cpp') -Subsystem 'CONSOLE' -Libraries $workerLibraries -CppStandard 'c++20'
+            -Sources @('..\native\worker\WorkerMain.cpp', '..\native\core\PdfPageText.cpp', '..\native\core\Deflate.cpp') -Subsystem 'CONSOLE' -Libraries $workerLibraries -CppStandard 'c++20' -Ltcg:$release
     }
-    Build-PreviewNative -OutputFile $output -Sources $sources -Subsystem $subsystem -Libraries $libraries -CppStandard 'c++20'
+    Build-PreviewNative -OutputFile $output -Sources $sources -Subsystem $subsystem -Libraries $libraries -CppStandard 'c++20' `
+        -DesignTokens -Yoga:($Phase4TestsOnly -or $release) -Ltcg:$release
 } finally {
     foreach ($key in $oldOptions.Keys) {
         [Environment]::SetEnvironmentVariable($key, $oldOptions[$key], 'Process')
@@ -92,6 +92,7 @@ try {
 }
 if ($testModes.Count) {
     if ($Phase2TestsOnly) { & $output (Join-Path $PSScriptRoot '..\README.md') }
+    elseif ($Phase4TestsOnly) { & $output (Join-Path $nativeRoot 'theme\design-tokens.json') }
     else { & $output }
     if ($LASTEXITCODE -ne 0) { throw "$name failed." }
 } elseif ($PackageZip) {

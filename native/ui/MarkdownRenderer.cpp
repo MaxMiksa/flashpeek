@@ -351,7 +351,11 @@ void MarkdownRenderer::ensureFonts(D2DContext& gfx) {
     fontsReset();
     fontDpi_ = gfx.pixelDip();
     fontZoom_ = zoom_;
-    constexpr float sizes[] = {16, 14, 16, 38, 24, 19, 17, 16, 15, 16, 16, 13, 21, 16, 12};
+    constexpr auto t = design_tokens::typography;
+    constexpr float sizes[] = {t.markdownBodySize, t.markdownCodeSize, t.markdownBodySize,
+        t.markdownH1Size, t.markdownH2Size, t.markdownH3Size, t.markdownH4Size, t.markdownH5Size, t.markdownH6Size,
+        t.markdownBodySize, t.markdownBodySize, t.markdownInlineCodeSize, t.markdownFormulaSize,
+        t.markdownBodySize, t.markdownSmallFormulaSize};
     DcClip state(gfx.dc(), gfx.pixels(article_));
     for (size_t i = 0; i < fonts_.size(); ++i) {
         const auto* family = i == codeFont || i == inlineFont ? L"Consolas" :
@@ -365,14 +369,15 @@ void MarkdownRenderer::ensureFonts(D2DContext& gfx) {
         GetTextMetricsW(gfx.dc(), &tm);
         // Cambria Math's table of glyphs needs oversized metrics for some
         // symbols. Use a compact baseline step for short reading formulas.
-        lineHeights_[i] = i == mathFont || i == mathSmall ? std::max(1, gfx.px((sizes[i] + 7) * zoom_)) :
+        lineHeights_[i] = i == mathFont || i == mathSmall ? std::max(1, gfx.px((sizes[i] + t.markdownFormulaLineExtra) * zoom_)) :
             std::max(1, static_cast<int>(tm.tmHeight));
     }
 }
 void MarkdownRenderer::arrange(D2DContext& gfx, D2D1_RECT_F viewport) {
     const float available = viewport.right - viewport.left;
     const float railWidth = outline_ && hasOutline() && available >= 380 ?
-        std::clamp(available * .29f, 140.0f, 210.0f) : 0.0f;
+        std::clamp(available * .29f, design_tokens::metrics.outlineRailMinWidth,
+                   design_tokens::metrics.outlineRailWidth) : 0.0f;
     const float top = std::max(viewport.top, TopOverlay::height);
     rail_ = {viewport.left, top, viewport.left + railWidth, viewport.bottom};
     const float margin = std::clamp(available * .026f, 12.0f, 29.0f);
@@ -399,7 +404,7 @@ size_t MarkdownRenderer::headingAt(size_t block) const noexcept {
 float MarkdownRenderer::measureRich(D2DContext& gfx, View text, RichText& rich, float width, size_t font) {
     rich.runs.clear();
     float x = 0, y = 0;
-    const float step = static_cast<float>(lineHeights_[font]) * dpiScale_ + 3 * zoom_;
+    const float step = static_cast<float>(lineHeights_[font]) * dpiScale_ + design_tokens::typography.markdownLineGap * zoom_;
     const auto fontFor = [font](Style style) {
         if (style == InlineCode) return inlineFont;
         if (style == Strong && font == bodyFont) return boldFont;
@@ -479,7 +484,7 @@ void MarkdownRenderer::paintRich(D2DContext& gfx, const ThemePalette& p, View te
         write(gfx, text, bounds);
         return;
     }
-    const float step = static_cast<float>(lineHeights_[font]) * dpiScale_ + 3 * zoom_;
+    const float step = static_cast<float>(lineHeights_[font]) * dpiScale_ + design_tokens::typography.markdownLineGap * zoom_;
     const float clipped = std::max(0.0f, article_.top - bounds.top - step);
     const auto first = std::lower_bound(rich.runs.begin(), rich.runs.end(), clipped,
         [](const Run& run, float y) { return run.y < y; });
@@ -841,7 +846,7 @@ void MarkdownRenderer::reflow(D2DContext& gfx) {
         } else if (codeCard(block.kind) && item) {
             if (block.kind == Kind::Mermaid) height = arrangeDiagram(block, *item);
             if (height == 0) {
-                const float row = static_cast<float>(lineHeights_[codeFont]) * dpiScale_ + 3 * zoom_;
+                const float row = static_cast<float>(lineHeights_[codeFont]) * dpiScale_ + design_tokens::typography.markdownLineGap * zoom_;
                 box.codeGutter = (20.0f + static_cast<float>(std::to_wstring(item->lines.size()).size()) * 7) * zoom_;
                 size_t longest = 0;
                 for (const auto start : item->lines) {
@@ -902,7 +907,7 @@ void MarkdownRenderer::paintCode(D2DContext& gfx, const ThemePalette& p, const M
     }
 
     const float top = card.top + 36 * z;
-    const float rowHeight = static_cast<float>(lineHeights_[codeFont]) * dpiScale_ + 3 * z;
+    const float rowHeight = static_cast<float>(lineHeights_[codeFont]) * dpiScale_ + design_tokens::typography.markdownLineGap * z;
     const float bodyLeft = card.left + box.codeGutter;
     const float firstVisible = std::max(0.0f, article_.top - top);
     const size_t first = static_cast<size_t>(firstVisible / rowHeight);

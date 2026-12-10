@@ -324,12 +324,14 @@ void D2DContext::floatingPill(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F
     shadow = unit(shadow);
     // Three low-alpha falloff bands give the glass surface lift without a blur buffer.
     if (shadow > 0.0f) {
-        constexpr float spreads[]{5.0f, 3.0f, 1.0f};
-        constexpr float weights[]{0.23f, 0.38f, 0.58f};
+        constexpr auto e = design_tokens::elevation;
+        constexpr float spreads[]{e.shadowOuterSpread, e.shadowMidSpread, e.shadowInnerSpread};
+        constexpr float weights[]{e.shadowOuterWeight, e.shadowMidWeight, e.shadowInnerWeight};
         for (size_t i = 0; i < std::size(spreads); ++i) {
             const float spread = spreads[i];
             const D2D1_COLOR_F shade{0.0f, 0.0f, 0.0f, weights[i] * shadow};
-            rounded({rect.left - spread, rect.top + 3.0f - spread, rect.right + spread, rect.bottom + 3.0f + spread},
+            rounded({rect.left - spread, rect.top + e.shadowOffsetY - spread,
+                     rect.right + spread, rect.bottom + e.shadowOffsetY + spread},
                     radius + spread, &shade);
         }
     }
@@ -340,7 +342,11 @@ void D2DContext::thinScrollbar(D2D1_RECT_F track, D2D1_RECT_F thumb, const Theme
     if (track.left >= track.right || track.top >= track.bottom ||
         thumb.left >= thumb.right || thumb.top >= thumb.bottom) return;
     const bool vertical = track.bottom - track.top >= track.right - track.left;
-    const float thickness = std::min(hot ? 8.0f : 6.0f, vertical ? track.right - track.left : track.bottom - track.top);
+    constexpr auto m = design_tokens::metrics;
+    constexpr auto e = design_tokens::elevation;
+    const float thickness = std::min(hot ? m.scrollbarHotWidth : m.scrollbarWidth,
+                                     vertical ? track.right - track.left : track.bottom - track.top);
+    const float capRadius = thickness * (m.scrollbarThumbRadius / m.scrollbarWidth);
     if (vertical) {
         const float center = (track.right + track.left) * 0.5f;
         thumb = {center - thickness * 0.5f, std::max(track.top, thumb.top),
@@ -356,12 +362,12 @@ void D2DContext::thinScrollbar(D2D1_RECT_F track, D2D1_RECT_F thumb, const Theme
     }
     if (hot) {
         auto well = p.mutedForeground;
-        well.a *= 0.14f;
-        rounded(track, thickness * 0.5f, &well);
+        well.a *= e.scrollbarTrackAlpha;
+        rounded(track, capRadius, &well);
     }
     auto grip = p.mutedForeground;
-    grip.a *= hot ? 0.78f : 0.48f;
-    rounded(thumb, thickness * 0.5f, &grip);
+    grip.a *= hot ? e.scrollbarHotThumbAlpha : e.scrollbarThumbAlpha;
+    rounded(thumb, capRadius, &grip);
 }
 
 void D2DContext::gradient(float width, float height, D2D1_COLOR_F top, D2D1_COLOR_F bottom,
@@ -399,7 +405,9 @@ HFONT D2DContext::font(UiFont kind) noexcept {
     auto& slot = fonts_[index];
     if (!fontResolved_[index]) {
         fontResolved_[index] = true;
-        constexpr float sizes[]{14, 12, 13, 16, 16, 16};
+        constexpr auto t = design_tokens::typography;
+        constexpr float sizes[]{t.uiTitleSize, t.uiMetaSize, t.uiNormalSize, t.uiHeadingSize,
+                                t.uiIconSize, t.uiIconSize};
         const int pixels = px(sizes[index]);
         if (kind == UiFont::Icon) slot = tryFont(memoryDC_, pixels, FW_NORMAL, L"Segoe Fluent Icons");
         else if (kind == UiFont::LegacyIcon) slot = tryFont(memoryDC_, pixels, FW_NORMAL, L"Segoe MDL2 Assets");

@@ -7,8 +7,8 @@ namespace fp::ui {
 namespace {
 constexpr wchar_t settingsKey[] = L"Software\\FlashPeek\\NativePreview";
 constexpr wchar_t pinKey[] = L"OverlayPinned";
-constexpr float headerMargin = 9.0f;
-constexpr float groupGap = 8.0f;
+constexpr float headerMargin = design_tokens::metrics.topBarControlsInset;
+constexpr float groupGap = design_tokens::spacing.sm;
 
 float labelWidth(D2DContext& gfx, UiFont font, std::wstring_view value) {
     if (value.empty()) return 0.0f;
@@ -20,7 +20,7 @@ float labelWidth(D2DContext& gfx, UiFont font, std::wstring_view value) {
 
 void divider(D2DContext& gfx, float x, const ThemePalette& palette) {
     auto ink = palette.mutedForeground;
-    ink.a *= 0.28f;
+    ink.a *= design_tokens::elevation.glassDividerAlpha;
     gfx.rounded({x, 14, x + gfx.pixelDip(), 34}, 0, &ink);
 }
 }
@@ -66,7 +66,7 @@ void Buttons::draw(D2DContext& gfx, const ThemePalette& palette, Action hot, Act
             shape.bottom -= 7;
         }
         D2DContext::ScopedAlpha fade(gfx, button.bounds, header ? overlayAlpha : 1.0f);
-        const float radius = header ? 6.0f : 5.0f;
+        const float radius = header ? design_tokens::radius.md : design_tokens::radius.sm;
         auto ink = !button.enabled ? palette.mutedForeground
             : button.action == Action::WindowPin && button.active ? palette.accent : palette.foreground;
         if (!button.glyph && !pillLabel && !button.active && button.enabled)
@@ -166,13 +166,13 @@ void TopOverlay::draw(D2DContext& gfx, const ThemePalette& palette, float width,
     for (const float x : separators_)
         if (x > 0.0f) divider(gfx, x, palette);
 
-    float left = 12.0f;
+    float left = design_tokens::metrics.topBarPadX;
     const float right = controlsLeft_ - 6.0f;
     if (right - left >= 102.0f) {
         constexpr auto badge = rgba(0x0e, 0x67, 0xe7);
         constexpr auto white = rgba(0xff, 0xff, 0xff);
         const D2D1_RECT_F mark{left, 13.0f, left + 22.0f, 35.0f};
-        gfx.rounded(mark, 5.0f, &badge, &palette.glassEdge);
+        gfx.rounded(mark, design_tokens::metrics.brandBadgeRadius, &badge, &palette.glassEdge);
         drawIconLabel(gfx, L"\uE945", L"⚡", mark, white);
         left += 30.0f;
         if (right - left >= 182.0f) {
