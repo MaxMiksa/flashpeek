@@ -60,6 +60,25 @@ For a visual check of the packaged build on Windows:
 2. Spot-check a PDF, an Office file, a transparent image, and a video in each mode. The controls and surrounding matte should switch; the document, picture and video pixels should not. Check the auto-hidden title bar over both bright and dark content.
 3. In Windows' **Custom** color mode, choose opposite app and Windows modes. The preview should match the app mode, and the tray icon and freshly opened tray menu should match the Windows mode.
 
+## Native design tokens and layout
+
+Edit [design-tokens.json](../native/theme/design-tokens.json) to change the v7 theme. Dimensions are in DIPs; font line heights measured by Windows still use the active font metrics. Palette colors use `#RRGGBB` or `#RRGGBBAA`; the last two digits hold glass opacity when present. The native build runs `scripts/Generate-DesignTokens.ps1` automatically. Commit the regenerated header with the JSON; don't edit the header by hand.
+
+The preview uses the compiled defaults unless you opt into a UTF-8 override file. For example, `{"metrics":{"topBarHeight":52},"light":{"accent":"#005FB8"}}` leaves all other tokens at their defaults. Save the file to apply changes without reopening the preview; invalid edits leave the last valid theme in place. All three floating toolbars share the pill metrics; audio and video add a separate timeline band.
+
+The native build uses [vendored Yoga 3.2.2](../native/third_party/yoga), with separate LTCG and test caches in `dist/.cache/yoga/`. The toolbar, pills, cards, and rails cache pixel-aligned rectangles and compute a fresh layout only when its inputs change. Run `.\scripts\Build-Native.ps1 -Phase4TestsOnly` to verify token loading and layout behavior.
+
+### Developer preview and mockup comparison
+
+~~~powershell
+.\dist\native-v8\FlashPeek.exe --dev-tokens .\theme-overrides.json --mockup .\reference.png --mockup-alpha 45 .\README.md
+.\scripts\Compare-Mockup.ps1 -ExePath .\dist\native-v8\FlashPeek.exe -FixturePath .\README.md -MockupPath .\reference.png -OutputPath .\comparison.png
+~~~
+
+Explicit paths take precedence over `FLASHPEEK_DEV_TOKENS` and `FLASHPEEK_MOCKUP`. Developer CLI previews open in their own window rather than changing a running tray process. A tray started with those environment variables applies them when it opens its first preview; without opt-in there is no token file access, token watcher, or mockup decoder.
+
+With a mockup loaded, **Ctrl+Alt+M** toggles it, **Ctrl+Alt+[** and **Ctrl+Alt+]** adjust opacity, and **Ctrl+Alt+D** toggles split view. The mockup applies to the rendered client surface, not separate native child surfaces such as active video playback. The comparison script captures a fresh read-only preview at 1180×760 pixels by default, ignores the mockup environment variable for that capture, and reports mean absolute RGB error plus the percentage of pixels with all three channels within 12 levels.
+
 ## Related docs
 
 - [Host Protocol](host-protocol.md)

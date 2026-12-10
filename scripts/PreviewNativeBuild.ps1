@@ -1,3 +1,45 @@
+function Get-PreviewYogaLibrary {
+    param(
+        [string]$Compiler, [string[]]$Includes, [string]$Toolchain, [string]$YogaRoot, [switch]$Ltcg
+    )
+    $inputs = @(Get-ChildItem -LiteralPath (Join-Path $YogaRoot 'yoga') -File -Recurse |
+        Where-Object Extension -In '.cpp', '.h' | Sort-Object FullName)
+    $sources = @($inputs | Where-Object Extension -eq '.cpp')
+    if (!$sources.Count) { throw 'Vendored Yoga sources are missing.' }
+    $dir = [IO.Directory]::CreateDirectory((Join-Path $PSScriptRoot "..\dist\.cache\yoga\$Toolchain")).FullName
+    $name = if ($Ltcg) { 'yoga-x64-ltcg.lib' } else { 'yoga-x64.lib' }
+    $library = Join-Path $dir $name
+    $cached = Get-Item -LiteralPath $library -ErrorAction SilentlyContinue
+    if ($cached -and !($inputs | Where-Object LastWriteTimeUtc -gt $cached.LastWriteTimeUtc |
+            Select-Object -First 1)) { return $library }
+
+    $objects = @($sources | ForEach-Object { $_.BaseName + '.obj' })
+    if (@($objects | Sort-Object -Unique).Count -ne $objects.Count) { throw 'Duplicate Yoga source basenames.' }
+    $work = [IO.Directory]::CreateDirectory((Join-Path $dir ([Guid]::NewGuid().ToString('N')))).FullName
+    $built = Join-Path $work $name
+    Push-Location -LiteralPath $work
+    try {
+        $flags = @('/nologo','/std:c++20','/utf-8','/O2','/MT','/EHsc','/W0','/c',"/I$YogaRoot")
+        if ($Ltcg) { $flags += '/GL' }
+        & $Compiler @flags @Includes $sources.FullName | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'Vendored Yoga compilation failed.' }
+        & (Join-Path (Split-Path $Compiler) 'lib.exe') /nologo "/OUT:$built" @objects | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'Vendored Yoga library creation failed.' }
+        if ([IO.File]::Exists($library)) {
+            [IO.File]::Replace($built, $library, [Management.Automation.Language.NullString]::Value)
+        } else {
+            [IO.File]::Move($built, $library)
+        }
+    } finally {
+        foreach ($file in ($objects + @($name))) {
+            if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file }
+        }
+        Pop-Location
+        Remove-Item -LiteralPath $work
+    }
+    return $library
+}
+
 function Build-PreviewNative {
     param(
         [Parameter(Mandatory)][string]$OutputFile,
@@ -6,8 +48,12 @@ function Build-PreviewNative {
         [Parameter(Mandatory)][string[]]$Libraries,
         [string]$Manifest,
         [ValidateSet("c++17","c++20")][string]$CppStandard = "c++17",
-        [switch]$AppIcon
+        [switch]$AppIcon,
+        [switch]$DesignTokens,
+        [switch]$Yoga,
+        [switch]$Ltcg
     )
+    if ($DesignTokens) { & (Join-Path $PSScriptRoot 'Generate-DesignTokens.ps1') }
     $vsWhere = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (!(Test-Path -LiteralPath $vsWhere -PathType Leaf)) { throw 'Install the Visual Studio C++ Build Tools and Windows SDK.' }
     $vs = & $vsWhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -25,10 +71,16 @@ function Build-PreviewNative {
     if (!$sdkVersion) { throw 'A Windows SDK with C++/WinRT PDF headers and x64 Media Foundation libraries is required.' }
     $includes = @("/I$vc\include") + @('ucrt','shared','um','winrt','cppwinrt' | ForEach-Object { "/I$sdk\Include\$sdkVersion\$_" })
     $libPaths = @("/LIBPATH:$vc\lib\x64","/LIBPATH:$sdk\Lib\$sdkVersion\ucrt\x64","/LIBPATH:$sdk\Lib\$sdkVersion\um\x64")
+    if ($Yoga) {
+        $yogaRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\native\third_party\yoga')).ProviderPath
+        $libraries += Get-PreviewYogaLibrary -Compiler $cl -Includes $includes -Toolchain "$vcVersion-$sdkVersion" -YogaRoot $yogaRoot -Ltcg:$Ltcg
+        $includes += @("/external:I$yogaRoot", '/external:W0')
+    }
     $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputFile)
     $sourcePaths = @($Sources | ForEach-Object { Join-Path $PSScriptRoot "..\windows\$_" })
     $objects = @($sourcePaths | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' })
     $linkArgs = @('/link',"/SUBSYSTEM:$Subsystem") + $libPaths + $Libraries
+    if ($Ltcg) { $linkArgs += '/LTCG' }
     if ($Manifest) { $linkArgs += @('/MANIFEST:EMBED', ('/MANIFESTINPUT:' + (Join-Path $PSScriptRoot "..\windows\$Manifest"))) }
     $objectDir = Join-Path (Split-Path $output) ('.preview-build-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $objectDir | Out-Null
@@ -43,7 +95,9 @@ function Build-PreviewNative {
             if ($LASTEXITCODE -ne 0) { throw "$OutputFile icon resource compilation failed." }
             $sourcePaths += 'PreviewIcon.res'
         }
-        $nativeArgs = @('/nologo',"/std:$CppStandard",'/utf-8','/O2','/MT','/EHsc','/W4','/WX') + $includes +
+        $compileFlags = @('/nologo',"/std:$CppStandard",'/utf-8','/O2','/MT','/EHsc','/W4','/WX')
+        if ($Ltcg) { $compileFlags += '/GL' }
+        $nativeArgs = $compileFlags + $includes +
             @("/Fe$output") + $sourcePaths + $linkArgs
         & $cl @nativeArgs
         if ($LASTEXITCODE -ne 0) { throw "$OutputFile compilation failed." }

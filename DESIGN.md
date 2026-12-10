@@ -53,3 +53,9 @@
 - Windows' **system theme** (not app theme) chooses the ink: dark on light, light on dark.
 - The tray and FlashPeek shortcuts read the same active icon file; pin the FlashPeek shortcut rather than the executable to keep the themed icon.
 - A running tray refreshes the shared icon on theme changes; without it, setup and the next app launch synchronize it. Embedded executable icons serve as a fixed fallback.
+
+## 8. Native preview fidelity
+
+- The native preview uses [compiled design tokens](native/theme/design-tokens.json). The 44 DIP top bar keeps identity and file details together and reserves a single pin for Always on Top (`Ctrl+Shift+T`). `Ctrl+Shift+B` toggles toolbar auto-hide separately. Image and PDF controls use a 38 DIP capsule, not a full-width toolbar.
+- Native Markdown uses a readable content column and a compact outline. Common README HTML is rendered as inert text, emphasis, code, line breaks, or badge labels; image tags never cause network requests.
+- Use the [Markdown fidelity fixture](native/theme/fixtures/Markdown%20fidelity.md) to check the outline, badges, task markers, code card, and table together. With `scripts/Compare-Mockup.ps1`, use `-LiveOutputPath` to save just the preview pane and `-SettleMilliseconds` to give asynchronous surfaces such as PDF thumbnails time to render. Pixel metrics include differences in content, window framing, and wallpaper, so compare the controls visually as well.

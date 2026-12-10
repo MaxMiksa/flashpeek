@@ -32,7 +32,13 @@ def until(probe, why, seconds=5):
 
 
 def run(exe):
+    cursor = wt.POINT()
+    if not ct.windll.user32.GetCursorPos(ct.byref(cursor)):
+        raise RuntimeError("An active Windows input desktop is required to verify keyboard focus.")
     runner = exe.with_name("FlashPeek.Runner.exe")
+    native = not runner.is_file()
+    if native:
+        runner = exe
     with tempfile.TemporaryDirectory(prefix="FlashPeek-focus-") as directory:
         root = Path(directory)
         token = root.name
@@ -54,8 +60,11 @@ def run(exe):
                 if token not in title or not title.endswith(" — FlashPeek"):
                     return
                 pid = win32process.GetWindowThreadProcessId(hwnd)[1]
-                if Path(psutil.Process(pid).exe()) == runner:
-                    found[hwnd] = title.split(" — FlashPeek")[0]
+                try:
+                    if Path(psutil.Process(pid).exe()) == runner:
+                        found[hwnd] = title.rsplit(" — FlashPeek", 1)[0]
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
             win32gui.EnumWindows(visit, None)
             return found
 
@@ -98,7 +107,8 @@ def run(exe):
             columns = 12
             wide.write_text("|" + " Column |" * columns + "\n|" + " --- |" * columns + "\n" +
                             ("|" + " Long cell with several words |" * columns + "\n") * 100, encoding="utf8")
-            subprocess.Popen([str(exe), "--new-window", "--read-only", "--lang", "en", "--", str(wide)])
+            language = [] if native else ["--lang", "en"]
+            subprocess.Popen([str(exe), "--new-window", "--read-only", *language, "--", str(wide)])
             window = receive(wide, setup=True)
             bounds = win32gui.GetWindowRect(window)
             monitor = win32api.GetMonitorInfo(win32api.MonitorFromWindow(window, 2))["Monitor"]
@@ -107,13 +117,40 @@ def run(exe):
             assert focused(window), "will not send Alt+Enter to another application"
             send_keys("%{ENTER}")
             until(lambda: win32gui.GetWindowRect(window) == monitor and focused(window), "Alt+Enter did not focus full screen")
-            click(window, "Exit full screen")
+            if native:
+                # GDI chrome isn't exposed as UIA descendants. Focus its
+                # actual buttons: first action -> Close -> Fullscreen.
+                send_keys("{TAB}+{TAB}+{TAB}{ENTER}")
+            else:
+                click(window, "Exit full screen")
             until(lambda: win32gui.GetWindowRect(window) == bounds and focused(window), "full-screen button did not restore frame/focus")
             press(window, "ESC")
             until(lambda: window not in windows(), "Escape did not dismiss restored window")
             print("Alt+Enter: opening cap, full-screen bounds, restore button and keyboard focus verified", flush=True)
 
+        def native_folders():
+            # The C++ renderer uses one HWND and a folder back stack.
+            for key in ("SPACE", "ESC", "BACKSPACE"):
+                subprocess.Popen([str(exe), "--new-window", "--read-only", "--", str(root)])
+                hwnd = receive(root, setup=True)
+                for target in (folder, leaf):
+                    press(hwnd, "HOME")
+                    press(hwnd, "ENTER")
+                    until(lambda: windows().get(hwnd) == target.name and focused(hwnd),
+                          "child path didn't retain keyboard focus: " + target.name)
+                for target in (folder, root):
+                    press(hwnd, key)
+                    until(lambda: windows().get(hwnd) == target.name and focused(hwnd),
+                          "back missed direct parent: " + target.name)
+                press(hwnd, key if key != "BACKSPACE" else "ESC")
+                until(lambda: hwnd not in windows(), "root didn't close")
+                print(key + ": native A -> B -> C -> B -> A, foreground and keyboard target verified", flush=True)
+
         try:
+            if native:
+                native_folders()
+                fullscreen()
+                return
             for paths, labels, key in [
                 ((root, folder, leaf), (folder.name, leaf.name), "SPACE"),
                 ((a, b, c), ("Open B", "Open C"), "ESC"),
