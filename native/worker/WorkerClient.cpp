@@ -57,7 +57,7 @@ std::vector<BYTE> tokenInfo(HANDLE token, TOKEN_INFORMATION_CLASS info) {
     return value;
 }
 
-Handle makeToken(HANDLE primary, PSID user, bool lowIntegrity) {
+Handle makeToken(HANDLE primary, PSID user, bool strictSandbox) {
     alignas(DWORD) std::array<BYTE, SECURITY_MAX_SID_SIZE> admin{}, low{};
     DWORD size = static_cast<DWORD>(admin.size());
     if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, admin.data(), &size)) return {};
@@ -78,9 +78,9 @@ Handle makeToken(HANDLE primary, PSID user, bool lowIntegrity) {
     SID_AND_ATTRIBUTES disable{admin.data(), 0};
     HANDLE raw = nullptr;
     if (!CreateRestrictedToken(primary, DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
-        lowIntegrity ? 1u : 0u, lowIntegrity ? &disable : nullptr, 0, nullptr, count, restrictTo, &raw)) return {};
+        strictSandbox ? 1u : 0u, strictSandbox ? &disable : nullptr, 0, nullptr, count, restrictTo, &raw)) return {};
     Handle token(raw);
-    if (lowIntegrity) {
+    if (strictSandbox) {
         SID_IDENTIFIER_AUTHORITY mandatory = SECURITY_MANDATORY_LABEL_AUTHORITY;
         if (!InitializeSid(low.data(), &mandatory, 1)) return {};
         *GetSidSubAuthority(low.data(), 0) = SECURITY_MANDATORY_LOW_RID;
@@ -91,14 +91,14 @@ Handle makeToken(HANDLE primary, PSID user, bool lowIntegrity) {
     return token;
 }
 
-Local workerSecurity(PSID userSid, bool lowIntegrity) {
+Local workerSecurity(PSID userSid, bool strictSandbox) {
     PWSTR user = nullptr;
     if (!ConvertSidToStringSidW(userSid, &user)) return {};
     Local sid(user);
-    // The worker retains the user SID. On interactive WinSta0 it runs at Low IL;
-    // non-interactive service window stations (e.g. headless CI) reject Low IL user32 init.
+    // The worker retains the user SID. On standard interactive desktops it runs at Low IL;
+    // elevated split-token / service sessions fall back when USER32 fails with 0xC0000142.
     auto sddl = std::wstring(L"D:P(A;;GA;;;SY)(A;;GA;;;") + user + L")";
-    if (lowIntegrity) sddl += L"S:(ML;;NW;;;LW)";
+    if (strictSandbox) sddl += L"S:(ML;;NW;;;LW)";
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
         return {};
@@ -217,18 +217,13 @@ WorkerResult WorkerClient::run(const std::wstring& path, Mode mode, uint32_t pag
     wchar_t station[256]{};
     if (!GetUserObjectInformationW(GetProcessWindowStation(), UOI_NAME, station, sizeof(station), nullptr))
         return error(WorkerStatus::LaunchFailed, GetLastError());
-    const bool lowIntegrity = _wcsicmp(station, L"WinSta0") == 0;
-    const auto token = makeToken(primary.get(), user, lowIntegrity);
-    if (!token) return error(WorkerStatus::LaunchFailed, GetLastError());
-    const auto descriptor = workerSecurity(user, lowIntegrity);
+    const auto descriptor = workerSecurity(user, true);
     if (!descriptor) return error(WorkerStatus::LaunchFailed, GetLastError());
     SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), descriptor.get(), FALSE};
     const Handle mapping(CreateFileMappingW(INVALID_HANDLE_VALUE, &security, PAGE_READWRITE,
         0, static_cast<DWORD>(bytes), name.c_str()));
     const auto mapError = GetLastError();
     if (!mapping || mapError == ERROR_ALREADY_EXISTS) return error(WorkerStatus::LaunchFailed, mapError);
-    const auto job = makeJob();
-    if (!job) return error(WorkerStatus::LaunchFailed, GetLastError());
 
     std::wstring command;
     appendArg(command, worker);
@@ -259,41 +254,54 @@ WorkerResult WorkerClient::run(const std::wstring& path, Mode mode, uint32_t pag
         PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON;
     if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
         &mitigation, sizeof(mitigation), nullptr, nullptr)) return error(WorkerStatus::LaunchFailed, GetLastError());
-    STARTUPINFOEXW startup{};
-    startup.StartupInfo.cb = sizeof(startup);
-    startup.lpAttributeList = list;
-    // A private Low IL desktop lets the media DLLs initialize without giving
-    // the worker access to the host's interactive windows or input.
-    const auto original = GetThreadDesktop(GetCurrentThreadId());
-    if (!original) return error(WorkerStatus::LaunchFailed, GetLastError());
-    const auto desktopName = std::wstring(L"FlashPeekWorker-") + suffix;
-    const std::unique_ptr<std::remove_pointer_t<HDESK>, CloseDesk> desktop(
-        CreateDesktopW(desktopName.c_str(), nullptr, nullptr, 0, DESKTOP_CREATEWINDOW, &security));
-    if (!desktop) return error(WorkerStatus::LaunchFailed, GetLastError());
-    if (GetThreadDesktop(GetCurrentThreadId()) != original && !SetThreadDesktop(original))
-        return error(WorkerStatus::LaunchFailed, GetLastError());
-    auto desktopPath = std::wstring(station) + L'\\' + desktopName;
-    startup.StartupInfo.lpDesktop = desktopPath.data();
-    PROCESS_INFORMATION process{};
-    if (!CreateProcessAsUserW(token.get(), worker.c_str(), command.data(), nullptr, nullptr,
-        FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
-        nullptr, workerDir.c_str(), &startup.StartupInfo, &process))
-        return error(WorkerStatus::LaunchFailed, GetLastError());
-    const Handle child(process.hProcess), thread(process.hThread);
-    if (!AssignProcessToJobObject(job.get(), child.get()) || ResumeThread(thread.get()) == DWORD(-1)) {
-        const auto why = GetLastError();
-        TerminateProcess(child.get(), why);
-        return error(WorkerStatus::LaunchFailed, why);
-    }
-    const auto waited = WaitForSingleObject(child.get(), timeoutMs);
-    if (waited != WAIT_OBJECT_0) {
-        const auto why = waited == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
-        TerminateJobObject(job.get(), why);
-        return error(waited == WAIT_TIMEOUT ? WorkerStatus::TimedOut : WorkerStatus::LaunchFailed, why);
-    }
-    DWORD code = 0;
-    if (!GetExitCodeProcess(child.get(), &code)) return error(WorkerStatus::LaunchFailed, GetLastError());
-    if (code) return error(WorkerStatus::DecodeFailed, code);
+    const auto launch = [&](bool strictSandbox) -> std::pair<WorkerStatus, DWORD> {
+        const auto token = makeToken(primary.get(), user, strictSandbox);
+        if (!token) return {WorkerStatus::LaunchFailed, GetLastError()};
+        const auto secDesc = workerSecurity(user, strictSandbox);
+        if (!secDesc) return {WorkerStatus::LaunchFailed, GetLastError()};
+        SECURITY_ATTRIBUTES sec{sizeof(SECURITY_ATTRIBUTES), secDesc.get(), FALSE};
+        const auto job = makeJob();
+        if (!job) return {WorkerStatus::LaunchFailed, GetLastError()};
+        const auto original = GetThreadDesktop(GetCurrentThreadId());
+        if (!original) return {WorkerStatus::LaunchFailed, GetLastError()};
+        const auto desktopName = std::wstring(strictSandbox ? L"FlashPeekWorker-" : L"FlashPeekWorkerCompat-") + suffix;
+        const std::unique_ptr<std::remove_pointer_t<HDESK>, CloseDesk> desktop(
+            CreateDesktopW(desktopName.c_str(), nullptr, nullptr, 0, DESKTOP_CREATEWINDOW, &sec));
+        if (!desktop) return {WorkerStatus::LaunchFailed, GetLastError()};
+        if (GetThreadDesktop(GetCurrentThreadId()) != original && !SetThreadDesktop(original))
+            return {WorkerStatus::LaunchFailed, GetLastError()};
+        auto desktopPath = std::wstring(station) + L'\\' + desktopName;
+        auto cmdLine = command;
+        STARTUPINFOEXW startup{};
+        startup.StartupInfo.cb = sizeof(startup);
+        startup.lpAttributeList = list;
+        startup.StartupInfo.lpDesktop = desktopPath.data();
+        PROCESS_INFORMATION process{};
+        if (!CreateProcessAsUserW(token.get(), worker.c_str(), cmdLine.data(), nullptr, nullptr,
+            FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+            nullptr, workerDir.c_str(), &startup.StartupInfo, &process))
+            return {WorkerStatus::LaunchFailed, GetLastError()};
+        const Handle child(process.hProcess), thread(process.hThread);
+        if (!AssignProcessToJobObject(job.get(), child.get()) || ResumeThread(thread.get()) == DWORD(-1)) {
+            const auto why = GetLastError();
+            TerminateProcess(child.get(), why);
+            return {WorkerStatus::LaunchFailed, why};
+        }
+        const auto waited = WaitForSingleObject(child.get(), timeoutMs);
+        if (waited != WAIT_OBJECT_0) {
+            const auto why = waited == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
+            TerminateJobObject(job.get(), why);
+            return {waited == WAIT_TIMEOUT ? WorkerStatus::TimedOut : WorkerStatus::LaunchFailed, why};
+        }
+        DWORD code = 0;
+        if (!GetExitCodeProcess(child.get(), &code)) return {WorkerStatus::LaunchFailed, GetLastError()};
+        return {code ? WorkerStatus::DecodeFailed : WorkerStatus::Ok, code};
+    };
+    constexpr DWORD statusDllInitFailed = 0xC0000142u;
+    auto [launchStatus, launchCode] = launch(_wcsicmp(station, L"WinSta0") == 0);
+    if (launchStatus == WorkerStatus::DecodeFailed && launchCode == statusDllInitFailed)
+        std::tie(launchStatus, launchCode) = launch(false);
+    if (launchStatus != WorkerStatus::Ok) return error(launchStatus, launchCode);
 
     WorkerFrame frame;
     frame.view_ = MapViewOfFile(mapping.get(), FILE_MAP_READ, 0, 0, bytes);
