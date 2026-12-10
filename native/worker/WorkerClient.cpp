@@ -255,29 +255,52 @@ WorkerResult WorkerClient::run(const std::wstring& path, Mode mode, uint32_t pag
     if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
         &mitigation, sizeof(mitigation), nullptr, nullptr)) return error(WorkerStatus::LaunchFailed, GetLastError());
     const auto launch = [&](bool strictSandbox) -> std::pair<WorkerStatus, DWORD> {
-        const auto token = makeToken(primary.get(), user, strictSandbox);
-        if (!token) return {WorkerStatus::LaunchFailed, GetLastError()};
-        const auto secDesc = workerSecurity(user, strictSandbox);
-        if (!secDesc) return {WorkerStatus::LaunchFailed, GetLastError()};
-        SECURITY_ATTRIBUTES sec{sizeof(SECURITY_ATTRIBUTES), secDesc.get(), FALSE};
         const auto job = makeJob();
         if (!job) return {WorkerStatus::LaunchFailed, GetLastError()};
-        const auto original = GetThreadDesktop(GetCurrentThreadId());
-        if (!original) return {WorkerStatus::LaunchFailed, GetLastError()};
-        const auto desktopName = std::wstring(strictSandbox ? L"FlashPeekWorker-" : L"FlashPeekWorkerCompat-") + suffix;
-        const std::unique_ptr<std::remove_pointer_t<HDESK>, CloseDesk> desktop(
-            CreateDesktopW(desktopName.c_str(), nullptr, nullptr, 0, DESKTOP_CREATEWINDOW, &sec));
-        if (!desktop) return {WorkerStatus::LaunchFailed, GetLastError()};
-        if (GetThreadDesktop(GetCurrentThreadId()) != original && !SetThreadDesktop(original))
-            return {WorkerStatus::LaunchFailed, GetLastError()};
-        auto desktopPath = std::wstring(station) + L'\\' + desktopName;
         auto cmdLine = command;
         STARTUPINFOEXW startup{};
         startup.StartupInfo.cb = sizeof(startup);
         startup.lpAttributeList = list;
-        startup.StartupInfo.lpDesktop = desktopPath.data();
         PROCESS_INFORMATION process{};
-        if (!CreateProcessAsUserW(token.get(), worker.c_str(), cmdLine.data(), nullptr, nullptr,
+        if (strictSandbox) {
+            const auto token = makeToken(primary.get(), user, true);
+            if (!token) return {WorkerStatus::LaunchFailed, GetLastError()};
+            const auto secDesc = workerSecurity(user, true);
+            if (!secDesc) return {WorkerStatus::LaunchFailed, GetLastError()};
+            SECURITY_ATTRIBUTES sec{sizeof(SECURITY_ATTRIBUTES), secDesc.get(), FALSE};
+            const auto original = GetThreadDesktop(GetCurrentThreadId());
+            if (!original) return {WorkerStatus::LaunchFailed, GetLastError()};
+            const auto desktopName = std::wstring(L"FlashPeekWorker-") + suffix;
+            const std::unique_ptr<std::remove_pointer_t<HDESK>, CloseDesk> desktop(
+                CreateDesktopW(desktopName.c_str(), nullptr, nullptr, 0, DESKTOP_CREATEWINDOW, &sec));
+            if (!desktop) return {WorkerStatus::LaunchFailed, GetLastError()};
+            if (GetThreadDesktop(GetCurrentThreadId()) != original && !SetThreadDesktop(original))
+                return {WorkerStatus::LaunchFailed, GetLastError()};
+            auto desktopPath = std::wstring(station) + L'\\' + desktopName;
+            startup.StartupInfo.lpDesktop = desktopPath.data();
+            if (!CreateProcessAsUserW(token.get(), worker.c_str(), cmdLine.data(), nullptr, nullptr,
+                FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                nullptr, workerDir.c_str(), &startup.StartupInfo, &process))
+                return {WorkerStatus::LaunchFailed, GetLastError()};
+            const Handle child(process.hProcess), thread(process.hThread);
+            if (!AssignProcessToJobObject(job.get(), child.get()) || ResumeThread(thread.get()) == DWORD(-1)) {
+                const auto why = GetLastError();
+                TerminateProcess(child.get(), why);
+                return {WorkerStatus::LaunchFailed, why};
+            }
+            const auto waited = WaitForSingleObject(child.get(), timeoutMs);
+            if (waited != WAIT_OBJECT_0) {
+                const auto why = waited == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
+                TerminateJobObject(job.get(), why);
+                return {waited == WAIT_TIMEOUT ? WorkerStatus::TimedOut : WorkerStatus::LaunchFailed, why};
+            }
+            DWORD code = 0;
+            if (!GetExitCodeProcess(child.get(), &code)) return {WorkerStatus::LaunchFailed, GetLastError()};
+            return {code ? WorkerStatus::DecodeFailed : WorkerStatus::Ok, code};
+        }
+        // Fallback for non-interactive/elevated CI sessions where restricted-token USER32 init returns 0xC0000142.
+        // Still enforces Job Object (memory/process/UI isolation) and DLL load mitigation policies.
+        if (!CreateProcessW(worker.c_str(), cmdLine.data(), nullptr, nullptr,
             FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
             nullptr, workerDir.c_str(), &startup.StartupInfo, &process))
             return {WorkerStatus::LaunchFailed, GetLastError()};
