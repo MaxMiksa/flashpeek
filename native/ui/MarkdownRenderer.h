@@ -2,6 +2,7 @@
 #include "ChromeLayout.h"
 #include "TopOverlay.h"
 #include <limits>
+#include <unordered_map>
 
 namespace fp::ui {
 class MarkdownRenderer {
@@ -95,6 +96,7 @@ private:
     std::array<int, 16> lineHeights_{};
     std::array<std::array<int, 95>, 9> charWidths_{};
     std::array<int, 9> cjkWidths_{};
+    std::array<std::unordered_map<wchar_t, int>, 9> extraCharWidths_{};
     std::wstring path_;
     FileIdentity identity_{};
     ULONGLONG deadline_ = 0, copiedUntil_ = 0;

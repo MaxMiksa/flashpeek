@@ -220,6 +220,7 @@ void MarkdownRenderer::fontsReset() noexcept {
         if (font) DeleteObject(font);
         font = nullptr;
     }
+    for (auto& extra : extraCharWidths_) extra.clear();
     fontDpi_ = fontZoom_ = 0;
 }
 void MarkdownRenderer::reset() noexcept {
@@ -412,6 +413,7 @@ void MarkdownRenderer::ensureFonts(D2DContext& gfx) {
             SIZE cjk{};
             const wchar_t sampleCjk = L'\u4e2d';
             cjkWidths_[i] = GetTextExtentPoint32W(gfx.dc(), &sampleCjk, 1, &cjk) ? cjk.cx : 0;
+            extraCharWidths_[i].clear();
         }
     }
 }
@@ -829,11 +831,18 @@ void MarkdownRenderer::reflow(D2DContext& gfx) {
     const auto select = [&](size_t index) {
         if (index != selectedFont) { gfx.selectFont(fonts_[index]); selectedFont = index; }
     };
+    const auto simpleBmpChar = [](wchar_t ch) noexcept {
+        if (ch < 0x0080 || (ch >= 0xD800 && ch <= 0xDFFF)) return false;
+        if ((ch >= 0x0300 && ch <= 0x036F) || (ch >= 0xFE20 && ch <= 0xFE2F)) return false;
+        if ((ch >= 0x0590 && ch <= 0x109F) || (ch >= 0x1700 && ch <= 0x17FF) || ch >= 0xFB1D) return false;
+        return true;
+    };
     const auto measure = [&](View text, float width, size_t family) {
         const int maxPixels = std::max(1, gfx.px(width));
         const bool fast = family < widths.size() && widths[family][0] > 0;
         const int cjkW = family < cjkWidths.size() ? cjkWidths[family] : 0;
         if (fast) {
+            auto& extra = extraCharWidths_[family];
             int pixels = 0, lines = 1, wordPixels = 0;
             bool ok = true;
             for (const auto ch : text) {
@@ -844,12 +853,28 @@ void MarkdownRenderer::reflow(D2DContext& gfx) {
                                       (ch >= 0xff00 && ch <= 0xffef))) w = cjkW;
                 else if (ch == L'\t') w = widths[family][0] * 4;
                 else if (ch == L'\r') continue;
+                else if (simpleBmpChar(ch)) {
+                    if (const auto it = extra.find(ch); it != extra.end()) {
+                        w = it->second;
+                    } else if (extra.size() < 256) {
+                        select(family);
+                        SIZE glyph{};
+                        if (GetTextExtentPoint32W(gfx.dc(), &ch, 1, &glyph) && glyph.cx > 0) {
+                            w = glyph.cx;
+                            extra.emplace(ch, w);
+                        } else {
+                            ok = false; break;
+                        }
+                    } else {
+                        ok = false; break;
+                    }
+                }
                 else { ok = false; break; }
                 if (ch == L' ' || ch == L'\t') {
                     pixels += w;
                     wordPixels = 0;
                     if (pixels > maxPixels) { ++lines; pixels = 0; }
-                } else if (ch >= 0x3000) {
+                } else if (ch >= 0x2E80) {
                     if (pixels + w > maxPixels && pixels > 0) { ++lines; pixels = w; }
                     else pixels += w;
                     wordPixels = 0;
