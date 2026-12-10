@@ -20,6 +20,8 @@ inline constexpr wchar_t previewClass[] = L"FlashPeek.Native.Preview";
 inline constexpr UINT closePreviewMessage = WM_APP + 20;
 inline constexpr ULONG_PTR dismissHostData = 0x46504430;
 
+enum class ResidencyMode : DWORD { Smart = 0, Instant = 1, LowMemory = 2 };
+
 class PreviewWindow {
 public:
     explicit PreviewWindow(std::function<void(uint64_t)> ended = {});
@@ -41,6 +43,9 @@ public:
     bool waitForContent();
     void syncTheme();
     void enableDevPreview(DevPreviewOptions options);
+    void setResidencyMode(ResidencyMode mode) noexcept;
+    void prewarmSmart();
+    void trimIdle() noexcept;
 
 private:
     enum class Drag { None, Button, Text, Image, Raster, PdfThumb, PdfText, MediaSeek, MediaVolume };
@@ -130,7 +135,8 @@ private:
     bool requestedReadOnly_ = false, suppressReturn_ = false, wicApartment_ = false;
     bool pointerInside_ = false, tipShown_ = false;
     bool markdownSource_ = false, markdownStale_ = false, svgSource_ = false;
-    bool windowPinned_ = false;
+    bool windowPinned_ = true;
+    ResidencyMode residencyMode_ = ResidencyMode::Smart;
     bool pageJump_ = false;
     bool pdfAuxActive_ = false;
     uint32_t pdfCopyPage_ = 0;

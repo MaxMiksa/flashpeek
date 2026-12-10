@@ -250,6 +250,7 @@ public:
         finishWait(generation);
     }) {}
     ~Resident() {
+        stopForegroundHook();
         stopPipe();
         finishWait(waitGeneration_);
         if (hookThread_) {
@@ -298,6 +299,7 @@ public:
         clipboardHotkeyRegistered_ = RegisterHotKey(window_, clipboardHotkey,
             MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V') != FALSE;
         updateIcon();
+        applyResidencyMode(loadResidencyMode(), false);
         D2DContext::trimWorkingSet();
         SetTimer(window_, trimTimer, 750, nullptr);
         MSG message{};
@@ -491,6 +493,14 @@ private:
         AppendMenuW(items, updateCheck_ ? MF_STRING | MF_GRAYED : MF_STRING, 4, updateCheck_
             ? (zh ? L"正在检查更新…" : L"Checking for updates…")
             : (zh ? L"检查更新" : L"Check for updates"));
+        AppendMenuW(items, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(items, MF_STRING | (residencyMode_ == ResidencyMode::Smart ? MF_CHECKED : 0), 10,
+            zh ? L"智能模式（推荐）" : L"Smart mode (Recommended)");
+        AppendMenuW(items, MF_STRING | (residencyMode_ == ResidencyMode::Instant ? MF_CHECKED : 0), 11,
+            zh ? L"极速模式" : L"Instant mode");
+        AppendMenuW(items, MF_STRING | (residencyMode_ == ResidencyMode::LowMemory ? MF_CHECKED : 0), 12,
+            zh ? L"省内存模式" : L"Low-memory mode");
+        AppendMenuW(items, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(items, MF_STRING, 2, zh ? L"退出 FlashPeek" : L"Exit FlashPeek");
         const HWND anchor = GetForegroundWindow();
         menuActive_ = true;
@@ -503,6 +513,9 @@ private:
         if (choice == 1) preview_.hideWindow();
         else if (choice == 2) PostMessageW(window_, WM_CLOSE, 0, 0);
         else if (choice == 4) startUpdateCheck();
+        else if (choice == 10) applyResidencyMode(ResidencyMode::Smart, true);
+        else if (choice == 11) applyResidencyMode(ResidencyMode::Instant, true);
+        else if (choice == 12) applyResidencyMode(ResidencyMode::LowMemory, true);
         else if (choice == 3) {
             const auto foreground = GetForegroundWindow();
             if (!foreground || foreground == window_ || foreground == anchor) {
@@ -648,6 +661,61 @@ private:
         return 0;
     }
 
+    static ResidencyMode loadResidencyMode() noexcept {
+        DWORD value = 0, bytes = sizeof(value);
+        if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\FlashPeek", L"ResidencyMode",
+                         RRF_RT_REG_DWORD, nullptr, &value, &bytes) == ERROR_SUCCESS && value <= 2)
+            return static_cast<ResidencyMode>(value);
+        return ResidencyMode::Smart;
+    }
+
+    static void saveResidencyMode(ResidencyMode mode) noexcept {
+        HKEY key = nullptr;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\FlashPeek", 0, nullptr, 0, KEY_SET_VALUE,
+                            nullptr, &key, nullptr) == ERROR_SUCCESS) {
+            const DWORD value = static_cast<DWORD>(mode);
+            RegSetValueExW(key, L"ResidencyMode", 0, REG_DWORD,
+                           reinterpret_cast<const BYTE*>(&value), sizeof(value));
+            RegCloseKey(key);
+        }
+    }
+
+    static bool isExplorerOrDesktop(HWND hwnd) noexcept {
+        if (!hwnd) return false;
+        const HWND root = GetAncestor(hwnd, GA_ROOT);
+        wchar_t cls[64]{};
+        if (!GetClassNameW(root ? root : hwnd, cls, ARRAYSIZE(cls))) return false;
+        return wcscmp(cls, L"CabinetWClass") == 0 || wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0;
+    }
+
+    static void CALLBACK onForeground(HWINEVENTHOOK, DWORD, HWND hwnd, LONG, LONG, DWORD, DWORD) {
+        if (!self_ || self_->residencyMode_ != ResidencyMode::Smart || self_->preview_.visible()) return;
+        if (isExplorerOrDesktop(hwnd)) self_->preview_.prewarmSmart();
+        else self_->preview_.trimIdle();
+    }
+
+    void stopForegroundHook() noexcept {
+        if (foregroundHook_) {
+            UnhookWinEvent(foregroundHook_);
+            foregroundHook_ = nullptr;
+        }
+    }
+
+    void applyResidencyMode(ResidencyMode mode, bool persist) {
+        residencyMode_ = mode;
+        if (persist) saveResidencyMode(mode);
+        preview_.setResidencyMode(mode);
+        if (mode == ResidencyMode::Smart) {
+            if (!foregroundHook_) {
+                foregroundHook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+                    onForeground, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            }
+            if (!preview_.visible() && isExplorerOrDesktop(GetForegroundWindow())) preview_.prewarmSmart();
+        } else {
+            stopForegroundHook();
+        }
+    }
+
     Apartment apartment_;
     PreviewWindow preview_;
     std::shared_ptr<UpdateCheck> updateCheck_;
@@ -659,6 +727,8 @@ private:
     std::wstring waitName_;
     uint64_t waitGeneration_ = 0;
     HWND window_ = nullptr;
+    HWINEVENTHOOK foregroundHook_ = nullptr;
+    ResidencyMode residencyMode_ = ResidencyMode::Smart;
     std::atomic<HWND> origin_ = nullptr;
     std::atomic<bool> hookInstalled_ = false;
     Handle hookStart_, hookThread_;

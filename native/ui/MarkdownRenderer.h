@@ -93,6 +93,8 @@ private:
     float anchorInset_ = 0;
     std::array<HFONT, 16> fonts_{};
     std::array<int, 16> lineHeights_{};
+    std::array<std::array<int, 95>, 9> charWidths_{};
+    std::array<int, 9> cjkWidths_{};
     std::wstring path_;
     FileIdentity identity_{};
     ULONGLONG deadline_ = 0, copiedUntil_ = 0;

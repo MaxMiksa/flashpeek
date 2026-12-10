@@ -201,7 +201,7 @@ bool PreviewWindow::create() {
     wc.lpszClassName = previewClass;
     wc.lpfnWndProc = procedure;
     if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
-    if (!CreateWindowExW(exStyle_, previewClass, L"FlashPeek", style_, 0, 0, 1, 1, nullptr, nullptr,
+    if (!CreateWindowExW(exStyle_ | (windowPinned_ ? WS_EX_TOPMOST : 0u), previewClass, L"FlashPeek", style_, 0, 0, 1, 1, nullptr, nullptr,
                          wc.hInstance, this)) return false;
     const BOOL instant = TRUE;
     DwmSetWindowAttribute(window_, DWMWA_TRANSITIONS_FORCEDISABLED, &instant, sizeof(instant));
@@ -517,11 +517,11 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
         else if (!IsWindowVisible(window_)) {
             const HWND foreground = GetForegroundWindow();
             const UINT flags = !foreground || foreground == anchor
-                ? 0u : SWP_NOACTIVATE | SWP_NOZORDER;
+                ? 0u : (SWP_NOACTIVATE | (windowPinned_ ? 0u : SWP_NOZORDER));
             // Combine show and activation when allowed; don't synchronously
             // repaint exposed windows behind the preview on the opening path.
             const UINT positionFlags = deferredPlacement ? 0u : SWP_NOMOVE | SWP_NOSIZE;
-            if (!SetWindowPos(window_, HWND_TOP, deferred.left, deferred.top, deferred.right - deferred.left,
+            if (!SetWindowPos(window_, windowPinned_ ? HWND_TOPMOST : HWND_TOP, deferred.left, deferred.top, deferred.right - deferred.left,
                               deferred.bottom - deferred.top, SWP_SHOWWINDOW | SWP_DEFERERASE | flags | positionFlags)) {
                 hideWindow(false, HostMarker::Failed);
                 return OpenResult::Failed;
@@ -665,13 +665,14 @@ bool PreviewWindow::hideWindow(bool restoreFocus, HostMarker terminal) {
                       SWP_NOMOVE | SWP_NOSIZE | SWP_DEFERERASE)) ShowWindow(window_, SW_HIDE);
     if (restoreFocus && wasForeground && previous && IsWindowVisible(previous) && !IsIconic(previous))
         activateWindow(previous);
-    const auto keep = wasOpen && hostPath_.empty() && terminal == HostMarker::Closed &&
+    const bool allowCache = residencyMode_ != ResidencyMode::LowMemory;
+    const auto keep = allowCache && wasOpen && hostPath_.empty() && terminal == HostMarker::Closed &&
         (doc_.kind != PreviewKind::Image || image_.cacheable()) ? doc_.kind : PreviewKind::None;
     closeDoc(keep, terminal);
     std::vector<FolderLevel>().swap(folderTrail_);
     if (keep == PreviewKind::Image || keep == PreviewKind::Pdf || keep == PreviewKind::Video ||
         (keep == PreviewKind::Markdown && markdown_.cacheable())) {
-        if (!SetTimer(window_, cacheIdleTimer, 5000, nullptr)) {
+        if (residencyMode_ != ResidencyMode::Instant && !SetTimer(window_, cacheIdleTimer, 5000, nullptr)) {
             image_.reset();
             pdf_.reset();
             media_.reset();
@@ -686,10 +687,41 @@ bool PreviewWindow::hideWindow(bool restoreFocus, HostMarker terminal) {
                      SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE);
         D2DContext::setWindowAppearance(window_, dark_, false);
     }
-    releaseDevice();
+    if (residencyMode_ != ResidencyMode::Instant) releaseDevice();
     if (wasOpen && ended_) ended_(generation_);
-    D2DContext::trimWorkingSet();
+    if (residencyMode_ != ResidencyMode::Instant) D2DContext::trimWorkingSet();
     return true;
+}
+
+void PreviewWindow::setResidencyMode(ResidencyMode mode) noexcept {
+    residencyMode_ = mode;
+    if (opened_) return;
+    if (mode == ResidencyMode::LowMemory) {
+        if (window_) KillTimer(window_, cacheIdleTimer);
+        image_.reset();
+        pdf_.reset();
+        media_.reset();
+        markdown_.reset();
+        releaseDevice();
+        D2DContext::trimWorkingSet();
+    } else if (mode == ResidencyMode::Instant) {
+        if (window_) KillTimer(window_, cacheIdleTimer);
+        if (create() && !gfx_.ready()) makeDeviceResources();
+    } else if (mode == ResidencyMode::Smart) {
+        releaseDevice();
+        D2DContext::trimWorkingSet();
+    }
+}
+
+void PreviewWindow::prewarmSmart() {
+    if (opened_ || residencyMode_ != ResidencyMode::Smart) return;
+    if (create() && !gfx_.ready()) makeDeviceResources();
+}
+
+void PreviewWindow::trimIdle() noexcept {
+    if (opened_ || residencyMode_ == ResidencyMode::Instant) return;
+    releaseDevice();
+    D2DContext::trimWorkingSet();
 }
 
 void PreviewWindow::activate(HWND expected) {

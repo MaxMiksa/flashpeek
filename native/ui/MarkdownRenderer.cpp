@@ -267,7 +267,7 @@ void MarkdownRenderer::load(const PreviewDocument& doc, bool preserve) {
     // Keep a single small local Markdown document. Synthetic Markdown from
     // notebooks and Office never enters the cache.
     if (doc.kind == PreviewKind::Markdown && doc.identity.valid && !doc.sourcePath.empty() && !partial_ &&
-        doc.textBody.size() <= 64 * 1024 && model_.blocks.size() <= 512) {
+        doc.textBody.size() <= 256 * 1024 && model_.blocks.size() <= 2048) {
         path_ = doc.sourcePath;
         identity_ = doc.identity;
     }
@@ -394,6 +394,25 @@ void MarkdownRenderer::ensureFonts(D2DContext& gfx) {
         // symbols. Use a compact baseline step for short reading formulas.
         lineHeights_[i] = i == mathFont || i == mathSmall ? std::max(1, gfx.px((sizes[i] + t.markdownFormulaLineExtra) * zoom_)) :
             std::max(1, static_cast<int>(tm.tmHeight));
+        if (i < charWidths_.size()) {
+            charWidths_[i].fill(0);
+            if (!GetCharWidth32W(gfx.dc(), 32, 126, charWidths_[i].data())) {
+                static constexpr wchar_t ascii95[] =
+                    L" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+                int extents[95]{};
+                SIZE sz{};
+                if (GetTextExtentExPointW(gfx.dc(), ascii95, 95, 0, nullptr, extents, &sz)) {
+                    int prev = 0;
+                    for (int k = 0; k < 95; ++k) {
+                        charWidths_[i][k] = std::max(1, extents[k] - prev);
+                        prev = extents[k];
+                    }
+                }
+            }
+            SIZE cjk{};
+            const wchar_t sampleCjk = L'\u4e2d';
+            cjkWidths_[i] = GetTextExtentPoint32W(gfx.dc(), &sampleCjk, 1, &cjk) ? cjk.cx : 0;
+        }
     }
 }
 void MarkdownRenderer::arrange(D2DContext& gfx, D2D1_RECT_F viewport) {
@@ -804,44 +823,49 @@ void MarkdownRenderer::reflow(D2DContext& gfx) {
     dpiScale_ = gfx.pixelDip();
     layoutZoom_ = zoom_;
     DcClip state(gfx.dc(), gfx.pixels(article_));
-    std::array<std::array<int, 95>, 9> widths{};
-    std::array<int, 9> cjkWidths{};
-    static constexpr wchar_t ascii95[] =
-        L" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
-    for (size_t i = 0; i < widths.size(); ++i) {
-        gfx.selectFont(fonts_[i]);
-        if (!GetCharWidth32W(gfx.dc(), 32, 126, widths[i].data())) {
-            int extents[95]{};
-            SIZE sz{};
-            if (GetTextExtentExPointW(gfx.dc(), ascii95, 95, 0, nullptr, extents, &sz)) {
-                int prev = 0;
-                for (int k = 0; k < 95; ++k) {
-                    widths[i][k] = std::max(1, extents[k] - prev);
-                    prev = extents[k];
-                }
-            }
-        }
-        SIZE cjk{};
-        const wchar_t sampleCjk = L'\u4e2d';
-        cjkWidths[i] = GetTextExtentPoint32W(gfx.dc(), &sampleCjk, 1, &cjk) ? cjk.cx : 0;
-    }
+    const auto& widths = charWidths_;
+    const auto& cjkWidths = cjkWidths_;
     size_t selectedFont = noIndex;
     const auto select = [&](size_t index) {
         if (index != selectedFont) { gfx.selectFont(fonts_[index]); selectedFont = index; }
     };
     const auto measure = [&](View text, float width, size_t family) {
-        const int maxPixels = gfx.px(width);
-        int pixels = 0, lines = 1;
-        bool simple = family < widths.size() && widths[family][0] > 0;
+        const int maxPixels = std::max(1, gfx.px(width));
+        const bool fast = family < widths.size() && widths[family][0] > 0;
         const int cjkW = family < cjkWidths.size() ? cjkWidths[family] : 0;
-        if (simple) for (const auto ch : text) {
-            if (ch == L'\n') { ++lines; pixels = 0; continue; }
-            if (ch >= 32 && ch <= 126) pixels += widths[family][ch - 32];
-            else if (cjkW > 0 && ch >= 0x4e00 && ch <= 0x9fff) pixels += cjkW;
-            else { simple = false; break; }
-            if (pixels + 4 > maxPixels) { simple = false; break; }
+        if (fast) {
+            int pixels = 0, lines = 1, wordPixels = 0;
+            bool ok = true;
+            for (const auto ch : text) {
+                if (ch == L'\n') { ++lines; pixels = 0; wordPixels = 0; continue; }
+                int w = 0;
+                if (ch >= 32 && ch <= 126) w = widths[family][ch - 32];
+                else if (cjkW > 0 && ((ch >= 0x4e00 && ch <= 0x9fff) || (ch >= 0x3000 && ch <= 0x303f) ||
+                                      (ch >= 0xff00 && ch <= 0xffef))) w = cjkW;
+                else if (ch == L'\t') w = widths[family][0] * 4;
+                else if (ch == L'\r') continue;
+                else { ok = false; break; }
+                if (ch == L' ' || ch == L'\t') {
+                    pixels += w;
+                    wordPixels = 0;
+                    if (pixels > maxPixels) { ++lines; pixels = 0; }
+                } else if (ch >= 0x3000) {
+                    if (pixels + w > maxPixels && pixels > 0) { ++lines; pixels = w; }
+                    else pixels += w;
+                    wordPixels = 0;
+                } else {
+                    wordPixels += w;
+                    if (pixels + w > maxPixels && pixels > 0) {
+                        ++lines;
+                        pixels = wordPixels <= maxPixels ? wordPixels : w;
+                        if (wordPixels > maxPixels) wordPixels = w;
+                    } else {
+                        pixels += w;
+                    }
+                }
+            }
+            if (ok) return static_cast<float>(lineHeights_[family] * lines) * dpiScale_;
         }
-        if (simple) return static_cast<float>(lineHeights_[family] * lines) * dpiScale_;
         select(family);
         return static_cast<float>(write(gfx, text, {0, 0, width, 0}, proseFlags | DT_CALCRECT)) * dpiScale_;
     };
