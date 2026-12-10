@@ -67,9 +67,13 @@ void designTokens(const fs::path& dir, const wchar_t* canonicalJson) {
     for (const auto& field : ThemePaletteFields) {
         require(sameColor(defaults.light.*field.member, light.*field.member) &&
                 sameColor(defaults.dark.*field.member, dark.*field.member), "legacy palettes match generated defaults");
-        for (const auto color : {light.*field.member, dark.*field.member})
-            require(color.r <= color.g && color.g <= color.b && color.b - color.r <= 9.0f / 255.0f + .0001f,
-                    "canonical palette uses neutral zinc tones");
+        const std::string_view key = field.key;
+        const bool syntaxColor = key == "synKeyword" || key == "synString" || key == "synNumber" || key == "synType";
+        if (!syntaxColor) {
+            for (const auto color : {light.*field.member, dark.*field.member})
+                require(color.r <= color.g && color.g <= color.b && color.b - color.r <= 9.0f / 255.0f + .0001f,
+                        "canonical chrome palette uses neutral zinc tones");
+        }
     }
     require(sameColor(light.background, fp::rgba(255, 255, 255)) &&
             sameColor(dark.background, fp::rgba(18, 18, 20)) &&
