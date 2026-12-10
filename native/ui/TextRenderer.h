@@ -23,6 +23,7 @@ public:
     Position position() const noexcept { return {scroll_, zoom_, caret_, editing_}; }
     void restore(Position prior, const PreviewDocument& doc) noexcept;
 
+    std::wstring_view editStatus(bool zh) const noexcept;
     bool toggleEdit(const PreviewDocument& doc);
     bool editing() const noexcept { return editing_; }
     bool dirty() const noexcept { return draft_.has_value(); }
@@ -85,7 +86,7 @@ private:
     bool editing_ = false, vetoed_ = false, reveal_ = false, revealMatch_ = false;
     int textTop_ = 0, tabPx_ = 1, monoPx_ = 0;
     float measuredPixelDip_ = 0;
-    D2D1_RECT_F viewport_{}, editingBar_{}, pagingBar_{}, pagingLabel_{}, badge_{};
+    D2D1_RECT_F viewport_{}, pagingBar_{}, pagingLabel_{};
     std::wstring pageLabel_;
 };
 }  // namespace fp::ui

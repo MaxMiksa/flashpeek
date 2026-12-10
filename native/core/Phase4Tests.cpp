@@ -67,9 +67,17 @@ void designTokens(const fs::path& dir, const wchar_t* canonicalJson) {
     for (const auto& field : ThemePaletteFields) {
         require(sameColor(defaults.light.*field.member, light.*field.member) &&
                 sameColor(defaults.dark.*field.member, dark.*field.member), "legacy palettes match generated defaults");
+        for (const auto color : {light.*field.member, dark.*field.member})
+            require(color.r <= color.g && color.g <= color.b && color.b - color.r <= 9.0f / 255.0f + .0001f,
+                    "canonical palette uses neutral zinc tones");
     }
     require(sameColor(light.background, fp::rgba(255, 255, 255)) &&
-            sameColor(dark.glassEdge, fp::rgba(255, 255, 255, 0x26)), "v7 colors retain RGB and glass opacity");
+            sameColor(dark.background, fp::rgba(18, 18, 20)) &&
+            sameColor(dark.glassEdge, fp::rgba(39, 39, 42)) &&
+            sameColor(light.glassTop, light.glassBottom) && sameColor(light.glassTop, light.rail) &&
+            sameColor(dark.glassTop, dark.glassBottom) && sameColor(dark.glassTop, dark.rail) &&
+            sameColor(light.noticeSurface, light.background) && sameColor(dark.noticeSurface, dark.background) &&
+            defaults.metrics.topBarHeight == 42, "v9 top bar is opaque and status shares the canvas");
     const auto positive = [](const auto& group, const auto& fields) {
         for (const auto& field : fields) {
             const auto value = group.*field.member;
@@ -192,14 +200,13 @@ void yogaLayout() {
 
 void chromeLayout() {
     using namespace fp::ui;
-    TopBarKey barKey{1000, 44, 96, 12, 12, 4, 61, 71, 60, 4};
+    TopBarKey barKey{1000, 42, 96, 12, 12, 4, 71, 60, 4};
     const auto bar = arrangeTopBar(barKey);
-    require(boxWidth(bar.badge) > 0 && bar.brand.left >= bar.badge.right &&
-        bar.divider.left > bar.brand.right && boxWidth(bar.divider) == 1 &&
+    require(boxWidth(bar.logo) == 24 && bar.divider.left > bar.logo.right && boxWidth(bar.divider) == 1 &&
         bar.title.left > bar.divider.right && bar.meta.left == bar.title.right &&
         bar.buttons[0].left > bar.meta.right + 100, "identity stays together before the growing spacer");
-    requireRect(bar.buttons[0], 864, 8, 892, 36, "standard 28 DIP action target");
-    requireRect(bar.buttons[1], 896, 8, 924, 36, "four DIP action gutter");
+    requireRect(bar.buttons[0], 864, 7, 892, 35, "standard 28 DIP action target");
+    requireRect(bar.buttons[1], 896, 7, 924, 35, "four DIP action gutter");
     barKey.width = 205;
     const auto narrow = arrangeTopBar(barKey);
     require(narrow.title.right <= narrow.buttons[0].left && boxWidth(narrow.meta) == 0 &&

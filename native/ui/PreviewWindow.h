@@ -43,7 +43,7 @@ public:
     void enableDevPreview(DevPreviewOptions options);
 
 private:
-    enum class Drag { None, Button, Text, Image, Raster, PdfThumb, PdfText, MediaSeek };
+    enum class Drag { None, Button, Text, Image, Raster, PdfThumb, PdfText, MediaSeek, MediaVolume };
     enum class SourceNotice { None, Changed, Unavailable };
     OpenResult showDocumentImpl(const std::wstring& path, bool readOnly, HWND anchor,
                                 ExplorerSelectionSnapshot selection, LONGLONG start, const FileIdentity* reload);
@@ -128,15 +128,13 @@ private:
     bool opened_ = false, opening_ = false, fullscreen_ = false;
     bool frameDirty_ = true, presentedOnShow_ = false, appearanceSet_ = false;
     bool requestedReadOnly_ = false, suppressReturn_ = false, wicApartment_ = false;
-    bool pointerInside_ = false, overlayShown_ = false, tipShown_ = false;
+    bool pointerInside_ = false, tipShown_ = false;
     bool markdownSource_ = false, markdownStale_ = false, svgSource_ = false;
     bool windowPinned_ = false;
-    bool pageJump_ = false, headerWanted_ = false;
+    bool pageJump_ = false;
     bool pdfAuxActive_ = false;
     uint32_t pdfCopyPage_ = 0;
     DWORD clipboardSequence_ = 0;
-    float headerAlpha_ = 0.0f;
-    ULONGLONG headerFrame_ = 0, headerGraceUntil_ = 0;
     bool keepDraft_ = false, confirmReload_ = false;
     SourceNotice sourceNotice_ = SourceNotice::None;
     bool movingWithinFolder_ = false;

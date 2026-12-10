@@ -17,7 +17,7 @@ unsigned channel(float v) noexcept { return static_cast<unsigned>(unit(v) * 255.
 
 HFONT tryFont(HDC dc, int pixels, int weight, const wchar_t* family) noexcept {
     const HFONT font = CreateFontW(-std::max(1, pixels), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, family);
+                                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, family);
     if (!font) return nullptr;
     const HGDIOBJ previous = SelectObject(dc, font);
     wchar_t actual[LF_FACESIZE]{};
@@ -487,10 +487,8 @@ HFONT D2DContext::font(UiFont kind) noexcept {
         if (kind == UiFont::Icon) slot = tryFont(memoryDC_, pixels, FW_NORMAL, L"Segoe Fluent Icons");
         else if (kind == UiFont::LegacyIcon) slot = tryFont(memoryDC_, pixels, FW_NORMAL, L"Segoe MDL2 Assets");
         else {
-            const int weight = kind == UiFont::Heading || kind == UiFont::Title ? FW_SEMIBOLD : FW_NORMAL;
-            slot = tryFont(memoryDC_, pixels, weight,
-                           kind == UiFont::Heading || kind == UiFont::Title
-                               ? L"Segoe UI Variable Display" : L"Segoe UI Variable Text");
+            const int weight = kind == UiFont::Heading ? FW_BOLD : kind == UiFont::Title ? FW_SEMIBOLD : FW_NORMAL;
+            slot = tryFont(memoryDC_, pixels, weight, L"Noto Sans SC");
             if (!slot) slot = tryFont(memoryDC_, pixels, weight, L"Segoe UI");
         }
     }
@@ -511,7 +509,7 @@ HFONT D2DContext::bodyFont(bool code, float zoom) noexcept {
             if (!body_) body_ = tryFont(memoryDC_, pixels, FW_NORMAL, L"Consolas");
             if (!body_) body_ = tryFont(memoryDC_, pixels, FW_NORMAL, L"Lucida Console");
         } else {
-            body_ = tryFont(memoryDC_, pixels, FW_NORMAL, L"Segoe UI Variable Text");
+            body_ = tryFont(memoryDC_, pixels, FW_NORMAL, L"Noto Sans SC");
             if (!body_) body_ = tryFont(memoryDC_, pixels, FW_NORMAL, L"Segoe UI");
         }
         bodySize_ = size;
@@ -540,15 +538,12 @@ void D2DContext::setWindowAppearance(HWND window, bool dark, bool fullscreen) no
         DwmSetWindowAttribute(window, 19, &useDark, sizeof(useDark));
     const DWM_WINDOW_CORNER_PREFERENCE corners = fullscreen ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
     DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
-    const COLORREF border = fullscreen ? DWMWA_COLOR_NONE : highContrast ? DWMWA_COLOR_DEFAULT
-        : dark ? RGB(0x38, 0x3c, 0x46) : RGB(0xd0, 0xd7, 0xe2);
+    const COLORREF border = highContrast && !fullscreen ? DWMWA_COLOR_DEFAULT : DWMWA_COLOR_NONE;
     DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &border, sizeof(border));
-    const DWM_SYSTEMBACKDROP_TYPE backdrop = fullscreen || highContrast ? DWMSBT_NONE : DWMSBT_MAINWINDOW;
-    const HRESULT result = DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
-    // Extend the native frame only at the edge. The GDI content DIB is opaque
-    // and its unused alpha bytes must never be interpreted as client opacity.
-    const int edge = SUCCEEDED(result) && backdrop != DWMSBT_NONE ? 1 : 0;
-    const MARGINS margins{edge, edge, edge, edge};
+    // Keep DWM corner clipping, but do not draw a glass or non-client hairline over the solid header.
+    const DWM_SYSTEMBACKDROP_TYPE backdrop = DWMSBT_NONE;
+    DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
+    const MARGINS margins{};
     DwmExtendFrameIntoClientArea(window, &margins);
 }
 

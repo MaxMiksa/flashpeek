@@ -1,4 +1,5 @@
 #include "PreviewModel.h"
+#include "OfficeParser.h"
 
 #include <algorithm>
 #include <cstring>
@@ -450,8 +451,11 @@ PreviewDocument inspectFile(const std::wstring& input, bool readOnly, bool zh) {
         return doc;
     }
 
-    const bool image = listed(L"jpg jpeg png webp bmp gif ico tif tiff", doc.extension);
-    const bool archive = doc.extension == L"7z" || doc.extension == L"iso";
+    const bool image = listed(L"jpg jpeg png webp bmp gif ico tif tiff heic heif avif", doc.extension);
+    const bool archive = listed(L"zip rar tar 7z iso gz tgz bz2 xz", doc.extension);
+    const bool office = officeKindForExtension(doc.extension) != OfficeKind::Unknown;
+    const bool audio = listed(L"mp3 wav m4a flac ogg aac wma", doc.extension);
+    const bool video = listed(L"mp4 m4v mov webm mkv avi wmv", doc.extension);
     const bool text = knownText(doc.extension, name);
     bool writable = false;
     Handle file;
@@ -473,8 +477,9 @@ PreviewDocument inspectFile(const std::wstring& input, bool readOnly, bool zh) {
         return doc;
     }
     doc.fileSize = doc.identity.size;
-    if (archive) {
-        doc.kind = PreviewKind::Archive;
+    if (archive || office || audio || video) {
+        doc.kind = archive ? PreviewKind::Archive : office ? PreviewKind::Office :
+            audio ? PreviewKind::Audio : PreviewKind::Video;
         doc.readOnly = true;
         return doc;
     }

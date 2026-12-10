@@ -1,6 +1,9 @@
 #include "TableRenderer.h"
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
+#include <cwctype>
+#include <numeric>
 
 namespace fp::ui {
 namespace {
@@ -9,6 +12,25 @@ float textWidth(std::wstring_view text) {
     float width = 0;
     for (const auto ch : text.substr(0, 64)) width += ch >= 0x2e80 ? 13.0f : 7.0f;
     return std::clamp(width + 24, 78.0f, 390.0f);
+}
+std::optional<double> number(const std::wstring& text) noexcept {
+    const wchar_t* start = text.c_str();
+    const wchar_t* limit = start + text.size();
+    while (start < limit && std::iswspace(*start)) ++start;
+    if (start == limit) return {};
+    const auto* digits = start + (*start == L'+' || *start == L'-');
+    if (!(digits < limit && ((*digits >= L'0' && *digits <= L'9') || *digits == L'.'))) return {};
+    if (limit - digits >= 2 && digits[0] == L'0' && (digits[1] == L'x' || digits[1] == L'X')) return {};
+    wchar_t* end = nullptr;
+    const double value = std::wcstod(start, &end);
+    if (end == start || !std::isfinite(value)) return {};
+    while (end < limit && std::iswspace(*end)) ++end;
+    return end == limit ? std::optional{value} : std::nullopt;
+}
+int compareText(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.empty() || b.empty()) return a.empty() == b.empty() ? 0 : a.empty() ? -1 : 1;
+    return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()), TRUE) -
+        CSTR_EQUAL;
 }
 std::wstring date(int64_t millis) {
     constexpr int64_t epoch = 11644473600000;
@@ -38,7 +60,7 @@ void TableRenderer::load(const PreviewDocument& doc) {
         for (size_t i = 0; i < columns; ++i)
             if (headers_[i].empty()) headers_[i] = (zh ? L"列 " : L"Column ") + std::to_wstring(i + 1);
         summary_ = std::to_wstring(rows_.size()) + (zh ? L" 行 · " : L" rows · ") +
-            std::to_wstring(columns) + (zh ? L" 列" : L" columns");
+            std::to_wstring(columns) + (zh ? L" 列" : L" cols");
         if (doc.truncated || data.truncated) summary_ += zh ? L" · 仅显示部分内容" : L" · Partial preview";
         measure(false);
     } else {
@@ -147,7 +169,7 @@ void TableRenderer::loadSheet(const PreviewDocument& doc, const std::vector<Offi
 
 void TableRenderer::measure(bool overview) {
     widths_.resize(headers_.size());
-    for (size_t i = 0; i < widths_.size(); ++i) widths_[i] = textWidth(headers_[i]);
+    for (size_t i = 0; i < widths_.size(); ++i) widths_[i] = textWidth(headers_[i]) + 10.0f;
     for (auto& row : rows_) {
         for (size_t i = 0; i < row.size(); ++i) {
             std::replace(row[i].begin(), row[i].end(), L'\n', L'↵');
@@ -158,9 +180,9 @@ void TableRenderer::measure(bool overview) {
     for (const auto width : widths_) totalWidth_ += width;
 }
 
-void TableRenderer::arrange(D2D1_RECT_F viewport, float topBarHeight) {
-    float x = viewport.left + 12;
-    const float r = std::max(x, viewport.right - 12), y = viewport.top + topBarHeight;
+void TableRenderer::arrange(D2D1_RECT_F viewport) {
+    float x = viewport.left;
+    const float r = viewport.right, y = viewport.top;
     rail_ = railHeading_ = {};
     if (choices_.size() > 1) {
         const float end = x + std::min(166.0f, (r - x) * .32f);
@@ -176,8 +198,9 @@ void TableRenderer::arrange(D2D1_RECT_F viewport, float topBarHeight) {
         scrollRail(0);
         x = end + 10;
     }
-    summaryRect_ = {x, y, r, y + 30};
-    header_ = {x, y + 30, r, y + 30 + rowHeight_};
+    columnExtra_ = widths_.empty() ? 0 :
+        std::max(0.0f, r - x - totalWidth_) / static_cast<float>(widths_.size());
+    header_ = {x, y, r, y + 36};
     body_ = {x, header_.bottom, r, std::max(header_.bottom, viewport.bottom - 14)};
     scroll(0);
     scrollX(0);
@@ -190,7 +213,82 @@ float TableRenderer::maxScrollX() const noexcept {
     return std::max(0.0f, totalWidth_ - (body_.right - body_.left));
 }
 void TableRenderer::scroll(float dip) noexcept { scroll_ = std::clamp(scroll_ + dip, 0.0f, maxScroll()); }
-void TableRenderer::scrollX(float dip) noexcept { scrollX_ = std::clamp(scrollX_ + dip, 0.0f, maxScrollX()); }
+void TableRenderer::scrollX(float dip) noexcept {
+    scrollX_ = std::clamp(scrollX_ + dip, 0.0f, maxScrollX());
+    hotHeader_ = headerHit(pointer_);
+}
+
+std::optional<size_t> TableRenderer::headerHit(D2D1_POINT_2F point) const noexcept {
+    if (!contains(header_, point) || rows_.empty()) return {};
+    const float x = point.x - header_.left + scrollX_;
+    float right = 0;
+    for (size_t i = 0; i < widths_.size(); ++i) {
+        right += widths_[i] + columnExtra_;
+        if (x < right) return i;
+    }
+    return {};
+}
+
+bool TableRenderer::setPointer(D2D1_POINT_2F point) noexcept {
+    pointer_ = point;
+    const auto next = headerHit(point);
+    if (hotHeader_ == next) return false;
+    hotHeader_ = next;
+    return true;
+}
+
+bool TableRenderer::sortHeader(D2D1_POINT_2F point) {
+    const auto column = headerHit(point);
+    if (!column) return false;
+    const auto next = sortColumn_ != column ? Sort::Ascending :
+        sort_ == Sort::Ascending ? Sort::Descending : Sort::Original;
+    sortBy(*column, next);
+    scroll_ = 0;
+    return true;
+}
+
+void TableRenderer::sortBy(size_t column, Sort next) {
+    const auto priorSelection = sourceIndex(selected_);
+    if (next == Sort::Original) {
+        order_.clear();
+        selected_ = priorSelection;
+    } else {
+        const auto cell = [&](size_t row) -> std::wstring_view {
+            return column < rows_[row].size() ? std::wstring_view(rows_[row][column]) : std::wstring_view{};
+        };
+        std::vector<std::optional<double>> numbers(rows_.size());
+        for (size_t i = 0; i < rows_.size(); ++i)
+            if (column < rows_[i].size()) numbers[i] = number(rows_[i][column]);
+        order_.resize(rows_.size());
+        std::iota(order_.begin(), order_.end(), size_t{0});
+        const auto before = [&](int comparison, size_t a, size_t b) {
+            return comparison ? (next == Sort::Ascending ? comparison < 0 : comparison > 0) : a < b;
+        };
+        const auto lexical = [&](size_t a, size_t b) { return before(compareText(cell(a), cell(b)), a, b); };
+        const auto numeric = [&](size_t a, size_t b) {
+            return before((*numbers[a] > *numbers[b]) - (*numbers[a] < *numbers[b]), a, b);
+        };
+        const auto split = std::partition(order_.begin(), order_.end(), [&](size_t row) { return numbers[row].has_value(); });
+        std::sort(order_.begin(), split, numeric);
+        std::sort(split, order_.end(), lexical);
+        if (split != order_.begin() && split != order_.end()) {
+            // Merge the numeric and text runs by their visible labels. A mixed
+            // column can have cyclic pairwise rules (2 < 10 < 1x < 2), so never
+            // pass the mixed comparator to std::sort. Each run keeps its order.
+            const auto count = static_cast<size_t>(split - order_.begin());
+            const auto runs = order_;
+            size_t n = 0, t = count;
+            for (auto& row : order_) {
+                if (n < count && (t == runs.size() || lexical(runs[n], runs[t]))) row = runs[n++];
+                else row = runs[t++];
+            }
+        }
+        if (priorSelection < rows_.size())
+            selected_ = static_cast<size_t>(std::find(order_.begin(), order_.end(), priorSelection) - order_.begin());
+    }
+    sortColumn_ = next == Sort::Original ? std::nullopt : std::optional{column};
+    sort_ = next;
+}
 
 void TableRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDocument& doc) const {
     if (choices_.size() > 1) {
@@ -212,28 +310,44 @@ void TableRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDo
                 i == choice_ || choicesSelectable_ ? p.foreground : p.mutedForeground);
         }
     }
-    drawLabel(gfx, UiFont::Meta, summary_, summaryRect_, p.secondaryForeground);
     if (headers_.empty()) {
         drawLabel(gfx, UiFont::Normal, doc.zh ? L"没有可显示的行" : L"No rows to display",
                   {body_.left, body_.top, body_.right, body_.top + 36}, p.mutedForeground, true);
         return;
     }
-    const auto drawRow = [&](const auto& row, float top, bool heading, bool selected) {
+    const auto drawRow = [&](const auto& row, float top, float bottom, bool heading) {
         float x = body_.left - scrollX_;
         for (size_t i = 0; i < widths_.size() && x < body_.right; ++i) {
-            const float right = x + widths_[i];
-            if (right > body_.left) {
-                if (i < row.size()) drawLabel(gfx, heading || selected ? UiFont::Title : UiFont::Normal,
-                    row[i], {x + 10, top, right - 8, top + rowHeight_}, p.foreground);
-                gfx.fill({right - gfx.pixelDip(), top, right, top + rowHeight_}, p.border);
+            const float right = x + widths_[i] + columnExtra_;
+            if (right > body_.left && i < row.size()) {
+                if (heading && hotHeader_ == i) gfx.fill({x, top, right, bottom}, p.hover);
+                const bool sorted = heading && sortColumn_ == i;
+                const float left = x + 14, edge = right - 8;
+                drawLabel(gfx, heading ? UiFont::Title : UiFont::Normal,
+                    row[i], {left, top, edge - (sorted ? 13.0f : 0.0f), bottom}, p.foreground);
+                if (sorted) {
+                    SIZE text{};
+                    GetTextExtentPoint32W(gfx.dc(), row[i].data(), static_cast<int>(row[i].size()), &text);
+                    const float at = std::min(edge - 12, left + static_cast<float>(text.cx) * gfx.pixelDip() + 4);
+                    const float middle = (top + bottom) * .5f;
+                    const float sign = sort_ == Sort::Ascending ? 1.0f : -1.0f;
+                    const POINT triangle[]{{gfx.px(at), gfx.px(middle + sign * 3)},
+                        {gfx.px(at + 8), gfx.px(middle + sign * 3)}, {gfx.px(at + 4), gfx.px(middle - sign * 3)}};
+                    const auto brush = SelectObject(gfx.dc(), GetStockObject(DC_BRUSH));
+                    const auto pen = SelectObject(gfx.dc(), GetStockObject(NULL_PEN));
+                    SetDCBrushColor(gfx.dc(), rgb(p.foreground));
+                    Polygon(gfx.dc(), triangle, ARRAYSIZE(triangle));
+                    SelectObject(gfx.dc(), pen);
+                    SelectObject(gfx.dc(), brush);
+                }
             }
             x = right;
         }
     };
     {
         DcClip clip(gfx.dc(), gfx.pixels(header_));
-        gfx.fill(header_, p.codePanel);
-        drawRow(headers_, header_.top, true, false);
+        gfx.fill(header_, p.rail);
+        drawRow(headers_, header_.top, header_.bottom, true);
         gfx.fill({header_.left, header_.bottom - gfx.pixelDip(), header_.right, header_.bottom}, p.border);
     }
     {
@@ -244,10 +358,10 @@ void TableRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDo
             const bool selected = selected_ == index;
             if (selected) {
                 gfx.fill({body_.left, top, body_.right, top + rowHeight_}, p.selected);
-                gfx.fill({body_.left, top, body_.left + 2, top + rowHeight_}, p.ring);
+                gfx.fill({body_.left, top, body_.left + 2 * gfx.pixelDip(), top + rowHeight_}, p.accent);
             }
-            drawRow(rows_[index], top, false, selected);
-            gfx.fill({body_.left, top + rowHeight_ - gfx.pixelDip(), body_.right, top + rowHeight_}, p.border);
+            drawRow(rows_[sourceIndex(index)], top, top + rowHeight_, false);
+            gfx.fill({body_.left + 8, top + rowHeight_ - gfx.pixelDip(), body_.right, top + rowHeight_}, p.border);
         }
     }
     if (maxScrollX() > 0) {
@@ -287,12 +401,16 @@ bool TableRenderer::select(D2D1_POINT_2F point) noexcept {
     return true;
 }
 TableRenderer::Position TableRenderer::position() const {
-    return {selected_ < entries_.size() ? entries_[selected_].name : std::wstring{}, scroll_, scrollX_};
+    const auto index = sourceIndex(selected_);
+    return {index < entries_.size() ? entries_[index].name : std::wstring{}, scroll_, scrollX_, sortColumn_, sort_};
 }
-void TableRenderer::restore(const Position& position) noexcept {
+void TableRenderer::restore(const Position& position) {
+    if (position.column && *position.column < headers_.size()) sortBy(*position.column, position.sort);
     const auto entry = std::find_if(entries_.begin(), entries_.end(),
         [&](const OverviewEntry& row) { return row.name == position.name; });
     selected_ = entry == entries_.end() ? noRow : static_cast<size_t>(entry - entries_.begin());
+    if (selected_ != noRow && !order_.empty())
+        selected_ = static_cast<size_t>(std::find(order_.begin(), order_.end(), selected_) - order_.begin());
     scroll_ = std::clamp(position.vertical, 0.0f, maxScroll());
     scrollX_ = std::clamp(position.horizontal, 0.0f, maxScrollX());
 }
@@ -326,8 +444,9 @@ bool TableRenderer::key(WPARAM key) noexcept {
 }
 
 std::wstring TableRenderer::childPath(const PreviewDocument& doc) const {
-    if (doc.kind != PreviewKind::Folder || selected_ >= entries_.size()) return {};
-    const auto& name = entries_[selected_].name;
+    const auto index = sourceIndex(selected_);
+    if (doc.kind != PreviewKind::Folder || index >= entries_.size()) return {};
+    const auto& name = entries_[index].name;
     if (name.empty() || name == L"." || name == L".." || name.find_first_of(L"\\/:") != name.npos) return {};
     return doc.sourcePath + (doc.sourcePath.ends_with(L'\\') ? L"" : L"\\") + name;
 }

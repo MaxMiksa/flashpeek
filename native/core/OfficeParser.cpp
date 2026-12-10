@@ -1,13 +1,16 @@
-#include "Phase3Models.h"
+#include "OfficeParser.h"
 #include "Deflate.h"
 
 #include <windows.h>
-#include <shlwapi.h>
+#include <oleauto.h>
 #include <xmllite.h>
-#include <wrl/client.h>
+#include <wrl.h>
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <charconv>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -21,10 +24,10 @@ using Bytes = std::span<const uint8_t>;
 using View = std::wstring_view;
 using Microsoft::WRL::ComPtr;
 using namespace phase3_detail;
-constexpr size_t partLimit = 4 * 1024 * 1024, packageLimit = 16 * 1024 * 1024;
+constexpr size_t partLimit = 32 * 1024 * 1024, packageLimit = 48 * 1024 * 1024;
 constexpr size_t markdownLimit = 160 * 1024, zipDirectoryLimit = 8 * 1024 * 1024;
 constexpr size_t rowLimit = 120, excelColumns = 64, sheetLimit = 16, slideLimit = 150;
-enum class OfficeError { Invalid, Limit, Protected, Timeout };
+enum class OfficeError { Invalid, Limit, Protected, Timeout, Legacy };
 void need(bool valid) { if (!valid) throw OfficeError::Invalid; }
 void check(HRESULT hr) {
     if (hr == SC_E_MAXELEMENTDEPTH || hr == SC_E_MAXENTITYEXPANSION) throw OfficeError::Limit;
@@ -68,6 +71,7 @@ private:
     std::unique_ptr<void, Close> file_;
 };
 uint16_t u16(Bytes b, size_t p) {
+    need(p <= b.size() && b.size() - p >= 2);
     return static_cast<uint16_t>(b[p] | (uint32_t{b[p + 1]} << 8));
 }
 uint32_t u32(Bytes b, size_t p) { return u16(b, p) | (uint32_t{u16(b, p + 2)} << 16); }
@@ -226,127 +230,151 @@ private:
     std::unordered_map<std::string, ZipItem> parts_;
 };
 
-// CFB protection probe: root-level stream names and small legacy headers
-// only. No embedded objects or COM structured-storage activation.
-bool protectedCompound(Source& source, const Budget& budget) {
-    if (source.size < 512 || source.size > 32ull * 1024 * 1024) return false;
-    std::array<uint8_t, 512> header{};
-    source.read(0, header);
-    const auto major = u16(header, 26), shift = u16(header, 30);
-    if (u16(header, 28) != 0xfffe || !((major == 3 && shift == 9) || (major == 4 && shift == 12))) return false;
-    const uint32_t side = 1u << shift;
-    if (source.size < side * 2 || source.size % side) return false;
-    const auto sectors = static_cast<uint32_t>(source.size / side - 1);
-    const auto fats = u32(header, 44);
-    if (!fats || fats > sectors || uint64_t{fats} * (side / 4) < sectors) return false;
-    const auto readSector = [&](uint32_t id, std::span<uint8_t> out) {
-        need(id < sectors);
-        source.read((uint64_t{id} + 1) * side, out);
-    };
-    std::vector<uint32_t> fat;
-    fat.reserve(sectors);
-    std::vector<uint8_t> block(side), difat(side);
-    std::unordered_set<uint32_t> seen;
-    auto addFat = [&](uint32_t id) {
-        need(seen.insert(id).second);
-        readSector(id, block);
-        for (size_t i = 0; i < side && fat.size() < sectors; i += 4) fat.push_back(u32(block, i));
-    };
-    uint32_t loaded = 0;
-    for (; loaded < fats && loaded < 109; ++loaded) addFat(u32(header, 76 + 4 * loaded));
-    auto dif = u32(header, 68);
-    for (uint32_t i = 0; loaded < fats && i < u32(header, 72); ++i) {
-        budget.time();
-        need(seen.insert(dif).second);
-        readSector(dif, difat);
-        for (size_t j = 0; j < side - 4 && loaded < fats; j += 4, ++loaded) addFat(u32(difat, j));
-        dif = u32(difat, side - 4);
-    }
-    need(loaded == fats && fat.size() == sectors);
-    std::vector<uint8_t> directory;
-    uint32_t sid = u32(header, 48);
-    for (; sid != 0xfffffffe; sid = fat[sid]) {
-        budget.time();
-        need(sid < sectors && seen.insert(sid).second && directory.size() < 2 * 1024 * 1024);
-        readSector(sid, block);
-        directory.insert(directory.end(), block.begin(), block.end());
-    }
-    if (directory.size() < 128 || directory[66] != 5) return false;
-    const auto readChain = [&](uint32_t first, size_t bytes) {
-        std::vector<uint8_t> out;
-        std::unordered_set<uint32_t> visited;
-        for (auto at = first; out.size() < bytes; at = fat[at]) {
-            budget.time();
-            need(at < sectors && !seen.contains(at) && visited.insert(at).second);
-            readSector(at, block);
-            const auto n = std::min(bytes - out.size(), size_t{side});
-            out.insert(out.end(), block.begin(), block.begin() + static_cast<ptrdiff_t>(n));
+// Read only root-level CFB streams. The shared ownership maps reject cycles
+// and cross-linked sectors; embedded storages are never opened.
+class Compound {
+public:
+    Compound(Source& source, const Budget& budget) : source_(source), budget_(budget) {
+        if (source.size > 32ull * 1024 * 1024) throw OfficeError::Limit;
+        std::array<uint8_t, 512> header{};
+        source.read(0, header);
+        major_ = u16(header, 26);
+        const auto shift = u16(header, 30);
+        need(u16(header, 28) == 0xfffe && ((major_ == 3 && shift == 9) || (major_ == 4 && shift == 12)) &&
+            u16(header, 32) == 6 && u32(header, 56) == 4096);
+        side_ = 1u << shift;
+        need(source.size >= 2ull * side_ && source.size % side_ == 0);
+        sectors_ = static_cast<uint32_t>(source.size / side_ - 1);
+        used_.resize(sectors_);
+        const auto count = u32(header, 44), difCount = u32(header, 72);
+        need(count && count <= sectors_ && uint64_t{count} * (side_ / 4) >= sectors_ && difCount <= sectors_);
+        std::vector<uint8_t> block(side_), difBlock(side_);
+        std::vector<uint32_t> fatIds, difIds;
+        fat_.reserve(sectors_);
+        const auto load = [&](uint32_t id) {
+            claim(id);
+            fatIds.push_back(id);
+            readSector(id, block);
+            for (size_t i = 0; i < side_ && fat_.size() < sectors_; i += 4) fat_.push_back(u32(block, i));
+        };
+        for (size_t i = 0; i < std::min(count, 109u); ++i) load(u32(header, 76 + 4 * i));
+        auto dif = u32(header, 68);
+        for (uint32_t i = 0; i < difCount; ++i) {
+            claim(dif);
+            difIds.push_back(dif);
+            readSector(dif, difBlock);
+            for (size_t p = 0; p < side_ - 4 && fatIds.size() < count; p += 4) load(u32(difBlock, p));
+            dif = u32(difBlock, side_ - 4);
         }
-        return out;
-    };
-    std::vector<uint8_t> miniFat, miniStore;
-    const auto prefix = [&](uint32_t start, uint64_t length, size_t max) {
-        const auto n = static_cast<size_t>(std::min<uint64_t>(length, max));
-        if (length >= 4096) return readChain(start, n);
-        if (!n) return std::vector<uint8_t>{};
-        if (miniFat.empty()) {
-            const auto fatLength = uint64_t{u32(header, 64)} * side;
-            const auto storeLength = u64(directory, 120);
-            if (!fatLength || fatLength > 2 * 1024 * 1024 || !storeLength || storeLength > 2 * 1024 * 1024)
-                return std::vector<uint8_t>{};
-            miniFat = readChain(u32(header, 60), static_cast<size_t>(fatLength));
-            miniStore = readChain(u32(directory, 116), static_cast<size_t>(storeLength));
-        }
-        std::vector<uint8_t> out;
-        std::unordered_set<uint32_t> visited;
-        for (auto at = start; out.size() < n; at = u32(miniFat, size_t{at} * 4)) {
-            need(at < miniFat.size() / 4 && at <= miniStore.size() / 64 && visited.insert(at).second);
-            const auto offset = size_t{at} * 64, used = std::min(n - out.size(), size_t{64});
-            need(used <= miniStore.size() - offset);
-            auto part = Bytes(miniStore).subspan(offset, used);
-            out.insert(out.end(), part.begin(), part.end());
-        }
-        return out;
-    };
-    std::vector<uint32_t> pending{u32(directory, 76)};
-    std::unordered_set<uint32_t> dirs;
-    while (!pending.empty()) {
-        const auto id = pending.back(); pending.pop_back();
-        if (id == UINT32_MAX) continue;
-        need(id && id < directory.size() / 128 && dirs.insert(id).second);
-        const auto entry = Bytes(directory).subspan(size_t{id} * 128, 128);
-        pending.push_back(u32(entry, 68));
-        pending.push_back(u32(entry, 72));
-        if (entry[66] != 2) continue;
-        const auto n = u16(entry, 64);
-        need(n >= 2 && n <= 64 && n % 2 == 0 && u16(entry, n - 2) == 0);
-        std::wstring name;
-        for (size_t i = 0; i + 2 < n; i += 2) name += static_cast<wchar_t>(u16(entry, i));
-        if (_wcsicmp(name.c_str(), L"EncryptionInfo") == 0 || _wcsicmp(name.c_str(), L"EncryptedPackage") == 0)
-            return true;
-        const auto start = u32(entry, 116);
-        const auto length = u64(entry, 120);
-        if (_wcsicmp(name.c_str(), L"WordDocument") == 0) {
-            const auto fib = prefix(start, length, 12);
-            if (fib.size() == 12 && u16(fib, 0) == 0xa5ec && (u16(fib, 10) & 0x8100)) return true;
-        } else if (_wcsicmp(name.c_str(), L"Current User") == 0) {
-            const auto current = prefix(start, length, 16);
-            if (current.size() == 16 && u32(current, 12) == 0xf3d1c4df) return true;
-        } else if (_wcsicmp(name.c_str(), L"Workbook") == 0 || _wcsicmp(name.c_str(), L"Book") == 0) {
-            const auto workbook = prefix(start, length, 64 * 1024);
-            for (size_t pos = 0; workbook.size() - pos >= 4;) {
-                const auto record = u16(workbook, pos), recordBytes = u16(workbook, pos + 2);
-                if (!pos && record != 0x0809 && record != 0x0409 && record != 0x0209 && record != 0x0009) break;
-                pos += 4;
-                if (recordBytes > workbook.size() - pos || record == 0x000a) break;
-                if (record == 0x002f) return true; // BIFF FILEPASS
-                pos += recordBytes;
+        need(fatIds.size() == count && fat_.size() == sectors_ && dif == end);
+        for (const auto id : fatIds) need(fat_[id] == 0xfffffffd);
+        for (const auto id : difIds) need(fat_[id] == 0xfffffffc);
+        const auto dirs = u32(header, 40);
+        const auto directory = chain(u32(header, 48), major_ == 4 ?
+            std::optional<uint64_t>{uint64_t{dirs} * side_} : std::nullopt, 2 * 1024 * 1024);
+        need(directory.size() >= 128 && directory[66] == 5);
+        root_ = entry(directory);
+        miniStart_ = u32(header, 60);
+        miniBytes_ = uint64_t{u32(header, 64)} * side_;
+        std::vector<uint32_t> pending{u32(directory, 76)};
+        std::vector<bool> seen(directory.size() / 128);
+        while (!pending.empty()) {
+            budget_.time();
+            const auto id = pending.back();
+            pending.pop_back();
+            if (id == UINT32_MAX) continue;
+            need(id && id < seen.size() && !seen[id]);
+            seen[id] = true;
+            const auto record = Bytes(directory).subspan(size_t{id} * 128, 128);
+            const auto type = record[66];
+            need(type == 1 || type == 2);
+            pending.push_back(u32(record, 68));
+            pending.push_back(u32(record, 72));
+            if (type != 2) continue;
+            const auto n = u16(record, 64);
+            need(n >= 4 && n <= 64 && n % 2 == 0 && u16(record, n - 2) == 0);
+            std::wstring name;
+            for (size_t i = 0; i + 2 < n; i += 2) {
+                auto c = static_cast<wchar_t>(u16(record, i));
+                need(c != 0);
+                if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+                name += c;
             }
+            need(streams_.emplace(std::move(name), entry(record)).second);
         }
-        if (_wcsicmp(name.c_str(), L"EncryptedSummary") == 0) return true;
     }
-    return false;
-}
+
+    bool has(View name) const { return streams_.contains(std::wstring(name)); }
+    std::vector<uint8_t> get(View name) {
+        const auto it = streams_.find(std::wstring(name));
+        if (it == streams_.end()) throw OfficeError::Legacy;
+        const auto [start, size] = it->second;
+        if (size >= 4096) return chain(start, size, 16 * 1024 * 1024);
+        if (!size) return {};
+        if (miniFat_.empty()) {
+            miniFat_ = chain(miniStart_, miniBytes_, 2 * 1024 * 1024);
+            miniStore_ = chain(root_.start, root_.size, 16 * 1024 * 1024);
+            usedMini_.resize(miniFat_.size() / 4);
+        }
+        std::vector<uint8_t> out(static_cast<size_t>(size));
+        uint32_t id = start;
+        for (size_t pos = 0; pos < out.size();) {
+            budget_.time();
+            need(id < usedMini_.size() && !usedMini_[id]);
+            usedMini_[id] = true;
+            const auto offset = size_t{id} * 64, n = std::min(size_t{64}, out.size() - pos);
+            need(offset <= miniStore_.size() && n <= miniStore_.size() - offset);
+            std::copy_n(miniStore_.data() + offset, n, out.data() + pos);
+            id = u32(miniFat_, size_t{id} * 4);
+            pos += n;
+        }
+        need(id == end);
+        return out;
+    }
+private:
+    static constexpr uint32_t end = 0xfffffffe;
+    struct Stream { uint32_t start = end; uint64_t size = 0; };
+    Stream entry(Bytes row) const {
+        return {u32(row, 116), major_ == 3 ? u32(row, 120) : u64(row, 120)};
+    }
+    void claim(uint32_t id) {
+        budget_.time();
+        need(id < sectors_ && !used_[id]);
+        used_[id] = true;
+    }
+    void readSector(uint32_t id, std::span<uint8_t> out) {
+        need(id < sectors_ && out.size() <= side_);
+        source_.read((uint64_t{id} + 1) * side_, out);
+    }
+    std::vector<uint8_t> chain(uint32_t id, std::optional<uint64_t> size, size_t limit) {
+        if (size && *size > limit) throw OfficeError::Limit;
+        if (size) need(*size <= source_.size);
+        std::vector<uint8_t> out;
+        if (size) out.reserve(static_cast<size_t>(*size));
+        while (id != end) {
+            claim(id);
+            if (size) need(out.size() < *size);
+            const auto n = size ? std::min<size_t>(side_, static_cast<size_t>(*size) - out.size()) : side_;
+            if (n > limit - out.size()) throw OfficeError::Limit;
+            const auto pos = out.size();
+            out.resize(pos + n);
+            readSector(id, std::span(out).subspan(pos));
+            id = fat_[id];
+        }
+        need(!size || out.size() == *size);
+        return out;
+    }
+
+    Source& source_;
+    const Budget& budget_;
+    uint32_t major_ = 0, side_ = 0, sectors_ = 0, miniStart_ = end;
+    uint64_t miniBytes_ = 0;
+    Stream root_;
+    std::vector<uint32_t> fat_;
+    std::vector<bool> used_, usedMini_;
+    std::vector<uint8_t> miniFat_, miniStore_;
+    std::unordered_map<std::wstring, Stream> streams_;
+};
 
 enum class Ns { None, Other, Word, Excel, Present, Drawing, Package, Relationship };
 Ns nameSpace(View s) {
@@ -401,64 +429,132 @@ Ns xmlNs(IXmlReader* xml) {
     check(xml->GetNamespaceUri(&ptr, &n));
     return n ? nameSpace(View(ptr, n)) : Ns::None;
 }
-Element readXml(Zip& zip, const std::string& part, Ns ns, View rootName, const Budget& budget) {
-    const auto plain = zip.read(part);
-    need(!plain.empty());
-    ComPtr<IStream> stream;
-    stream.Attach(SHCreateMemStream(plain.data(), static_cast<UINT>(plain.size())));
-    need(stream.Get() != nullptr);
-    ComPtr<IXmlReader> xml;
-    check(CreateXmlReader(__uuidof(IXmlReader), reinterpret_cast<void**>(xml.GetAddressOf()), nullptr));
-    check(xml->SetProperty(XmlReaderProperty_DtdProcessing, DtdProcessing_Prohibit));
-    check(xml->SetProperty(XmlReaderProperty_XmlResolver, 0));
-    check(xml->SetProperty(XmlReaderProperty_MaxElementDepth, 64));
-    check(xml->SetInput(stream.Get()));
-    Element root;
-    std::vector<Element*> stack;
-    bool sawRoot = false;
-    size_t nodes = 0, operations = 0;
-    XmlNodeType type{};
-    HRESULT hr = S_OK;
-    while ((hr = xml->Read(&type)) == S_OK) {
-        if ((++operations & 255) == 0) budget.time();
-        if (type == XmlNodeType_Element) {
-            if (++nodes > 75000) throw OfficeError::Limit;
-            Element* e = nullptr;
-            if (stack.empty()) {
-                need(!sawRoot);
-                sawRoot = true;
-                e = &root;
-            } else e = &stack.back()->children.emplace_back();
-            e->name = local(xml.Get());
-            e->ns = xmlNs(xml.Get());
-            const bool empty = xml->IsEmptyElement() != FALSE;
-            HRESULT attrs = xml->MoveToFirstAttribute();
-            const bool hasAttrs = attrs == S_OK;
-            size_t count = 0;
-            while (attrs == S_OK) {
-                if (++count > 96) throw OfficeError::Limit;
-                const auto attrName = std::wstring(local(xml.Get()));
-                const auto attrNs = xmlNs(xml.Get());
-                if (attrNs != Ns::Other) {
-                    const auto val = xmlValue(xml.Get());
-                    if (val.size() > 8192) throw OfficeError::Limit;
-                    e->attrs.push_back({attrName, std::wstring(val), attrNs});
-                }
-                attrs = xml->MoveToNextAttribute();
-            }
-            check(attrs);
-            if (hasAttrs) check(xml->MoveToElement());
-            if (!empty) stack.push_back(e);
-        } else if (type == XmlNodeType_EndElement) {
-            need(!stack.empty());
-            stack.pop_back();
-        } else if (!stack.empty() && (type == XmlNodeType_Text || type == XmlNodeType_CDATA ||
-            type == XmlNodeType_Whitespace)) {
-            stack.back()->text.append(xmlValue(xml.Get()));
+// Give XmlLite ownership of the inflated buffer without a second full-size
+// memory-stream copy. XmlLite pulls bytes as it walks the preview prefix.
+class XmlInput final : public Microsoft::WRL::RuntimeClass<
+    Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, ISequentialStream> {
+public:
+    explicit XmlInput(std::vector<uint8_t> bytes) : bytes_(std::move(bytes)) {}
+    HRESULT STDMETHODCALLTYPE Read(void* destination, ULONG count, ULONG* read) override {
+        const auto n = static_cast<ULONG>(std::min<size_t>(count, bytes_.size() - pos_));
+        if (read) *read = n;
+        if (n) {
+            if (!destination) return STG_E_INVALIDPOINTER;
+            std::memcpy(destination, bytes_.data() + pos_, n);
+            pos_ += n;
         }
+        return n == count ? S_OK : S_FALSE;
     }
-    check(hr);
-    need(sawRoot && stack.empty() && root.is(ns, rootName));
+    HRESULT STDMETHODCALLTYPE Write(const void*, ULONG, ULONG* written) override {
+        if (written) *written = 0;
+        return STG_E_ACCESSDENIED;
+    }
+private:
+    std::vector<uint8_t> bytes_;
+    size_t pos_ = 0;
+};
+
+class Xml {
+public:
+    Xml(Zip& zip, const std::string& part, const Budget& budget) : budget_(budget) {
+        auto plain = zip.read(part);
+        need(!plain.empty());
+        const auto stream = Microsoft::WRL::Make<XmlInput>(std::move(plain));
+        need(stream.Get() != nullptr);
+        check(CreateXmlReader(__uuidof(IXmlReader), reinterpret_cast<void**>(xml_.GetAddressOf()), nullptr));
+        check(xml_->SetProperty(XmlReaderProperty_DtdProcessing, DtdProcessing_Prohibit));
+        check(xml_->SetProperty(XmlReaderProperty_XmlResolver, 0));
+        check(xml_->SetProperty(XmlReaderProperty_MaxElementDepth, 64));
+        check(xml_->SetInput(stream.Get()));
+    }
+    bool next() {
+        if ((++operations_ & 255) == 0) budget_.time();
+        const auto hr = xml_->Read(&type_);
+        check(hr);
+        return hr == S_OK;
+    }
+    bool start() const { return type_ == XmlNodeType_Element; }
+    bool is(Ns ns, View name) const { return start() && local(xml_.Get()) == name && xmlNs(xml_.Get()) == ns; }
+    bool empty() const { return xml_->IsEmptyElement() != FALSE; }
+    UINT depth() const {
+        UINT value = 0;
+        check(xml_->GetDepth(&value));
+        return value;
+    }
+    std::wstring attr(const wchar_t* name) {
+        const auto hr = xml_->MoveToAttributeByName(name, nullptr);
+        check(hr);
+        if (hr != S_OK) return {};
+        const auto value = xmlValue(xml_.Get());
+        if (value.size() > 8192) throw OfficeError::Limit;
+        std::wstring copy(value);
+        check(xml_->MoveToElement());
+        return copy;
+    }
+    void root(Ns ns, View name) {
+        while (next() && !start()) {}
+        need(is(ns, name) && depth() == 0);
+    }
+    void finish() { while (next()) {} }
+    // Visits descendants without building a tree. Visitors can consume an
+    // element with capture()/descendants(), or stop at a preview boundary.
+    template<class F> bool descendants(F&& visit) {
+        if (empty()) return true;
+        const auto endDepth = depth() + 1; // XmlLite reports depth before popping an end tag.
+        while (next()) {
+            if (type_ == XmlNodeType_EndElement && depth() == endDepth) return true;
+            if (start() && !visit()) return false;
+        }
+        throw OfficeError::Invalid;
+    }
+    Element capture(size_t maxText = partLimit, bool* clipped = nullptr) {
+        size_t nodes = 0;
+        return capture(nodes, maxText, clipped);
+    }
+private:
+    Element capture(size_t& nodes, size_t maxText, bool* clipped) {
+        if (++nodes > 75000) throw OfficeError::Limit;
+        Element out;
+        out.name = local(xml_.Get());
+        out.ns = xmlNs(xml_.Get());
+        const auto shortTag = empty();
+        HRESULT hr = xml_->MoveToFirstAttribute();
+        const bool attrs = hr == S_OK;
+        for (size_t count = 0; hr == S_OK; hr = xml_->MoveToNextAttribute()) {
+            if (++count > 96) throw OfficeError::Limit;
+            const auto ns = xmlNs(xml_.Get());
+            if (ns == Ns::Other) continue;
+            const auto value = xmlValue(xml_.Get());
+            if (value.size() > 8192) throw OfficeError::Limit;
+            out.attrs.push_back({std::wstring(local(xml_.Get())), std::wstring(value), ns});
+        }
+        check(hr);
+        if (attrs) check(xml_->MoveToElement());
+        if (shortTag) return out;
+        while (next()) {
+            if (type_ == XmlNodeType_EndElement) return out;
+            if (start()) out.children.push_back(capture(nodes, maxText, clipped));
+            else if (type_ == XmlNodeType_Text || type_ == XmlNodeType_CDATA || type_ == XmlNodeType_Whitespace) {
+                const auto value = xmlValue(xml_.Get());
+                const auto take = std::min(maxText - out.text.size(), value.size());
+                if (clipped && out.name == L"t") *clipped |= take < value.size();
+                out.text.append(value.substr(0, take));
+            }
+        }
+        throw OfficeError::Invalid;
+    }
+
+    const Budget& budget_;
+    ComPtr<IXmlReader> xml_;
+    XmlNodeType type_{};
+    size_t operations_ = 0;
+};
+
+Element readXml(Zip& zip, const std::string& part, Ns ns, View rootName, const Budget& budget) {
+    Xml xml(zip, part, budget);
+    xml.root(ns, rootName);
+    auto root = xml.capture();
+    xml.finish();
     return root;
 }
 
@@ -570,6 +666,7 @@ public:
         if (bytes > markdownLimit - used_) { out_.truncated = sealed_ = true; return; }
         out_.markdown.append(text);
         used_ += bytes;
+        if (used_ == markdownLimit) out_.truncated = sealed_ = true;
     }
     std::wstring text(View raw, size_t cap) {
         out_.truncated |= raw.size() > cap;
@@ -589,6 +686,7 @@ public:
         return result;
     }
     bool sealed() const { return sealed_; }
+    size_t remaining() const { return markdownLimit - used_; }
 private:
     OfficePreview& out_;
     size_t used_ = 0;
@@ -682,10 +780,9 @@ std::wstring pipeSeparator(size_t columns) {
 }
 void word(Zip& zip, const Budget& budget, OfficePreview& out, Markdown& md) {
     constexpr Ns w = Ns::Word;
-    const auto doc = readXml(zip, "word/document.xml", w, L"document", budget);
-    const auto* body = doc.child(w, L"body");
-    need(body != nullptr);
     const auto ordered = wordOrdered(zip, budget);
+    Xml xml(zip, "word/document.xml", budget);
+    xml.root(w, L"document");
     bool listed = false;
     const auto paragraph = [&](const Element& p) {
         const auto source = runs(p, w, 8192, out.truncated);
@@ -706,12 +803,15 @@ void word(Zip& zip, const Budget& budget, OfficePreview& out, Markdown& md) {
             if (!source.empty()) md.add(line + md.text(source, 8192) + L"\n\n");
         }
     };
-    const auto table = [&](const Element& tbl) {
+    const auto table = [&] {
         if (listed) { md.add(L"\n"); listed = false; }
         std::vector<std::vector<std::wstring>> data;
         size_t columns = 0;
-        for (const auto& tr : tbl.children) if (tr.is(w, L"tr")) {
-            if (data.size() == rowLimit) { out.truncated = true; break; }
+        const auto rowDepth = xml.depth() + 1;
+        const bool complete = xml.descendants([&] {
+            if (xml.depth() != rowDepth || !xml.is(w, L"tr")) return true;
+            if (data.size() == rowLimit) return false;
+            const auto tr = xml.capture(121, &out.truncated);
             auto& row = data.emplace_back();
             for (const auto& tc : tr.children) if (tc.is(w, L"tc")) {
                 if (row.size() == 24) { out.truncated = true; break; }
@@ -724,22 +824,38 @@ void word(Zip& zip, const Budget& budget, OfficePreview& out, Markdown& md) {
                 row.push_back(std::move(text));
             }
             columns = std::max(columns, row.size());
-        }
-        if (!columns) return;
+            return true;
+        });
+        if (!columns) return complete;
         for (size_t i = 0; i < data.size() && !md.sealed(); ++i) {
             data[i].resize(columns);
             md.add(pipeRow(data[i], md));
             if (!i) md.add(pipeSeparator(columns));
         }
         md.add(L"\n");
+        return complete && !md.sealed();
     };
-    walk(*body, [&](const Element& el) {
-        if (md.sealed()) return false;
-        if (el.is(w, L"p")) paragraph(el);
-        else if (el.is(w, L"tbl")) table(el);
-        else return el.is(w, L"sdt") || el.is(w, L"sdtContent") || el.is(w, L"customXml");
-        return false;
+    const auto blocks = [&](const auto& self) -> bool {
+        const auto depth = xml.depth() + 1;
+        return xml.descendants([&] {
+            if (xml.depth() != depth) return true;
+            if (xml.is(w, L"p")) paragraph(xml.capture(8193, &out.truncated));
+            else if (xml.is(w, L"tbl")) return table();
+            else if (xml.is(w, L"sdt") || xml.is(w, L"sdtContent") || xml.is(w, L"customXml"))
+                return self(self);
+            return !md.sealed();
+        });
+    };
+    bool body = false;
+    const bool complete = xml.descendants([&] {
+        if (xml.depth() != 1 || !xml.is(w, L"body")) return true;
+        need(!body);
+        body = true;
+        return blocks(blocks);
     });
+    need(body);
+    if (complete) xml.finish();
+    else out.truncated = true;
 }
 
 std::vector<std::pair<uint32_t, std::string>> numberedParts(const Zip& zip, std::string_view stem) {
@@ -772,39 +888,46 @@ std::pair<uint32_t, uint32_t> coordinate(View ref) {
         std::pair<uint32_t, uint32_t>{};
 }
 
+struct StringCell { uint32_t row, column, index; };
+
 OfficeSheet sheet(Zip& zip, const Budget& budget, const std::string& path, View name,
-    const std::vector<std::wstring>& shared, size_t& textBudget) {
+                  std::vector<StringCell>& references, size_t& textBudget) {
     constexpr Ns x = Ns::Excel;
-    const auto doc = readXml(zip, path, x, L"worksheet", budget);
+    Xml xml(zip, path, budget);
+    xml.root(x, L"worksheet");
     OfficeSheet out;
     out.name = clipText(name, 120);
     out.truncated = name.size() > 120;
-    const auto* data = doc.child(x, L"sheetData");
-    if (!data) return out;
     uint32_t prevRow = 0;
-    for (const auto& raw : data->children) if (raw.is(x, L"row")) {
-        const auto r = number(raw.attr(L"r")).value_or(prevRow + 1);
+    bool data = false;
+    const auto row = [&] {
+        const auto r = number(xml.attr(L"r")).value_or(prevRow + 1);
         need(r && r <= 1048576 && r > prevRow);
         prevRow = r;
+        if (r > rowLimit || !textBudget) return false;
         uint32_t prevCol = 0;
-        for (const auto& cell : raw.children) if (cell.is(x, L"c")) {
-            const auto ref = cell.attr(L"r");
-            const auto [y, xPos] = ref.empty() ? std::pair{r, prevCol + 1} : coordinate(ref);
-            need(y == r && xPos > prevCol && xPos <= 16384);
-            prevCol = xPos;
+        const auto depth = xml.depth() + 1;
+        const bool complete = xml.descendants([&] {
+            if (xml.depth() != depth || !xml.is(x, L"c")) return true;
+            const auto ref = xml.attr(L"r");
+            const auto [y, col] = ref.empty() ? std::pair{r, prevCol + 1} : coordinate(ref);
+            need(y == r && col > prevCol && col <= 16384);
+            prevCol = col;
+            if (col > excelColumns) { out.truncated = true; return true; }
+            const auto cell = xml.capture(121, &out.truncated);
             const auto kind = cell.attr(L"t");
             const auto* cached = cell.child(x, L"v");
             const auto* inlineValue = cell.child(x, L"is");
-            if (!cached && !(kind == L"inlineStr" && inlineValue)) continue;
-            if (r > rowLimit || xPos > excelColumns) { out.truncated = true; continue; }
+            if (!cached && !(kind == L"inlineStr" && inlineValue)) return true;
             std::wstring text;
             View value = cached ? View(cached->text) : View{};
             if (kind == L"s") {
                 const auto index = number(value);
-                need(index && *index < shared.size());
-                value = shared[*index];
+                need(index.has_value());
+                references.push_back({r, col, *index});
+                value = {};
             } else if (kind == L"inlineStr" && inlineValue) {
-                text = runs(*inlineValue, x, 120, out.truncated);
+                text = runs(*inlineValue, x, 121, out.truncated);
                 value = text;
             } else if (kind == L"b") {
                 if (value == L"1") value = L"TRUE";
@@ -815,12 +938,50 @@ OfficeSheet sheet(Zip& zip, const Budget& budget, const std::string& path, View 
             auto display = clipText(value, cap);
             textBudget -= display.size();
             if (out.rows.size() < r) out.rows.resize(r);
-            auto& row = out.rows[r - 1];
-            if (row.size() < xPos) row.resize(xPos);
-            row[xPos - 1] = std::move(display);
-        }
+            auto& cells = out.rows[r - 1];
+            if (cells.size() < col) cells.resize(col);
+            cells[col - 1] = std::move(display);
+            return textBudget != 0;
+        });
+        return complete && r < rowLimit;
+    };
+    try {
+        const bool complete = xml.descendants([&] {
+            if (xml.depth() != 1 || !xml.is(x, L"sheetData")) return true;
+            need(!data);
+            data = true;
+            return xml.descendants([&] { return xml.depth() != 2 || !xml.is(x, L"row") || row(); });
+        });
+        if (complete) xml.finish();
+        else out.truncated = true;
+    } catch (OfficeError e) {
+        if (e != OfficeError::Limit || out.rows.empty()) throw;
+        out.truncated = true;
     }
     return out;
+}
+
+void sheetMarkdown(const OfficeSheet& sheet, Markdown& md) {
+    md.add(L"## " + md.text(sheet.name, 120) + L"\n\n");
+    size_t columns = 0;
+    for (const auto& row : sheet.rows) columns = std::max(columns, row.size());
+    if (!columns || md.sealed()) return;
+    std::vector<std::wstring> labels;
+    for (size_t c = 0; c < columns; ++c) {
+        std::wstring label;
+        if (c >= 26) label += static_cast<wchar_t>(L'A' + c / 26 - 1);
+        label += static_cast<wchar_t>(L'A' + c % 26);
+        labels.push_back(std::move(label));
+    }
+    md.add(pipeRow(labels, md));
+    md.add(pipeSeparator(columns));
+    for (const auto& row : sheet.rows) {
+        if (md.sealed()) break;
+        auto padded = row;
+        padded.resize(columns);
+        md.add(pipeRow(padded, md));
+    }
+    md.add(L"\n");
 }
 
 void excel(Zip& zip, const Budget& budget, OfficePreview& out, Markdown& md) {
@@ -839,54 +1000,81 @@ void excel(Zip& zip, const Budget& budget, OfficePreview& out, Markdown& md) {
         }
     }
     if (stringPath.empty() && zip.has("xl/sharedStrings.xml")) stringPath = "xl/sharedStrings.xml";
-    std::vector<std::wstring> shared;
-    if (!stringPath.empty()) {
-        const auto strings = readXml(zip, stringPath, x, L"sst", budget);
-        for (const auto& item : strings.children) if (item.is(x, L"si")) {
-            if (shared.size() == 50000) throw OfficeError::Limit;
-            shared.push_back(runs(item, x, 121, out.truncated));
-        }
-    }
     const auto numbered = rels.byId.empty() && !zip.has("xl/_rels/workbook.xml.rels") ?
         numberedParts(zip, "xl/worksheets/sheet") : std::vector<std::pair<uint32_t, std::string>>{};
-    size_t order = 0, textBudget = 512 * 1024;
+    std::vector<std::vector<StringCell>> references;
+    size_t textBudget = 512 * 1024;
     for (const auto& def : definitions->children) if (def.is(x, L"sheet")) {
-        if (order >= sheetLimit) { out.truncated = true; break; }
+        const auto order = out.sheets.size();
+        if (order >= sheetLimit || !textBudget) { out.truncated = true; break; }
         const auto name = def.attr(L"name");
         need(!name.empty());
         const auto* rel = relation(rels, def.attr(L"id", Ns::Relationship), L"worksheet", "xl/worksheets/");
         std::string part;
         if (rel) part = rel->target;
-        else if (!numbered.empty() && order < numbered.size()) part = numbered[order].second;
-        ++order;
+        else if (order < numbered.size()) part = numbered[order].second;
+        auto& refs = references.emplace_back();
         OfficeSheet content;
-        if (part.empty()) { // Keep the sheet name even if this is a chart sheet.
+        if (part.empty()) {
             content.name = clipText(name, 120);
             content.truncated = true;
-        } else content = sheet(zip, budget, part, name, shared, textBudget);
-        out.truncated |= content.truncated;
-        md.add(L"## " + md.text(content.name, 120) + L"\n\n");
-        size_t columns = 0;
-        for (const auto& row : content.rows) columns = std::max(columns, row.size());
-        if (columns) {
-            std::vector<std::wstring> labels;
-            for (size_t c = 0; c < columns; ++c) {
-                std::wstring label;
-                if (c >= 26) label += static_cast<wchar_t>(L'A' + c / 26 - 1);
-                label += static_cast<wchar_t>(L'A' + c % 26);
-                labels.push_back(std::move(label));
+        } else {
+            try { content = sheet(zip, budget, part, name, refs, textBudget); }
+            catch (OfficeError e) {
+                if (e != OfficeError::Limit || out.sheets.empty()) throw;
+                references.pop_back();
+                out.truncated = true;
+                break;
             }
-            md.add(pipeRow(labels, md));
-            md.add(pipeSeparator(columns));
-            for (const auto& row : content.rows) {
-                if (md.sealed()) break;
-                auto padded = row;
-                padded.resize(columns);
-                md.add(pipeRow(padded, md));
-            }
-            md.add(L"\n");
         }
+        out.truncated |= content.truncated;
         out.sheets.push_back(std::move(content));
+    }
+
+    // Resolve only strings actually referenced by retained cells. Shared string
+    // indices can be in any order, including high indices in otherwise tiny sheets.
+    std::unordered_map<uint32_t, std::wstring> strings;
+    for (const auto& refs : references) for (const auto& ref : refs) strings.try_emplace(ref.index);
+    if (!strings.empty()) {
+        need(!stringPath.empty());
+        Xml xml(zip, stringPath, budget);
+        xml.root(x, L"sst");
+        uint32_t index = 0;
+        size_t pending = strings.size();
+        xml.descendants([&] {
+            if (xml.depth() != 1 || !xml.is(x, L"si")) return true;
+            const auto it = strings.find(index++);
+            if (it != strings.end()) {
+                it->second = runs(xml.capture(121, &out.truncated), x, 121, out.truncated);
+                --pending;
+            }
+            return pending != 0;
+        });
+        need(!pending);
+    }
+    for (size_t i = 0; i < out.sheets.size(); ++i) {
+        auto& content = out.sheets[i];
+        for (const auto& ref : references[i]) {
+            const auto& value = strings.at(ref.index);
+            const auto cap = std::min<size_t>(120, textBudget);
+            content.truncated |= value.size() > cap;
+            auto display = clipText(value, cap);
+            textBudget -= display.size();
+            content.rows[ref.row - 1][ref.column - 1] = std::move(display);
+        }
+        out.truncated |= content.truncated;
+        sheetMarkdown(content, md);
+    }
+}
+
+void slideMarkdown(OfficePreview& out, Markdown& md, View title, const std::vector<std::wstring>& paras) {
+    const auto index = static_cast<uint32_t>(out.slides.size() + 1);
+    out.truncated |= title.size() > 160;
+    out.slides.push_back({index, clipText(title, 160)});
+    md.add(L"## Slide " + std::to_wstring(index) + (title.empty() ? L"" : L": " + md.text(title, 160)) + L"\n\n");
+    for (const auto& para : paras) {
+        if (md.sealed()) break;
+        md.add(md.text(para, 8192) + L"\n\n");
     }
 }
 
@@ -917,43 +1105,501 @@ void powerpoint(Zip& zip, const Budget& budget, OfficePreview& out, Markdown& md
     }
     need(!slides.empty() || zip.has(path));
     for (const auto& part : slides) {
-        const auto doc = readXml(zip, part, p, L"sld", budget);
+        if (md.sealed()) { out.truncated = true; break; }
+        Xml xml(zip, part, budget);
+        xml.root(p, L"sld");
         std::wstring title;
         std::vector<std::wstring> paragraphs;
-        walk(doc, [&](const Element& el) {
-            if (el.is(p, L"sp")) {
-                const auto* props = el.child(p, L"nvSpPr");
-                const auto* nv = props ? props->child(p, L"nvPr") : nullptr;
-                const auto* placeholder = nv ? nv->child(p, L"ph") : nullptr;
-                const auto kind = placeholder ? placeholder->attr(L"type") : View{};
-                const auto* body = el.child(p, L"txBody");
-                if (!body) return false;
-                for (const auto& para : body->children) if (para.is(a, L"p")) {
-                    auto value = runs(para, a, 8192, out.truncated);
-                    if (value.empty()) continue;
-                    if (title.empty() && (kind == L"title" || kind == L"ctrTitle")) title = std::move(value);
-                    else paragraphs.push_back(std::move(value));
-                }
-                return false;
+        size_t collected = 0;
+        const auto para = [&](bool headingText) {
+            auto value = runs(xml.capture(8193, &out.truncated), a, 8192, out.truncated);
+            if (value.empty()) return true;
+            if (title.empty() && headingText) title = std::move(value);
+            else {
+                collected += utf8Size(value) + 2;
+                paragraphs.push_back(std::move(value));
             }
-            // DrawingML table cells and text runs in grouped shapes.
-            if (el.is(a, L"p")) {
-                auto value = runs(el, a, 8192, out.truncated);
-                if (!value.empty()) paragraphs.push_back(std::move(value));
-                return false;
+            return collected < md.remaining();
+        };
+        const bool complete = xml.descendants([&] {
+            if (xml.is(p, L"sp")) {
+                const auto depth = xml.depth();
+                bool headingText = false;
+                return xml.descendants([&] {
+                    if (xml.depth() == depth + 3 && xml.is(p, L"ph")) {
+                        const auto kind = xml.attr(L"type");
+                        headingText = kind == L"title" || kind == L"ctrTitle";
+                    } else if (xml.depth() == depth + 1 && xml.is(p, L"txBody"))
+                        return xml.descendants([&] {
+                            return xml.depth() != depth + 2 || !xml.is(a, L"p") || para(headingText);
+                        });
+                    return true;
+                });
             }
+            if (xml.is(a, L"p")) return para(false);
             return true;
         });
+        if (complete) xml.finish();
+        else out.truncated = true;
         if (title.empty() && !paragraphs.empty()) {
             title = std::move(paragraphs.front());
             paragraphs.erase(paragraphs.begin());
         }
-        const auto index = static_cast<uint32_t>(out.slides.size() + 1);
-        out.truncated |= title.size() > 160;
-        out.slides.push_back({index, clipText(title, 160)});
-        md.add(L"## Slide " + std::to_wstring(index) + (title.empty() ? L"" : L": " + md.text(title, 160)) + L"\n\n");
-        for (const auto& para : paragraphs) if (!md.sealed()) md.add(md.text(para, 8192) + L"\n\n");
+        slideMarkdown(out, md, title, paragraphs);
+        if (!complete) break;
     }
+}
+
+Bytes slice(Bytes bytes, size_t pos, size_t size) {
+    need(pos <= bytes.size() && size <= bytes.size() - pos);
+    return bytes.subspan(pos, size);
+}
+
+std::wstring binaryText(Bytes bytes, bool wide, UINT codePage = 0) {
+    if (bytes.empty()) return {};
+    if (wide) {
+        need(bytes.size() % 2 == 0);
+        std::wstring out(bytes.size() / 2, L'\0');
+        for (size_t i = 0; i < out.size(); ++i) out[i] = static_cast<wchar_t>(u16(bytes, i * 2));
+        return out;
+    }
+    std::wstring out(bytes.size(), L'\0');
+    if (codePage) {
+        const auto n = static_cast<int>(bytes.size());
+        need(MultiByteToWideChar(codePage, 0, reinterpret_cast<const char*>(bytes.data()), n, out.data(), n) == n);
+    } else {
+        std::copy(bytes.begin(), bytes.end(), out.begin());
+    }
+    return out;
+}
+
+std::optional<size_t> runIndex(Bytes positions, size_t count, uint32_t fc) {
+    if (!count || fc < u32(positions, 0) || fc >= u32(positions, 4 * count)) return {};
+    size_t lo = 0, hi = count;
+    while (lo + 1 < hi) {
+        const auto mid = (lo + hi) / 2;
+        if (fc < u32(positions, mid * 4)) hi = mid;
+        else lo = mid;
+    }
+    return lo;
+}
+unsigned wordHeading(Bytes word, Bytes table, size_t pairs, uint32_t fc) {
+    const auto pair = pairs + 2 + 13 * 8;
+    const auto n = u32(word, pair + 4);
+    if (!n) return 0;
+    need(n >= 4 && (n - 4) % 8 == 0);
+    const auto bx = slice(table, u32(word, pair), n);
+    const auto count = (n - 4) / 8;
+    const auto index = runIndex(bx, count, fc);
+    if (!index) return 0;
+    const auto pageId = u32(bx, (count + 1 + *index) * 4);
+    need(pageId < word.size() / 512);
+    const auto page = word.subspan(size_t{pageId} * 512, 512);
+    const auto runs = page[511];
+    need(runs >= 1 && runs <= 29);
+    const auto run = runIndex(page, runs, fc);
+    if (!run) return 0;
+    const auto props = 2u * page[4 * (static_cast<size_t>(runs) + 1) + 13 * *run];
+    if (!props) return 0;
+    need(props >= 4u * (runs + 1u) + 13u * runs && props <= 507);
+    const auto style = u16(page, props + (page[props] ? 1u : 2u));
+    return style >= 1 && style <= 9 ? std::min<unsigned>(6, style) : 0;
+}
+
+void binaryWord(Compound& storage, const Budget& budget, OfficePreview& out, Markdown& md) {
+    const auto file = storage.get(L"worddocument");
+    const Bytes word(file);
+    need(u16(word, 0) == 0xa5ec);
+    const auto flags = u16(word, 10);
+    if (flags & 0x8100) throw OfficeError::Protected;
+    if (u16(word, 2) < 0xc1) throw OfficeError::Legacy;
+    const auto tableBytes = storage.get(flags & 0x200 ? L"1table" : L"0table");
+    const Bytes table(tableBytes);
+    const size_t lw = 34u + 2u * u16(word, 32), pairs = lw + 2u + 4u * u16(word, lw);
+    need(u16(word, lw) >= 4 && u16(word, pairs) >= 34);
+    const auto main = u32(word, lw + 14);
+    const size_t fc = pairs + 2 + 33 * 8;
+    auto clx = slice(table, u32(word, fc), u32(word, fc + 4));
+    while (!clx.empty() && clx.front() == 1) {
+        budget.time();
+        const size_t skip = 3u + u16(clx, 1);
+        clx = slice(clx, skip, clx.size() >= skip ? clx.size() - skip : 0);
+    }
+    need(!clx.empty() && clx.front() == 2);
+    const auto len = u32(clx, 1);
+    need(len == clx.size() - 5 && len >= 4 && (len - 4) % 12 == 0);
+    const auto plc = clx.subspan(5);
+    const auto pieces = (len - 4) / 12, desc = 4 * (pieces + 1);
+    need(u32(plc, 0) == 0 && u32(plc, 4 * pieces) >= main);
+
+    std::wstring para;
+    const auto flush = [&](unsigned level) {
+        if (para.empty()) return;
+        const auto prefix = level ? std::wstring(level, L'#') + L" " : std::wstring{};
+        md.add(prefix + md.text(para, 8192) + L"\n\n");
+        para.clear();
+    };
+    std::array<bool, 32> fields{};
+    size_t fieldDepth = 0, hidden = 0, consumed = 0;
+    for (uint32_t i = 0; i < pieces && !md.sealed(); ++i) {
+        budget.time();
+        const auto start = u32(plc, i * 4), next = u32(plc, (i + 1) * 4);
+        need(next >= start);
+        if (start >= main) break;
+        const auto count = std::min(next, main) - start;
+        const auto addr = u32(plc, desc + i * 8 + 2);
+        need(!(addr & 0x80000000u));
+        const bool ansi = (addr & 0x40000000u) != 0;
+        const auto width = ansi ? 1u : 2u;
+        const auto pos = (addr & 0x3fffffffu) / (ansi ? 2u : 1u);
+        need(pos <= word.size() && count <= (word.size() - pos) / width);
+        const auto take = std::min<size_t>(count, markdownLimit - consumed);
+        const auto text = binaryText(word.subspan(pos, take * width), !ansi, ansi ? 1252u : 0u);
+        for (size_t j = 0; j < text.size() && !md.sealed(); ++j) {
+            if ((j & 255) == 0) budget.time();
+            const auto c = text[j];
+            if (c == 19) {
+                need(fieldDepth < fields.size());
+                fields[fieldDepth++] = false;
+                ++hidden;
+            } else if (c == 20 && fieldDepth) {
+                if (!fields[fieldDepth - 1]) { fields[fieldDepth - 1] = true; --hidden; }
+            } else if (c == 21 && fieldDepth) {
+                if (!fields[--fieldDepth]) --hidden;
+            } else if (!hidden) {
+                if (c == L'\r' || c == L'\v' || c == L'\f' || c == 7)
+                    flush(c == L'\r' && !para.empty() ?
+                        wordHeading(word, table, pairs, pos + static_cast<uint32_t>(j) * width) : 0);
+                else if (c >= L' ' || c == L'\t') {
+                    if (para.size() < 8192) para += c;
+                    else out.truncated = true;
+                }
+            }
+        }
+        consumed += take;
+        if (take < count) { out.truncated = true; break; }
+    }
+    flush(0);
+}
+
+class Biff {
+public:
+    explicit Biff(Bytes bytes) : bytes_(bytes) { record(0); }
+    void record(size_t offset) {
+        id = u16(bytes_, offset);
+        const auto n = u16(bytes_, offset + 2);
+        pos = offset + 4;
+        slice(bytes_, pos, n);
+        end = pos + n;
+    }
+    Bytes payload() const { return bytes_.subspan(pos, end - pos); }
+    uint8_t byte() {
+        if (pos == end) continuation();
+        return bytes_[pos++];
+    }
+    uint16_t word() {
+        const auto lo = byte();
+        return static_cast<uint16_t>(lo | (uint32_t{byte()} << 8));
+    }
+    uint32_t dword() {
+        const auto lo = word();
+        return lo | (uint32_t{word()} << 16);
+    }
+    std::wstring string(size_t count) {
+        const auto flags = byte();
+        const size_t runs = flags & 8 ? word() : 0;
+        const size_t ext = flags & 4 ? dword() : 0;
+        bool wide = (flags & 1) != 0;
+        std::wstring text;
+        text.reserve(std::min<size_t>(count, 121));
+        for (size_t i = 0; i < count; ++i) {
+            if (pos == end) { continuation(); wide = (byte() & 1) != 0; }
+            need(end - pos >= (wide ? 2u : 1u));
+            const auto c = wide ? word() : byte();
+            if (i < 121) text += static_cast<wchar_t>(c);
+        }
+        skip(runs * 4);
+        skip(ext);
+        return text;
+    }
+    uint16_t id = 0;
+    size_t pos = 0, end = 0;
+private:
+    void continuation() { record(end); need(id == 0x3c && pos < end); }
+    void skip(size_t count) {
+        need(count <= bytes_.size() - pos);
+        while (count) {
+            if (pos == end) continuation();
+            const auto n = std::min(count, end - pos);
+            pos += n;
+            count -= n;
+        }
+    }
+    Bytes bytes_;
+};
+
+double rkValue(uint32_t rk) {
+    const double value = rk & 2 ? static_cast<double>(std::bit_cast<int32_t>(rk) >> 2) :
+        std::bit_cast<double>(uint64_t{rk & ~3u} << 32);
+    return rk & 1 ? value / 100 : value;
+}
+std::wstring biffNumber(double value, uint16_t format, bool epoch1904) {
+    if (!std::isfinite(value)) return L"#ERROR";
+    const double serial = epoch1904 ? value + 1462 : value < 60 ? value + 1 : value;
+    if (((format >= 14 && format <= 22) || (format >= 45 && format <= 47)) && serial >= 0 && serial < 2958465) {
+        SYSTEMTIME date{};
+        if (VariantTimeToSystemTime(serial, &date)) {
+            if (!epoch1904 && value >= 60 && value < 61) { date.wMonth = 2; date.wDay = 29; }
+            wchar_t text[32]{};
+            swprintf_s(text, L"%04u-%02u-%02u %02u:%02u:%02u", static_cast<unsigned>(date.wYear),
+                static_cast<unsigned>(date.wMonth), static_cast<unsigned>(date.wDay), static_cast<unsigned>(date.wHour),
+                static_cast<unsigned>(date.wMinute), static_cast<unsigned>(date.wSecond));
+            return text;
+        }
+    }
+    char text[48]{};
+    const auto result = std::to_chars(text, text + sizeof(text), value, std::chars_format::general, 15);
+    return result.ec == std::errc{} ? std::wstring(text, result.ptr) : L"#ERROR";
+}
+
+void binaryExcel(Compound& storage, const Budget& budget, OfficePreview& out, Markdown& md) {
+    const auto bytes = storage.get(storage.has(L"workbook") ? L"workbook" : L"book");
+    Biff record(bytes);
+    if (record.id != 0x0809 || u16(record.payload(), 0) != 0x0600) throw OfficeError::Legacy;
+    need(u16(record.payload(), 2) == 5);
+    std::vector<std::pair<size_t, std::wstring>> sheets;
+    std::vector<std::wstring> strings;
+    std::vector<uint16_t> formats;
+    bool epoch1904 = false, sst = false, stringsLimited = false;
+    for (; record.id != 0x0a; record.record(record.end)) {
+        budget.time();
+        const auto p = record.payload();
+        switch (record.id) {
+        case 0x2f: throw OfficeError::Protected;
+        case 0x22: need(p.size() == 2); epoch1904 = u16(p, 0) != 0; break;
+        case 0xe0:
+            if (formats.size() == 8192) throw OfficeError::Limit;
+            formats.push_back(u16(p, 2));
+            break;
+        case 0x85: {
+            need(p.size() >= 8);
+            if (p[5] != 0) break;
+            if (sheets.size() == sheetLimit) { out.truncated = true; break; }
+            record.pos += 6;
+            const auto chars = record.byte();
+            need(chars > 0 && chars <= 31);
+            sheets.emplace_back(u32(p, 0), record.string(chars));
+            break;
+        }
+        case 0xfc: {
+            need(!sst && p.size() >= 8);
+            sst = true;
+            const auto total = record.dword(), unique = record.dword();
+            need(unique <= total);
+            constexpr uint32_t cap = 50000;
+            for (uint32_t i = 0; i < std::min(unique, cap); ++i) {
+                budget.time();
+                const auto n = record.word();
+                strings.push_back(record.string(n));
+            }
+            stringsLimited = unique > cap;
+            out.truncated |= stringsLimited;
+            break;
+        }
+        default: break;
+        }
+    }
+
+    size_t textBudget = 512 * 1024;
+    for (const auto& [offset, name] : sheets) {
+        OfficeSheet sheet;
+        sheet.name = name;
+        record.record(offset);
+        need(record.id == 0x0809 && u16(record.payload(), 0) == 0x0600 && u16(record.payload(), 2) == 0x10);
+        size_t records = 0;
+        for (record.record(record.end); record.id != 0x0a; record.record(record.end)) {
+            budget.time();
+            if (++records > 65536 || !textBudget) { sheet.truncated = true; break; }
+            const auto id = record.id;
+            const auto p = record.payload();
+            if (id == 0x0200) {
+                need(p.size() >= 12);
+                sheet.truncated |= u32(p, 4) > rowLimit || u16(p, 10) > excelColumns;
+                continue;
+            }
+            if (id != 0xfd && id != 0x0203 && id != 0x027e && id != 0xbd &&
+                id != 0x0205 && id != 6 && id != 0x0204) continue;
+            need(p.size() >= 6);
+            const size_t row = u16(p, 0), col = u16(p, 2);
+            const size_t cells = id == 0xbd ? (p.size() - 6) / 6 : 1;
+            need(col < 256 && cells && cells <= 256 - col);
+            if (id == 0xbd) need(p.size() == 6 + 6 * cells && u16(p, p.size() - 2) == col + cells - 1);
+            if (row >= rowLimit || col + cells > excelColumns) sheet.truncated = true;
+            if (row >= rowLimit || col >= excelColumns) continue; // BIFF cells need not be row-sorted.
+            if (sheet.rows.size() <= row) sheet.rows.resize(row + 1);
+            auto& values = sheet.rows[row];
+            const auto keep = std::min(cells, excelColumns - col);
+            if (values.size() < col + keep) values.resize(col + keep);
+            for (size_t i = 0; i < keep; ++i) {
+                const auto xf = u16(p, 4 + 6 * i);
+                const auto v = 6 + 6 * i;
+                std::wstring value;
+                if (id == 0xfd) {
+                    need(p.size() == 10);
+                    const auto index = u32(p, v);
+                    need(index < strings.size() || stringsLimited);
+                    value = index < strings.size() ? strings[index] : L"…";
+                } else if (id == 0x0204) {
+                    record.pos += v;
+                    const auto n = record.word();
+                    value = record.string(n);
+                } else if (id == 0x0205) {
+                    need(p.size() == 8);
+                    value = p[v + 1] ? L"#ERROR" : p[v] ? L"TRUE" : L"FALSE";
+                } else if (id == 6 && u16(p, v + 6) == 0xffff) {
+                    need(p[v] <= 3);
+                    if (p[v] == 0) {
+                        record.record(record.end);
+                        need(record.id == 0x0207);
+                        const auto n = record.word();
+                        value = record.string(n);
+                    } else if (p[v] == 1) value = p[v + 2] ? L"TRUE" : L"FALSE";
+                    else if (p[v] == 2) value = L"#ERROR";
+                } else {
+                    const auto number = id == 0x027e || id == 0xbd ? rkValue(u32(p, v)) :
+                        std::bit_cast<double>(u64(p, v));
+                    value = biffNumber(number, xf < formats.size() ? formats[xf] : 0, epoch1904);
+                }
+                const auto cap = std::min<size_t>(120, textBudget);
+                sheet.truncated |= value.size() > cap;
+                values[col + i] = clipText(value, cap);
+                textBudget -= values[col + i].size();
+            }
+        }
+        out.truncated |= sheet.truncated;
+        sheetMarkdown(sheet, md);
+        out.sheets.push_back(std::move(sheet));
+    }
+}
+
+struct Atom {
+    uint16_t type;
+    unsigned version, instance;
+    Bytes data;
+    size_t end;
+};
+Atom atom(Bytes bytes, size_t pos) {
+    const auto flags = u16(bytes, pos), type = u16(bytes, pos + 2);
+    const auto size = u32(bytes, pos + 4);
+    return {type, flags & 15u, static_cast<unsigned>(flags) >> 4, slice(bytes, pos + 8, size), pos + 8 + size};
+}
+bool slideText(const Atom& item, const Budget& budget, OfficePreview& out,
+               std::vector<std::wstring>& text, size_t& left, unsigned depth = 0) {
+    budget.time();
+    if (depth > 48) throw OfficeError::Limit;
+    if (item.type == 4000 || item.type == 4008) {
+        const bool wide = item.type == 4000;
+        const unsigned width = wide ? 2u : 1u;
+        need(item.data.size() % width == 0);
+        const auto available = item.data.size() / width;
+        const auto n = std::min({left, available, size_t{8192}});
+        if (n) text.push_back(binaryText(item.data.first(n * width), wide));
+        out.truncated |= n < available;
+        left -= n;
+    } else if (item.version == 15) {
+        for (size_t pos = 0; pos < item.data.size();) {
+            const auto child = atom(item.data, pos);
+            if (!slideText(child, budget, out, text, left, depth + 1)) return false;
+            pos = child.end;
+        }
+    }
+    return left != 0;
+}
+
+void binarySlides(Compound& storage, const Budget& budget, OfficePreview& out, Markdown& md) {
+    const auto userBytes = storage.get(L"current user");
+    const auto user = atom(userBytes, 0);
+    need(user.type == 4086 && user.data.size() >= 12);
+    const auto token = u32(user.data, 4);
+    if (token == 0xf3d1c4df) throw OfficeError::Protected;
+    need(token == 0xe391c05f);
+    const auto bytes = storage.get(L"powerpoint document");
+    auto edit = u32(user.data, 8);
+    std::optional<uint32_t> document;
+    std::unordered_set<uint32_t> edits;
+    std::unordered_map<uint32_t, uint32_t> persisted;
+    do {
+        budget.time();
+        need(edits.insert(edit).second);
+        const auto item = atom(bytes, edit);
+        need(item.type == 4085 && item.data.size() >= 28);
+        if (item.data.size() >= 32 && u32(item.data, 28)) throw OfficeError::Protected;
+        if (!document) document = u32(item.data, 16);
+        const auto dir = atom(bytes, u32(item.data, 12));
+        need(dir.type == 6002 || dir.type == 6001);
+        for (size_t p = 0; p < dir.data.size();) {
+            budget.time();
+            const auto h = u32(dir.data, p);
+            const auto id = h & 0xfffffu, count = h >> 20;
+            p += 4;
+            need(count && count <= (dir.data.size() - p) / 4);
+            for (uint32_t i = 0; i < count; ++i, p += 4) {
+                if (persisted.size() == 65536) throw OfficeError::Limit;
+                persisted.try_emplace(id + i, u32(dir.data, p)); // latest edit wins
+            }
+        }
+        edit = u32(item.data, 8);
+    } while (edit);
+    const auto lookup = [&](uint32_t id) {
+        const auto it = persisted.find(id);
+        need(it != persisted.end());
+        return atom(bytes, it->second);
+    };
+    const auto doc = lookup(*document);
+    need(doc.type == 1000);
+    for (size_t p = 0; p < doc.data.size();) {
+        budget.time();
+        const auto list = atom(doc.data, p);
+        p = list.end;
+        if (list.type != 4080 || list.instance != 0) continue;
+        std::vector<std::wstring> text;
+        bool page = false;
+        size_t left = md.remaining();
+        const auto emit = [&] {
+            if (!page) return;
+            std::wstring title;
+            if (!text.empty()) { title = std::move(text.front()); text.erase(text.begin()); }
+            slideMarkdown(out, md, title, text);
+            text.clear();
+        };
+        for (size_t j = 0; j < list.data.size();) {
+            budget.time();
+            const auto item = atom(list.data, j);
+            j = item.end;
+            bool complete = true;
+            if (item.type == 1011) {
+                emit();
+                if (out.slides.size() >= slideLimit || md.sealed()) { out.truncated = true; return; }
+                const auto slide = lookup(u32(item.data, 0));
+                need(slide.type == 1006);
+                page = true;
+                left = md.remaining();
+                complete = slideText(slide, budget, out, text, left);
+            } else if (page) complete = slideText(item, budget, out, text, left);
+            if (!complete) { emit(); out.truncated = true; return; }
+        }
+        emit();
+    }
+}
+
+void legacyOffice(Source& source, const Budget& budget, OfficePreview& out, Markdown& md) {
+    Compound storage(source, budget);
+    if (storage.has(L"encryptioninfo") || storage.has(L"encryptedpackage") || storage.has(L"encryptedsummary"))
+        throw OfficeError::Protected;
+    if (out.kind == OfficeKind::Word) binaryWord(storage, budget, out, md);
+    else if (out.kind == OfficeKind::Excel) binaryExcel(storage, budget, out, md);
+    else if (out.kind == OfficeKind::PowerPoint) binarySlides(storage, budget, out, md);
+    else throw OfficeError::Legacy;
 }
 
 } // namespace
@@ -962,10 +1608,9 @@ OfficePreview readOfficePreview(const std::wstring& path) {
     OfficePreview out;
     const auto dot = path.rfind(L'.');
     if (dot != path.npos) {
-        const auto ext = path.c_str() + dot;
-        if (!_wcsicmp(ext, L".docx") || !_wcsicmp(ext, L".doc")) out.kind = OfficeKind::Word;
-        else if (!_wcsicmp(ext, L".xlsx") || !_wcsicmp(ext, L".xls")) out.kind = OfficeKind::Excel;
-        else if (!_wcsicmp(ext, L".pptx") || !_wcsicmp(ext, L".ppt")) out.kind = OfficeKind::PowerPoint;
+        auto ext = path.substr(dot + 1);
+        for (auto& c : ext) if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+        out.kind = officeKindForExtension(ext);
     }
     try {
         need(!path.empty() && path.find(L'\0') == path.npos);
@@ -974,20 +1619,22 @@ OfficePreview readOfficePreview(const std::wstring& path) {
         std::array<uint8_t, 8> magic{};
         source.read(0, magic);
         constexpr std::array<uint8_t, 8> compound{0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1};
+        Markdown markdown(out);
         if (magic == compound) {
-            bool encrypted = false;
-            try { encrypted = protectedCompound(source, budget); }
-            catch (OfficeError e) { if (e == OfficeError::Timeout) throw; }
-            out.noticeCode = encrypted ? L"office-protected" : L"office-legacy";
+            legacyOffice(source, budget, out, markdown);
             return out;
         }
         need(out.kind != OfficeKind::Unknown && u32(magic, 0) == 0x04034b50);
         Zip zip(source, budget);
-        Markdown markdown(out);
         if (out.kind == OfficeKind::Word) word(zip, budget, out, markdown);
         else if (out.kind == OfficeKind::Excel) excel(zip, budget, out, markdown);
         else powerpoint(zip, budget, out, markdown);
     } catch (OfficeError e) {
+        if (e == OfficeError::Limit && (!out.markdown.empty() || !out.slides.empty() ||
+            std::any_of(out.sheets.begin(), out.sheets.end(), [](const auto& sheet) { return !sheet.rows.empty(); }))) {
+            out.truncated = true;
+            return out;
+        }
         const auto kind = out.kind;
         out = {};
         out.kind = kind;
@@ -995,6 +1642,7 @@ OfficePreview readOfficePreview(const std::wstring& path) {
         case OfficeError::Protected: out.noticeCode = L"office-protected"; break;
         case OfficeError::Limit: out.noticeCode = L"office-limit"; break;
         case OfficeError::Timeout: out.noticeCode = L"timeout"; break;
+        case OfficeError::Legacy: out.noticeCode = L"office-legacy"; break;
         default: out.noticeCode = L"invalid-office"; break;
         }
     }

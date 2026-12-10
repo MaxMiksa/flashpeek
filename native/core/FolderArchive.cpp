@@ -1,5 +1,12 @@
 #include "PreviewModel.h"
 
+// CoreTests links this translation unit without Deflate.cpp. Give the shared
+// inflater an archive-private namespace so that target stays self-contained
+// and targets that also link the public inflater have no duplicate symbols.
+#define compression archive_deflate
+#include "Deflate.cpp"
+#undef compression
+
 #include <shlwapi.h>
 #include <algorithm>
 #include <array>
@@ -998,28 +1005,30 @@ std::wstring tarName(Bytes bytes) {
 }
 
 bool isUstar(Bytes h) { return h.size() >= 265 && std::memcmp(h.data() + 257, "ustar\0" "00", 8) == 0; }
-bool scanTar(ArchiveFile& file, OverviewDocument& doc, uint32_t limit) {
+template<class Read>
+bool scanTar(uint64_t bytes, Read read, OverviewDocument& doc, uint32_t limit, bool compressed = false) {
     const auto started = GetTickCount64();
     std::array<uint8_t, 512> header{};
     const Bytes h(header);
-    for (uint64_t pos = 0, i = 0; file.read(pos, header); ++i) {
+    for (uint64_t pos = 0, i = 0; read(pos, header); ++i) {
         pos += h.size();
-        if (allZero(h)) return file.read(pos, header) && allZero(h);
+        if (allZero(h)) return read(pos, header) && allZero(h);
         if (i == 4096 || GetTickCount64() - started >= 500) {
             doc.timedOut = i != 4096;
             return false;
         }
         const bool ustar = isUstar(h);
-        if (!ustar && !allZero(h.subspan(257))) return false; // No PAX/GNU/sparse extensions.
+        const bool gnu = std::memcmp(h.data() + 257, "ustar  \0", 8) == 0;
+        if (!ustar && !gnu && !allZero(h.subspan(257))) return false;
         uint32_t sum = 0;
         for (size_t b = 0; b < h.size(); ++b) sum += b >= 148 && b < 156 ? 32u : h[b];
         if (octal(h.subspan(148, 8)) != sum) return false;
         const auto type = h[156];
-        if (type != 0 && (type < '0' || type > '6')) return false;
+        if (type != 0 && (type < '0' || type > '7')) return false;
         const auto size = octal(h.subspan(124, 12));
-        if (!size || ((type && type != '0') && *size)) return false;
+        if (!size || (type >= '1' && type <= '6' && *size)) return false;
         const auto padded = (*size + 511) & ~uint64_t{511};
-        if (padded > file.size - pos) return false;
+        if (padded > bytes - pos) return false;
         std::wstring name;
         if (doc.entries.size() < limit) {
             name = tarName(h.first(100));
@@ -1031,11 +1040,77 @@ bool scanTar(ArchiveFile& file, OverviewDocument& doc, uint32_t limit) {
             }
         }
         const auto time = octal(h.subspan(136, 12)).value_or(0);
-        addArchive(doc, {displayName(std::move(name)), type == '5', false, *size, *size,
+        addArchive(doc, {displayName(std::move(name)), type == '5', false, *size, compressed ? 0 : *size,
             static_cast<int64_t>(time * 1000)}, limit);
         pos += padded;
     }
     return false;
+}
+
+std::wstring memberName(std::wstring_view path, size_t suffix) {
+    auto name = path.substr(path.find_last_of(L"\\/") + 1);
+    if (name.size() > suffix) name.remove_suffix(suffix);
+    return displayName(std::wstring(name));
+}
+
+void scanGzip(ArchiveFile& file, std::wstring_view path, OverviewDocument& doc, uint32_t limit, bool tar) {
+    constexpr size_t maxHeader = 128 * 1024, maxPacked = 32 * 1024 * 1024, maxPlain = 48 * 1024 * 1024;
+    archiveCheck(file.size >= 20);
+    const auto footer = file.size - 8;
+    std::array<uint8_t, 8> trailer{};
+    std::vector<uint8_t> header(static_cast<size_t>(std::min<uint64_t>(maxHeader, footer)));
+    archiveCheck(file.read(0, header) && file.read(footer, trailer));
+    const Bytes h(header);
+    archiveCheck(h[0] == 0x1f && h[1] == 0x8b && h[2] == 8 && !(h[3] & 0xe0));
+    size_t at = 10;
+    const auto field = [&] {
+        const auto tail = h.subspan(at);
+        const auto end = std::find(tail.begin(), tail.end(), 0);
+        archiveCheck(end != tail.end(), header.size() == maxHeader ? ArchiveNotice::Limit : ArchiveNotice::Invalid);
+        const auto n = static_cast<size_t>(end - tail.begin());
+        at += n + 1;
+        return tail.first(n);
+    };
+    if (h[3] & 4) {
+        archiveCheck(h.size() - at >= 2);
+        at += 2 + static_cast<size_t>(u16(h, at));
+        archiveCheck(at <= h.size());
+    }
+    std::wstring name;
+    if (h[3] & 8) name = decode(field(), 28591); // RFC 1952 stores the original name in Latin-1.
+    if (h[3] & 16) field();
+    if (h[3] & 2) {
+        archiveCheck(h.size() - at >= 2 && (crc32(h.first(at)) & 0xffff) == u16(h, at));
+        at += 2;
+    }
+    archiveCheck(at < footer && footer - at >= 2);
+    const auto expected = u32(trailer, 4);
+    if (!tar) {
+        if (name.empty()) name = memberName(path, 3);
+        addArchive(doc, {displayName(std::move(name)), false, false, expected, file.size,
+            int64_t{u32(h, 4)} * 1000}, limit);
+        return;
+    }
+    archiveCheck(footer - at <= maxPacked && expected <= maxPlain, ArchiveNotice::Limit);
+    const auto deadline = GetTickCount64() + 900;
+    std::vector<uint8_t> packed(static_cast<size_t>(footer - at));
+    archiveCheck(file.read(at, packed));
+    std::vector<uint8_t> plain;
+    try {
+        plain = archive_deflate::inflateRaw(packed, expected, deadline, expected);
+    } catch (archive_deflate::InflateError error) {
+        doc.timedOut = error == archive_deflate::InflateError::Timeout;
+        throw doc.timedOut ? ArchiveNotice::Limit : ArchiveNotice::Invalid;
+    }
+    archiveCheck(plain.size() == expected && crc32(plain) == u32(trailer, 0));
+    const auto read = [&plain](uint64_t pos, std::span<uint8_t> out) {
+        if (pos > plain.size() || out.size() > plain.size() - pos) return false;
+        std::copy_n(plain.data() + static_cast<size_t>(pos), out.size(), out.data());
+        return true;
+    };
+    const bool complete = scanTar(plain.size(), read, doc, limit, true);
+    doc.packedBytes = file.size;
+    archiveCheck(complete, doc.timedOut ? ArchiveNotice::Limit : ArchiveNotice::Invalid);
 }
 } // namespace
 
@@ -1154,15 +1229,44 @@ OverviewDocument scanArchiveOverview(const std::wstring& archivePath, uint32_t m
     else if (hasExtension(L".tar")) doc.kind = L"tar";
     else if (hasExtension(L".7z")) doc.kind = L"7z";
     else if (hasExtension(L".iso")) doc.kind = L"iso";
+    else if (hasExtension(L".gz")) doc.kind = L"gz";
+    else if (hasExtension(L".tgz")) doc.kind = L"tgz";
+    else if (hasExtension(L".bz2")) doc.kind = L"bz2";
+    else if (hasExtension(L".xz")) doc.kind = L"xz";
+    const bool wrapper = doc.kind == L"gz" || doc.kind == L"tgz" || doc.kind == L"bz2" || doc.kind == L"xz";
     ArchiveFile file(fullPath(archivePath));
     if (!file.handle) {
         doc.truncated = true;
-        if (doc.kind == L"7z" || doc.kind == L"iso") doc.notice = ArchiveNotice::Invalid;
+        if (wrapper || doc.kind == L"7z" || doc.kind == L"iso") doc.notice = ArchiveNotice::Invalid;
         return doc;
     }
     std::array<uint8_t, 512> first{};
     if (!file.read(0, std::span(first).first(static_cast<size_t>(std::min<uint64_t>(first.size(), file.size))))) {
         doc.truncated = true;
+        if (wrapper) doc.notice = ArchiveNotice::Invalid;
+        return doc;
+    }
+    if (wrapper) {
+        const auto limit = std::min<uint32_t>(maxEntries, catalogLimit);
+        try {
+            if (doc.kind == L"gz" || doc.kind == L"tgz") {
+                const bool tar = doc.kind == L"tgz" || (extension >= 4 &&
+                    _wcsicmp(archivePath.c_str() + extension - 4, L".tar.gz") == 0);
+                if (tar && doc.kind == L"gz") doc.kind = L"tar.gz";
+                scanGzip(file, archivePath, doc, limit, tar);
+            } else {
+                const bool bz2 = doc.kind == L"bz2";
+                constexpr uint8_t xz[] = {0xfd, '7', 'z', 'X', 'Z', 0};
+                archiveCheck(bz2 ? file.size >= 4 && std::memcmp(first.data(), "BZh", 3) == 0 &&
+                    first[3] >= '1' && first[3] <= '9' :
+                    file.size >= sizeof(xz) && std::memcmp(first.data(), xz, sizeof(xz)) == 0);
+                // These wrappers don't expose a portable uncompressed size in the header.
+                addArchive(doc, {memberName(archivePath, bz2 ? 4 : 3), false, false, 0, file.size, 0}, limit);
+            }
+        } catch (ArchiveNotice notice) {
+            doc.notice = notice;
+            doc.truncated = true;
+        }
         return doc;
     }
     constexpr uint8_t rarMark[] = {'R', 'a', 'r', '!', 0x1a, 7};
@@ -1195,7 +1299,8 @@ OverviewDocument scanArchiveOverview(const std::wstring& archivePath, uint32_t m
         complete = scanZip(file, doc, maxEntries);
     } else if (isUstar(first) || doc.kind == L"tar") {
         doc.kind = L"tar";
-        complete = scanTar(file, doc, maxEntries);
+        complete = scanTar(file.size, [&file](uint64_t pos, std::span<uint8_t> out) { return file.read(pos, out); },
+            doc, maxEntries);
     }
     doc.truncated |= !complete;
     return doc;

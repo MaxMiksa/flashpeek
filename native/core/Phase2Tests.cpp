@@ -370,6 +370,70 @@ void archives(const fs::path& root) {
     const auto unix = scanArchiveOverview(t.native());
     require(!unix.truncated && unix.kind == L"tar" && unix.totalBytes == 3 &&
         unix.entries[0].name == L"dir/abc" && unix.entries[0].modifiedUnixMs == 1000, "POSIX ustar");
+
+    const auto gzip = [](std::string_view data) {
+        std::string body("\x1f\x8b\x08\x1e", 4); // extra, name, comment and header checksum
+        appendLE(body, 42, 4);
+        body.append("\0\xff", 2);
+        appendLE(body, 2, 2);
+        body.append("hi");
+        body.append("original.txt\0comment\0", 21);
+        appendLE(body, crc32(body) & 0xffff, 2);
+        body += char{1}; // final stored DEFLATE block
+        appendLE(body, data.size(), 2);
+        appendLE(body, data.size() ^ 0xffff, 2);
+        body += data;
+        appendLE(body, crc32(data), 4);
+        appendLE(body, data.size(), 4);
+        return body;
+    };
+    const auto gz = root / L"file.gz";
+    const auto gzBytes = gzip("member payload");
+    put(gz, gzBytes);
+    const auto member = scanArchiveOverview(gz.native());
+    require(inspectFile(gz.native(), false, false).kind == PreviewKind::Archive &&
+        !member.truncated && member.kind == L"gz" && member.entries.size() == 1 &&
+        member.entries[0].name == L"original.txt" && member.entries[0].modifiedUnixMs == 42000 &&
+        member.totalBytes == 14 && member.packedBytes == gzBytes.size(), "gzip original name, mtime and ISIZE");
+
+    const auto packedTar = gzip(tar());
+    for (const auto* name : {L"file.tgz", L"file.TAR.GZ"}) {
+        const auto path = root / name;
+        put(path, packedTar);
+        const auto listing = scanArchiveOverview(path.native());
+        require(inspectFile(path.native(), false, false).kind == PreviewKind::Archive &&
+            !listing.truncated && listing.entries.size() == 1 && listing.entries[0].name == L"dir/abc" &&
+            listing.totalBytes == 3 && listing.packedBytes == packedTar.size(), "gzip wrapped tar listing");
+        auto bad = packedTar;
+        bad[bad.size() - 8] ^= 1;
+        put(path, bad);
+        require(scanArchiveOverview(path.native()).notice == ArchiveNotice::Invalid, "gzip trailer CRC checked");
+    }
+    for (const auto [ext, magic] : {std::pair{L".bz2", std::string_view("BZh9", 4)},
+                                   std::pair{L".xz", std::string_view("\xfd" "7zXZ\0", 6)}}) {
+        const auto path = root / (std::wstring(L"single") + ext);
+        put(path, magic);
+        const auto packed = scanArchiveOverview(path.native());
+        require(inspectFile(path.native(), false, false).kind == PreviewKind::Archive &&
+            packed.notice == ArchiveNotice::None && !packed.truncated &&
+            packed.entries.size() == 1 && packed.entries[0].name == L"single" &&
+            packed.packedBytes == magic.size(), "bzip2 and xz metadata");
+        put(path, "incorrect signature");
+        require(scanArchiveOverview(path.native()).notice == ArchiveNotice::Invalid, "compressed magic checked");
+    }
+
+    const auto routes = [&](PreviewKind kind, std::initializer_list<const wchar_t*> extensions) {
+        for (const auto* extension : extensions) {
+            const auto path = root / (std::wstring(L"routing.") + extension);
+            put(path, "routing-only fixture");
+            const auto preview = inspectFile(path.native(), false, false);
+            require(preview.kind == kind && preview.identity.valid && !preview.editable, "format routing");
+        }
+    };
+    routes(PreviewKind::Image, {L"heic", L"HEIF", L"avif"});
+    routes(PreviewKind::Office, {L"doc", L"xls", L"ppt", L"docx", L"xlsx", L"pptx"});
+    routes(PreviewKind::Video, {L"mp4", L"m4v", L"mov", L"webm", L"mkv", L"avi", L"wmv"});
+    routes(PreviewKind::Audio, {L"mp3", L"wav", L"m4a", L"flac", L"ogg", L"aac", L"wma"});
 }
 
 std::string sevenArchive(std::string_view packed, std::string_view next) {
@@ -705,6 +769,12 @@ int wmain(int argc, wchar_t** argv) try {
     worker(temp.root);
     pageText(temp.root);
     std::cout << "Phase2Tests: 8/8 suites passed (Markdown, math/Mermaid, CSV/TSV, folder, archives, ISO/7z, PDF/video worker, PDF text).\n";
+    for (int i = 2; i < argc; ++i) {
+        const auto archive = scanArchiveOverview(argv[i]);
+        require(archive.notice == ArchiveNotice::None && !archive.truncated && !archive.entries.empty(),
+            "archive smoke file listing");
+        std::wcout << L"Archive smoke passed: " << fs::path(argv[i]).filename().native() << L'\n';
+    }
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "Phase2Tests: " << e.what() << '\n';

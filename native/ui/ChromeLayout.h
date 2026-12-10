@@ -32,15 +32,15 @@ struct LayoutBox {
 inline float boxWidth(D2D1_RECT_F r) noexcept { return r.right - r.left; }
 inline float boxHeight(D2D1_RECT_F r) noexcept { return r.bottom - r.top; }
 
-inline constexpr size_t maxTopBarButtons = 9;
+inline constexpr size_t maxTopBarButtons = 12;
 struct TopBarKey {
     float width, height, dpi, padX, rightPad, gap;
-    float brandWidth, titleWidth, metaWidth;
+    float titleWidth, metaWidth;
     size_t count;
     bool operator==(const TopBarKey&) const = default;
 };
 struct TopBarLayout {
-    D2D1_RECT_F badge{}, brand{}, divider{}, title{}, meta{};
+    D2D1_RECT_F logo{}, divider{}, title{}, meta{};
     std::array<D2D1_RECT_F, maxTopBarButtons> buttons{};
 };
 TopBarLayout arrangeTopBar(const TopBarKey& key);

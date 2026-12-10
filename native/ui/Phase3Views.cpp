@@ -110,6 +110,10 @@ PreviewDocument hostDocument(HostProtocolRequest& request) {
         else if (request.officeMarkdown) doc.kind = PreviewKind::Office;
         else if (doc.extension == L"md" || doc.extension == L"markdown" || suffix == L"md" || suffix == L"markdown")
             doc.kind = PreviewKind::Markdown;
+        else if (doc.extension == L"csv" || doc.extension == L"tsv" || suffix == L"csv" || suffix == L"tsv") {
+            doc.kind = PreviewKind::Table;
+            if (doc.extension != L"csv" && doc.extension != L"tsv") doc.extension = suffix;
+        }
         else {
             doc.kind = PreviewKind::Text;
             doc.lineNumbers = !doc.extension.empty() && doc.extension != L"txt";

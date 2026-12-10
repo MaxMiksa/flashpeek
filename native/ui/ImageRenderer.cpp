@@ -684,7 +684,7 @@ void ImageRenderer::draw(D2DContext& gfx, const ThemePalette& palette, D2D1_RECT
         gfx.pillDivider(pill_, x, palette.secondaryForeground);
     if (!showInfo_) return;
     const float bottom = pill_.top - tokens_.spacing.sm;
-    const float available = bottom - (viewport.top + m.topBarHeight);
+    const float available = bottom - viewport.top;
     const bool camera = !exifCamera_.empty() && available >= 68.0f;
     const bool date = !exifDate_.empty() && available >= (camera ? 87.0f : 68.0f);
     const float h = 49.0f + (camera ? 19.0f : 0.0f) + (date ? 19.0f : 0.0f);

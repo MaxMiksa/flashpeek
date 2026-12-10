@@ -377,13 +377,16 @@ void MarkdownRenderer::ensureFonts(D2DContext& gfx) {
         t.markdownBodySize, t.markdownBodySize, t.markdownInlineCodeSize, t.markdownFormulaSize,
         t.markdownSmallFormulaSize, t.uiMetaSize, t.markdownBadgeSize};
     DcClip state(gfx.dc(), gfx.pixels(article_));
+    LOGFONTW ui{}, mono{};
+    GetObjectW(gfx.font(UiFont::Normal), sizeof(ui), &ui);
+    GetObjectW(gfx.bodyFont(true, 1), sizeof(mono), &mono);
     for (size_t i = 0; i < fonts_.size(); ++i) {
-        const auto* family = i == codeFont || i == inlineFont ? L"Consolas" :
-            i == mathFont || i == mathSmall ? L"Cambria Math" : L"Segoe UI";
+        const auto* family = i == codeFont || i == inlineFont ? (mono.lfFaceName[0] ? mono.lfFaceName : L"Consolas") :
+            i == mathFont || i == mathSmall ? L"Cambria Math" : (ui.lfFaceName[0] ? ui.lfFaceName : L"Segoe UI");
         fonts_[i] = CreateFontW(-std::max(1, gfx.px(sizes[i] * zoom_)), 0, 0, 0,
             i >= 2 && i <= 8 ? (i <= 3 ? FW_BOLD : FW_SEMIBOLD) : FW_NORMAL,
             i == italicFont, i == linkFont, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY, DEFAULT_PITCH, family);
+            ANTIALIASED_QUALITY, DEFAULT_PITCH, family);
         gfx.selectFont(fonts_[i]);
         TEXTMETRICW tm{};
         GetTextMetricsW(gfx.dc(), &tm);
@@ -1144,8 +1147,7 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
                 if (b.isTask) {
                     const float size = 14 * z, left = edge - 21 * z;
                     const float top = y + std::max(0.0f, (static_cast<float>(lineHeights_[bodyFont]) * dpiScale_ - size) * .5f);
-                    const float luminance = .2126f * p.accent.r + .7152f * p.accent.g + .0722f * p.accent.b;
-                    const auto accent = luminance < .52f ? p.accent : p.brandAccent;
+                    const auto& accent = p.accent;
                     const auto border = b.taskChecked ? accent : p.border;
                     gfx.rounded({left, top, left + size, top + size}, tokens_.radius.xs * z,
                                 b.taskChecked ? &accent : nullptr, &border);

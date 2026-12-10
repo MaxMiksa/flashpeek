@@ -8,6 +8,11 @@
 
 namespace fp::ui {
 namespace {
+bool monospaced(const PreviewDocument& doc) noexcept {
+    return doc.lineNumbers || doc.kind == PreviewKind::Markdown || doc.kind == PreviewKind::Graphviz ||
+        (doc.kind == PreviewKind::Image && doc.extension == L"svg");
+}
+
 constexpr size_t noRow = static_cast<size_t>(-1);
 constexpr size_t maxDraftUnits = 512u * 1024u;
 
@@ -80,7 +85,7 @@ void TextRenderer::reset() noexcept {
     scroll_ = targetScroll_ = 0.0f;
     zoom_ = 1.0f;
     editing_ = vetoed_ = reveal_ = false;
-    viewport_ = editingBar_ = pagingBar_ = pagingLabel_ = badge_ = {};
+    viewport_ = pagingBar_ = pagingLabel_ = {};
 }
 
 void TextRenderer::releaseDevice() noexcept {
@@ -98,18 +103,19 @@ void TextRenderer::reflow(D2DContext& gfx, const PreviewDocument& doc, float wid
     const size_t oldTop = hadRows ?
         rows_[std::min(rows_.size() - 1, static_cast<size_t>(scroll_ / lineHeight_))].begin : 0;
     const float fontSize = tokens_.typography.textSize * zoom_;
-    gfx.selectFont(gfx.bodyFont(doc.lineNumbers, zoom_));
+    gfx.selectFont(gfx.bodyFont(monospaced(doc), zoom_));
     TEXTMETRICW tm{};
     GetTextMetricsW(gfx.dc(), &tm);
     lineHeight_ = std::max(std::ceil(fontSize * tokens_.typography.textLineHeightScale), static_cast<float>(tm.tmHeight) * gfx.pixelDip());
     textTop_ = std::max(0, (gfx.px(lineHeight_) - static_cast<int>(tm.tmHeight)) / 2);
-    tabPx_ = std::max(1, gfx.px(fontSize * (doc.lineNumbers ? 2.45f : 2.0f)));
-    monoPx_ = doc.lineNumbers && (tm.tmPitchAndFamily & TMPF_FIXED_PITCH) == 0 ? tm.tmAveCharWidth : 0;
+    const bool mono = monospaced(doc);
+    tabPx_ = std::max(1, gfx.px(fontSize * (mono ? 2.45f : 2.0f)));
+    monoPx_ = mono && (tm.tmPitchAndFamily & TMPF_FIXED_PITCH) == 0 ? tm.tmAveCharWidth : 0;
 
     const auto value = body(doc);
     if (lines_.empty()) indexLines(value);
     std::array<int, 95> advance{};
-    advance.fill(gfx.px(fontSize * (doc.lineNumbers ? 0.62f : 0.66f)));
+    advance.fill(gfx.px(fontSize * (mono ? 0.62f : 0.66f)));
     GetCharWidth32W(gfx.dc(), 32, 126, advance.data());
     rows_.clear();
     rows_.reserve(lines_.size());
@@ -147,7 +153,7 @@ void TextRenderer::reflow(D2DContext& gfx, const PreviewDocument& doc, float wid
 
 void TextRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocument& doc,
                            D2D1_RECT_F viewport) {
-    editingBar_ = pagingBar_ = pagingLabel_ = badge_ = {};
+    pagingBar_ = pagingLabel_ = {};
     const float right = viewport.right;
     if (doc.textPaging) {
         const bool narrow = right < 530.0f;
@@ -171,27 +177,6 @@ void TextRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocum
         if (pageLabel_.empty())
             pageLabel_ = (doc.zh ? L"字节 " : L"Bytes ") + std::to_wstring(pg.chunkStart) + L"–" +
                          std::to_wstring(pg.chunkEnd) + L" / " + std::to_wstring(pg.totalBytes);
-    }
-    if ((doc.editable && !doc.readOnly) || dirty() || outcome_) {
-        const float bottom = viewport.bottom;
-        editingBar_ = {0, bottom - 36, right, bottom};
-        viewport.bottom -= 36;
-        float x = right - 7;
-        const auto add = [&](Action a, float w, const wchar_t* en, const wchar_t* zh, const wchar_t* tip,
-                             const wchar_t* zhTip, bool enabled = true) {
-            buttons.add({a, {x - w, bottom - 33, x, bottom - 4}, doc.zh ? zh : en,
-                         doc.zh ? zhTip : tip, nullptr, enabled});
-            x -= w + 4;
-        };
-        if (doc.editable && !doc.readOnly) {
-            add(Action::Edit, 52, editing_ ? L"Done" : L"Edit", editing_ ? L"完成" : L"编辑",
-                editing_ ? L"Finish editing" : L"Edit text", editing_ ? L"完成编辑" : L"编辑文本");
-            if (dirty()) {
-                add(Action::Save, 50, L"Save", L"保存", L"Save (Ctrl+S)", L"保存 (Ctrl+S)");
-                add(Action::Discard, 61, L"Discard", L"放弃", L"Discard draft", L"放弃草稿");
-            }
-        }
-        badge_ = {12, bottom - 34, x - 3, bottom - 2};
     }
     viewport.top += 8;
     viewport.bottom = std::max(viewport.top, viewport.bottom - 8);
@@ -240,11 +225,6 @@ void TextRenderer::positions(D2DContext& gfx, std::wstring_view row, Advances& o
 void TextRenderer::draw(D2DContext& gfx, const ThemePalette& palette, const PreviewDocument& doc,
                         bool focused) {
     const auto* const foreground = &palette.foreground;
-    if (doc.lineNumbers && gutter_ > 0) {
-        const float edge = textX() - 8;
-        gfx.fill({0, viewport_.top, edge, viewport_.bottom}, palette.codePanel);
-        gfx.fill({edge, viewport_.top, edge + gfx.pixelDip(), viewport_.bottom}, palette.border);
-    }
     if (!rows_.empty() && page() > 0.0f) {
         const size_t first = std::min(rows_.size() - 1, static_cast<size_t>(scroll_ / lineHeight_));
         const size_t end = std::min(rows_.size(), first + static_cast<size_t>(std::ceil(page() / lineHeight_)) + 1);
@@ -255,7 +235,7 @@ void TextRenderer::draw(D2DContext& gfx, const ThemePalette& palette, const Prev
         const auto value = body(doc);
         const auto x = textX();
         const int pixelX = gfx.px(x);
-        const auto font = gfx.bodyFont(doc.lineNumbers, zoom_);
+        const auto font = gfx.bodyFont(monospaced(doc), zoom_);
         const HFONT gutterFont = doc.lineNumbers ? gfx.font(UiFont::Meta) : nullptr;
         const RECT clip = gfx.pixels(viewport_);
         DcClip clipped(gfx.dc(), clip);
@@ -351,30 +331,23 @@ void TextRenderer::draw(D2DContext& gfx, const ThemePalette& palette, const Prev
             gfx.rounded({viewport_.right - 6, y, viewport_.right - 3, y + thumb}, 1.5f, &palette.border);
         }
     }
-    for (const auto bar : {editingBar_, pagingBar_}) {
-        if (bar.bottom <= bar.top) continue;
-        gfx.fill(bar, palette.noticeSurface);
-        gfx.fill({bar.left, bar.top, bar.right, bar.top + gfx.pixelDip()}, palette.border);
+    if (doc.textPaging) {
+        gfx.fill(pagingBar_, palette.noticeSurface);
+        auto rule = pagingBar_;
+        rule.bottom = rule.top + gfx.pixelDip();
+        gfx.fill(rule, palette.border);
+        drawLabel(gfx, UiFont::Meta, pageLabel_, pagingLabel_, palette.secondaryForeground);
     }
-    if (doc.textPaging) drawLabel(gfx, UiFont::Meta, pageLabel_, pagingLabel_, palette.secondaryForeground);
-    const wchar_t* label = nullptr;
-    bool warning = false;
-    if (dirty()) {
-        warning = vetoed_ || outcome_.has_value();
-        if (outcome_ == SaveOutcome::Conflict)
-            label = doc.zh ? L"冲突：文件已更改" : L"Conflict: file changed";
-        else if (outcome_ == SaveOutcome::Limit)
-            label = doc.zh ? L"未保存：超过限制" : L"Unsaved: size limit";
-        else if (outcome_ == SaveOutcome::Invalid)
-            label = doc.zh ? L"未保存：编码不支持" : L"Unsaved: encoding";
-        else if (outcome_ == SaveOutcome::Error)
-            label = doc.zh ? L"未保存：保存失败" : L"Unsaved: save failed";
-        else if (vetoed_)
-            label = doc.zh ? L"请先保存或放弃" : L"Save or discard";
-        else label = doc.zh ? L"未保存" : L"Unsaved";
-    } else if (outcome_ == SaveOutcome::Saved)
-        label = doc.zh ? L"已保存" : L"Saved";
-    if (label) drawLabel(gfx, UiFont::Meta, label, badge_, warning ? palette.warningFg : palette.mutedForeground);
+}
+
+std::wstring_view TextRenderer::editStatus(bool zh) const noexcept {
+    if (!dirty()) return outcome_ == SaveOutcome::Saved ? (zh ? L"已保存" : L"Saved") : L"";
+    if (outcome_ == SaveOutcome::Conflict) return zh ? L"冲突：文件已更改" : L"Conflict: file changed";
+    if (outcome_ == SaveOutcome::Limit) return zh ? L"未保存：超过限制" : L"Unsaved: size limit";
+    if (outcome_ == SaveOutcome::Invalid) return zh ? L"未保存：编码不支持" : L"Unsaved: encoding";
+    if (outcome_ == SaveOutcome::Error) return zh ? L"未保存：保存失败" : L"Unsaved: save failed";
+    if (vetoed_) return zh ? L"请先保存或放弃" : L"Save or discard";
+    return zh ? L"未保存" : L"Unsaved";
 }
 
 float TextRenderer::maxScroll() const noexcept {
@@ -556,7 +529,7 @@ size_t TextRenderer::rowAt(size_t offset) const noexcept {
 size_t TextRenderer::hitOffset(D2DContext& gfx, const PreviewDocument& doc, size_t index, float x) {
     const auto& row = rows_[index];
     const auto line = body(doc).substr(row.begin, row.end - row.begin);
-    gfx.selectFont(gfx.bodyFont(doc.lineNumbers, zoom_));
+    gfx.selectFont(gfx.bodyFont(monospaced(doc), zoom_));
     Advances offsets;
     positions(gfx, line, offsets);
     const int at = gfx.px(x);
@@ -569,7 +542,7 @@ size_t TextRenderer::hitOffset(D2DContext& gfx, const PreviewDocument& doc, size
 }
 float TextRenderer::caretX(D2DContext& gfx, const PreviewDocument& doc, size_t index) {
     const auto& row = rows_[index];
-    gfx.selectFont(gfx.bodyFont(doc.lineNumbers, zoom_));
+    gfx.selectFont(gfx.bodyFont(monospaced(doc), zoom_));
     Advances offsets;
     positions(gfx, body(doc).substr(row.begin, row.end - row.begin), offsets);
     return static_cast<float>(offsets[std::clamp(caret_, row.begin, row.end) - row.begin]) * gfx.pixelDip();

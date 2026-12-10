@@ -6,6 +6,7 @@
 #include <atomic>
 #include <bit>
 #include <cstdio>
+#include <cmath>
 #include <utility>
 
 namespace fp::ui {
@@ -127,95 +128,77 @@ void MediaRenderer::accept(WorkerPayload& payload, PreviewDocument& doc, const W
 void MediaRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocument& doc, D2D1_RECT_F r) {
     video_ = doc.kind == PreviewKind::Video;
     if (!duration_) duration_ = doc.mediaDurationMs;
-    const auto& m = tokens_.metrics;
-    const float width = boxWidth(r);
-    const D2D1_RECT_F body{r.left, std::min(r.bottom, std::max(r.top, m.topBarHeight)), r.right, r.bottom};
-    content_ = body;
-    footer_ = playBar_ = clock_ = {};
-    audio_ = nullptr;
-    auto controls = body;
-    float margin = m.pillBottomMargin;
-    const float mediaHeight = m.pillHeight + m.mediaTimelineHeight;
-    if (!video_ && width >= 180 && boxHeight(body) >= mediaHeight + 36) {
-        const AudioKey key{LayoutBox(body), gfx.dpi(), m.cardPadding, tokens_.spacing.sm, mediaHeight};
-        audio_ = &audioLayout_.get(key, [&] {
-            const float w = std::min(392.0f, width - 24.0f);
-            const float h = std::min(boxHeight(body) - 8, key.controlsHeight + 52 + 2 * key.padding + key.gap);
-            const float gap = std::min({key.gap, w * .08f, (h - key.controlsHeight) * .2f});
-            const float pad = std::min({key.padding, w * .14f, (h - key.controlsHeight) * .25f});
-            FlexTree tree(key.dpi);
-            const auto root = tree.root().column().justifyContent(YGJustifyCenter).alignItems(YGAlignCenter);
-            const auto card = root.child().column().width(w).height(h).padding(pad).gap(gap);
-            const auto headline = card.child().row().flexGrow(1).minHeight(0).gap(gap).alignItems(YGAlignCenter);
-            const float cover = std::min(52.0f, h - key.controlsHeight - 2 * pad - gap);
-            const auto art = headline.child().width(cover).height(cover);
-            const auto meta = headline.child().column().flexGrow(1).minWidth(0).height(cover);
-            const auto name = meta.child().flexGrow(1);
-            const auto detail = meta.child().flexGrow(1);
-            const auto transport = card.child().height(key.controlsHeight);
-            tree.compute(width, boxHeight(body));
-            const auto at = [&](NodeId node) {
-                const auto b = tree.rect(node);
-                return D2D1_RECT_F{b.left + body.left, b.top + body.top, b.right + body.left, b.bottom + body.top};
-            };
-            return AudioLayout{at(card.id()), at(art.id()), at(name.id()), at(detail.id()), at(transport.id())};
-        });
-        controls = audio_->transport;
-        margin = 0;
-    }
-    const float pillWidth = audio_ ? boxWidth(controls) : std::min(width - 20, video_ ? 480.0f : 388.0f);
-    if (pillWidth >= 125 && boxHeight(controls) + gfx.pixelDip() >= mediaHeight + margin) {
-        const float controlsHeight = audio_ ? boxHeight(controls) : mediaHeight;
-        const float timeBottom = std::min(m.mediaTimelineHeight + 6, controlsHeight * .5f);
-        const float inner = pillWidth - 2 * std::min(m.pillPadX, pillWidth * .25f);
-        const float speedWidth = std::clamp(inner * .19f, 35.0f, 58.0f);
-        const size_t count = video_ ? 8u : 5u;
-        const float cell = std::clamp((inner - speedWidth) / static_cast<float>(count - 1), 8.0f, 42.0f);
-        std::array<float, maxPillButtons> widths{};
-        widths.fill(cell);
-        widths[count - 1] = speedWidth;
-        const PillKey key{LayoutBox(controls), gfx.dpi(), pillWidth, controlsHeight, margin, m.pillPadX,
-            m.pillGap, timeBottom + 2, tokens_.spacing.xs, widths, count};
-        const auto& layout = pillLayout_.get(key, [&] { return arrangePill(controls, key); });
-        footer_ = layout.bounds;
-        if (hasRect(footer_)) {
-            const float pad = std::min(m.pillPadX, boxWidth(footer_) * .25f);
-            const float left = footer_.left + pad, right = footer_.right - pad;
-            const float clockWidth = std::min(118.0f, (right - left) * .49f);
-            playBar_ = {left + 2, footer_.top + 4, right - clockWidth - 6, footer_.top + timeBottom};
-            clock_ = {right - clockWidth, playBar_.top, right, playBar_.bottom};
-        }
-        const bool pause = playing_ || requested_;
-        size_t index = 0;
-        const auto button = [&](Action action, const wchar_t* label, const wchar_t* glyph, const wchar_t* en,
-                                const wchar_t* zh, bool active = false) {
-            const auto rect = layout.buttons[index++];
+    content_ = r;
+    const float width = boxWidth(r), height = boxHeight(r);
+    const float margin = std::min(tokens_.spacing.xl, width * .09f);
+    const float bottom = std::min(tokens_.spacing.lg, height * .1f);
+    const float timelineHeight = tokens_.metrics.mediaTimelineHeight;
+    const auto body = D2D1_RECT_F{r.left, r.top, r.right, r.bottom - bottom};
+    const TransportKey key{LayoutBox(body), gfx.dpi(), margin, timelineHeight, video_};
+    transport_ = transportLayout_.get(key, [&] {
+        if (width < 180.0f || boxHeight(body) < timelineHeight + 49.0f) return Transport{};
+        const float inner = width - 2 * margin;
+        FlexTree tree(key.dpi);
+        const auto root = tree.root().column().justifyContent(YGJustifyFlexEnd).padding(margin, 0);
+        const auto timing = root.child().row().height(timelineHeight + 6).alignItems(YGAlignCenter).gap(6);
+        const float timeWidth = std::min(46.0f, inner * .19f);
+        const auto elapsed = timing.child().width(timeWidth).height(timelineHeight);
+        const auto track = timing.child().height(timelineHeight).flexGrow(1).minWidth(0);
+        const auto duration = timing.child().width(timeWidth).height(timelineHeight);
+        const auto controls = root.child().row().height(42).alignItems(YGAlignCenter);
+        const auto left = controls.child().row().width(0).flexGrow(1).alignItems(YGAlignCenter);
+        const auto speed = left.child().width(45).height(28).flexShrink(1).minWidth(28);
+        const auto middle = controls.child().row().alignItems(YGAlignCenter).gap(3);
+        std::optional<NodeId> prev, next, copy;
+        const float frameWidth = std::clamp((inner - 174.0f) * .26f, 18.0f, 29.0f);
+        if (video_) prev = middle.child().width(frameWidth).height(28).id();
+        const auto play = middle.child().width(38).height(38);
+        if (video_) next = middle.child().width(frameWidth).height(28).id();
+        const auto right = controls.child().row().width(0).flexGrow(1).alignItems(YGAlignCenter)
+            .justifyContent(YGJustifyFlexEnd);
+        if (video_) copy = right.child().width(frameWidth).height(28).flexShrink(1).minWidth(16).id();
+        const auto mute = right.child().width(28).height(28).flexShrink(1).minWidth(18);
+        const auto volume = right.child().width(std::min(96.0f, inner * .2f)).height(26).flexShrink(1).minWidth(12);
+        tree.compute(width, boxHeight(body));
+        const auto at = [&](NodeId node) {
+            const auto b = tree.rect(node);
+            return D2D1_RECT_F{b.left + body.left, b.top + body.top, b.right + body.left, b.bottom + body.top};
+        };
+        const auto row1 = at(timing.id()), row2 = at(controls.id());
+        return Transport{{row1.left, row1.top, row2.right, row2.bottom}, at(elapsed.id()), at(track.id()),
+            at(duration.id()), at(speed.id()), at(play.id()), at(mute.id()), at(volume.id()),
+            prev ? at(*prev) : D2D1_RECT_F{}, next ? at(*next) : D2D1_RECT_F{},
+            copy ? at(*copy) : D2D1_RECT_F{}};
+    });
+    const auto& t = transport_;
+    playBar_ = t.timeline;
+    if (hasRect(t.bounds)) {
+        playBar_.left += 5;
+        playBar_.right -= 5;
+        const auto button = [&](Action action, D2D1_RECT_F rect, const wchar_t* label, const wchar_t* glyph,
+                                const wchar_t* en, const wchar_t* zh, bool active = false) {
             if (boxWidth(rect) >= 4) buttons.add({action, rect, label, doc.zh ? zh : en, glyph, true, active});
         };
-        if (video_)
-            button(Action::MediaPrevFrame, L"‹", L"\uE892", L"Previous frame (,)", L"上一帧 (,)");
-        button(Action::MediaPlay, pause ? L"Pause" : L"Play", pause ? L"\uE769" : L"\uE768",
-               L"Play or pause (Space)", L"播放或暂停 (空格)", pause);
-        if (video_)
-            button(Action::MediaNextFrame, L"›", L"\uE893", L"Next frame (.)", L"下一帧 (.)");
-        button(Action::MediaMute, L"Mute", muted_ ? L"\uE74F" : L"\uE767",
-               L"Toggle mute", L"切换静音", muted_);
-        button(Action::MediaVolumeDown, L"−", L"\uE992", L"Volume down", L"调低音量");
-        button(Action::MediaVolumeUp, L"+", L"\uE995", L"Volume up", L"调高音量");
-        if (video_)
-            button(Action::MediaCopy, L"Copy", L"\uE8C8", L"Copy frame (Ctrl+C)", L"复制当前帧 (Ctrl+C)");
-        button(Action::MediaSpeed, speedLabels[speed_], nullptr, L"Playback speed", L"播放速度",
-               speed_ != normalSpeed);
+        const bool pause = playing_ || requested_;
+        button(Action::MediaSpeed, t.speed, speedLabels[speed_], nullptr, L"Playback speed", L"播放速度");
+        button(Action::MediaPrevFrame, t.previous, L"‹", L"\uE892", L"Previous frame (,)", L"上一帧 (,)");
+        button(Action::MediaPlay, t.play, L"", nullptr,
+               pause ? L"Pause (Space)" : L"Play (Space)", pause ? L"暂停 (空格)" : L"播放 (空格)", pause);
+        button(Action::MediaNextFrame, t.next, L"›", L"\uE893", L"Next frame (.)", L"下一帧 (.)");
+        button(Action::MediaCopy, t.copy, L"Copy", L"\uE8C8", L"Copy frame (Ctrl+C)", L"复制当前帧 (Ctrl+C)");
+        const bool silent = muted_ || volume_ == 0;
+        button(Action::MediaMute, t.mute, L"♪", silent ? L"\uE74F" : L"\uE767",
+               muted_ ? L"Unmute" : L"Mute", muted_ ? L"取消静音" : L"静音");
+        content_.bottom = std::max(content_.top, t.bounds.top - (video_ ? 22.0f : 0.0f));
     }
-    if (video_ && hasRect(footer_))
-        content_.bottom = std::max(content_.top, footer_.top - tokens_.spacing.lg);
     videoBounds_ = content_;
     if (surface_) syncVideo(gfx);
 }
-void MediaRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDocument& doc) {
-    const auto size = gfx.size();
+
+void MediaRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDocument& doc, bool reducedMotion) {
+    const auto& t = transport_;
     if (video_) {
-        gfx.fill({content_.left, 0, content_.right, size.height}, p.mediaMatte);
+        gfx.fill(content_, p.mediaMatte);
         const bool stepped = stepFrame_.header().width != 0;
         const auto& frame = stepped ? stepFrame_.header() : cover_.frame;
         const auto* data = stepped ? stepFrame_.pixels().data() : cover_.pixels();
@@ -226,44 +209,60 @@ void MediaRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDo
                 (doc.zh ? L"正在加载封面…" : L"Loading cover…");
             drawLabel(gfx, UiFont::Heading, text, content_, p.secondaryForeground, true);
         }
-    } else if (audio_ && hasRect(audio_->card)) {
-        gfx.fill({0, 0, size.width, size.height}, p.mediaMatte);
-        gfx.floatingPill(audio_->card, tokens_.metrics.cardRadius, p.rail, p.pillEdge,
-                         tokens_.elevation.audioCardShadowAlpha);
-        const auto art = audio_->art;
-        if (boxWidth(art) >= 20 && boxHeight(art) >= 20) {
-            gfx.rounded(art, tokens_.radius.xl, &p.pill, &p.pillEdge);
-            const float center = (art.top + art.bottom) * .5f;
-            drawIconLabel(gfx, L"\uE8D6", L"♪", art, p.accent);
-            if (boxWidth(art) >= 46 && boxHeight(art) >= 46) {
-                constexpr std::array wave{3.0f, 6.0f, 10.0f, 7.0f, 13.0f, 5.0f, 3.0f};
-                float x = art.left + 8;
-                for (const float h : wave) {
-                    gfx.rounded({x, center + 16 - h * .5f, x + 3, center + 16 + h * .5f}, 1.5f, &p.accent);
-                    x += 5.5f;
-                }
+    } else {
+        const float margin = std::min(tokens_.spacing.xl, boxWidth(content_) * .1f);
+        const float left = content_.left + margin, right = content_.right - margin;
+        const float width = right - left, height = boxHeight(content_);
+        const float center = (left + right) * .5f;
+        const float waveHeight = std::clamp(height - 62.0f, 0.0f, 100.0f);
+        const float stackTop = content_.top + std::max(0.0f, (height - waveHeight - 58.0f) * .45f);
+        const float middle = stackTop + waveHeight * .5f;
+        constexpr std::array profile{1.0f, .69f, .43f, .19f, .12f, .28f, .31f, .64f, .48f, .28f,
+                                     .12f, .16f, .10f, .08f, .06f};
+        const float stride = std::min(12.0f, width / 30.0f);
+        const float half = std::min(2.3f, stride * .22f);
+        if (waveHeight >= 12.0f && stride > 0.0f) {
+            for (int bar = -14; bar <= 14; ++bar) {
+                const auto index = static_cast<size_t>(std::abs(bar));
+                const float gain = playing_ && !reducedMotion ?
+                    .91f + .08f * std::sin(static_cast<float>(position_ % 4000) * .006283f +
+                                          static_cast<float>(index) * .47f) : 1.0f;
+                const float h = std::max(2.0f, waveHeight * profile[index] * gain);
+                const float x = center + static_cast<float>(bar) * stride;
+                const auto& ink = index <= 4 ? p.accent : p.mutedForeground;
+                gfx.rounded({x - half, middle - h * .5f, x + half, middle + h * .5f}, half, &ink);
             }
         }
-        drawLabel(gfx, UiFont::Heading, doc.displayName, audio_->title, p.foreground);
+        const float titleTop = stackTop + waveHeight + (waveHeight > 0 ? 9.0f : 0.0f);
+        drawLabel(gfx, UiFont::Heading, doc.displayName, {left, titleTop, right, titleTop + 28}, p.foreground, true);
         std::wstring label = doc.extension;
         for (auto& letter : label)
             if (letter >= L'a' && letter <= L'z') letter = static_cast<wchar_t>(letter - L'a' + L'A');
         if (label.empty()) label = doc.zh ? L"音频" : L"Audio";
-        if (duration_) label += L"  ·  " + timeLabel(duration_);
-        drawLabel(gfx, UiFont::Meta, label, audio_->meta, p.secondaryForeground);
+        if (duration_) label += L" · " + timeLabel(duration_);
+        drawLabel(gfx, UiFont::Normal, label, {left, titleTop + 30, right, titleTop + 51}, p.mutedForeground, true);
     }
-    if (!hasRect(footer_)) return;
-    gfx.floatingPill(footer_, std::min(tokens_.radius.pill, boxHeight(footer_) * .5f), p.pill, p.pillEdge,
-                     tokens_.elevation.pillShadowAlpha);
-    const float y = (playBar_.top + playBar_.bottom) / 2;
-    gfx.rounded({playBar_.left, y - 1.5f, playBar_.right, y + 1.5f}, 1.5f, &p.codeBorder);
-    const double progress = duration_ ? std::clamp(static_cast<double>(position_) / static_cast<double>(duration_), 0.0, 1.0) : 0.0;
-    const float end = playBar_.left + (playBar_.right - playBar_.left) * static_cast<float>(progress);
-    if (end > playBar_.left) gfx.rounded({playBar_.left, y - 1.5f, end, y + 1.5f}, 1.5f, &p.accent);
-    if (duration_) gfx.rounded({end - 4, y - 4, end + 4, y + 4}, 4, &p.accent);
-    const auto label = playbackFailed_ ? (doc.zh ? L"无法播放" : L"Playback unavailable") :
-        timeLabel(position_) + L" / " + (duration_ ? timeLabel(duration_) : L"—");
-    drawLabel(gfx, UiFont::Meta, label, clock_, playbackFailed_ ? p.warningFg : p.secondaryForeground, true);
+    if (!hasRect(t.bounds)) return;
+    const auto slider = [&](D2D1_RECT_F track, float value, bool thumb) {
+        if (!hasRect(track)) return;
+        const float y = (track.top + track.bottom) * .5f;
+        const float x = track.left + boxWidth(track) * value;
+        gfx.rounded({track.left, y - 1.5f, track.right, y + 1.5f}, 1.5f, &p.mutedForeground);
+        gfx.rounded({track.left, y - 1.5f, x, y + 1.5f}, 1.5f, &p.accent);
+        if (thumb) gfx.rounded({x - 5, y - 5, x + 5, y + 5}, 5, &p.accent);
+    };
+    const auto progress = duration_ ? std::clamp(static_cast<double>(position_) / static_cast<double>(duration_), 0.0, 1.0) : 0;
+    slider(playBar_, static_cast<float>(progress), duration_ != 0);
+    auto volume = t.volume;
+    volume.left += 5;
+    volume.right -= 5;
+    slider(volume, muted_ ? 0.0f : volume_, true);
+    drawLabel(gfx, UiFont::Meta, timeLabel(position_), t.elapsed, p.secondaryForeground, true);
+    drawLabel(gfx, UiFont::Meta, duration_ ? timeLabel(duration_) : L"—", t.duration, p.secondaryForeground, true);
+    if (playbackFailed_) {
+        const D2D1_RECT_F warning{t.bounds.left, t.bounds.top - 22, t.bounds.right, t.bounds.top};
+        drawLabel(gfx, UiFont::Normal, doc.zh ? L"无法播放" : L"Playback unavailable", warning, p.warningFg, true);
+    }
     drawHover(gfx, p);
 }
 
@@ -271,8 +270,8 @@ void MediaRenderer::drawHover(D2DContext& gfx, const ThemePalette& p) {
     if (!hoverTime_ || !duration_) return;
     const float progress = static_cast<float>(static_cast<double>(*hoverTime_) / static_cast<double>(duration_));
     const float marker = playBar_.left + std::clamp(progress, 0.0f, 1.0f) * (playBar_.right - playBar_.left);
-    const float tipCenter = std::clamp(marker, footer_.left + 38, footer_.right - 38);
-    const D2D1_RECT_F tip{tipCenter - 36, footer_.top - 21, tipCenter + 36, footer_.top + 1};
+    const float tipCenter = std::clamp(marker, transport_.bounds.left + 38, transport_.bounds.right - 38);
+    const D2D1_RECT_F tip{tipCenter - 36, transport_.bounds.top - 21, tipCenter + 36, transport_.bounds.top + 1};
     // The hint stays outside the MFPlay child, so hover never resizes the video.
     gfx.rounded(tip, 9, &p.noticeSurface, &p.pillEdge);
     gfx.rounded({marker - 1, playBar_.top + 3, marker + 1, playBar_.bottom - 3}, 1, &p.accent);
@@ -350,7 +349,17 @@ void MediaRenderer::mute() noexcept {
     if (player_) player_->SetMute(muted_);
 }
 void MediaRenderer::volume(int direction) noexcept {
-    volume_ = std::clamp(volume_ + static_cast<float>(direction) * .1f, 0.0f, 1.0f);
+    setVolume(volume_ + static_cast<float>(direction) * .1f);
+}
+bool MediaRenderer::setVolumeAt(D2D1_POINT_2F point, bool dragging) noexcept {
+    const auto bounds = transport_.volume;
+    const float width = boxWidth(bounds) - 10;
+    if (width <= 0 || (!dragging && !hitVolume(point))) return false;
+    setVolume((point.x - bounds.left - 5) / width);
+    return true;
+}
+void MediaRenderer::setVolume(float value) noexcept {
+    volume_ = std::clamp(value, 0.0f, 1.0f);
     muted_ = false;
     if (player_) { player_->SetVolume(volume_); player_->SetMute(FALSE); }
 }
@@ -456,8 +465,8 @@ bool MediaRenderer::clearHover() noexcept {
     return changed;
 }
 
-bool MediaRenderer::seek(D2D1_POINT_2F point) noexcept {
-    if (!hasRect(playBar_) || !contains(playBar_, point)) return false;
+bool MediaRenderer::seek(D2D1_POINT_2F point, bool dragging) noexcept {
+    if (!hasRect(playBar_) || (!dragging && !contains(transport_.timeline, point))) return false;
     if (!duration_) return true;
     clearHover();
     stepRequest_.reset();

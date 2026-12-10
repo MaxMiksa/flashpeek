@@ -6,7 +6,7 @@
     "architecture": "2-process pure C++20 Win32 + Direct2D/DirectWrite/DirectComposition/WIC/MediaFoundation/DXVA2/WinRT-PDF (FlashPeek.exe resident core + FlashPeekWorker.exe on-demand zero-copy sandbox)",
     "created_at": "2026-12-10",
     "updated_at": "2026-12-10",
-    "current_phase": "phase-5-visual-and-ux-polish",
+    "current_phase": "phase-7-monochrome-parity-and-sizing",
     "status_legend": ["pending", "in_progress", "implemented", "verified", "optimized"]
   },
   "benchmarks": {
@@ -314,5 +314,19 @@
     { "id": "fmt-markdown-math-mermaid", "name": "Offline Markdown math formula rendering & common Mermaid diagram visual blocks + fast README layout (<10ms)", "phase": 5, "priority": "P3", "status": "verified" },
     { "id": "wire-raw-font-ui", "name": "Wire Camera RAW embedded preview & Font specimen (CJK) worker results directly into PreviewWindow UI", "phase": 5, "priority": "P3", "status": "verified" },
     { "id": "wire-source-watcher-updater", "name": "Wire event-driven SourceWatcher callback & tray Check-for-Updates action into PreviewWindow/main", "phase": 5, "priority": "P3", "status": "verified" }
+  ],
+  "ui_architecture_v8": [
+    { "id": "ui-design-tokens-ssot", "name": "Single-source native/theme/design-tokens.json (Color, Typography, Spacing, Radius, Elevation, Metrics) with zero-overhead release codegen & dev-mode hot-reload", "phase": 6, "priority": "P1", "status": "verified" },
+    { "id": "ui-yoga-flexbox", "name": "Vendor Meta Yoga v3.2.2 (C++20 static lib) & migrate TopOverlay, rails, floating pills, and cards to standard Flexbox layout", "phase": 6, "priority": "P1", "status": "verified" },
+    { "id": "ui-mockup-diff-mode", "name": "Dev-mode mockup overlay (--mockup <imgPath>, opacity/toggle keys) & side-by-side visual comparison script", "phase": 6, "priority": "P1", "status": "verified" }
+  ],
+  "monochrome_v9_and_parity": [
+    { "id": "ui-mono-palette-noto", "name": "Global pure monochrome gray/black/white palette (Light & Dark, zero blue) + Noto Sans SC UI typography", "phase": 7, "priority": "P1", "status": "verified" },
+    { "id": "ui-topbar-real-logo-solid", "name": "Top-left real FlashPeek viewfinder-eye logo only, opaque solid top bar, remove stray top line, unify Edit button in top bar & remove bottom edit footer", "phase": 7, "priority": "P1", "status": "verified" },
+    { "id": "ui-audio-video-unboxed", "name": "Unboxed full-bleed monochrome Audio/Video player redesign with balanced bottom transport & single volume slider", "phase": 7, "priority": "P1", "status": "verified" },
+    { "id": "ui-table-sort-meta", "name": "Clickable column-header sorting (asc/desc/reset + indicator) and move row/col count into top bar after file size", "phase": 7, "priority": "P1", "status": "verified" },
+    { "id": "ui-status-unboxed-clean", "name": "Unboxed Status view matching canvas palette with duplicate Open/Locate buttons removed", "phase": 7, "priority": "P1", "status": "verified" },
+    { "id": "fmt-nsh-full-parity", "name": "Full NSH format parity: large XLSX/DOCX/PPTX streaming preview without premature limit, legacy .doc/.xls/.ppt OLE Compound support, .gz/.tgz/.bz2/.xz archives, .heic/.heif/.avif & full media extensions", "phase": 7, "priority": "P1", "status": "verified" },
+    { "id": "ux-adaptive-window-sizing", "name": "O(1) low-complexity content-aware adaptive window sizing for all document types (images/video/PDF aspect, tables rows/cols, text/Markdown/Office bounded sample)", "phase": 7, "priority": "P1", "status": "verified" }
   ]
 }

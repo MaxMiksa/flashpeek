@@ -13,22 +13,20 @@ TopBarLayout arrangeTopBar(const TopBarKey& key) {
     TopBarLayout result{};
     if (key.width <= 0 || key.height <= 0 || key.count == 0 || key.count > maxTopBarButtons) return result;
     constexpr float hitSize = 28.0f;
-    constexpr float badgeSize = 22.0f;
+    constexpr float logoSize = 24.0f;
     const float left = std::min(key.padX, key.width * .1f);
     const float right = std::min(key.rightPad, key.width * .1f);
     const float usable = key.width - left - right;
     const float count = static_cast<float>(key.count);
     const float gap = std::min(key.gap, usable / (count * 3.0f));
     const float controlsIdeal = count * hitSize + (count - 1) * gap;
-    const float controlsWidth = std::min(controlsIdeal, usable - std::min(32.0f, usable * .2f) - gap);
+    const float controlsWidth = std::min(controlsIdeal, usable - std::min(60.0f, usable * .25f) - gap);
     const float identityRoom = usable - controlsWidth - gap;
     const float hairline = 96.0f / key.dpi;
-    const float identityGap = 8.0f;
-    const float badgeGroup = badgeSize + identityGap;
-    const float brandGroup = key.brandWidth + 2 * identityGap + hairline;
-    const bool showBadge = identityRoom >= badgeGroup + std::min(key.titleWidth, 20.0f);
-    const bool showBrand = showBadge && identityRoom >= badgeGroup + brandGroup + std::min(key.titleWidth, 48.0f);
-    const float prefix = (showBadge ? badgeGroup : 0) + (showBrand ? brandGroup : 0);
+    const float identityGap = 9.0f;
+    const float logoGroup = logoSize + 2 * identityGap + hairline;
+    const bool showLogo = identityRoom >= logoGroup;
+    const float prefix = showLogo ? logoGroup : 0.0f;
     const bool showMeta = key.metaWidth > 0 &&
         identityRoom >= prefix + std::min(key.titleWidth, 64.0f) + key.metaWidth;
     const float metaWidth = showMeta ? key.metaWidth : 0;
@@ -37,12 +35,10 @@ TopBarLayout arrangeTopBar(const TopBarKey& key) {
     const auto root = tree.root().row().alignItems(YGAlignCenter).padding(left, 0, right, 0);
     const auto identity = root.child().row().alignItems(YGAlignCenter)
         .width(std::min(identityRoom, prefix + key.titleWidth + metaWidth));
-    std::optional<NodeId> badge, brand, divider, meta;
-    if (showBadge)
-        badge = identity.child().width(badgeSize).height(std::min(key.height, badgeSize)).margin(0, 0, identityGap, 0).id();
-    if (showBrand) {
-        brand = identity.child().width(key.brandWidth).height(key.height).id();
-        divider = identity.child().width(hairline).height(std::min(key.height, 18.0f)).margin(identityGap, 0).id();
+    std::optional<NodeId> logo, divider, meta;
+    if (showLogo) {
+        logo = identity.child().width(logoSize).height(std::min(key.height, logoSize)).id();
+        divider = identity.child().width(hairline).height(std::min(key.height, 22.0f)).margin(identityGap, 0).id();
     }
     const auto title = identity.child().width(key.titleWidth).height(key.height).minWidth(0).flexShrink(1);
     if (showMeta) meta = identity.child().width(metaWidth).height(key.height).id();
@@ -53,8 +49,7 @@ TopBarLayout arrangeTopBar(const TopBarKey& key) {
     for (size_t i = 0; i < key.count; ++i)
         buttons[i] = strip.child().width(hitSize).height(std::min(key.height, hitSize)).flexShrink(1).minWidth(0).id();
     tree.compute(key.width, key.height);
-    if (badge) result.badge = tree.rect(*badge);
-    if (brand) result.brand = tree.rect(*brand);
+    if (logo) result.logo = tree.rect(*logo);
     if (divider) {
         result.divider = tree.rect(*divider);
         result.divider.right = result.divider.left + hairline;

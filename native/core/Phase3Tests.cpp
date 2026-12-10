@@ -211,10 +211,14 @@ std::string deflateFixed(std::string_view plain) {
     return out;
 }
 std::string deflateStored(std::string_view plain) {
-    require(plain.size() <= 0xffff, "raw stored block length");
-    std::string out(1, '\x01');
-    le(out, plain.size(), 2); le(out, 0xffff ^ plain.size(), 2);
-    out += plain;
+    std::string out;
+    do {
+        const auto n = std::min<size_t>(0xffff, plain.size());
+        out += n == plain.size() ? '\x01' : '\0';
+        le(out, n, 2); le(out, 0xffff ^ n, 2);
+        out += plain.substr(0, n);
+        plain.remove_prefix(n);
+    } while (!plain.empty());
     return out;
 }
 struct Part { std::string name, xml; std::optional<std::string> compressed; };
@@ -247,30 +251,152 @@ std::string rel(std::string_view id, std::string_view type, std::string_view tar
     return "<Relationship Id=\"" + std::string(id) + "\" Target=\"" + std::string(target) +
         "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/" + std::string(type) + "\"/>";
 }
-std::string cfb(bool encrypted) {
-    // A CFB v3 header, one directory sector and one FAT sector.
-    std::string out(1536, '\0');
+void setLE(std::string& out, size_t at, uint32_t v, unsigned n = 4) {
+    require(at <= out.size() && n <= out.size() - at, "fixture offset bounds");
+    for (unsigned i = 0; i < n; ++i) out[at + i] = static_cast<char>((v >> (i * 8)) & 255);
+}
+
+using FixtureStream = std::pair<std::string_view, std::string>;
+std::string cfb(const std::vector<FixtureStream>& streams) {
+    // CFB v3: sector 0 directory, sector 1 FAT, optional regular streams,
+    // a MiniFAT sector and the root mini-stream. Stream names are root siblings.
+    constexpr auto end = 0xfffffffe;
+    require(streams.size() <= 3, "fixture directory capacity");
+    std::string out(1536, '\0'), mini, fat(512, '\xff'), miniFat(512, '\xff');
     out.replace(0, 8, "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", 8);
-    const auto set = [&](size_t at, uint32_t v, unsigned n = 4) {
-        for (unsigned i = 0; i < n; ++i) out[at + i] = static_cast<char>((v >> (i * 8)) & 255);
+    setLE(out, 24, 0x3e, 2); setLE(out, 26, 3, 2); setLE(out, 28, 0xfffe, 2);
+    setLE(out, 30, 9, 2); setLE(out, 32, 6, 2);
+    setLE(out, 44, 1); setLE(out, 48, 0); setLE(out, 56, 4096);
+    setLE(out, 60, end); setLE(out, 68, end); setLE(out, 76, 1);
+    for (size_t i = 80; i < 512; i += 4) setLE(out, i, UINT32_MAX);
+    setLE(fat, 0, end); setLE(fat, 4, 0xfffffffd);
+    const auto append = [&](std::string_view data, size_t side, std::string& dest, std::string& map) {
+        if (data.empty()) return uint32_t{end};
+        const auto first = static_cast<uint32_t>(dest.size() / side - (&dest == &out ? 1u : 0u));
+        const auto length = (data.size() + side - 1) / side;
+        for (size_t i = 0; i < length; ++i)
+            setLE(map, (first + i) * 4, i + 1 == length ? end : first + static_cast<uint32_t>(i) + 1);
+        dest.append(data);
+        dest.append(length * side - data.size(), '\0');
+        return first;
     };
-    set(24, 0x3e, 2); set(26, 3, 2); set(28, 0xfffe, 2); set(30, 9, 2); set(32, 6, 2);
-    set(44, 1); set(48, 0); set(56, 4096); set(60, 0xfffffffe); set(68, 0xfffffffe);
-    set(76, 1);
-    for (size_t i = 80; i < 512; i += 4) set(i, UINT32_MAX);
-    const auto directory = [&](size_t entry, std::string_view name, unsigned type, uint32_t child) {
+    const auto directory = [&](size_t entry, std::string_view name, unsigned type, uint32_t child,
+                               uint32_t right, uint32_t start, uint32_t size) {
         const auto at = 512 + entry * 128;
         for (size_t i = 0; i < name.size(); ++i) out[at + i * 2] = name[i];
-        set(at + 64, static_cast<uint32_t>(2 * (name.size() + 1)), 2);
+        setLE(out, at + 64, static_cast<uint32_t>(2 * (name.size() + 1)), 2);
         out[at + 66] = static_cast<char>(type); out[at + 67] = 1;
-        set(at + 68, UINT32_MAX); set(at + 72, UINT32_MAX); set(at + 76, child);
-        set(at + 116, 0xfffffffe);
+        setLE(out, at + 68, UINT32_MAX); setLE(out, at + 72, right); setLE(out, at + 76, child);
+        setLE(out, at + 116, start); setLE(out, at + 120, size);
     };
-    directory(0, "Root Entry", 5, encrypted ? 1 : UINT32_MAX);
-    if (encrypted) directory(1, "EncryptedPackage", 2, UINT32_MAX);
-    set(1024, 0xfffffffe); set(1028, 0xfffffffd);
-    for (size_t at = 1032; at < out.size(); at += 4) set(at, UINT32_MAX);
+    for (size_t i = 0; i < streams.size(); ++i) {
+        const auto& [name, bytes] = streams[i];
+        const auto start = bytes.size() >= 4096 ? append(bytes, 512, out, fat) : append(bytes, 64, mini, miniFat);
+        const auto right = i + 1 < streams.size() ? static_cast<uint32_t>(i + 2) : UINT32_MAX;
+        directory(i + 1, name, 2, UINT32_MAX, right, start, static_cast<uint32_t>(bytes.size()));
+    }
+    auto rootStart = uint32_t{end};
+    if (!mini.empty()) {
+        const auto miniFatStart = append(miniFat, 512, out, fat);
+        setLE(out, 60, miniFatStart); setLE(out, 64, 1);
+        rootStart = append(mini, 512, out, fat);
+    }
+    directory(0, "Root Entry", 5, streams.empty() ? UINT32_MAX : 1, UINT32_MAX,
+        rootStart, static_cast<uint32_t>(mini.size()));
+    out.replace(1024, 512, fat);
     return out;
+}
+
+void legacyOfficeTest(const fs::path& root) {
+    const auto docPath = root / L"legacy.DOC", xlsPath = root / L"legacy.xls", pptPath = root / L"legacy.ppt";
+    for (const auto& path : {docPath, xlsPath, pptPath}) {
+        put(path, cfb({}));
+        require(readOfficePreview(path.native()).noticeCode == L"office-legacy", "valid OLE without expected streams");
+        put(path, cfb({{"EncryptionInfo", {}}}));
+        require(readOfficePreview(path.native()).noticeCode == L"office-protected", "encrypted Office compound");
+        auto bad = cfb({});
+        setLE(bad, 30, 31, 2);
+        put(path, bad);
+        require(readOfficePreview(path.native()).noticeCode == L"invalid-office", "invalid CFB sector shift");
+    }
+
+    std::string word(4096, '\0'), table(21, '\0');
+    const std::string text = "Hello \x13" "HIDDEN" "\x14" "visible\x15\r";
+    setLE(word, 0, 0xa5ec, 2); setLE(word, 2, 0xc1, 2);
+    setLE(word, 34, 22, 2); setLE(word, 48, static_cast<uint32_t>(text.size()));
+    setLE(word, 124, 34, 2); setLE(word, 394, static_cast<uint32_t>(table.size()));
+    word.replace(512, text.size(), text);
+    table[0] = 2; setLE(table, 1, 16); setLE(table, 9, static_cast<uint32_t>(text.size()));
+    setLE(table, 15, 0x40000400); // compressed text at a byte offset of 512
+    put(docPath, cfb({{"WordDocument", word}, {"0Table", table}}));
+    const auto doc = readOfficePreview(docPath.native());
+    require(doc.noticeCode.empty() && doc.kind == OfficeKind::Word &&
+        doc.markdown == L"Hello visible\n\n", "Word FAT, CLX piece table and field results");
+    setLE(word, 10, 0x100, 2);
+    put(docPath, cfb({{"WordDocument", word}}));
+    require(readOfficePreview(docPath.native()).noticeCode == L"office-protected", "Word FIB encryption flag");
+
+    const auto record = [](std::string& out, uint16_t id, std::string_view contents) {
+        le(out, id, 2); le(out, contents.size(), 2); out += contents;
+    };
+    std::string book, bounds(6, '\0'), sst, cell(6, '\0');
+    record(book, 0x809, hexBytes("00060500"));
+    const auto position = book.size() + 4;
+    bounds.append("\5\0Sheet", 7);
+    record(book, 0x85, bounds);
+    le(sst, 1, 4); le(sst, 1, 4); le(sst, 4, 2); sst.append("\0" "Te", 3);
+    record(book, 0xfc, sst);
+    record(book, 0x3c, hexBytes("0173007400"));
+    record(book, 0x0a, {});
+    setLE(book, position, static_cast<uint32_t>(book.size()));
+    record(book, 0x809, hexBytes("00061000"));
+    le(cell, 0, 4);
+    record(book, 0xfd, cell);
+    setLE(cell, 2, 1, 2); setLE(cell, 6, (42u << 2) | 2);
+    record(book, 0x27e, cell);
+    record(book, 0x0a, {});
+    put(xlsPath, cfb({{"Workbook", book}}));
+    const auto xls = readOfficePreview(xlsPath.native());
+    require(xls.noticeCode.empty() && xls.sheets.size() == 1 && xls.sheets[0].name == L"Sheet" &&
+        xls.sheets[0].rows == std::vector<std::vector<std::wstring>>{{L"Test", L"42"}},
+        "BIFF8 MiniFAT, BOUNDSHEET, SST/CONTINUE wide text and RK value");
+    auto loop = cfb({{"Workbook", book}});
+    // MiniFAT sector 2, and mini-sector 0 points back to itself.
+    setLE(loop, 1536, 0);
+    put(xlsPath, loop);
+    require(readOfficePreview(xlsPath.native()).noticeCode == L"invalid-office", "CFB MiniFAT cycle rejected");
+    book.clear();
+    record(book, 0x809, hexBytes("00060500")); record(book, 0x2f, {}); record(book, 0x0a, {});
+    put(xlsPath, cfb({{"Workbook", book}}));
+    require(readOfficePreview(xlsPath.native()).noticeCode == L"office-protected", "BIFF FILEPASS");
+
+    const auto atom = [](uint16_t id, uint16_t flags, std::string_view data) {
+        std::string out;
+        le(out, flags, 2); le(out, id, 2); le(out, data.size(), 4); out += data;
+        return out;
+    };
+    std::string ref;
+    le(ref, 2, 4);
+    std::string deck = atom(1000, 15, atom(4080, 15, atom(1011, 0, ref) + atom(4008, 0, "Body text")));
+    const auto slide = deck.size();
+    deck += atom(1006, 15, atom(4008, 0, "Slide title"));
+    const auto persistOffset = deck.size();
+    std::string persist;
+    le(persist, (2u << 20) + 1, 4); le(persist, 0, 4); le(persist, slide, 4);
+    deck += atom(6002, 0, persist);
+    const auto editOffset = deck.size();
+    std::string edit(28, '\0'), user(12, '\0');
+    setLE(edit, 12, static_cast<uint32_t>(persistOffset)); setLE(edit, 16, 1);
+    deck += atom(4085, 0, edit);
+    setLE(user, 4, 0xe391c05f); setLE(user, 8, static_cast<uint32_t>(editOffset));
+    put(pptPath, cfb({{"PowerPoint Document", deck}, {"Current User", atom(4086, 0, user)}}));
+    const auto ppt = readOfficePreview(pptPath.native());
+    require(ppt.noticeCode.empty() && ppt.slides.size() == 1 && ppt.slides[0].title == L"Slide title",
+        "binary PPT persist directory and slide order");
+    contains(ppt.markdown, L"Body text", "binary PPT text atoms");
+    setLE(user, 4, 0xf3d1c4df);
+    put(pptPath, cfb({{"Current User", atom(4086, 0, user)}}));
+    require(readOfficePreview(pptPath.native()).noticeCode == L"office-protected", "binary PPT encryption token");
 }
 
 void officeTest(const fs::path& root) {
@@ -320,6 +446,22 @@ void officeTest(const fs::path& root) {
         excel.sheets[0].rows[0] == std::vector<std::wstring>{L"Shared text", L"", L"4", L"inline"} &&
         excel.sheets[0].rows[1].empty() && excel.sheets[0].rows[2][0] == L"TRUE", "Excel named sheet, rich strings, cached cells");
 
+    std::string large = R"(<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>)";
+    for (size_t i = 1; i <= 65000; ++i) {
+        const auto n = std::to_string(i);
+        large += "<row r=\"" + n + "\"><c r=\"A" + n + "\" t=\"inlineStr\"><is><t>station " + n +
+            "</t></is></c></row>";
+    }
+    large += "</sheetData></worksheet>";
+    require(large.size() > 4u * 1024 * 1024, "large workbook fixture exceeds old part and XML node limits");
+    put(xlsx, zip({{"xl/workbook.xml", workbook, {}}, {"xl/worksheets/sheet9.xml", large, deflateStored(large)},
+        {"xl/_rels/workbook.xml.rels", rels(rel("data", "worksheet", "worksheets/sheet9.xml")), {}}}));
+    const auto early = readOfficePreview(xlsx.native());
+    require(early.noticeCode.empty() && early.truncated && early.sheets.size() == 1 &&
+        early.sheets[0].truncated && early.sheets[0].rows.size() == 120 &&
+        early.sheets[0].rows[0][0] == L"station 1" && early.sheets[0].rows.back()[0] == L"station 120",
+        "large XLSX returns the first 120 rows instead of an Office limit notice");
+
     const auto presentation = R"(<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="second"/><p:sldId id="257" r:id="first"/></p:sldIdLst></p:presentation>)";
     const auto slide = [](std::string_view title, std::string_view text) {
         return R"(<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>)" +
@@ -338,9 +480,27 @@ void officeTest(const fs::path& root) {
         deck.slides[0].number == 1 && deck.slides[0].title == L"Presented first" &&
         deck.slides[1].title == L"Physical one", "PowerPoint presentation order and slide titles");
     contains(deck.markdown, L"Here is the body", "PowerPoint body text");
-    put(wordPath, cfb(false));
+
+    const std::string block(8192, 'x');
+    std::string wordLarge = R"(<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>)";
+    std::string slideLarge = R"(<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:sp><p:txBody>)";
+    for (size_t i = 0; i < 530; ++i) {
+        wordLarge += "<w:p><w:r><w:t>" + block + "</w:t></w:r></w:p>";
+        slideLarge += "<a:p><a:r><a:t>" + block + "</a:t></a:r></a:p>";
+    }
+    wordLarge += "</w:body></w:document>";
+    slideLarge += "</p:txBody></p:sp></p:sld>";
+    put(wordPath, zip({{"word/document.xml", wordLarge, deflateStored(wordLarge)}}));
+    put(pptx, zip({{"ppt/slides/slide1.xml", slideLarge, deflateStored(slideLarge)}}));
+    for (const auto& path : {wordPath, pptx}) {
+        const auto bounded = readOfficePreview(path.native());
+        require(bounded.noticeCode.empty() && bounded.truncated && bounded.markdown.size() > 150u * 1024 &&
+            bounded.markdown.size() <= 160u * 1024, "large DOCX and PPTX return partial Markdown");
+    }
+
+    put(wordPath, cfb({}));
     require(readOfficePreview(wordPath.native()).noticeCode == L"office-legacy", "OLE2 legacy detection");
-    put(wordPath, cfb(true));
+    put(wordPath, cfb({{"EncryptedPackage", {}}}));
     require(readOfficePreview(wordPath.native()).noticeCode == L"office-protected", "OLE2 encryption directory detection");
     put(wordPath, zip({{"word/document.xml", "<!DOCTYPE d [<!ENTITY x SYSTEM 'file:///C:/forbidden'>]>" + doc, {}}}));
     require(readOfficePreview(wordPath.native()).noticeCode == L"invalid-office", "XML DTD denied");
@@ -419,14 +579,23 @@ void hostTest(const fs::path& root) {
 }
 } // namespace
 
-int wmain() try {
+int wmain(int argc, wchar_t** argv) try {
     const Scratch scratch;
     sqliteTest(scratch.root);
     notebookTest(scratch.root);
     graphvizTest(scratch.root);
     officeTest(scratch.root);
+    legacyOfficeTest(scratch.root);
     hostTest(scratch.root);
-    std::cout << "Phase3Tests: 5/5 suites passed (SQLite, Notebook, Graphviz, Office, Host Protocol v1).\n";
+    std::cout << "Phase3Tests: 6/6 suites passed (SQLite, Notebook, Graphviz, OOXML, legacy Office, Host Protocol v1).\n";
+    // Optional real-file smoke test; the normal suite uses self-contained fixtures.
+    for (int i = 1; i < argc; ++i) {
+        const auto result = readOfficePreview(argv[i]);
+        require(result.noticeCode.empty() && !result.markdown.empty(), "Office smoke file preview");
+        if (result.kind == OfficeKind::Excel)
+            require(!result.sheets.empty() && !result.sheets.front().rows.empty(), "Excel smoke file cells");
+        std::wcout << L"Office smoke passed: " << fs::path(argv[i]).filename().native() << L'\n';
+    }
     return 0;
 } catch (const std::exception& error) {
     std::cerr << "Phase3Tests: " << error.what() << '\n';
