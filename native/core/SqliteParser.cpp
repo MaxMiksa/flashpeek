@@ -93,14 +93,16 @@ std::string immutableUri(HANDLE file, std::vector<File>& parents) {
     need(path.starts_with(L"\\\\?\\") && drivePath(std::wstring_view(path).substr(4)));
     for (size_t end = 7; end != path.npos; end = path.find(L'\\', end == 7 ? end : end + 1)) {
         const auto parent = path.substr(0, end);
-        File pin(CreateFileW(parent.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        File pin(CreateFileW(parent.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr));
         BY_HANDLE_FILE_INFORMATION directory{};
         need(pin && pin.get() != INVALID_HANDLE_VALUE && GetFileInformationByHandle(pin.get(), &directory) &&
             (directory.dwFileAttributes & (skip | FILE_ATTRIBUTE_DIRECTORY)) == FILE_ATTRIBUTE_DIRECTORY);
         parents.push_back(std::move(pin));
     }
-    const File named(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+    const File named(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr));
     BY_HANDLE_FILE_INFORMATION current{};
     need(named && named.get() != INVALID_HANDLE_VALUE && GetFileInformationByHandle(named.get(), &current) &&
@@ -360,7 +362,8 @@ SqlitePreview readSqlitePreview(const std::wstring& path, size_t tableIndex) {
     try {
         const auto name = sourcePath(path);
         need(!name.empty());
-        const File file(CreateFileW(name.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        const File file(CreateFileW(name.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr));
         need(file && file.get() != INVALID_HANDLE_VALUE);
         BY_HANDLE_FILE_INFORMATION info{};

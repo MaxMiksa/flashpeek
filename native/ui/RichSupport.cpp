@@ -66,8 +66,9 @@ LocalInput LocalInput::open(const std::wstring& path, const FileIdentity& identi
     if (!identity.valid || path.size() < 4 || path[1] != L':' || path[2] != L'\\' ||
         path.find_first_of(L":/*?\"<>|", 3) != path.npos || path.find(L'\0') != path.npos) return {};
     const auto extended = L"\\\\?\\" + path;
-    const HANDLE raw = CreateFileW(extended.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                                   FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
+    const HANDLE raw = CreateFileW(extended.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
     if (raw == INVALID_HANDLE_VALUE) return {};
     LocalInput input;
     input.pin.reset(raw);

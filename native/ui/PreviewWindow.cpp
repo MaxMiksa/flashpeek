@@ -126,8 +126,9 @@ void route(PreviewDocument& doc) {
         doc.kind = PreviewKind::Folder;
     } else if (doc.identity.valid) {
         if (ext == L"pdf") doc.kind = PreviewKind::Pdf;
-        else if (listedExtension(ext, {L"zip", L"rar", L"tar"})) doc.kind = PreviewKind::Archive;
-        else if (listedExtension(ext, {L"mp4", L"mkv", L"mov", L"webm", L"m4v", L"avi"}))
+        else if (listedExtension(ext, {L"zip", L"rar", L"tar", L"7z", L"iso", L"gz", L"tgz", L"bz2", L"xz"}))
+            doc.kind = PreviewKind::Archive;
+        else if (listedExtension(ext, {L"mp4", L"mkv", L"mov", L"webm", L"m4v", L"avi", L"wmv"}))
             doc.kind = PreviewKind::Video;
         else if (listedExtension(ext, {L"mp3", L"wav", L"flac", L"m4a", L"ogg", L"aac", L"wma"}))
             doc.kind = PreviewKind::Audio;
@@ -205,6 +206,7 @@ bool PreviewWindow::create() {
                          wc.hInstance, this)) return false;
     const BOOL instant = TRUE;
     DwmSetWindowAttribute(window_, DWMWA_TRANSITIONS_FORCEDISABLED, &instant, sizeof(instant));
+    syncTheme();
     if (dev_) dev_->start(window_, tokens_);
     return true;
 }
@@ -1867,6 +1869,13 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NCCALCSIZE:
         // Paint up to the DWM-rounded edge. Let Windows inset the frame only
         // when maximized, where the invisible resize margins sit off screen.
+        if (fullscreen_ || !IsZoomed(window_)) return 0;
+        break;
+    case WM_NCACTIVATE:
+        // Prevent DefWindowProcW from painting a classic white/gray WS_THICKFRAME border on activation.
+        if (!IsIconic(window_)) return TRUE;
+        break;
+    case WM_NCPAINT:
         if (fullscreen_ || !IsZoomed(window_)) return 0;
         break;
     case WM_NCHITTEST: {

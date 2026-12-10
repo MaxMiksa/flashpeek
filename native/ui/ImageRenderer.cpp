@@ -355,7 +355,7 @@ HRESULT ImageRenderer::load(PreviewDocument& doc, UINT stagedWidth, UINT stagedH
     const std::wstring path = doc.sourcePath.starts_with(L"\\\\?\\") ? doc.sourcePath : L"\\\\?\\" + doc.sourcePath;
     const bool mayAnimate = doc.extension == L"gif" || doc.extension == L"webp";
     const HANDLE raw = CreateFileW(path.c_str(), GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_DELETE | (mayAnimate ? FILE_SHARE_WRITE : 0), nullptr, OPEN_EXISTING,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
     if (raw == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
     std::unique_ptr<void, LocalInput::Close> file(raw);

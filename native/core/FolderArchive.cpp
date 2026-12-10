@@ -111,9 +111,10 @@ std::wstring childPath(const std::wstring& path, const wchar_t* name) {
     return path.back() == L'\\' ? path + name : path + L'\\' + name;
 }
 FileHandle pinDir(const std::wstring& path) {
-    // No write/delete sharing: a directory cannot turn into a reparse point
-    // between the attribute check and the path-based FindFirstFileExW call.
-    FileHandle handle(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+    // Allow concurrent read/write/delete so active Explorer/IDE/terminal folders do not fail with
+    // ERROR_SHARING_VIOLATION, while still pinning the directory handle and rejecting reparse points.
+    FileHandle handle(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL |
         FILE_FLAG_BACKUP_SEMANTICS, nullptr));
     BY_HANDLE_FILE_INFORMATION info{};
@@ -158,7 +159,8 @@ public:
         // Accept only regular files and never ask a placeholder to recall data.
         const auto root = rootLength(path);
         if (!root || !plainComponents(path, root)) return;
-        FileHandle opened(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FileHandle opened(CreateFileW(path.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr));
         BY_HANDLE_FILE_INFORMATION info{};
         if (!opened || GetFileType(opened.get()) != FILE_TYPE_DISK ||

@@ -57,7 +57,8 @@ struct Input {
         if (name.starts_with(L"\\\\?\\")) name.remove_prefix(4);
         require(localDrivePath(name)); // Never give the URL reader a network URL, device, or ADS.
         const auto extended = std::wstring(L"\\\\?\\") + std::wstring(name);
-        const auto raw = CreateFileW(extended.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        const auto raw = CreateFileW(extended.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
         check_bool(raw != INVALID_HANDLE_VALUE);
         pin.reset(raw);

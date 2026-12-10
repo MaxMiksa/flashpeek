@@ -144,7 +144,8 @@ PathState checkParents(std::wstring& path, std::vector<Handle>* pins = nullptr) 
             return PathState::Unavailable;
         }
         if (pins || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-            Handle dir(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            Handle dir(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT |
                 FILE_FLAG_OPEN_NO_RECALL, nullptr));
             FILE_ATTRIBUTE_TAG_INFO info{};

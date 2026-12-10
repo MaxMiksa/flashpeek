@@ -538,12 +538,13 @@ void D2DContext::setWindowAppearance(HWND window, bool dark, bool fullscreen) no
         DwmSetWindowAttribute(window, 19, &useDark, sizeof(useDark));
     const DWM_WINDOW_CORNER_PREFERENCE corners = fullscreen ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
     DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
-    const COLORREF border = highContrast && !fullscreen ? DWMWA_COLOR_DEFAULT : DWMWA_COLOR_NONE;
+    const COLORREF border = highContrast && !fullscreen ? DWMWA_COLOR_DEFAULT :
+        (fullscreen ? DWMWA_COLOR_NONE : (dark ? RGB(39, 39, 42) : RGB(228, 228, 231)));
     DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &border, sizeof(border));
-    // Keep DWM corner clipping, but do not draw a glass or non-client hairline over the solid header.
+    // Keep DWM corner clipping and native shadow without drawing a top glass hairline over the solid header.
     const DWM_SYSTEMBACKDROP_TYPE backdrop = DWMSBT_NONE;
     DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
-    const MARGINS margins{};
+    const MARGINS margins{0, 0, 0, fullscreen ? 0 : 1};
     DwmExtendFrameIntoClientArea(window, &margins);
 }
 
