@@ -78,7 +78,7 @@ Handle makeToken(HANDLE primary, PSID user, bool lowIntegrity) {
     SID_AND_ATTRIBUTES disable{admin.data(), 0};
     HANDLE raw = nullptr;
     if (!CreateRestrictedToken(primary, DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
-        1, &disable, 0, nullptr, count, restrictTo, &raw)) return {};
+        lowIntegrity ? 1u : 0u, lowIntegrity ? &disable : nullptr, 0, nullptr, count, restrictTo, &raw)) return {};
     Handle token(raw);
     if (lowIntegrity) {
         SID_IDENTIFIER_AUTHORITY mandatory = SECURITY_MANDATORY_LABEL_AUTHORITY;
