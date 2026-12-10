@@ -1,0 +1,1805 @@
+#include "PreviewWindow.h"
+#include "UiInput.h"
+#include <algorithm>
+#include <cmath>
+#include <climits>
+#include <commctrl.h>
+#include <dwmapi.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <utility>
+#include <windowsx.h>
+
+#pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "user32.lib")
+
+namespace fp::ui {
+namespace {
+constexpr UINT_PTR saveTimer = 1, scrollTimer = 2, tipTimer = 3, zoomTimer = 4,
+    cacheIdleTimer = 5, richTimer = 6, mediaTimer = 7, mediaReleaseTimer = 8, animTimer = 9, sourceTimer = 10;
+
+bool down(int key) noexcept { return GetKeyState(key) < 0; }
+bool repeated(LPARAM detail) noexcept { return (static_cast<ULONG_PTR>(detail) & (1u << 30)) != 0; }
+
+bool pathEqual(const std::wstring& a, const std::wstring& b) noexcept {
+    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+void activateWindow(HWND window) noexcept {
+    if (!window || !IsWindow(window)) return;
+    if (GetForegroundWindow() == window || SetForegroundWindow(window)) return;
+    // Bridge the input queues only for the duration of a user-initiated handoff.
+    const auto current = GetCurrentThreadId();
+    const auto foreground = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+    const auto target = GetWindowThreadProcessId(window, nullptr);
+    if (!foreground || !target) return;
+    const bool linkedForeground = current != foreground && AttachThreadInput(current, foreground, TRUE);
+    const bool linkedTarget = target != foreground && target != current && AttachThreadInput(current, target, TRUE);
+    SetForegroundWindow(window);
+    if (linkedTarget) AttachThreadInput(current, target, FALSE);
+    if (linkedForeground) AttachThreadInput(current, foreground, FALSE);
+}
+
+void imageFailure(PreviewDocument& doc) {
+    doc.kind = PreviewKind::Status;
+    doc.noticeKind = NoticeKind::Failed;
+    doc.noticeCode = L"decode-failed";
+}
+
+bool listedExtension(std::wstring_view extension, std::initializer_list<std::wstring_view> list) noexcept {
+    return std::find(list.begin(), list.end(), extension) != list.end();
+}
+
+struct TextKindScope {
+    PreviewDocument& doc;
+    PreviewKind kind = doc.kind;
+    explicit TextKindScope(PreviewDocument& value) : doc(value) { doc.kind = PreviewKind::Text; }
+    ~TextKindScope() { doc.kind = kind; }
+};
+
+void route(PreviewDocument& doc) {
+    const auto& ext = doc.extension;
+    if (doc.identity.valid && doc.openable && (doc.kind == PreviewKind::Text ||
+        (doc.kind == PreviewKind::Status && (doc.noticeCode == L"unsupported" || doc.noticeCode == L"invalid-text")))) {
+        if (listedExtension(ext, {L"sqlite", L"sqlite3", L"db"})) doc.kind = PreviewKind::Sqlite;
+        else if (listedExtension(ext, {L"docx", L"xlsx", L"pptx", L"doc", L"xls", L"ppt"})) doc.kind = PreviewKind::Office;
+        else if (ext == L"ipynb") doc.kind = PreviewKind::Notebook;
+        else if (ext == L"dot" || ext == L"gv") doc.kind = PreviewKind::Graphviz;
+        if (doc.kind == PreviewKind::Sqlite || doc.kind == PreviewKind::Office ||
+            doc.kind == PreviewKind::Notebook || doc.kind == PreviewKind::Graphviz) {
+            doc.readOnly = true;
+            doc.editable = doc.manualSave = false;
+            doc.textBody = {};
+            doc.textPaging.reset();
+            doc.syntaxSpans.clear();
+            doc.noticeKind = NoticeKind::None;
+            doc.noticeCode.clear();
+            return;
+        }
+    }
+    if (doc.kind == PreviewKind::Text) {
+        if (ext == L"md" || ext == L"markdown") doc.kind = PreviewKind::Markdown;
+        else if (ext == L"csv" || ext == L"tsv") doc.kind = PreviewKind::Table;
+        return;
+    }
+    if (doc.kind != PreviewKind::Status || doc.noticeCode != L"unsupported" || !doc.openable) return;
+    if (!doc.locatable) {
+        // Core emits this combination only after validating a local directory.
+        doc.kind = PreviewKind::Folder;
+    } else if (doc.identity.valid) {
+        if (ext == L"pdf") doc.kind = PreviewKind::Pdf;
+        else if (listedExtension(ext, {L"zip", L"rar", L"tar"})) doc.kind = PreviewKind::Archive;
+        else if (listedExtension(ext, {L"mp4", L"mkv", L"mov", L"webm", L"m4v", L"avi"}))
+            doc.kind = PreviewKind::Video;
+        else if (listedExtension(ext, {L"mp3", L"wav", L"flac", L"m4a", L"ogg", L"aac", L"wma"}))
+            doc.kind = PreviewKind::Audio;
+    }
+    if (doc.kind != PreviewKind::Status) {
+        doc.noticeKind = NoticeKind::None;
+        doc.noticeCode.clear();
+    }
+}
+}  // namespace
+
+LONGLONG qpcNow() noexcept {
+    LARGE_INTEGER value{};
+    QueryPerformanceCounter(&value);
+    return value.QuadPart;
+}
+
+double elapsedUs(LONGLONG first, LONGLONG last) noexcept {
+    static const double units = [] {
+        LARGE_INTEGER frequency{};
+        QueryPerformanceFrequency(&frequency);
+        return frequency.QuadPart > 0 ? 1000000.0 / static_cast<double>(frequency.QuadPart) : 0.0;
+    }();
+    return static_cast<double>(last - first) * units;
+}
+
+PreviewWindow::PreviewWindow(std::function<void(uint64_t)> ended) : ended_(std::move(ended)) {}
+
+PreviewWindow::~PreviewWindow() {
+    closeDoc();
+    releaseDevice();
+    if (window_) DestroyWindow(window_);
+}
+
+bool PreviewWindow::create() {
+    if (window_) return true;
+    WNDCLASSW wc{};
+    wc.style = CS_DBLCLKS;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
+    wc.lpszClassName = previewClass;
+    wc.lpfnWndProc = procedure;
+    if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+    if (!CreateWindowExW(exStyle_, previewClass, L"FlashPeek", style_, 0, 0, 1, 1, nullptr, nullptr,
+                         wc.hInstance, this)) return false;
+    const BOOL instant = TRUE;
+    DwmSetWindowAttribute(window_, DWMWA_TRANSITIONS_FORCEDISABLED, &instant, sizeof(instant));
+    return true;
+}
+
+bool PreviewWindow::makeDeviceResources() {
+    if (FAILED(gfx_.create(window_))) return false;
+    dpi_ = GetDpiForWindow(window_);
+    if (!dpi_) dpi_ = 96;
+    return true;
+}
+
+void PreviewWindow::releaseDevice() noexcept {
+    frameDirty_ = true;
+    text_.releaseDevice();
+    gfx_.reset();
+}
+
+bool PreviewWindow::recoverDevice() {
+    releaseDevice();
+    return makeDeviceResources();
+}
+
+OpenResult PreviewWindow::showDocument(const std::wstring& path, bool readOnly, HWND anchor,
+                                       ExplorerSelectionSnapshot selection, LONGLONG start) {
+    return showDocumentImpl(path, readOnly, anchor, std::move(selection), start, nullptr);
+}
+
+OpenResult PreviewWindow::showClipboard(HWND anchor, bool readOnly, LONGLONG start) {
+    return showDocument(std::wstring(clipboardIpcPath), readOnly, anchor, {}, start);
+}
+
+OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOnly, HWND anchor,
+                                           ExplorerSelectionSnapshot selection, LONGLONG start,
+                                           const FileIdentity* reload) {
+    const bool hosted = isHostRequest(path);
+    const auto mark = [&](HostMarker marker) { if (hosted) writeHostProtocolMarker(path, marker); };
+    if (hosted && opened_ && !hostPath_.empty() &&
+        pathEqual(hostPath_.substr(4), path.starts_with(L"\\\\?\\") ? path.substr(4) : path)) return OpenResult::Opened;
+    if (opening_ || (!reload && draftVeto())) { mark(HostMarker::Blocked); return OpenResult::Blocked; }
+    if (!start) start = qpcNow();
+    if (!anchor) anchor = GetForegroundWindow();
+
+    StageTimings measured{};
+    const auto inspect = qpcNow();
+    std::optional<HostProtocolRequest> host;
+    StagedInput input;
+    PreviewDocument next;
+    ClipboardCapture clipboard;
+    const bool fromClipboard = path == clipboardIpcPath;
+    if (fromClipboard) {
+        clipboard = captureClipboard(window_);
+        if (!clipboard.path.empty() && clipboard.path != clipboardIpcPath)
+            return showDocument(clipboard.path, readOnly, anchor, {}, start);
+        next.zh = isChineseLocale();
+        next.displayName = next.zh ? L"剪贴板" : L"Clipboard";
+        next.openable = next.locatable = false;
+        next.readOnly = true;
+        if (!clipboard.bmp.empty()) {
+            next.kind = PreviewKind::Image;
+            next.fileSize = clipboard.bmp.size() - sizeof(BITMAPFILEHEADER);
+        } else if (!clipboard.text.empty()) {
+            next.kind = PreviewKind::Text;
+            next.fileSize = clipboard.text.size() * sizeof(wchar_t);
+            next.textBody = std::move(clipboard.text);
+            next.truncated = clipboard.truncated;
+        } else {
+            next.kind = PreviewKind::Status;
+            next.noticeKind = NoticeKind::Unsupported;
+            next.noticeCode = clipboard.busy ? L"clipboard-busy" : L"clipboard-empty";
+        }
+    } else if (hosted) {
+        host = readHostProtocolRequest(path);
+        if (host->status != HostRequestStatus::Accepted) {
+            if (host->status != HostRequestStatus::Preparing && host->status != HostRequestStatus::Cancelled)
+                mark(HostMarker::Failed);
+            return OpenResult::Failed;
+        }
+        next = hostDocument(*host);
+        if (host->content == HostContent::Image || host->content == HostContent::Media) {
+            if (!input.open(*host, next)) { mark(HostMarker::Failed); return OpenResult::Failed; }
+        }
+        selection = {};
+    } else {
+        next = inspectFile(path, readOnly, isChineseLocale());
+        route(next);
+    }
+    if (reload && (!sameIdentity(next.identity, *reload) || (next.kind == PreviewKind::Status &&
+        (next.noticeCode == L"file-unavailable" || next.noticeCode == L"cloud-only" || !next.openable))))
+        return OpenResult::Failed;
+    const bool trySvg = !hosted && !fromClipboard && next.extension == L"svg" && next.identity.valid &&
+        next.kind == PreviewKind::Text && next.identity.size <= 2u * 1024u * 1024u;
+    if (trySvg) {
+        next.readOnly = true;
+        next.editable = next.manualSave = false;
+        next.lineNumbers = true;
+    }
+    const auto inspected = qpcNow();
+    measured.inspectUs = elapsedUs(inspect, inspected);
+    if (next.kind == PreviewKind::None) {
+        next.kind = PreviewKind::Status;
+        next.noticeKind = NoticeKind::Unsupported;
+        next.noticeCode = L"unsupported";
+    }
+    if (!hosted && !fromClipboard && next.sourcePath.empty()) next.sourcePath = path;
+    if (next.displayName.empty()) {
+        const auto slash = path.find_last_of(L"\\/");
+        next.displayName = slash == std::wstring::npos ? path : path.substr(slash + 1);
+        if (next.displayName.empty()) next.displayName = path;
+    }
+    if (selection.paths.size() > 1) {
+        const auto found = std::find_if(selection.paths.begin(), selection.paths.end(),
+                                        [&](const auto& p) { return pathEqual(p, path); });
+        if (found != selection.paths.end() && selection.paths.size() <= static_cast<size_t>(INT_MAX)) {
+            selection.focusedIndex = static_cast<int>(found - selection.paths.begin());
+            next.selectionPosition = selection.focusedIndex + 1;
+            next.selectionCount = static_cast<int>(selection.paths.size());
+            next.canNavigatePrev = next.canNavigateNext = true;
+        } else {
+            selection = {};
+        }
+    }
+
+    opening_ = true;
+    struct OpeningGuard { bool& active; ~OpeningGuard() { active = false; } } guard{opening_};
+    try {
+        if (!create()) { mark(HostMarker::Failed); return OpenResult::Failed; }
+        const bool first = !opened_;
+        if (first || anchor != window_) returnFocus_ = anchor == window_ ? nullptr : anchor;
+        if (first) overlay_.readPreference();
+        if (!reload && !movingWithinFolder_) std::vector<FolderLevel>().swap(folderTrail_);
+        const bool preserveBounds = !first && !hosted && hostPath_.empty() && pathEqual(doc_.sourcePath, next.sourcePath);
+        TextRenderer::Position textPosition{};
+        MarkdownRenderer::Position markdownPosition{};
+        TableRenderer::Position tablePosition{};
+        ImageRenderer::Position imagePosition{};
+        const bool restoreText = reload && usesText(), restoreMarkdown = reload && usesMarkdown();
+        const bool restoreTable = reload && usesTable(), restoreImage = reload && doc_.kind == PreviewKind::Image;
+        const bool restoreMarkdownSource = reload && markdownSource_;
+        const bool restoreSvgSource = reload && svgSource_;
+        if (restoreText) textPosition = text_.position();
+        if (restoreMarkdown) markdownPosition = markdown_.position();
+        if (restoreTable) tablePosition = table_.position();
+        if (restoreImage) imagePosition = image_.position();
+        if (opened_) closeDoc(preserveBounds && !reload && doc_.kind == next.kind ? next.kind : PreviewKind::None);
+        if (host) {
+            hostPath_ = std::move(host->requestPath);
+            hostLegacyLocate_ = !host->locatable.has_value();
+            staged_ = std::move(input);
+        }
+        doc_ = std::move(next);
+        if (doc_.readOnlyReason == L"directory-link" && doc_.identity.valid)
+            linkedSourcePath_ = LocalInput::open(doc_.sourcePath, doc_.identity).path;
+        ++contentVersion_;
+        requestedReadOnly_ = readOnly;
+        selection_ = std::move(selection);
+        syncTheme();
+
+        const auto decode = qpcNow();
+        const auto beforeDecode = elapsedUs(inspected, decode);
+        KillTimer(window_, cacheIdleTimer);
+        if (doc_.kind != PreviewKind::Pdf) pdf_.reset();
+        if (doc_.kind != PreviewKind::Video) media_.reset();
+        loadPhase3(host);
+        if (doc_.kind == PreviewKind::Image || trySvg) {
+            image_.setTarget(PreviewLayout::imageTarget(anchor, dpi_, style_, exStyle_));
+            if (host || fromClipboard || !image_.reuse(doc_)) {
+                image_.reset();
+                const HRESULT apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                wicApartment_ = SUCCEEDED(apartment);
+                const UINT stagedWidth = host ? host->asset.imageWidth : 0;
+                const UINT stagedHeight = host ? host->asset.imageHeight : 0;
+                const HRESULT decoded = !wicApartment_ && apartment != RPC_E_CHANGED_MODE ? apartment :
+                    fromClipboard ? image_.loadClipboard(doc_, clipboard.bmp) :
+                    trySvg ? image_.loadSvg(doc_) : image_.load(doc_, stagedWidth, stagedHeight);
+                if (FAILED(decoded)) {
+                    if (hosted) {
+                        hideWindow(false, HostMarker::Failed);
+                        return OpenResult::Failed;
+                    }
+                    if (!trySvg) imageFailure(doc_);
+                } else if (trySvg) doc_.kind = PreviewKind::Image;
+            } else if (trySvg) doc_.kind = PreviewKind::Image;
+        } else image_.reset();
+        markdownSource_ = restoreMarkdownSource && doc_.kind == PreviewKind::Markdown;
+        markdownStale_ = markdownSource_; // Reloaded in source mode; rebuild rendered Markdown on demand.
+        svgSource_ = restoreSvgSource && doc_.kind == PreviewKind::Image && trySvg;
+        if (usesText()) {
+            text_.load(doc_);
+        } else if (doc_.kind == PreviewKind::Markdown) markdown_.load(doc_);
+        else if (!host && (doc_.kind == PreviewKind::Table || doc_.kind == PreviewKind::Folder ||
+            doc_.kind == PreviewKind::Archive)) table_.load(doc_);
+        else if (doc_.kind == PreviewKind::Pdf || usesMedia()) {
+            WorkerRequest request{doc_.kind, doc_.sourcePath, doc_.identity};
+            if (doc_.kind == PreviewKind::Video) { request.width = 1280; request.height = 720; }
+            const bool cached = doc_.kind == PreviewKind::Pdf ? pdf_.reuse(request, doc_) :
+                doc_.kind == PreviewKind::Video && media_.reuse(request, doc_);
+            if (!cached) {
+                pdf_.reset();
+                media_.reset();
+                if (doc_.kind != PreviewKind::Audio) pendingOpenSince_ = start;
+                if (host && doc_.kind == PreviewKind::Audio) {
+                    WorkerPayload metadata;
+                    metadata.audioDurationMs = host->asset.durationMs;
+                    media_.accept(metadata, doc_, request);
+                } else startRich();
+            }
+        }
+        if (restoreText && usesText()) text_.restore(textPosition, doc_);
+        if (restoreMarkdown && usesMarkdown()) markdown_.restore(markdownPosition);
+        if (restoreTable && usesTable()) table_.restore(tablePosition);
+        if (restoreImage && doc_.kind == PreviewKind::Image) image_.restore(imagePosition);
+        const auto sized = qpcNow();
+        measured.decodeUs = elapsedUs(decode, sized);
+        RECT deferred{}, predictedClient{};
+        POINT predictedOrigin{};
+        bool deferredPlacement = false;
+        const auto place = [&]() {
+            if (fullscreen_ || preserveBounds) return true;
+            const auto rect = PreviewLayout::openingBounds(anchor, doc_, dpi_, style_, exStyle_);
+            RECT current{};
+            if (GetWindowRect(window_, &current) && EqualRect(&rect, &current)) return true;
+            // On the same monitor the existing frame insets still apply.
+            // Paint the new client while hidden, then move/size/show together.
+            WINDOWINFO info{};
+            info.cbSize = sizeof(info);
+            if (first && !IsWindowVisible(window_) && !IsIconic(window_) &&
+                MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST) &&
+                GetWindowInfo(window_, &info)) {
+                const auto insetX = info.rcClient.left - info.rcWindow.left;
+                const auto insetY = info.rcClient.top - info.rcWindow.top;
+                predictedClient = {0, 0,
+                    rect.right - rect.left - insetX - (info.rcWindow.right - info.rcClient.right),
+                    rect.bottom - rect.top - insetY - (info.rcWindow.bottom - info.rcClient.bottom)};
+                if (!IsRectEmpty(&predictedClient)) {
+                    deferred = rect;
+                    predictedOrigin = {rect.left + insetX, rect.top + insetY};
+                    deferredPlacement = true;
+                    return true;
+                }
+            }
+            return SetWindowPos(window_, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                                SWP_NOZORDER | SWP_NOACTIVATE | SWP_DEFERERASE) != FALSE;
+        };
+        if (!place() || (!gfx_.ready() && !makeDeviceResources())) {
+            hideWindow(false, HostMarker::Failed);
+            return OpenResult::Failed;
+        }
+        const auto ready = qpcNow();
+        measured.layoutUs = beforeDecode + elapsedUs(sized, ready);
+
+        const auto layout = qpcNow();
+        sizeLabel_ = humanSize(doc_.fileSize, doc_.zh);
+        const std::wstring title = doc_.displayName + L" — FlashPeek";
+        if (windowTitle_ != title && SetWindowTextW(window_, title.c_str())) windowTitle_ = title;
+        RECT client{};
+        if (deferredPlacement) client = predictedClient;
+        else GetClientRect(window_, &client);
+        const UINT windowDpi = GetDpiForWindow(window_);
+        dpi_ = windowDpi ? windowDpi : 96;
+        if (FAILED(gfx_.resize(static_cast<UINT>(client.right), static_cast<UINT>(client.bottom), dpi_)) &&
+            !recoverDevice()) {
+            hideWindow(false, HostMarker::Failed);
+            return OpenResult::Failed;
+        }
+        POINT point{};
+        if (GetCursorPos(&point) && (deferredPlacement || ScreenToClient(window_, &point))) {
+            if (deferredPlacement) {
+                point.x -= predictedOrigin.x;
+                point.y -= predictedOrigin.y;
+            }
+            const float scale = 96.0f / static_cast<float>(dpi_);
+            pointer_ = {static_cast<float>(point.x) * scale, static_cast<float>(point.y) * scale};
+            pointerInside_ = PtInRect(&client, point) != FALSE;
+        }
+        arrange();
+        measured.layoutUs += elapsedUs(layout, qpcNow());
+        const auto paintStart = qpcNow();
+        if (!renderFrame()) {
+            if (!recoverDevice()) {
+                hideWindow(false, HostMarker::Failed);
+                return OpenResult::Failed;
+            }
+            arrange();
+            if (!renderFrame()) {
+                hideWindow(false, HostMarker::Failed);
+                return OpenResult::Failed;
+            }
+        }
+        measured.paintUs = elapsedUs(paintStart, qpcNow());
+        presentedOnShow_ = false;
+        showBlitUs_ = 0;
+        const auto commitStart = qpcNow();
+        if (IsIconic(window_)) ShowWindow(window_, SW_RESTORE);
+        else if (!IsWindowVisible(window_)) {
+            const HWND foreground = GetForegroundWindow();
+            const UINT flags = !foreground || foreground == anchor
+                ? 0u : SWP_NOACTIVATE | SWP_NOZORDER;
+            // Combine show and activation when allowed; don't synchronously
+            // repaint exposed windows behind the preview on the opening path.
+            const UINT positionFlags = deferredPlacement ? 0u : SWP_NOMOVE | SWP_NOSIZE;
+            if (!SetWindowPos(window_, HWND_TOP, deferred.left, deferred.top, deferred.right - deferred.left,
+                              deferred.bottom - deferred.top, SWP_SHOWWINDOW | SWP_DEFERERASE | flags | positionFlags)) {
+                hideWindow(false, HostMarker::Failed);
+                return OpenResult::Failed;
+            }
+        }
+        const auto presentStart = qpcNow();
+        commitUs_ = elapsedUs(commitStart, presentStart);
+        if (deferredPlacement) {
+            RECT actual{};
+            const UINT actualDpi = GetDpiForWindow(window_);
+            GetClientRect(window_, &actual);
+            if (!EqualRect(&actual, &client) || (actualDpi && actualDpi != windowDpi)) {
+                presentedOnShow_ = false;
+                dpi_ = actualDpi ? actualDpi : 96;
+                if (FAILED(gfx_.resize(static_cast<UINT>(actual.right), static_cast<UINT>(actual.bottom), dpi_))) {
+                    hideWindow(false, HostMarker::Failed);
+                    return OpenResult::Failed;
+                }
+                arrange();
+                if (!renderFrame()) {
+                    hideWindow(false, HostMarker::Failed);
+                    return OpenResult::Failed;
+                }
+            }
+        }
+        if (!presentedOnShow_ && !gfx_.present()) {
+            hideWindow(false, HostMarker::Failed);
+            return OpenResult::Failed;
+        }
+        ValidateRect(window_, nullptr);
+        measured.paintUs += showBlitUs_ + elapsedUs(presentStart, qpcNow());
+        opened_ = true;
+        if (first) ++generation_;
+        const auto focusStart = qpcNow();
+        if (!reload) activate(anchor);
+        else if (GetForegroundWindow() == window_ && !GetFocus()) SetFocus(window_);
+        if (const auto delay = image_.animationDelay()) SetTimer(window_, animTimer, delay, nullptr);
+        if (hostPath_.empty() && doc_.identity.valid && !doc_.sourcePath.empty()) SetTimer(window_, sourceTimer, 1200, nullptr);
+        const auto done = qpcNow();
+        focusUs_ = elapsedUs(focusStart, done);
+        measured.totalReadyUs = elapsedUs(start, done);
+        timings_ = measured;
+        if (hosted) {
+            writeHostProtocolMarker(hostPath_, HostMarker::Presented);
+            if (!pendingOpenSince_) hostReady();
+        }
+        return OpenResult::Opened;
+    } catch (...) {
+        hideWindow(false, HostMarker::Failed);
+        return OpenResult::Failed;
+    }
+}
+
+void PreviewWindow::closeDoc(PreviewKind keep, HostMarker terminal) {
+    closeSearch(false);
+    if (window_) {
+        KillTimer(window_, saveTimer);
+        KillTimer(window_, scrollTimer);
+        KillTimer(window_, tipTimer);
+        KillTimer(window_, zoomTimer);
+        KillTimer(window_, richTimer);
+        KillTimer(window_, mediaTimer);
+        KillTimer(window_, animTimer);
+        KillTimer(window_, sourceTimer);
+        if (GetCapture() == window_) ReleaseCapture();
+    }
+    drag_ = Drag::None;
+    text_.reset();
+    if (keep == PreviewKind::Image && image_.cacheable()) image_.idle();
+    else image_.reset();
+    richQueue_.cancel();
+    pendingOpenSince_ = 0;
+    const bool retiredPlayback = media_.runtimeUsed();
+    media_.reset(keep == PreviewKind::Video);
+    // MFPlayer shuts down synchronously. COM may still have received a
+    // queued release from a decoder; allow a later unused-library sweep.
+    if (window_ && retiredPlayback) SetTimer(window_, mediaReleaseTimer, 1000, nullptr);
+    pdf_.reset(keep == PreviewKind::Pdf);
+    richRequest_.reset();
+    staged_ = {};
+    if (!hostPath_.empty()) {
+        try { writeHostProtocolMarker(hostPath_, terminal); } catch (...) {}
+        std::wstring().swap(hostPath_);
+    }
+    hostReady_ = hostLegacyLocate_ = false;
+    std::vector<OfficeSheet>().swap(sheets_);
+    std::wstring().swap(graphLabel_);
+    std::wstring().swap(linkedSourcePath_);
+    table_.reset();
+    markdown_.reset();
+    markdownSource_ = markdownStale_ = svgSource_ = false;
+    keepDraft_ = confirmReload_ = false;
+    sourceNotice_ = SourceNotice::None;
+    if (wicApartment_) {
+        wicApartment_ = false;
+        CoFreeUnusedLibrariesEx(0, 0);
+        CoUninitialize();
+    }
+    doc_ = {};
+    selection_ = {};
+    std::wstring().swap(sizeLabel_);
+    std::wstring().swap(zoomLabel_);
+    buttons_.clear();
+    hover_ = pressed_ = focus_ = Action::None;
+    pendingSurrogate_ = 0;
+    suppressReturn_ = false;
+    wheelRemainder_ = 0;
+    tipShown_ = false;
+}
+
+bool PreviewWindow::draftVeto() {
+    if (!text_.dirty()) return false;
+    text_.veto();
+    redraw();
+    return true;
+}
+
+bool PreviewWindow::hideWindow(bool restoreFocus, HostMarker terminal) {
+    if (draftVeto()) return false;
+    if (!window_) return true;
+    const bool wasOpen = opened_;
+    const bool wasForeground = GetForegroundWindow() == window_;
+    const HWND previous = returnFocus_;
+    returnFocus_ = nullptr;
+    opened_ = false;
+    if (!SetWindowPos(window_, nullptr, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOZORDER |
+                      SWP_NOMOVE | SWP_NOSIZE | SWP_DEFERERASE)) ShowWindow(window_, SW_HIDE);
+    if (restoreFocus && wasForeground && previous && IsWindowVisible(previous) && !IsIconic(previous))
+        activateWindow(previous);
+    const auto keep = wasOpen && hostPath_.empty() && terminal == HostMarker::Closed &&
+        (doc_.kind != PreviewKind::Image || image_.cacheable()) ? doc_.kind : PreviewKind::None;
+    closeDoc(keep, terminal);
+    std::vector<FolderLevel>().swap(folderTrail_);
+    if (keep == PreviewKind::Image || keep == PreviewKind::Pdf || keep == PreviewKind::Video) {
+        if (!SetTimer(window_, cacheIdleTimer, 5000, nullptr)) {
+            image_.reset();
+            pdf_.reset();
+            media_.reset();
+        }
+    }
+    if (fullscreen_) {
+        fullscreen_ = false;
+        SetWindowLongPtrW(window_, GWL_STYLE, style_);
+        SetWindowPos(window_, nullptr, normalBounds_.left, normalBounds_.top,
+                     normalBounds_.right - normalBounds_.left, normalBounds_.bottom - normalBounds_.top,
+                     SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE);
+        D2DContext::setWindowAppearance(window_, dark_, false);
+    }
+    releaseDevice();
+    if (wasOpen && ended_) ended_(generation_);
+    D2DContext::trimWorkingSet();
+    return true;
+}
+
+void PreviewWindow::activate(HWND expected) {
+    const HWND foreground = GetForegroundWindow();
+    if (foreground && foreground != window_ && expected && foreground != expected) return;
+    activateWindow(window_);
+    if (GetForegroundWindow() == window_ && GetFocus() != window_) SetFocus(window_);
+}
+
+bool PreviewWindow::usesText() const noexcept {
+    return doc_.kind == PreviewKind::Text || doc_.kind == PreviewKind::Graphviz ||
+        (doc_.kind == PreviewKind::Markdown && markdownSource_) || (doc_.kind == PreviewKind::Image && svgSource_);
+}
+bool PreviewWindow::usesTable() const noexcept {
+    return doc_.kind == PreviewKind::Table || doc_.kind == PreviewKind::Folder || doc_.kind == PreviewKind::Archive ||
+        doc_.kind == PreviewKind::Sqlite || !sheets_.empty();
+}
+bool PreviewWindow::usesMarkdown() const noexcept {
+    return (doc_.kind == PreviewKind::Markdown && !markdownSource_) || doc_.kind == PreviewKind::Notebook ||
+        (doc_.kind == PreviewKind::Office && sheets_.empty());
+}
+bool PreviewWindow::usesMedia() const noexcept {
+    return doc_.kind == PreviewKind::Video || doc_.kind == PreviewKind::Audio;
+}
+RasterView* PreviewWindow::raster() noexcept {
+    if (doc_.kind == PreviewKind::Pdf) return &pdf_.view();
+    if (doc_.kind == PreviewKind::Video && !media_.playingSurface()) return &media_.view();
+    return nullptr;
+}
+
+void PreviewWindow::startRich(uint32_t page) {
+    WorkerRequest request{doc_.kind, doc_.sourcePath, doc_.identity, page};
+    if (doc_.kind == PreviewKind::Video) { request.width = 1280; request.height = 720; }
+    if (doc_.kind == PreviewKind::Pdf) pdf_.requested(page);
+    richRequest_ = request;
+    richQueue_.request(std::move(request));
+    SetTimer(window_, richTimer, 15, nullptr);
+}
+
+void PreviewWindow::pollRich() {
+    if (!opened_ || opening_ || !richRequest_) return;
+    auto payload = richQueue_.poll();
+    if (!payload && richQueue_.signal()) return;
+    KillTimer(window_, richTimer);
+    if (!payload) {
+        payload.emplace();
+        payload->kind = doc_.kind;
+    }
+    const auto decoded = qpcNow();
+    if (doc_.kind == PreviewKind::Pdf) pdf_.accept(*payload, doc_, *richRequest_);
+    else if (usesMedia()) media_.accept(*payload, doc_, *richRequest_);
+    richRequest_.reset();
+    const auto arranged = qpcNow();
+    if (pendingOpenSince_) {
+        timings_.decodeUs += payload->decodeUs + elapsedUs(decoded, arranged);
+        arrange();
+        const auto paint = qpcNow();
+        timings_.layoutUs += elapsedUs(arranged, paint);
+        const bool painted = renderFrame() && gfx_.present();
+        if (painted) ValidateRect(window_, nullptr);
+        else if (!hostPath_.empty()) { hideWindow(false, HostMarker::Failed); return; }
+        const auto ready = qpcNow();
+        timings_.paintUs += elapsedUs(paint, ready);
+        timings_.totalReadyUs = elapsedUs(pendingOpenSince_, ready);
+        pendingOpenSince_ = 0;
+        hostReady();
+    } else redraw();
+}
+
+bool PreviewWindow::waitForContent() {
+    const auto version = contentVersion_;
+    const auto deadline = GetTickCount64() + 12000;
+    while (opened_ && version == contentVersion_ && pendingOpenSince_) {
+        pollRich();
+        if (!pendingOpenSince_) break;
+        const auto now = GetTickCount64();
+        if (now >= deadline) return false;
+        const auto event = richQueue_.signal();
+        const auto result = MsgWaitForMultipleObjectsEx(event ? 1u : 0u, event ? &event : nullptr,
+            static_cast<DWORD>(deadline - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (result == WAIT_FAILED || result == WAIT_TIMEOUT) return false;
+        MSG message{};
+        while (opened_ && version == contentVersion_ && pendingOpenSince_ &&
+               PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if (message.message == WM_QUIT) {
+                PostQuitMessage(static_cast<int>(message.wParam));
+                return false;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    return opened_ && version == contentVersion_;
+}
+
+void PreviewWindow::turnPdf(int direction) {
+    if (const auto page = pdf_.turn(direction)) startRich(page);
+    redraw();
+}
+
+void PreviewWindow::toggleMarkdown() {
+    if (doc_.kind != PreviewKind::Markdown) return;
+    if (markdownSource_) {
+        if (draftVeto()) return;
+        closeSearch();
+        if (markdownStale_) markdown_.load(doc_, true);
+        markdownStale_ = false;
+        text_.reset();
+        markdownSource_ = false;
+    } else {
+        markdownSource_ = true;
+        text_.load(doc_);
+        if (doc_.editable && !doc_.readOnly) text_.toggleEdit(doc_);
+        const auto heading = markdown_.currentHeading();
+        if (!heading.empty()) {
+            const auto at = doc_.textBody.find(heading);
+            if (at != doc_.textBody.npos) text_.jumpTo(at);
+        }
+    }
+    focus_ = Action::None;
+    redraw();
+}
+
+void PreviewWindow::toggleSvg() {
+    if (doc_.kind != PreviewKind::Image || doc_.extension != L"svg") return;
+    svgSource_ = !svgSource_;
+    if (svgSource_) text_.load(doc_);
+    else {
+        closeSearch();
+        text_.reset();
+    }
+    redraw();
+}
+
+void PreviewWindow::checkSource() {
+    if (!opened_ || opening_ || !hostPath_.empty() || !doc_.identity.valid) return;
+    const auto current = probeSource(doc_.sourcePath);
+    if (!current.valid) {
+        if (sourceNotice_ != SourceNotice::Unavailable) onExternalSourceChange(false);
+    } else if (!sameIdentity(current, doc_.identity)) {
+        if (sourceNotice_ != SourceNotice::Changed) onExternalSourceChange(true);
+    } else if (sourceNotice_ == SourceNotice::Unavailable) {
+        // A transient disconnect did not change this version. Reopen clean
+        // previews to restart a decoder that may have paused on missing input.
+        onExternalSourceChange(true);
+    }
+}
+
+void PreviewWindow::onExternalSourceChange(bool available) {
+    if (!opened_ || opening_ || !hostPath_.empty() || !doc_.identity.valid) return;
+    if (available && !text_.dirty()) {
+        reloadSource(false);
+        return;
+    }
+    sourceNotice_ = available ? SourceNotice::Changed : SourceNotice::Unavailable;
+    confirmReload_ = false;
+    KillTimer(window_, saveTimer);
+    redraw();
+}
+
+void PreviewWindow::reloadSource(bool discardDraft) {
+    if (!opened_ || opening_ || doc_.sourcePath.empty() || !hostPath_.empty() || (text_.dirty() && !discardDraft))
+        return;
+    const auto path = doc_.sourcePath;
+    const auto version = probeSource(path);
+    // Guard against an inaccessible file or a second replacement while
+    // building the new model. The current view and any draft remain live.
+    const bool readable = [&] {
+        if (!version.valid) return false;
+        const auto input = LocalInput::open(path, version);
+        return input && (doc_.readOnlyReason != L"directory-link" ||
+            (!linkedSourcePath_.empty() && pathEqual(linkedSourcePath_, input.path)));
+    }();
+    if (readable && showDocumentImpl(path, requestedReadOnly_, window_, selection_, 0, &version) == OpenResult::Opened)
+        return;
+    if (opened_) onExternalSourceChange(false);
+}
+
+void PreviewWindow::arrangeSourceNotice() {
+    sourceNoticeBounds_ = sourceNoticeLabel_ = {};
+    if (sourceNotice_ == SourceNotice::None) return;
+    const float width = viewport_.right;
+    const bool draft = text_.dirty();
+    const bool narrow = width < (draft ? 620.0f : 438.0f);
+    const float top = viewport_.bottom - (narrow ? 61.0f : 37.0f);
+    const float buttonTop = narrow ? top + 26 : top + 4;
+    float right = width - 8.0f;
+    const auto add = [&](Action key, float size, const wchar_t* en, const wchar_t* zh) {
+        if (draft && width < 312.0f) size *= std::clamp((width - 24.0f) / 280.0f, .75f, 1.0f);
+        const auto label = doc_.zh ? zh : en;
+        buttons_.add({key, {right - size, buttonTop, right, viewport_.bottom - 4.0f}, label, label});
+        right -= size + 4.0f;
+    };
+    if (sourceNotice_ == SourceNotice::Unavailable) add(Action::RetrySource, 66, L"Retry", L"重试");
+    else if (confirmReload_) add(Action::ReloadSource, 120, L"Discard & reload", L"丢弃并重载");
+    else add(Action::ReloadSource, 68, L"Reload", L"重新加载");
+    if (draft) {
+        add(Action::KeepDraft, 80, L"Keep draft", L"保留草稿");
+        add(Action::CopyDraft, 80, L"Copy draft", L"复制草稿");
+    }
+    sourceNoticeBounds_ = {0, top, width, viewport_.bottom};
+    sourceNoticeLabel_ = {10, top + 2, narrow ? width - 8.0f : right - 4.0f,
+        narrow ? top + 25 : viewport_.bottom - 2.0f};
+}
+
+void PreviewWindow::openTableChild() {
+    if (!hostPath_.empty()) return;
+    auto path = table_.childPath(doc_);
+    if (path.empty() || folderTrail_.size() >= 64) return;
+    folderTrail_.push_back({doc_.sourcePath, table_.position()});
+    movingWithinFolder_ = true;
+    struct Reset { bool& value; ~Reset() { value = false; } } reset{movingWithinFolder_};
+    if (showDocument(path, requestedReadOnly_, window_) != OpenResult::Opened && !folderTrail_.empty())
+        folderTrail_.pop_back();
+}
+
+void PreviewWindow::backToFolder() {
+    if (folderTrail_.empty() || draftVeto()) return;
+    const auto level = folderTrail_.back();
+    movingWithinFolder_ = true;
+    struct Reset { bool& value; ~Reset() { value = false; } } reset{movingWithinFolder_};
+    if (showDocument(level.path, requestedReadOnly_, window_) != OpenResult::Opened || folderTrail_.empty()) return;
+    folderTrail_.pop_back();
+    if (doc_.kind == PreviewKind::Folder) table_.restore(level.position);
+    redraw();
+}
+
+void PreviewWindow::hostReady() {
+    if (!hostPath_.empty() && !hostReady_)
+        hostReady_ = writeHostProtocolMarker(hostPath_, HostMarker::Ready);
+}
+
+void PreviewWindow::loadPhase3(std::optional<HostProtocolRequest>& host) {
+    switch (doc_.kind) {
+    case PreviewKind::Sqlite: {
+        auto data = host ? std::move(*host->sqlite) : readSqlitePreview(doc_.sourcePath);
+        if (!data.noticeCode.empty()) {
+            if (data.noticeCode == L"unsupported-type") data.noticeCode = L"unsupported";
+            setPhase3Notice(doc_, std::move(data.noticeCode));
+        } else table_.loadSqlite(doc_, std::move(data), 0, !host);
+        break;
+    }
+    case PreviewKind::Office:
+        if (host) markdown_.load(doc_);
+        else {
+            auto office = readOfficePreview(doc_.sourcePath);
+            if (!office.noticeCode.empty()) setPhase3Notice(doc_, std::move(office.noticeCode));
+            else {
+                doc_.truncated = office.truncated;
+                if (office.kind == OfficeKind::Excel) {
+                    sheets_ = std::move(office.sheets);
+                    if (sheets_.empty()) setPhase3Notice(doc_, L"invalid-office");
+                    else table_.loadSheet(doc_, sheets_, 0);
+                } else {
+                    doc_.textBody = std::move(office.markdown);
+                    markdown_.load(doc_);
+                    if (office.kind == OfficeKind::PowerPoint) markdown_.toggleOutline();
+                }
+            }
+        }
+        break;
+    case PreviewKind::Notebook: {
+        auto book = host ? std::move(*host->notebook) : readNotebook(doc_.sourcePath);
+        if (!book.noticeCode.empty()) setPhase3Notice(doc_, std::move(book.noticeCode));
+        else markdown_.load(notebookMarkdown(std::move(book), doc_.zh), doc_.truncated);
+        break;
+    }
+    case PreviewKind::Graphviz: {
+        auto graph = host ? stagedGraph(doc_.textBody, doc_.truncated) : readGraphviz(doc_.sourcePath);
+        if (graph.status == GraphvizStatus::InvalidText) setPhase3Notice(doc_, L"invalid-text");
+        else {
+            graphLabel_ = graphSummary(graph, doc_.zh);
+            doc_.lineNumbers = true;
+            doc_.textBody = std::move(graph.source);
+        }
+        break;
+    }
+    case PreviewKind::Folder: case PreviewKind::Archive:
+        if (host) table_.loadOverview(doc_, hostOverview(std::move(*host->overview)));
+        break;
+    default: break;
+    }
+}
+
+void PreviewWindow::selectCatalog(size_t index) {
+    if (doc_.kind == PreviewKind::Sqlite && hostPath_.empty()) {
+        auto data = readSqlitePreview(doc_.sourcePath, index);
+        if (!data.noticeCode.empty()) setPhase3Notice(doc_, std::move(data.noticeCode));
+        else table_.loadSqlite(doc_, std::move(data), index, true);
+    } else if (!sheets_.empty()) table_.loadSheet(doc_, sheets_, index);
+    redraw();
+}
+
+void PreviewWindow::syncTheme() {
+    const bool dark = isSystemDarkTheme();
+    if (window_ && (!appearanceSet_ || dark != dark_)) {
+        D2DContext::setWindowAppearance(window_, dark, fullscreen_);
+        appearanceSet_ = true;
+    }
+    dark_ = dark;
+    reducedMotion_ = isSystemReducedMotion();
+    palette_ = dark_ ? darkPalette() : lightPalette();
+    if (searchBox_) InvalidateRect(searchBox_, nullptr, TRUE);
+    redraw();
+}
+
+void PreviewWindow::showSearch() {
+    if (!searchBox_) {
+        const HWND edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
+                                          0, 0, 0, 0, window_, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!edit) return;
+        if (!SetWindowSubclass(edit, searchProcedure, 1, reinterpret_cast<DWORD_PTR>(this))) {
+            DestroyWindow(edit);
+            return;
+        }
+        searchBox_ = edit;
+        SendMessageW(edit, EM_LIMITTEXT, 256, 0);
+        SendMessageW(edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+        SendMessageW(edit, EM_SETCUEBANNER, TRUE,
+                     reinterpret_cast<LPARAM>(doc_.zh ? L"在当前页查找" : L"Find on this page"));
+        arrange();
+        ShowWindow(edit, SW_SHOWNOACTIVATE);
+    }
+    focus_ = Action::None;
+    SetFocus(searchBox_);
+    SendMessageW(searchBox_, EM_SETSEL, 0, -1);
+    redraw();
+}
+
+void PreviewWindow::closeSearch(bool restoreFocus) noexcept {
+    if (!searchBox_) return;
+    const auto edit = std::exchange(searchBox_, nullptr);
+    if (restoreFocus && GetFocus() == edit) SetFocus(window_);
+    DestroyWindow(edit);
+    text_.clearSearch();
+    redraw();
+}
+
+void PreviewWindow::arrangeSearch(float width) {
+    constexpr float top = TopOverlay::height + 5.0f;
+    const float right = width - 10;
+    const float left = std::max(10.0f, right - 302);
+    searchBounds_ = {left, top, right, top + 31};
+    searchCountBounds_ = {right - 82, top + 1, right - 4, top + 30};
+    const auto font = gfx_.font(UiFont::Normal);
+    if (reinterpret_cast<HFONT>(SendMessageW(searchBox_, WM_GETFONT, 0, 0)) != font)
+        SendMessageW(searchBox_, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    const auto desired = gfx_.pixels({left + 9, top + 7, right - 85, top + 26});
+    RECT now{};
+    GetWindowRect(searchBox_, &now);
+    MapWindowPoints(HWND_DESKTOP, window_, reinterpret_cast<POINT*>(&now), 2);
+    if (!EqualRect(&now, &desired))
+        SetWindowPos(searchBox_, nullptr, desired.left, desired.top, desired.right - desired.left,
+                     desired.bottom - desired.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void PreviewWindow::updateSearch() {
+    wchar_t term[257]{};
+    const int count = GetWindowTextW(searchBox_, term, ARRAYSIZE(term));
+    text_.search(doc_, std::wstring_view(term, static_cast<size_t>(count)));
+    redraw();
+}
+
+void PreviewWindow::stepSearch(int direction) {
+    text_.stepSearch(direction);
+    redraw();
+}
+
+LRESULT CALLBACK PreviewWindow::searchProcedure(HWND window, UINT msg, WPARAM wp, LPARAM lp,
+                                                UINT_PTR id, DWORD_PTR data) try {
+    auto& self = *reinterpret_cast<PreviewWindow*>(data);
+    if (msg == WM_KEYDOWN) {
+        if ((!down(VK_CONTROL) && (wp == VK_ESCAPE || wp == VK_RETURN || wp == VK_F3)) ||
+            (down(VK_CONTROL) && (wp == 'F' || wp == 'S'))) {
+            if (self.key(wp, lp, false)) return 0;
+        }
+    } else if (msg == WM_CHAR && (wp == VK_RETURN || wp == VK_ESCAPE || wp == 6 || wp == 19)) {
+        self.suppressReturn_ = false;
+        return 0;
+    } else if (msg == WM_SYSKEYDOWN && wp == VK_RETURN && self.key(wp, lp, true)) {
+        return 0;
+    } else if (msg == WM_SYSCHAR && wp == VK_RETURN) {
+        return 0;
+    } else if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+        self.redraw();
+    } else if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(window, searchProcedure, id);
+    }
+    return DefSubclassProc(window, msg, wp, lp);
+} catch (...) {
+    return 0;
+}
+
+void PreviewWindow::redraw() noexcept {
+    frameDirty_ = true;
+    if (window_ && opened_ && !opening_) InvalidateRect(window_, nullptr, FALSE);
+}
+
+void PreviewWindow::arrange() {
+    if (!gfx_.ready()) return;
+    const auto size = gfx_.size();
+    viewport_ = {0, 0, size.width, size.height};
+    buttons_.clear();
+    overlayShown_ = overlay_.visible(size.height, pointer_, pointerInside_, overlay_.isAction(focus_));
+    if (overlayShown_) overlay_.arrange(buttons_, size.width, doc_, fullscreen_, markdownSource_,
+        usesMarkdown() && markdown_.hasOutline(), markdown_.outline(), svgSource_);
+    arrangeSourceNotice();
+    auto body = viewport_;
+    if (sourceNotice_ != SourceNotice::None) body.bottom = sourceNoticeBounds_.top;
+    imageBounds_ = body;
+    if (usesText()) {
+        auto content = body;
+        if (searchBox_) {
+            arrangeSearch(size.width);
+            content.top = searchBounds_.bottom + 3;
+        }
+        graphBounds_ = {};
+        if (!graphLabel_.empty()) {
+            const float top = std::max(content.top, TopOverlay::height);
+            graphBounds_ = {0, top, size.width, top + 32};
+            content.top = graphBounds_.bottom;
+        }
+        text_.arrange(gfx_, buttons_, doc_, content);
+    }
+    else if (usesMarkdown()) markdown_.arrange(gfx_, body);
+    else if (usesTable()) table_.arrange(body);
+    else if (doc_.kind == PreviewKind::Pdf) pdf_.arrange(buttons_, doc_, body);
+    else if (usesMedia()) media_.arrange(gfx_, buttons_, doc_, body);
+    else if (doc_.kind != PreviewKind::Image) status_.arrange(buttons_, body, doc_);
+    if (focus_ != Action::None) {
+        const auto* item = buttons_.find(focus_);
+        if (!item || !item->enabled) focus_ = Action::None;
+    }
+    const Action next = pointerInside_ ? buttons_.hit(pointer_) : Action::None;
+    if (next != hover_) {
+        hover_ = next;
+        tipShown_ = false;
+        KillTimer(window_, tipTimer);
+        if (hover_ != Action::None && overlay_.isAction(hover_)) SetTimer(window_, tipTimer, 500, nullptr);
+    }
+}
+
+bool PreviewWindow::renderFrame() {
+    if (!gfx_.ready()) return false;
+    if (doc_.kind != PreviewKind::Image || svgSource_) gfx_.clear(palette_.background);
+    if (usesText()) {
+        text_.draw(gfx_, palette_, doc_, GetFocus() == window_ && focus_ == Action::None);
+        if (!graphLabel_.empty()) {
+            gfx_.fill(graphBounds_, palette_.codePanel);
+            auto label = graphBounds_;
+            label.left += 12;
+            label.right -= 8;
+            drawLabel(gfx_, UiFont::Title, graphLabel_, label, palette_.foreground);
+        }
+    }
+    else if (doc_.kind == PreviewKind::Image)
+        image_.draw(gfx_, palette_, imageBounds_);
+    else if (usesMarkdown())
+        markdown_.draw(gfx_, palette_, doc_);
+    else if (usesTable())
+        table_.draw(gfx_, palette_, doc_);
+    else if (doc_.kind == PreviewKind::Pdf)
+        pdf_.draw(gfx_, palette_, doc_);
+    else if (usesMedia())
+        media_.draw(gfx_, palette_, doc_);
+    else
+        status_.draw(gfx_, palette_, doc_, sizeLabel_);
+    if (overlayShown_)
+        overlay_.draw(gfx_, palette_, viewport_.right, doc_, sizeLabel_);
+    if (sourceNotice_ != SourceNotice::None) {
+        gfx_.fill(sourceNoticeBounds_, palette_.warningSurface);
+        const auto& r = sourceNoticeBounds_;
+        gfx_.fill({r.left, r.top, r.right, r.top + gfx_.pixelDip()}, palette_.warningBorder);
+        const auto* label = sourceNotice_ == SourceNotice::Unavailable
+            ? (doc_.zh ? L"源文件不可用，已保留当前预览" : L"Source unavailable · Showing last preview")
+            : confirmReload_ ? (doc_.zh ? L"重新加载将丢弃草稿" : L"Reloading discards the draft")
+            : keepDraft_ ? (doc_.zh ? L"已保留草稿，自动保存已暂停" : L"Draft kept · Autosave paused")
+            : (doc_.zh ? L"磁盘上的文件已更改" : L"File changed on disk");
+        drawLabel(gfx_, UiFont::Title, label, sourceNoticeLabel_, palette_.warningFg);
+    }
+    const bool keyFocused = GetFocus() == window_;
+    buttons_.draw(gfx_, palette_, hover_, pressed_, keyFocused ? focus_ : Action::None);
+    if (overlayShown_) {
+        const Action hint = keyFocused && overlay_.isAction(focus_) ? focus_ : tipShown_ ? hover_ : Action::None;
+        if (overlay_.isAction(hint)) {
+            if (const auto* button = buttons_.find(hint))
+                overlay_.drawTip(gfx_, palette_, viewport_.right, *button);
+        }
+    }
+    if (searchBox_) {
+        const auto count = std::to_wstring(text_.matchPosition()) + L" / " + std::to_wstring(text_.matchCount());
+        const auto& edge = GetFocus() == searchBox_ ? palette_.ring : palette_.border;
+        gfx_.rounded(searchBounds_, 6, &palette_.noticeSurface, &edge);
+        drawLabel(gfx_, UiFont::Meta, count, searchCountBounds_, palette_.secondaryForeground, true);
+    }
+    if (!zoomLabel_.empty()) {
+        const float x = viewport_.right - 72;
+        const float top = searchBox_ ? searchBounds_.bottom + 6 : 52.0f;
+        const D2D1_RECT_F bubble{x - 4, top, x + 60, top + 28};
+        gfx_.rounded(bubble, 5, &palette_.noticeSurface, &palette_.border);
+        drawLabel(gfx_, UiFont::Normal, zoomLabel_, bubble, palette_.foreground, true);
+    }
+    frameDirty_ = false;
+    return true;
+}
+
+void PreviewWindow::toggleFullscreen() {
+    if (!opened_) return;
+    if (!fullscreen_) {
+        GetWindowRect(window_, &normalBounds_);
+        const auto area = PreviewLayout::fullscreenBounds(window_);
+        fullscreen_ = true;
+        SetWindowLongPtrW(window_, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN);
+        SetWindowPos(window_, HWND_TOP, area.left, area.top, area.right - area.left, area.bottom - area.top,
+                     SWP_FRAMECHANGED | SWP_NOACTIVATE);
+    } else {
+        fullscreen_ = false;
+        SetWindowLongPtrW(window_, GWL_STYLE, style_ | WS_VISIBLE);
+        SetWindowPos(window_, HWND_TOP, normalBounds_.left, normalBounds_.top,
+                     normalBounds_.right - normalBounds_.left, normalBounds_.bottom - normalBounds_.top,
+                     SWP_FRAMECHANGED | SWP_NOACTIVATE);
+    }
+    D2DContext::setWindowAppearance(window_, dark_, fullscreen_);
+    redraw();
+}
+
+void PreviewWindow::navigate(int direction) {
+    if (!opened_ || !hostPath_.empty() || doc_.sourcePath.empty() || draftVeto()) return;
+    if (selection_.paths.size() > 1 && selection_.focusedIndex >= 0) {
+        const auto index = static_cast<size_t>(selection_.focusedIndex);
+        const size_t count = selection_.paths.size();
+        const auto path = selection_.paths[(index + (direction < 0 ? count - 1 : 1)) % count];
+        showDocument(path, requestedReadOnly_, window_, selection_);
+    } else {
+        std::wstring next;
+        if (findDirectoryNeighbor(doc_.sourcePath, direction, next))
+            showDocument(next, requestedReadOnly_, window_);
+    }
+}
+
+void PreviewWindow::page(TextChunkAction direction) {
+    if (!usesText() || !doc_.textPaging || draftVeto()) return;
+    bool loaded;
+    {
+        const TextKindScope source(doc_);
+        loaded = loadTextChunk(doc_, direction);
+    }
+    if (loaded) {
+        if (markdownSource_) markdownStale_ = true;
+        text_.load(doc_);
+        if (searchBox_) updateSearch();
+        redraw();
+    } else {
+        const auto title = doc_.zh ? L"无法加载这一页" : L"Could not load this page";
+        MessageBoxW(window_, title, L"FlashPeek", MB_OK | MB_ICONWARNING);
+    }
+}
+
+void PreviewWindow::shellAction(bool locate) {
+    if (locate ? !doc_.locatable : !doc_.openable) return;
+    if (!locate && draftVeto()) return;
+    if (!hostPath_.empty()) {
+        hideWindow(true, locate && !hostLegacyLocate_ ? HostMarker::Locate : HostMarker::Open);
+        return;
+    }
+    const HRESULT apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(apartment) && apartment != RPC_E_CHANGED_MODE) return;
+    struct ApartmentScope {
+        bool initialized;
+        ~ApartmentScope() { if (initialized) CoUninitialize(); }
+    } scope{SUCCEEDED(apartment)};
+    if (!locate) {
+        ShellExecuteW(window_, L"open", doc_.sourcePath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else {
+        PIDLIST_ABSOLUTE item = nullptr;
+        if (SUCCEEDED(SHParseDisplayName(doc_.sourcePath.c_str(), nullptr, &item, 0, nullptr))) {
+            SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
+            CoTaskMemFree(item);
+        }
+    }
+}
+
+void PreviewWindow::action(Action command) {
+    switch (command) {
+    case Action::Previous: navigate(-1); break;
+    case Action::Next: navigate(1); break;
+    case Action::Pin: overlay_.togglePin(); break;
+    case Action::Open: case Action::StatusOpen: shellAction(false); break;
+    case Action::Locate: case Action::StatusLocate: shellAction(true); break;
+    case Action::Fullscreen: toggleFullscreen(); break;
+    case Action::Close: hideWindow(); break;
+    case Action::Outline: markdown_.toggleOutline(); break;
+    case Action::MarkdownMode: toggleMarkdown(); break;
+    case Action::SvgMode: toggleSvg(); break;
+    case Action::CopyDraft:
+        if (!text_.copyDraft(window_)) MessageBeep(MB_ICONWARNING);
+        break;
+    case Action::KeepDraft:
+        keepDraft_ = true;
+        confirmReload_ = false;
+        break;
+    case Action::ReloadSource:
+        if (text_.dirty() && !confirmReload_) confirmReload_ = true;
+        else reloadSource(text_.dirty());
+        break;
+    case Action::RetrySource:
+        if (text_.dirty()) checkSource();
+        else reloadSource(false);
+        break;
+    case Action::PdfPrev: turnPdf(-1); break;
+    case Action::PdfNext: turnPdf(1); break;
+    case Action::MediaPlay:
+        if (media_.toggle(window_, doc_)) SetTimer(window_, mediaTimer, 150, nullptr);
+        else KillTimer(window_, mediaTimer);
+        break;
+    case Action::MediaMute: media_.mute(); break;
+    case Action::MediaVolumeDown: media_.volume(-1); break;
+    case Action::MediaVolumeUp: media_.volume(1); break;
+    case Action::Edit: text_.toggleEdit(doc_); focus_ = Action::None; break;
+    case Action::Save: {
+        KillTimer(window_, saveTimer);
+        if (sourceNotice_ != SourceNotice::None) break;
+        const uint64_t oldSize = doc_.fileSize;
+        const bool wasDirty = text_.dirty();
+        {
+            const TextKindScope source(doc_);
+            text_.save(doc_);
+        }
+        if (text_.saveConflict()) {
+            sourceNotice_ = probeSource(doc_.sourcePath).valid ? SourceNotice::Changed : SourceNotice::Unavailable;
+            confirmReload_ = false;
+        }
+        if (markdownSource_ && wasDirty && !text_.dirty()) markdownStale_ = true;
+        if (doc_.fileSize != oldSize) sizeLabel_ = humanSize(doc_.fileSize, doc_.zh);
+        break;
+    }
+    case Action::Discard:
+        KillTimer(window_, saveTimer);
+        if (MessageBoxW(window_, doc_.zh ? L"放弃所有未保存的修改？" : L"Discard all unsaved changes?",
+                        L"FlashPeek", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES) {
+            text_.discard(doc_);
+            if (searchBox_) text_.refreshSearch(doc_);
+            if (sourceNotice_ != SourceNotice::None) reloadSource(false);
+        } else if (sourceNotice_ == SourceNotice::None && text_.canAutosave(doc_)) SetTimer(window_, saveTimer, 450, nullptr);
+        break;
+    case Action::Head: page(TextChunkAction::Head); break;
+    case Action::PrevPage: page(TextChunkAction::Prev); break;
+    case Action::NextPage: page(TextChunkAction::Next); break;
+    case Action::Tail: page(TextChunkAction::Tail); break;
+    case Action::None: break;
+    }
+    redraw();
+}
+
+void PreviewWindow::scroll(float dip) {
+    if (!usesText()) return;
+    if (text_.scroll(dip, !reducedMotion_)) {
+        if (!reducedMotion_) SetTimer(window_, scrollTimer, 15, nullptr);
+        else redraw();
+    }
+}
+
+void PreviewWindow::edited() {
+    if (searchBox_) text_.refreshSearch(doc_);
+    KillTimer(window_, saveTimer);
+    confirmReload_ = false;
+    if (sourceNotice_ == SourceNotice::None && text_.canAutosave(doc_)) SetTimer(window_, saveTimer, 450, nullptr);
+    redraw();
+}
+
+void PreviewWindow::setPointer(LPARAM info, bool nonClient) {
+    POINT point{GET_X_LPARAM(info), GET_Y_LPARAM(info)};
+    if (nonClient) ScreenToClient(window_, &point);
+    const float scale = 96.0f / static_cast<float>(dpi_);
+    previous_ = pointer_;
+    pointer_ = {static_cast<float>(point.x) * scale, static_cast<float>(point.y) * scale};
+    RECT client{};
+    pointerInside_ = GetClientRect(window_, &client) && PtInRect(&client, point);
+    TRACKMOUSEEVENT track{sizeof(track), static_cast<DWORD>(TME_LEAVE | (nonClient ? TME_NONCLIENT : 0)),
+                          window_, 0};
+    TrackMouseEvent(&track);
+}
+
+void PreviewWindow::buttonFocus(Action focus) {
+    focus_ = focus;
+    tipShown_ = false;
+    redraw();
+}
+
+bool PreviewWindow::key(WPARAM keyCode, LPARAM detail, bool system) {
+    if (!opened_ || opening_) return false;
+    const bool ctrl = down(VK_CONTROL), shift = down(VK_SHIFT), alt = down(VK_MENU);
+    if (system && alt && keyCode == VK_RETURN) {
+        if (!repeated(detail)) toggleFullscreen();
+        return true;
+    }
+    if (system && alt && (keyCode == VK_LEFT || keyCode == VK_RIGHT)) {
+        if (!repeated(detail)) navigate(keyCode == VK_LEFT ? -1 : 1);
+        return true;
+    }
+    if (system || alt) return false;
+    if (ctrl && keyCode == 'E' && doc_.kind == PreviewKind::Image && doc_.extension == L"svg") {
+        if (!repeated(detail)) toggleSvg();
+        return true;
+    }
+    if (ctrl && keyCode == 'E' && doc_.kind == PreviewKind::Markdown) {
+        if (!repeated(detail)) toggleMarkdown();
+        return true;
+    }
+    if (ctrl && keyCode == 'F' && (usesText() || doc_.kind == PreviewKind::Markdown ||
+        (doc_.kind == PreviewKind::Image && doc_.extension == L"svg"))) {
+        if (!repeated(detail)) {
+            if (!usesText()) { if (doc_.kind == PreviewKind::Image) toggleSvg(); else toggleMarkdown(); }
+            showSearch();
+        }
+        return true;
+    }
+    if (searchBox_ && !ctrl) {
+        if (keyCode == VK_ESCAPE) {
+            if (!repeated(detail)) closeSearch();
+            return true;
+        }
+        if (keyCode == VK_F3 || keyCode == VK_RETURN) {
+            stepSearch(shift ? -1 : 1);
+            if (keyCode == VK_RETURN) suppressReturn_ = true;
+            return true;
+        }
+    }
+    if (keyCode == VK_SPACE && usesMedia() && !ctrl && !shift) {
+        if (!repeated(detail)) action(Action::MediaPlay);
+        return true;
+    }
+    if (!folderTrail_.empty() && !ctrl && !shift &&
+        (keyCode == VK_ESCAPE || (!text_.editing() && (keyCode == VK_BACK || keyCode == VK_SPACE)))) {
+        if (!repeated(detail)) backToFolder();
+        return true;
+    }
+    if (keyCode == VK_ESCAPE || (keyCode == VK_SPACE && !text_.editing() && !ctrl && !shift)) {
+        if (!repeated(detail)) hideWindow();
+        return true;
+    }
+    if (keyCode == VK_TAB && !ctrl) {
+        if (!overlayShown_) {
+            focus_ = Action::Pin;
+            arrange();
+            focus_ = Action::None;
+        }
+        buttonFocus(buttons_.step(focus_, shift));
+        return true;
+    }
+    if (keyCode == VK_RETURN && focus_ != Action::None && !ctrl) {
+        if (!repeated(detail)) action(focus_);
+        suppressReturn_ = true;
+        return true;
+    }
+    if (!ctrl && keyCode == VK_RETURN && doc_.kind == PreviewKind::Folder) {
+        if (!repeated(detail)) openTableChild();
+        return true;
+    }
+    if (ctrl) {
+        if (keyCode == VK_ADD || keyCode == VK_OEM_PLUS || keyCode == VK_SUBTRACT ||
+            keyCode == VK_OEM_MINUS || keyCode == '0' || keyCode == VK_NUMPAD0) {
+            const int direction = (keyCode == '0' || keyCode == VK_NUMPAD0) ? 0 :
+                (keyCode == VK_ADD || keyCode == VK_OEM_PLUS) ? 1 : -1;
+            float zoom;
+            if (usesText()) { text_.zoom(direction); zoom = text_.scale(); }
+            else if (doc_.kind == PreviewKind::Image) { image_.zoom(direction); zoom = image_.scale(); }
+            else if (usesMarkdown()) { markdown_.zoom(direction); zoom = markdown_.scale(); }
+            else if (auto* view = raster()) { view->zoom(direction); zoom = view->scale(); }
+            else return true;
+            zoomLabel_ = std::to_wstring(static_cast<int>(std::lround(zoom * 100.0f))) + L"%";
+            SetTimer(window_, zoomTimer, 900, nullptr);
+            redraw();
+            return true;
+        }
+        if (usesText()) {
+            switch (keyCode) {
+            case 'S': action(Action::Save); return true;
+            case 'C': text_.copy(window_, doc_); return true;
+            case 'A': buttonFocus(Action::None); text_.selectAll(doc_); redraw(); return true;
+            case 'X':
+                if (text_.editing()) {
+                    if (text_.hasSelection() && text_.copy(window_, doc_) && text_.erase(doc_, false)) edited();
+                    return true;
+                }
+                break;
+            case 'V':
+                if (text_.editing() && text_.paste(window_, doc_)) edited();
+                return text_.editing();
+            default: break;
+            }
+        }
+    }
+    if (doc_.kind == PreviewKind::Pdf &&
+        (keyCode == VK_LEFT || keyCode == VK_RIGHT || keyCode == VK_PRIOR || keyCode == VK_NEXT)) {
+        if (!repeated(detail)) turnPdf(keyCode == VK_LEFT || keyCode == VK_PRIOR ? -1 : 1);
+        return true;
+    }
+    if (usesTable() && !ctrl && !shift && (keyCode == VK_UP || keyCode == VK_DOWN)) {
+        if (const auto index = table_.railStep(keyCode == VK_UP ? -1 : 1)) {
+            selectCatalog(*index);
+            buttonFocus(Action::None);
+            return true;
+        }
+    }
+    if (usesTable() && table_.key(keyCode)) { buttonFocus(Action::None); return true; }
+    if (usesMarkdown()) {
+        switch (keyCode) {
+        case VK_UP: markdown_.scroll(-42); redraw(); return true;
+        case VK_DOWN: markdown_.scroll(42); redraw(); return true;
+        case VK_PRIOR: markdown_.scroll(-markdown_.page() * .9f); redraw(); return true;
+        case VK_NEXT: markdown_.scroll(markdown_.page() * .9f); redraw(); return true;
+        case VK_HOME: case VK_END: markdown_.scrollTo(keyCode == VK_END); redraw(); return true;
+        default: break;
+        }
+    }
+    if (text_.editing()) {
+        if (keyCode == VK_BACK || keyCode == VK_DELETE) {
+            buttonFocus(Action::None);
+            if (text_.erase(doc_, keyCode == VK_BACK)) edited();
+            return true;
+        }
+        if (gfx_.ready() && text_.moveCaret(gfx_, doc_, keyCode, shift, ctrl)) {
+            buttonFocus(Action::None);
+            return true;
+        }
+    } else if (keyCode == VK_LEFT || keyCode == VK_RIGHT) {
+        if (!repeated(detail)) navigate(keyCode == VK_LEFT ? -1 : 1);
+        return true;
+    } else if (usesText()) {
+        switch (keyCode) {
+        case VK_UP: scroll(-text_.lineHeight() * 2.0f); return true;
+        case VK_DOWN: scroll(text_.lineHeight() * 2.0f); return true;
+        case VK_PRIOR: scroll(-text_.page() * 0.9f); return true;
+        case VK_NEXT: scroll(text_.page() * 0.9f); return true;
+        case VK_HOME: case VK_END: text_.scrollTo(keyCode == VK_END); redraw(); return true;
+        default: break;
+        }
+    }
+    return false;
+}
+
+bool PreviewWindow::character(wchar_t c, LPARAM detail) {
+    const bool suppressed = suppressReturn_ && c == L'\r';
+    suppressReturn_ = false;
+    if (suppressed) return true;
+    if (!opened_ || !text_.editing()) return false;
+    if (c == L'\r' && focus_ != Action::None) return true;
+    if (down(VK_CONTROL) && !down(VK_MENU)) return true;
+    if (c == L'\r') c = L'\n';
+    if (c < L' ' && c != L'\n') return true;
+    if (c >= 0xd800 && c <= 0xdbff) { pendingSurrogate_ = c; return true; }
+    const bool low = c >= 0xdc00 && c <= 0xdfff;
+    if (low && !pendingSurrogate_) return true;
+    const wchar_t pair[2]{pendingSurrogate_, c};
+    const std::wstring_view input = low ? std::wstring_view(pair, 2) : std::wstring_view(&c, 1);
+    pendingSurrogate_ = 0;
+    if (focus_ != Action::None) buttonFocus(Action::None);
+    if (text_.insert(doc_, input)) {
+        for (UINT repeats = LOWORD(detail); repeats > 1; --repeats)
+            if (!text_.insert(doc_, input)) break;
+        edited();
+    }
+    return true;
+}
+
+LRESULT CALLBACK PreviewWindow::procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) try {
+    if (msg == WM_NCCREATE) {
+        const auto self = static_cast<PreviewWindow*>(reinterpret_cast<const CREATESTRUCTW*>(lp)->lpCreateParams);
+        self->window_ = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+    }
+    const auto self = reinterpret_cast<PreviewWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
+    if (msg == WM_NCDESTROY) {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        self->window_ = nullptr;
+        self->appearanceSet_ = false;
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    return self->message(msg, wp, lp);
+} catch (...) {
+    return 0;
+}
+
+LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_GETMINMAXINFO: {
+        auto* sizes = reinterpret_cast<MINMAXINFO*>(lp);
+        const UINT dpi = GetDpiForWindow(window_);
+        sizes->ptMinTrackSize.x = MulDiv(280, static_cast<int>(dpi ? dpi : 96), 96);
+        sizes->ptMinTrackSize.y = MulDiv(200, static_cast<int>(dpi ? dpi : 96), 96);
+        return 0;
+    }
+    case WM_NCHITTEST: {
+        if (fullscreen_) return HTCLIENT;
+        const auto hit = DefWindowProcW(window_, msg, wp, lp);
+        if (hit != HTCLIENT) return hit;
+        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(window_, &p);
+        const auto scale = 96.0f / static_cast<float>(dpi_);
+        const D2D1_POINT_2F point{static_cast<float>(p.x) * scale, static_cast<float>(p.y) * scale};
+        if (opened_ && point.y >= 0.0f && point.y < TopOverlay::height && buttons_.hit(point) == Action::None)
+            return HTCAPTION;
+        return HTCLIENT;
+    }
+    case WM_COMMAND:
+        if (searchBox_ && reinterpret_cast<HWND>(lp) == searchBox_ && HIWORD(wp) == EN_CHANGE) {
+            updateSearch();
+            return 0;
+        }
+        break;
+    case WM_CTLCOLOREDIT:
+        if (searchBox_ && reinterpret_cast<HWND>(lp) == searchBox_) {
+            const auto dc = reinterpret_cast<HDC>(wp);
+            const auto background = rgb(palette_.noticeSurface);
+            SetBkColor(dc, background);
+            SetTextColor(dc, rgb(palette_.foreground));
+            SetDCBrushColor(dc, background);
+            return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+        }
+        break;
+    case WM_ERASEBKGND: return 1;
+    case WM_PRINTCLIENT: {
+        if (opened_ && !opening_ && gfx_.ready()) {
+            if (frameDirty_) {
+                arrange();
+                renderFrame();
+            }
+            RECT client{};
+            GetClientRect(window_, &client);
+            gfx_.present(reinterpret_cast<HDC>(wp), client);
+        }
+        return 0;
+    }
+    case WM_PAINT: {
+        struct PaintDC {
+            HWND window;
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(window, &ps);
+            ~PaintDC() { EndPaint(window, &ps); }
+        } paint{window_};
+        if ((!opened_ && !opening_) || IsIconic(window_) || !paint.dc || IsRectEmpty(&paint.ps.rcPaint)) return 0;
+        if (opening_) {
+            RECT current{};
+            GetClientRect(window_, &current);
+            if (current.right != static_cast<LONG>(gfx_.width()) || current.bottom != static_cast<LONG>(gfx_.height()))
+                return 0;
+        }
+        if (!opening_ && frameDirty_) {
+            if (!gfx_.ready() && !recoverDevice()) return 0;
+            arrange();
+            if (!renderFrame()) {
+                if (!recoverDevice()) return 0;
+                arrange();
+                if (!renderFrame()) return 0;
+            }
+        }
+        if (!frameDirty_) {
+            const auto start = opening_ ? qpcNow() : 0;
+            const bool copied = gfx_.present(paint.dc, paint.ps.rcPaint);
+            if (opening_) {
+                showBlitUs_ += elapsedUs(start, qpcNow());
+                if (copied) {
+                    RECT client{};
+                    GetClientRect(window_, &client);
+                    presentedOnShow_ = presentedOnShow_ || EqualRect(&client, &paint.ps.rcPaint) != FALSE;
+                }
+            }
+        }
+        return 0;
+    }
+    case WM_SIZE:
+        if (opened_ && !opening_ && wp != SIZE_MINIMIZED && gfx_.ready()) {
+            RECT size{};
+            GetClientRect(window_, &size);
+            if (FAILED(gfx_.resize(static_cast<UINT>(size.right), static_cast<UINT>(size.bottom), dpi_)))
+                recoverDevice();
+            redraw();
+        }
+        return 0;
+    case WM_DPICHANGED: {
+        dpi_ = HIWORD(wp);
+        if (!opening_) {
+            const auto* r = reinterpret_cast<const RECT*>(lp);
+            SetWindowPos(window_, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
+                         SWP_NOACTIVATE | SWP_NOZORDER);
+            if (opened_ && gfx_.ready()) {
+                RECT size{};
+                GetClientRect(window_, &size);
+                if (FAILED(gfx_.resize(static_cast<UINT>(size.right), static_cast<UINT>(size.bottom), dpi_)))
+                    recoverDevice();
+                redraw();
+            }
+        }
+        return 0;
+    }
+    case WM_SETTINGCHANGE: case WM_THEMECHANGED: syncTheme(); return 0;
+    case WM_CLOSE: hideWindow(); return 0;
+    case closePreviewMessage: return hideWindow() ? 1 : 0;
+    case WM_COPYDATA: {
+        const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+        if (data && (data->dwData == dismissHostData || data->dwData == dismissHostData + 1) &&
+            data->lpData && data->cbData % sizeof(wchar_t) == 0 && opened_ && hostReady_) {
+            const auto n = static_cast<int>(data->cbData / sizeof(wchar_t));
+            if (n == static_cast<int>(hostPath_.size()) &&
+                CompareStringOrdinal(static_cast<const wchar_t*>(data->lpData), n, hostPath_.data(), n, TRUE) == CSTR_EQUAL) {
+                if (data->dwData != dismissHostData || !text_.editing()) {
+                    if (searchBox_ && data->dwData == dismissHostData + 1) closeSearch();
+                    else hideWindow();
+                }
+                return 1;
+            }
+        }
+        return 0;
+    }
+    case WM_SETFOCUS: case WM_KILLFOCUS:
+        if (text_.editing() || focus_ != Action::None) redraw();
+        return 0;
+    case WM_SYSKEYDOWN: case WM_KEYDOWN:
+        if (key(wp, lp, msg == WM_SYSKEYDOWN)) return 0;
+        break;
+    case WM_SYSCHAR:
+        if (wp == VK_RETURN) return 0;
+        break;
+    case WM_CHAR:
+        if (wp == 6 && searchBox_) return 0;
+        if (character(static_cast<wchar_t>(wp), lp) || wp == VK_ESCAPE || wp == VK_TAB ||
+            wp == VK_RETURN || wp == VK_SPACE) return 0;
+        break;
+    case WM_UNICHAR:
+        if (wp == UNICODE_NOCHAR) return TRUE;
+        if (wp <= 0xffffu) character(static_cast<wchar_t>(wp), lp);
+        else if (wp <= 0x10ffffu) {
+            const auto code = wp - 0x10000u;
+            character(static_cast<wchar_t>(0xd800u + (code >> 10)), lp);
+            character(static_cast<wchar_t>(0xdc00u + (code & 0x3ffu)), lp);
+        }
+        return 0;
+    case WM_PASTE:
+        if (text_.paste(window_, doc_)) edited();
+        return 0;
+    case WM_COPY:
+        if (usesText()) text_.copy(window_, doc_);
+        return 0;
+    case WM_MOUSEMOVE: case WM_NCMOUSEMOVE: {
+        setPointer(lp, msg == WM_NCMOUSEMOVE);
+        if (drag_ == Drag::Image) image_.pan(pointer_.x - previous_.x, pointer_.y - previous_.y);
+        if (drag_ == Drag::Raster)
+            if (auto* view = raster()) view->pan(pointer_.x - previous_.x, pointer_.y - previous_.y);
+        if (drag_ == Drag::Text && gfx_.ready()) text_.pointCaret(gfx_, doc_, pointer_, true);
+        const Action hit = pointerInside_ ? buttons_.hit(pointer_) : Action::None;
+        const bool show = overlay_.visible(viewport_.bottom, pointer_, pointerInside_, overlay_.isAction(focus_));
+        if (show != overlayShown_ || hit != hover_ || drag_ != Drag::None) redraw();
+        if (msg == WM_MOUSEMOVE) return 0;
+        break;
+    }
+    case WM_MOUSELEAVE: case WM_NCMOUSELEAVE: {
+        POINT p{};
+        if (GetCursorPos(&p) && ScreenToClient(window_, &p)) {
+            const float scale = 96.0f / static_cast<float>(dpi_);
+            pointer_ = {static_cast<float>(p.x) * scale, static_cast<float>(p.y) * scale};
+            pointerInside_ = contains(viewport_, pointer_);
+        } else pointerInside_ = false;
+        redraw();
+        return 0;
+    }
+    case WM_LBUTTONDBLCLK:
+        if (opened_ && doc_.kind == PreviewKind::Folder) {
+            setPointer(lp, false);
+            if (buttons_.hit(pointer_) == Action::None && table_.select(pointer_)) {
+                openTableChild();
+                return 0;
+            }
+        }
+        [[fallthrough]];
+    case WM_LBUTTONDOWN:
+        if (opened_ && gfx_.ready()) {
+            SetFocus(window_);
+            setPointer(lp, false);
+            arrange();
+            if (const Action hit = buttons_.hit(pointer_); hit != Action::None) {
+                pressed_ = hit;
+                drag_ = Drag::Button;
+            } else if (usesText() && text_.hitText(pointer_)) {
+                buttonFocus(Action::None);
+                text_.pointCaret(gfx_, doc_, pointer_, down(VK_SHIFT));
+                drag_ = Drag::Text;
+            } else if (doc_.kind == PreviewKind::Image && !svgSource_ && image_.canPan()) {
+                buttonFocus(Action::None);
+                drag_ = Drag::Image;
+            } else if (usesMarkdown() && markdown_.click(pointer_)) {
+                buttonFocus(Action::None);
+            } else if (usesTable()) {
+                if (const auto index = table_.railHit(pointer_)) selectCatalog(*index);
+                else table_.select(pointer_);
+                buttonFocus(Action::None);
+            } else if (usesMedia() && media_.seek(pointer_)) {
+                buttonFocus(Action::None);
+            } else if (const auto* view = raster(); view && view->canPan() &&
+                       contains(doc_.kind == PreviewKind::Pdf ? pdf_.content() : media_.content(), pointer_)) {
+                buttonFocus(Action::None);
+                drag_ = Drag::Raster;
+            }
+            if (drag_ != Drag::None) SetCapture(window_);
+            redraw();
+        }
+        return 0;
+    case WM_LBUTTONUP: {
+        setPointer(lp, false);
+        const auto invoke = drag_ == Drag::Button && pressed_ == buttons_.hit(pointer_) ? pressed_ : Action::None;
+        drag_ = Drag::None;
+        pressed_ = Action::None;
+        if (GetCapture() == window_) ReleaseCapture();
+        if (invoke != Action::None) {
+            buttonFocus(Action::None);
+            action(invoke);
+        }
+        redraw();
+        return 0;
+    }
+    case WM_CAPTURECHANGED: case WM_CANCELMODE:
+        drag_ = Drag::None;
+        pressed_ = Action::None;
+        if (msg == WM_CANCELMODE && GetCapture() == window_) ReleaseCapture();
+        redraw();
+        return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            const auto* view = raster();
+            const auto cursor = hover_ != Action::None ? IDC_HAND :
+                usesText() && text_.hitText(pointer_) ? IDC_IBEAM :
+                ((doc_.kind == PreviewKind::Image && !svgSource_ && image_.canPan()) || (view && view->canPan())) ?
+                    IDC_SIZEALL : IDC_ARROW;
+            SetCursor(LoadCursorW(nullptr, cursor));
+            return TRUE;
+        }
+        break;
+    case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
+        if (usesText() && msg == WM_MOUSEWHEEL) {
+            wheelRemainder_ += GET_WHEEL_DELTA_WPARAM(wp);
+            const int ticks = wheelRemainder_ / WHEEL_DELTA;
+            wheelRemainder_ %= WHEEL_DELTA;
+            if (!ticks) return 0;
+            UINT lines = 3;
+            SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+            const float distance = lines == WHEEL_PAGESCROLL ? text_.page() * 0.9f :
+                text_.lineHeight() * static_cast<float>(lines);
+            scroll(-static_cast<float>(ticks) * distance);
+        } else if (usesTable() || usesMarkdown()) {
+            POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(window_, &point);
+            const float dip = gfx_.pixelDip();
+            const bool horizontal = msg == WM_MOUSEHWHEEL || (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0;
+            const float distance = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) *
+                (msg == WM_MOUSEHWHEEL ? .75f : -.75f);
+            if (usesTable()) {
+                if (horizontal) table_.scrollX(distance);
+                else if (!table_.railWheel({static_cast<float>(point.x) * dip, static_cast<float>(point.y) * dip}, distance))
+                    table_.scroll(distance);
+            } else markdown_.wheel({static_cast<float>(point.x) * dip, static_cast<float>(point.y) * dip},
+                                   distance, horizontal);
+            redraw();
+        }
+        return 0;
+    case WM_TIMER:
+        if (wp == saveTimer) { KillTimer(window_, saveTimer); action(Action::Save); }
+        else if (wp == scrollTimer) {
+            if (text_.tick()) redraw();
+            else KillTimer(window_, scrollTimer);
+        } else if (wp == tipTimer) {
+            KillTimer(window_, tipTimer);
+            tipShown_ = true;
+            redraw();
+        } else if (wp == zoomTimer) {
+            KillTimer(window_, zoomTimer);
+            zoomLabel_.clear();
+            redraw();
+        } else if (wp == cacheIdleTimer) {
+            const bool image = image_.expire(), pdf = pdf_.expire(), video = media_.expire();
+            if (image && pdf && video) {
+                KillTimer(window_, cacheIdleTimer);
+                if (!opened_) D2DContext::trimWorkingSet();
+            }
+        } else if (wp == sourceTimer) {
+            if (opened_ && !opening_ && !IsIconic(window_)) checkSource();
+        } else if (wp == animTimer) {
+            if (opened_ && !opening_ && !IsIconic(window_)) {
+                KillTimer(window_, animTimer);
+                if (image_.advance()) {
+                    if (!svgSource_) redraw();
+                    SetTimer(window_, animTimer, image_.animationDelay(), nullptr);
+                }
+            }
+        } else if (wp == richTimer) {
+            pollRich();
+        } else if (wp == mediaTimer) {
+            if (media_.tick()) redraw();
+            if (!media_.playerActive()) KillTimer(window_, mediaTimer);
+        } else if (wp == mediaReleaseTimer) {
+            KillTimer(window_, mediaReleaseTimer);
+            if (!media_.playerActive()) {
+                MediaRenderer::retireRuntime();
+                if (!opened_) D2DContext::trimWorkingSet();
+            }
+        }
+        return 0;
+    default: break;
+    }
+    return DefWindowProcW(window_, msg, wp, lp);
+}
+}  // namespace fp::ui

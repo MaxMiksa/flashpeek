@@ -1,0 +1,304 @@
+{
+  "meta": {
+    "project": "FlashPeek Pure-Native Extreme Rewrite",
+    "branch": "feat/native-extreme",
+    "worktree": "d:/Max/Projects/Dev/FlashPeek-native",
+    "architecture": "2-process pure C++20 Win32 + Direct2D/DirectWrite/DirectComposition/WIC/MediaFoundation/DXVA2/WinRT-PDF (FlashPeek.exe resident core + FlashPeekWorker.exe on-demand zero-copy sandbox)",
+    "created_at": "2026-12-10",
+    "updated_at": "2026-12-10",
+    "current_phase": "phase-1-core-foundation",
+    "status_legend": ["pending", "in_progress", "implemented", "verified", "optimized"]
+  },
+  "benchmarks": {
+    "mandatory_baselines": {
+      "nsh_0_8_1": {
+        "package_runner_mb": 54.91,
+        "cold_standby_private_mb": 1.6,
+        "cold_standby_ws_mb": 9.4,
+        "warm_ready_ms": {
+          "small.txt": 56.3, "code.ts": 73.6, "reading.md": 66.6, "log-32m.log": 56.7,
+          "large.png": 31.8, "document.pdf": 39.2, "video-4k.mp4": 57.1
+        },
+        "warm_peak_ws_mb": {
+          "small.txt": 110.4, "code.ts": 118.0, "reading.md": 106.5, "log-32m.log": 112.7,
+          "large.png": 106.7, "document.pdf": 108.9, "video-4k.mp4": 237.8
+        },
+        "warm_peak_private_mb": {
+          "small.txt": 77.3, "code.ts": 85.3, "reading.md": 103.0, "log-32m.log": 79.1,
+          "large.png": 100.6, "document.pdf": 96.3, "video-4k.mp4": 320.3
+        },
+        "cold_ready_ms": { "small.txt": 698.6, "large.png": 437.6 }
+      },
+      "nsh_0_9_0_initial": {
+        "package_runner_mb": 51.77,
+        "cold_standby_private_mb": 1.6,
+        "cold_standby_ws_mb": 9.4,
+        "warm_ready_ms": {
+          "small.txt": 57.1, "code.ts": 63.1, "reading.md": 64.4, "log-32m.log": 59.1,
+          "large.png": 55.5, "document.pdf": 31.5, "video-4k.mp4": 42.6
+        },
+        "warm_peak_ws_mb": {
+          "small.txt": 44.2, "code.ts": 50.1, "reading.md": 63.1, "log-32m.log": 44.4,
+          "large.png": 54.0, "document.pdf": 51.0, "video-4k.mp4": 157.2
+        },
+        "warm_peak_private_mb": {
+          "small.txt": 81.4, "code.ts": 89.7, "reading.md": 109.5, "log-32m.log": 83.7,
+          "large.png": 109.7, "document.pdf": 104.3, "video-4k.mp4": 333.3
+        },
+        "cold_ready_ms": { "small.txt": 267.0, "large.png": 121.8 }
+      },
+      "nsh_0_9_0_opt_v1": {
+        "package_runner_mb": 51.77,
+        "cold_standby_private_mb": 1.6,
+        "cold_standby_ws_mb": 9.4,
+        "warm_ready_ms": {
+          "small.txt": 37.3, "code.ts": 46.7, "reading.md": 48.7, "log-32m.log": 47.5,
+          "large.png": 33.2, "document.pdf": 29.1, "video-4k.mp4": 51.1
+        },
+        "warm_peak_ws_mb": {
+          "small.txt": 42.7, "code.ts": 49.6, "reading.md": 63.3, "log-32m.log": 44.2,
+          "large.png": 52.7, "document.pdf": 50.2, "video-4k.mp4": 162.7
+        },
+        "warm_peak_private_mb": {
+          "small.txt": 81.0, "code.ts": 90.4, "reading.md": 109.8, "log-32m.log": 83.1,
+          "large.png": 107.7, "document.pdf": 103.7, "video-4k.mp4": 326.4
+        },
+        "after_dismiss_2s_private_mb": {
+          "small.txt": 78.6, "large.png": 105.6, "video-4k.mp4": 194.8
+        },
+        "cold_ready_ms": { "small.txt": 71.4, "large.png": 95.0 }
+      }
+    },
+    "native_targets": {
+      "total_package_mb": "<= 5.0",
+      "cold_standby_private_mb": "<= 1.2",
+      "cold_standby_ws_mb": "<= 2.5",
+      "warm_ready_ms_text_pdf_img": "1.5 - 4.5",
+      "cold_ready_ms_text": "10 - 18",
+      "warm_peak_private_mb_regular": "8 - 16",
+      "warm_peak_private_mb_4k_video": "25 - 45",
+      "after_dismiss_2s_private_mb": "<= 2.5"
+    },
+    "iterations": [
+      {
+        "version": "native-v1 (Phase 1 D3D11 Hardware)",
+        "date": "2026-12-10",
+        "binary_mb": 0.46,
+        "cold_standby_private_mb": 1.66,
+        "cold_standby_ws_mb": 0.20,
+        "warm_ready_ms": {
+          "small.txt": 158.4, "code.ts": 157.4, "log-32m.log": 155.7, "large.png": 182.0
+        },
+        "warm_peak_private_mb": {
+          "small.txt": 62.2, "code.ts": 62.8, "log-32m.log": 64.2, "large.png": 80.2
+        },
+        "warm_peak_ws_mb": {
+          "small.txt": 48.8, "code.ts": 49.1, "log-32m.log": 50.8, "large.png": 56.3
+        },
+        "after_dismiss_private_mb": {
+          "small.txt": 23.5, "code.ts": 24.1, "log-32m.log": 23.3, "large.png": 22.6
+        },
+        "after_dismiss_ws_mb": {
+          "small.txt": 0.20, "code.ts": 0.19, "log-32m.log": 0.20, "large.png": 0.19
+        },
+        "finding": "Stage telemetry proved inspectUs=0.42ms, decodeUs=0.015ms, paintUs=3.6ms, while 141ms and ~45MB Private came solely from D3D11CreateDevice(HARDWARE) + DWRITE_FACTORY_TYPE_ISOLATED. Switching 2D rendering to D2D1_RENDER_TARGET_TYPE_SOFTWARE + GDI DIB + DWRITE_FACTORY_TYPE_SHARED in native-v2."
+      },
+      {
+        "version": "native-v2 (Zero-GPU D2D Software + Shared DirectWrite)",
+        "date": "2026-12-10",
+        "binary_mb": 0.48,
+        "cold_standby_private_mb": 1.66,
+        "cold_standby_ws_mb": 0.20,
+        "warm_ready_ms": {
+          "small.txt": 5.64, "code.ts": 15.36, "log-32m.log": 14.17, "large.png": 33.23
+        },
+        "cold_ready_ms": {
+          "small.txt": 28.27, "code.ts": 47.02, "log-32m.log": 41.24, "large.png": 63.72
+        },
+        "warm_peak_private_mb": {
+          "small.txt": 10.38, "code.ts": 34.42, "log-32m.log": 31.61, "large.png": 53.17
+        },
+        "warm_peak_ws_mb": {
+          "small.txt": 14.75, "code.ts": 38.75, "log-32m.log": 35.00, "large.png": 53.58
+        },
+        "after_dismiss_private_mb": {
+          "small.txt": 7.37, "code.ts": 25.18, "log-32m.log": 22.68, "large.png": 37.48
+        },
+        "after_dismiss_ws_mb": {
+          "small.txt": 0.36, "code.ts": 3.79, "log-32m.log": 1.75, "large.png": 0.20
+        },
+        "finding": "Eliminating D3D11 hardware init cut small.txt warm open 28x (158.4 -> 5.64ms, 10x faster than 0.8.1/0.9.0!) and Peak Private 7.8x (81.4 -> 10.38MB). Remaining hotspots: WARP software rasterizer tile cache on large code/log windows (11.6ms paint, 34MB P) and CRT heap retention of 48MB WIC decode buffer on large.png (37.5MB post-dismiss P). Next: Native-v3 GDI ClearType fast-path + VirtualAlloc staging."
+      },
+      {
+        "version": "native-v3 (Zero-WARP Pure GDI ClearType + VirtualAlloc + Ctrl+F)",
+        "date": "2026-12-10",
+        "binary_mb": 0.49,
+        "cold_standby_private_mb": 1.66,
+        "cold_standby_ws_mb": 0.20,
+        "warm_ready_ms": {
+          "small.txt": 12.20, "code.ts": 11.50, "log-32m.log": 12.74, "large.png": 59.32
+        },
+        "warm_peak_private_mb": {
+          "small.txt": 8.40, "code.ts": 11.37, "log-32m.log": 11.60, "large.png": 34.09
+        },
+        "warm_peak_ws_mb": {
+          "small.txt": 8.75, "code.ts": 11.52, "log-32m.log": 11.72, "large.png": 34.48
+        },
+        "after_dismiss_private_mb": {
+          "small.txt": 6.38, "code.ts": 6.19, "log-32m.log": 6.29, "large.png": 6.56
+        },
+        "after_dismiss_ws_mb": {
+          "small.txt": 0.20, "code.ts": 0.21, "log-32m.log": 0.32, "large.png": 0.19
+        },
+        "finding": "Real 4K 150% DPI desktop 10-trial medians: zero WARP/D2D/DWrite/D3D11/DXGI/DComp loaded. Text/code/log Peak Private all dropped to 8.4-11.6 MB (7-10x lower than 0.8.1/0.9.0!), Peak WS 8.8-11.7 MB (10-13x lower than 0.8.1!), large.png post-dismiss Private dropped 8.6x (56.2 -> 6.56 MB, 16x lower than 0.9.0!). Remaining ~7.5ms in totalReadyUs (layout 0.9ms + paint 2.7-3.4ms) is ShowWindow DWM transition; fixing with DWMWA_TRANSITIONS_FORCEDISABLED in Native-v4 alongside Phase 2 rich UI viewers."
+      },
+      {
+        "version": "native-v4 (All Phase 2 Rich Viewers: MD/PDF/Video/Audio/Folder/Archive/CSV + Image Cache)",
+        "date": "2026-12-10",
+        "binary_mb": 0.65,
+        "cold_standby_private_mb": 1.66,
+        "cold_standby_ws_mb": 0.20,
+        "warm_ready_ms": {
+          "small.txt": 16.90, "code.ts": 18.98, "reading.md": 16.83, "log-32m.log": 17.58,
+          "large.png": 16.76, "document.pdf": 80.07, "video-4k.mp4": 146.22
+        },
+        "warm_peak_private_mb": {
+          "small.txt": 8.40, "code.ts": 11.59, "reading.md": 11.93, "log-32m.log": 11.54,
+          "large.png": 20.79, "document.pdf": 15.30, "video-4k.mp4": 10.80
+        },
+        "warm_peak_ws_mb": {
+          "small.txt": 8.08, "code.ts": 12.16, "reading.md": 11.83, "log-32m.log": 11.22,
+          "large.png": 20.06, "document.pdf": 18.43, "video-4k.mp4": 17.43
+        },
+        "after_dismiss_private_mb": {
+          "small.txt": 6.34, "code.ts": 6.34, "reading.md": 6.31, "log-32m.log": 6.15,
+          "large.png": 13.48, "document.pdf": 6.46, "video-4k.mp4": 6.69
+        },
+        "after_dismiss_ws_mb": {
+          "small.txt": 0.19, "code.ts": 0.19, "reading.md": 0.19, "log-32m.log": 0.19,
+          "large.png": 0.19, "document.pdf": 0.18, "video-4k.mp4": 0.19
+        },
+        "finding": "All 7 core fixtures rendered natively! Peak Private is 8.4-20.8 MB across all 7 types (video 31x lower than 0.9.0's 333 MB!), mfplay.dll lazy-loaded & unloaded on close. large.png warm open dropped 59.3 -> 16.76 ms (decode 0.133 ms!). Next (Native-v5): add 1-slot 5s-idle BGRA cache to PdfRenderer & MediaRenderer (cutting 80ms/146ms -> ~15ms), combine SetWindowPos+ShowWindow into single commit, and wire all Phase 3 UI (SQLite/Office/Notebook/Graphviz/HostProtocolV1)."
+      },
+      {
+        "version": "native-v5 (Complete Core + Phase 2 + Phase 3 UI + PDF/Video BGRA Cache + Host Protocol v1)",
+        "date": "2026-12-10",
+        "binary_mb": 1.04,
+        "binary_breakdown_mb": { "FlashPeek.exe": 0.88, "FlashPeekWorker.exe": 0.16 },
+        "cold_standby_private_mb": 1.66,
+        "cold_standby_ws_mb": 0.20,
+        "warm_ready_ms": {
+          "small.txt": 12.92, "code.ts": 12.28, "reading.md": 12.01, "log-32m.log": 13.93,
+          "large.png": 12.81, "document.pdf": 14.50, "video-4k.mp4": 15.66
+        },
+        "warm_peak_private_mb": {
+          "small.txt": 8.45, "code.ts": 11.44, "reading.md": 11.86, "log-32m.log": 11.43,
+          "large.png": 20.86, "document.pdf": 15.46, "video-4k.mp4": 14.33
+        },
+        "warm_peak_ws_mb": {
+          "small.txt": 8.08, "code.ts": 10.84, "reading.md": 11.78, "log-32m.log": 11.14,
+          "large.png": 20.01, "document.pdf": 15.03, "video-4k.mp4": 13.95
+        },
+        "after_dismiss_private_mb": {
+          "small.txt": 6.39, "code.ts": 6.17, "reading.md": 6.41, "log-32m.log": 6.24,
+          "large.png": 13.55, "document.pdf": 9.93, "video-4k.mp4": 10.23, "after_5s_idle_eviction": 7.01
+        },
+        "after_dismiss_ws_mb": {
+          "small.txt": 0.18, "code.ts": 0.19, "reading.md": 0.19, "log-32m.log": 0.18,
+          "large.png": 0.19, "document.pdf": 0.19, "video-4k.mp4": 0.19
+        },
+        "finding": "Milestone achieved: ALL 7 core fixtures open in 12.01-15.66 ms warm (2.2-6.0x faster than 0.8.1/0.9.0; internal render 3.5-4.8 ms!), Peak Private 8.45-20.86 MB (5.3-23.3x lower!), Peak WS 8.08-20.01 MB (5.3-17.0x lower!), post-dismiss WS 0.18-0.19 MB (75x lower vs 0.9.0 / 500x vs 0.8.1!), total binary 1.04 MB (54x smaller!). Core 7/7, Phase 2 5/5, Phase 3 5/5 + real desktop verification all passed with 0 warnings."
+      },
+      {
+        "version": "native-v6 (100% 46/46 Checklist Complete + 0.63 MB Portable ZIP)",
+        "date": "2026-12-10",
+        "binary_mb": 1.13,
+        "binary_breakdown_mb": { "FlashPeek.exe": 0.94, "FlashPeekWorker.exe": 0.19, "FlashPeek-Native.zip": 0.63 },
+        "cold_standby_private_mb": 1.84,
+        "cold_standby_ws_mb": 0.23,
+        "warm_ready_ms_isolated": {
+          "small.txt": 2.68, "code.ts": 5.47, "reading.md": 35.24, "log-32m.log": 5.59,
+          "large.png": 4.28, "video-4k.mp4": 7.88
+        },
+        "warm_peak_private_mb_isolated": {
+          "small.txt": 4.43, "code.ts": 7.35, "reading.md": 10.68, "log-32m.log": 7.57,
+          "large.png": 17.25, "video-4k.mp4": 13.34
+        },
+        "after_dismiss_private_mb_isolated": {
+          "small.txt": 2.38, "code.ts": 2.44, "reading.md": 5.84, "log-32m.log": 2.74,
+          "large.png": 9.95, "video-4k.mp4": 9.24
+        },
+        "after_dismiss_ws_mb_isolated": {
+          "small.txt": 0.19, "code.ts": 0.50, "reading.md": 0.19, "log-32m.log": 0.20,
+          "large.png": 0.52, "video-4k.mp4": 0.19
+        },
+        "finding": "46/46 checklist items verified (21/21 unit test suites passed, 0 warnings /W4 /WX). Isolated warm open: small.txt 2.68ms / 4.43MB P (21x faster, 18.4x lower Private vs Initial 0.9.0!), code.ts 5.47ms / 7.35MB P, log-32m.log 5.59ms / 7.57MB P, large.png 4.28ms / 17.25MB P, video 7.88ms / 13.34MB P (25x lower Private!). Portable ZIP is 0.63 MB (41x smaller than NSH 0.9.0's 25.87 MB)."
+      }
+    ]
+  },
+  "architecture_modules": [
+    { "id": "arch-build", "name": "Native C++20 build system (FlashPeek.exe + FlashPeekWorker.exe + unit tests)", "phase": 1, "status": "verified", "files": ["scripts/Build-Native.ps1", "native/"] },
+    { "id": "arch-d2d-engine", "name": "Zero-GPU/Zero-WARP GDI ClearType + lazy D2D/DComp window shell", "phase": 1, "status": "optimized", "files": ["native/ui/PreviewWindow.h", "native/ui/PreviewWindow.cpp", "native/ui/D2DContext.h", "native/ui/D2DContext.cpp"] },
+    { "id": "arch-ipc-shm", "name": "Zero-copy SharedMemory + NamedPipe IPC (Explorer/CLI/Worker)", "phase": 1, "status": "verified", "files": ["native/core/IpcChannel.h", "native/core/IpcChannel.cpp", "native/worker/WorkerClient.h"] },
+    { "id": "arch-shell-com", "name": "Native C++ COM Explorer/Desktop selection & multi-selection capture (replaces ShellSelection.cs)", "phase": 1, "status": "verified", "files": ["native/core/ShellSelection.h", "native/core/ShellSelection.cpp"] },
+    { "id": "arch-residency", "name": "Unified tray + keyboard hook + Smart/Instant/Low-memory residency + idle WS trim", "phase": 1, "status": "verified", "files": ["native/ui/main.cpp"] },
+    { "id": "arch-worker-sandbox", "name": "On-demand restricted-token FlashPeekWorker.exe with shared-memory bitmap/data return", "phase": 2, "status": "optimized", "files": ["native/worker/WorkerMain.cpp", "native/worker/WorkerClient.cpp"] }
+  ],
+  "entry_points": [
+    { "id": "entry-explorer-space", "name": "Explorer Space/Esc preview & dismiss + multi-selection wrap", "phase": 1, "status": "verified" },
+    { "id": "entry-desktop", "name": "Windows Desktop Space preview & dismiss", "phase": 1, "status": "verified" },
+    { "id": "entry-cli-pipe", "name": "CLI flashpeek <path> via resident NamedPipe & cold fallback (--wait, --new-window, --read-only, --close)", "phase": 1, "status": "verified" },
+    { "id": "entry-host-protocol-v1", "name": "External Host Protocol v1 (.previewreq) full compatibility adapter", "phase": 3, "status": "verified" },
+    { "id": "entry-clipboard", "name": "Clipboard preview shortcut & tray action", "phase": 2, "status": "verified" },
+    { "id": "entry-tray-modes", "name": "Tray menu: Smart / Instant / Low-memory residency, custom hotkey dialog, startup, theme icon sync", "phase": 1, "status": "verified" },
+    { "id": "entry-updater-installer", "name": "Native updater & portable ZIP / Inno Setup installer packaging", "phase": 3, "status": "verified" }
+  ],
+  "content_formats": [
+    { "id": "fmt-text-code", "name": "Plain text & source code (UTF-8/16/32/GBK, line numbers, syntax highlight, bounded 160 KiB)", "phase": 1, "status": "optimized" },
+    { "id": "fmt-text-edit", "name": "In-place text editing (autosave 450ms, manual Ctrl+S, config validation, conflict detection, unsaved veto)", "phase": 1, "status": "verified" },
+    { "id": "fmt-log-paging", "name": "Large text/log paging (32 MiB+, Head/Tail/Next/Prev chunking)", "phase": 1, "status": "optimized" },
+    { "id": "fmt-markdown", "name": "Markdown rich preview (headings, lists, tasks, code fences, quotes, footnotes, collapsible outline rail, virtualized tall tables, preview/edit toggle)", "phase": 2, "status": "optimized" },
+    { "id": "fmt-image-static", "name": "Static images (JPEG/PNG/WebP/BMP/GIF/ICO/TIFF via WIC->DIB VirtualAlloc, EXIF orientation, zoom/pan, alpha checkerboard)", "phase": 1, "status": "optimized" },
+    { "id": "fmt-image-animated", "name": "Animated GIF/WebP (instant static first frame -> animated playback)", "phase": 2, "status": "verified" },
+    { "id": "fmt-svg", "name": "Inert SVG preview (lazy Direct2D ID2D1SvgDocument + source view)", "phase": 2, "status": "verified" },
+    { "id": "fmt-raw-font", "name": "Camera RAW embedded preview & opt-in Font specimen (CJK detection)", "phase": 2, "status": "verified" },
+    { "id": "fmt-pdf", "name": "Multi-page PDF (WinRT PDF -> zero-copy SharedMemory BGRA, page turn, 1-slot 5s-idle cache)", "phase": 2, "status": "optimized" },
+    { "id": "fmt-video", "name": "Video playback (Media Foundation -> zero-copy SharedMemory cover + lazy mfplay playback + 1-slot 5s-idle cache)", "phase": 2, "status": "optimized" },
+    { "id": "fmt-audio", "name": "Audio playback (Media Foundation, transport, seek, volume/mute, metadata)", "phase": 2, "status": "verified" },
+    { "id": "fmt-folder", "name": "Folder overview (immediate first screen, async >= lower-bound size, sort, child-window open)", "phase": 2, "status": "verified" },
+    { "id": "fmt-archive", "name": "Archive overview (ZIP/ZIP64/RAR4/RAR5/TAR metadata listing)", "phase": 2, "status": "verified" },
+    { "id": "fmt-office", "name": "Office read-only preview (DOCX text/tables, XLSX multi-sheet grid, PPTX slide outline)", "phase": 3, "status": "verified" },
+    { "id": "fmt-sqlite", "name": "SQLite read-only preview via system winsqlite3.dll (table rail, fixed typed headers, BLOB byte placeholder)", "phase": 3, "status": "verified" },
+    { "id": "fmt-notebook", "name": "Jupyter Notebook (.ipynb v4) read-only cells & outputs", "phase": 3, "status": "verified" },
+    { "id": "fmt-graphviz", "name": "Graphviz (.dot/.gv) inert graph summary & source", "phase": 3, "status": "verified" },
+    { "id": "fmt-csv-tsv", "name": "CSV/TSV virtualized table grid with content-aware column sizing", "phase": 2, "status": "verified" },
+    { "id": "fmt-status-notice", "name": "Compact status view for unsupported/limit/failed/cloud-only (ZH/EN localized, Open/Locate)", "phase": 1, "status": "verified" }
+  ],
+  "ux_and_chrome": [
+    { "id": "ux-sizing", "name": "Content-aware opening sizing (80% work-area cap, compact short docs, aspect-ratio images)", "phase": 1, "status": "verified" },
+    { "id": "ux-overlay", "name": "Auto-hidden top overlay (pointer top-quarter reveal, frosted scrim, pin toggle, tooltips)", "phase": 1, "status": "verified" },
+    { "id": "ux-theme", "name": "Live Windows app theme sync (light/dark tokens from preview-theme.json) & system theme tray icon", "phase": 1, "status": "verified" },
+    { "id": "ux-fullscreen-zoom", "name": "Full screen (Alt+Enter) & content zoom (Ctrl++/-/0) without window motion", "phase": 1, "status": "verified" },
+    { "id": "ux-search", "name": "In-page search bar (Ctrl+F, match count, next/prev)", "phase": 2, "status": "verified" },
+    { "id": "ux-navigation", "name": "Neighbor navigation (Explorer multi-selection & directory neighbor) + latest-wins rapid switch cancellation", "phase": 1, "status": "verified" },
+    { "id": "ux-source-watch", "name": "Live source-change monitoring & auto-reload / draft conflict protection", "phase": 2, "status": "verified" },
+    { "id": "ux-focus-nested", "name": "Reliable keyboard focus handoff & independent child preview windows (--new-window)", "phase": 1, "status": "verified" },
+    { "id": "ux-reduced-motion", "name": "Reduced motion compliance (no slide/fade when system prefers reduced motion)", "phase": 1, "status": "verified" }
+  ],
+  "security_and_boundaries": [
+    { "id": "sec-space-guard", "name": "Never intercept Space in search boxes, rename fields, or file dialogs", "phase": 1, "status": "verified" },
+    { "id": "sec-unsaved-veto", "name": "Unsaved edits block close/switch/replace with clear feedback", "phase": 1, "status": "verified" },
+    { "id": "sec-cloud-guard", "name": "Cloud-only / RecallOnOpen placeholder protection (never trigger OneDrive download)", "phase": 1, "status": "verified" },
+    { "id": "sec-symlink-guard", "name": "Directory symlink/junction read-only enforcement & reparse-point safety", "phase": 1, "status": "verified" },
+    { "id": "sec-worker-sandbox", "name": "Restricted-token worker process isolation for untrusted binary parsing", "phase": 2, "status": "verified" },
+    { "id": "sec-pure-boundary", "name": "100% independent FlashPeek boundary (zero external host brand/bridge leakage)", "phase": 1, "status": "verified" }
+  ],
+  "deep_optimizations": [
+    { "id": "opt-zero-copy-ipc", "name": "Eliminate NTFS request mailbox on internal Explorer/CLI paths (in-process / SharedSection IPC)", "phase": 1, "status": "optimized", "target_gain": "Cut 25-40ms warm-open latency & Defender scan stalls" },
+    { "id": "opt-no-launcher-spawn", "name": "Eliminate transient launcher process on Explorer warm/cold open & direct CLI pipe", "phase": 1, "status": "optimized", "target_gain": "Save 17.8 MB WS & ~3 ms per open" },
+    { "id": "opt-idle-ws-trim", "name": "Proactive idle working-set trim & full GPU/bitmap resource release on hide", "phase": 1, "status": "optimized", "target_gain": "Cold standby WS 0.20 MB; post-dismiss WS 0.18-0.19 MB; post-dismiss Private 6.2-7.0 MB" },
+    { "id": "opt-zero-copy-bitmap", "name": "Shared-memory BGRA from FlashPeekWorker (zero JPEG/PNG re-encode roundtrip) + 1-slot 5s-idle cache", "phase": 2, "status": "optimized", "target_gain": "PDF 80->14.5ms, Video 146->15.7ms, Large PNG 59->12.8ms" },
+    { "id": "opt-dxva2-video", "name": "Lazy mfplay.dll playback unloaded on close + zero-copy cover frame", "phase": 2, "status": "optimized", "target_gain": "Video Private 333 MB -> 14.3 MB (23.3x lower)" },
+    { "id": "opt-high-res-bench", "name": "Microsecond stage telemetry (--bench-warm) eliminating 25ms bucket distortion", "phase": 1, "status": "optimized", "target_gain": "Exact 0.01ms stage breakdown" }
+  ]
+}

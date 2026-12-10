@@ -1,0 +1,287 @@
+#include "WorkerClient.h"
+
+#include <objbase.h>
+#include <sddl.h>
+#include <array>
+#include <cstring>
+#include <memory>
+#include <type_traits>
+#include <utility>
+
+namespace fp {
+namespace {
+struct Close { void operator()(void* h) const { CloseHandle(h); } };
+struct CloseDesk { void operator()(HDESK h) const { CloseDesktop(h); } };
+struct Free { void operator()(void* p) const { LocalFree(p); } };
+using Handle = std::unique_ptr<void, Close>;
+using Local = std::unique_ptr<void, Free>;
+
+std::wstring exePath() {
+    std::wstring name(32768, L'\0');
+    const auto size = GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size()));
+    if (!size || size == name.size()) return {};
+    name.resize(size);
+    return name;
+}
+std::wstring fullPath(const std::wstring& path) {
+    const DWORD length = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+    if (!length || length > 32767) return {};
+    std::wstring name(length, L'\0');
+    const DWORD used = GetFullPathNameW(path.c_str(), length, name.data(), nullptr);
+    if (!used || used >= length) return {};
+    name.resize(used);
+    return name;
+}
+
+void appendArg(std::wstring& command, std::wstring_view arg) {
+    if (!command.empty()) command += L' ';
+    command += L'"';
+    size_t backslashes = 0;
+    for (const auto c : arg) {
+        if (c == L'\\') { ++backslashes; continue; }
+        command.append(c == L'"' ? backslashes * 2 + 1 : backslashes, L'\\');
+        command += c;
+        backslashes = 0;
+    }
+    command.append(backslashes * 2, L'\\');
+    command += L'"';
+}
+
+std::vector<BYTE> tokenInfo(HANDLE token, TOKEN_INFORMATION_CLASS info) {
+    DWORD size = 0;
+    GetTokenInformation(token, info, nullptr, 0, &size);
+    if (!size) return {};
+    std::vector<BYTE> value(size);
+    if (!GetTokenInformation(token, info, value.data(), size, &size)) return {};
+    return value;
+}
+
+Handle makeToken(HANDLE primary, PSID user) {
+    alignas(DWORD) std::array<BYTE, SECURITY_MAX_SID_SIZE> admin{}, low{};
+    DWORD size = static_cast<DWORD>(admin.size());
+    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, admin.data(), &size)) return {};
+    const auto groups = tokenInfo(primary, TokenGroups);
+    if (groups.empty()) return {};
+    const auto* groupInfo = reinterpret_cast<const TOKEN_GROUPS*>(groups.data());
+    // Limit writes to objects that explicitly allow this user or logon
+    // session. The latter is needed to initialize USER32 in the window station.
+    SID_AND_ATTRIBUTES restrictTo[2]{{user, 0}, {}};
+    DWORD count = 1;
+    for (DWORD i = 0; i < groupInfo->GroupCount; ++i) {
+        const auto& group = groupInfo->Groups[i];
+        if ((group.Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID) {
+            restrictTo[count++] = {group.Sid, 0};
+            break;
+        }
+    }
+    SID_AND_ATTRIBUTES disable{admin.data(), 0};
+    HANDLE raw = nullptr;
+    if (!CreateRestrictedToken(primary, DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
+        1, &disable, 0, nullptr, count, restrictTo, &raw)) return {};
+    Handle token(raw);
+    SID_IDENTIFIER_AUTHORITY mandatory = SECURITY_MANDATORY_LABEL_AUTHORITY;
+    if (!InitializeSid(low.data(), &mandatory, 1)) return {};
+    *GetSidSubAuthority(low.data(), 0) = SECURITY_MANDATORY_LOW_RID;
+    TOKEN_MANDATORY_LABEL label{{low.data(), SE_GROUP_INTEGRITY}};
+    if (!SetTokenInformation(token.get(), TokenIntegrityLevel, &label,
+        static_cast<DWORD>(sizeof(label)) + GetLengthSid(low.data()))) return {};
+    return token;
+}
+
+Local workerSecurity(PSID userSid) {
+    PWSTR user = nullptr;
+    if (!ConvertSidToStringSidW(userSid, &user)) return {};
+    Local sid(user);
+    // The worker retains the user SID but runs at Low IL. Allow only this
+    // user (and SYSTEM) to access the worker's private objects.
+    const auto sddl = std::wstring(L"D:P(A;;GA;;;SY)(A;;GA;;;") + user + L")S:(ML;;NW;;;LW)";
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
+        return {};
+    return Local(descriptor);
+}
+
+Handle makeJob() {
+    Handle job(CreateJobObjectW(nullptr, nullptr));
+    if (!job) return {};
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    limits.ProcessMemoryLimit = 768ull * 1024 * 1024;
+    if (!SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return {};
+    JOBOBJECT_BASIC_UI_RESTRICTIONS ui{
+        JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_WRITECLIPBOARD |
+        JOB_OBJECT_UILIMIT_EXITWINDOWS | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
+        JOB_OBJECT_UILIMIT_GLOBALATOMS | JOB_OBJECT_UILIMIT_DESKTOP};
+    if (!SetInformationJobObject(job.get(), JobObjectBasicUIRestrictions, &ui, sizeof(ui))) return {};
+    return job;
+}
+
+struct Attributes {
+    LPPROC_THREAD_ATTRIBUTE_LIST list = nullptr;
+    ~Attributes() { if (list) DeleteProcThreadAttributeList(list); }
+};
+} // namespace
+
+WorkerFrame::~WorkerFrame() { if (view_) UnmapViewOfFile(view_); }
+WorkerFrame::WorkerFrame(WorkerFrame&& other) noexcept
+    : view_(std::exchange(other.view_, nullptr)), header_(other.header_), video_(other.video_) {}
+WorkerFrame& WorkerFrame::operator=(WorkerFrame&& other) noexcept {
+    if (this != &other) {
+        if (view_) UnmapViewOfFile(view_);
+        view_ = std::exchange(other.view_, nullptr);
+        header_ = other.header_;
+        video_ = other.video_;
+    }
+    return *this;
+}
+std::span<const uint8_t> WorkerFrame::pixels() const {
+    if (!view_) return {};
+    return {static_cast<const uint8_t*>(view_) + sizeof(SharedBitmapHeader), header_.dataBytes};
+}
+
+WorkerResult WorkerClient::renderPdfPage(const std::wstring& path, uint32_t page,
+    uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs) {
+    return run(path, Mode::Pdf, page, maxWidth, maxHeight, timeoutMs);
+}
+WorkerResult WorkerClient::extractVideoCover(const std::wstring& path,
+    uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs) {
+    return run(path, Mode::Video, 0, maxWidth, maxHeight, timeoutMs);
+}
+WorkerResult WorkerClient::requestRawPreview(const std::wstring& path,
+    uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs) {
+    return run(path, Mode::Raw, 0, maxWidth, maxHeight, timeoutMs);
+}
+WorkerResult WorkerClient::requestFontSpecimen(const std::wstring& path,
+    uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs) {
+    return run(path, Mode::Font, 0, maxWidth, maxHeight, timeoutMs);
+}
+
+WorkerResult WorkerClient::run(const std::wstring& path, Mode mode, uint32_t page,
+    uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs) {
+    using namespace worker_protocol;
+    const bool video = mode == Mode::Video, pdf = mode == Mode::Pdf;
+    const auto bytes = mappingBytes(maxWidth, maxHeight, video);
+    const auto error = [](WorkerStatus status, DWORD code = 0) { return WorkerResult{status, code, {}}; };
+    if (!bytes || !timeoutMs || timeoutMs == INFINITE || (pdf && !page) || path.empty() ||
+        path.find(L'\0') != std::wstring::npos) return error(WorkerStatus::InvalidRequest);
+    const auto input = fullPath(path);
+    if (input.empty()) return error(WorkerStatus::InvalidRequest);
+    const auto exe = exePath();
+    const auto slash = exe.find_last_of(L'\\');
+    if (slash == std::wstring::npos) return error(WorkerStatus::LaunchFailed, ERROR_BAD_PATHNAME);
+    const auto workerDir = exe.substr(0, slash + 1);
+    const auto worker = workerDir + L"FlashPeekWorker.exe";
+
+    GUID id{};
+    if (const auto hr = CoCreateGuid(&id); FAILED(hr)) return error(WorkerStatus::LaunchFailed, static_cast<DWORD>(hr));
+    wchar_t suffix[40]{};
+    if (!StringFromGUID2(id, suffix, ARRAYSIZE(suffix))) return error(WorkerStatus::LaunchFailed, ERROR_INVALID_NAME);
+    const auto name = std::wstring(mappingPrefix) + suffix;
+    HANDLE rawToken = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(),
+        TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT, &rawToken))
+        return error(WorkerStatus::LaunchFailed, GetLastError());
+    const Handle primary(rawToken);
+    const auto userInfo = tokenInfo(primary.get(), TokenUser);
+    if (userInfo.empty()) return error(WorkerStatus::LaunchFailed, GetLastError());
+    const auto user = reinterpret_cast<const TOKEN_USER*>(userInfo.data())->User.Sid;
+    const auto token = makeToken(primary.get(), user);
+    if (!token) return error(WorkerStatus::LaunchFailed, GetLastError());
+    const auto descriptor = workerSecurity(user);
+    if (!descriptor) return error(WorkerStatus::LaunchFailed, GetLastError());
+    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), descriptor.get(), FALSE};
+    const Handle mapping(CreateFileMappingW(INVALID_HANDLE_VALUE, &security, PAGE_READWRITE,
+        0, static_cast<DWORD>(bytes), name.c_str()));
+    const auto mapError = GetLastError();
+    if (!mapping || mapError == ERROR_ALREADY_EXISTS) return error(WorkerStatus::LaunchFailed, mapError);
+    const auto job = makeJob();
+    if (!job) return error(WorkerStatus::LaunchFailed, GetLastError());
+
+    std::wstring command;
+    appendArg(command, worker);
+    appendArg(command, pdf ? L"--pdf-page" : video ? L"--video-cover" :
+        mode == Mode::Raw ? L"--raw-preview" : L"--font-specimen");
+    appendArg(command, input);
+    if (pdf) appendArg(command, std::to_wstring(page));
+    appendArg(command, std::to_wstring(maxWidth));
+    appendArg(command, std::to_wstring(maxHeight));
+    appendArg(command, name);
+    if (command.size() >= 32767) return error(WorkerStatus::InvalidRequest);
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    if (!size) return error(WorkerStatus::LaunchFailed, GetLastError());
+    std::vector<BYTE> attrBuffer(size);
+    Attributes attrs;
+    auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrBuffer.data());
+    if (!InitializeProcThreadAttributeList(list, 1, 0, &size))
+        return error(WorkerStatus::LaunchFailed, GetLastError());
+    attrs.list = list;
+    DWORD64 mitigation = PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON |
+        PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON |
+        PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON |
+        PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON;
+    if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+        &mitigation, sizeof(mitigation), nullptr, nullptr)) return error(WorkerStatus::LaunchFailed, GetLastError());
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.lpAttributeList = list;
+    // A private Low IL desktop lets the media DLLs initialize without giving
+    // the worker access to the host's interactive windows or input.
+    const auto original = GetThreadDesktop(GetCurrentThreadId());
+    if (!original) return error(WorkerStatus::LaunchFailed, GetLastError());
+    const auto desktopName = std::wstring(L"FlashPeekWorker-") + suffix;
+    const std::unique_ptr<std::remove_pointer_t<HDESK>, CloseDesk> desktop(
+        CreateDesktopW(desktopName.c_str(), nullptr, nullptr, 0, DESKTOP_CREATEWINDOW, &security));
+    if (!desktop) return error(WorkerStatus::LaunchFailed, GetLastError());
+    if (GetThreadDesktop(GetCurrentThreadId()) != original && !SetThreadDesktop(original))
+        return error(WorkerStatus::LaunchFailed, GetLastError());
+    wchar_t station[256]{};
+    if (!GetUserObjectInformationW(GetProcessWindowStation(), UOI_NAME, station, sizeof(station), nullptr))
+        return error(WorkerStatus::LaunchFailed, GetLastError());
+    auto desktopPath = std::wstring(station) + L'\\' + desktopName;
+    startup.StartupInfo.lpDesktop = desktopPath.data();
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessAsUserW(token.get(), worker.c_str(), command.data(), nullptr, nullptr,
+        FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+        nullptr, workerDir.c_str(), &startup.StartupInfo, &process))
+        return error(WorkerStatus::LaunchFailed, GetLastError());
+    const Handle child(process.hProcess), thread(process.hThread);
+    if (!AssignProcessToJobObject(job.get(), child.get()) || ResumeThread(thread.get()) == DWORD(-1)) {
+        const auto why = GetLastError();
+        TerminateProcess(child.get(), why);
+        return error(WorkerStatus::LaunchFailed, why);
+    }
+    const auto waited = WaitForSingleObject(child.get(), timeoutMs);
+    if (waited != WAIT_OBJECT_0) {
+        const auto why = waited == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
+        TerminateJobObject(job.get(), why);
+        return error(waited == WAIT_TIMEOUT ? WorkerStatus::TimedOut : WorkerStatus::LaunchFailed, why);
+    }
+    DWORD code = 0;
+    if (!GetExitCodeProcess(child.get(), &code)) return error(WorkerStatus::LaunchFailed, GetLastError());
+    if (code) return error(WorkerStatus::DecodeFailed, code);
+
+    WorkerFrame frame;
+    frame.view_ = MapViewOfFile(mapping.get(), FILE_MAP_READ, 0, 0, bytes);
+    if (!frame.view_) return error(WorkerStatus::InvalidFrame, GetLastError());
+    auto& h = frame.header_;
+    std::memcpy(&h, frame.view_, sizeof(h));
+    constexpr SharedBitmapHeader expected{};
+    const auto allowedFlags = mode == Mode::Font ? fontHasCjk : 0u;
+    if (h.magic != expected.magic || h.version != expected.version || h.status || (h.reserved & ~allowedFlags) ||
+        !h.width || h.width > maxWidth || !h.height || h.height > maxHeight ||
+        h.stride != h.width * 4 || h.dataBytes != h.stride * h.height ||
+        h.dataBytes > bytes - sizeof(h) - (video ? sizeof(VideoInfo) : 0) ||
+        (pdf ? (h.pageIndex != page || h.pageCount < page) : (h.pageCount || h.pageIndex)))
+        return error(WorkerStatus::InvalidFrame);
+    if (video) {
+        std::memcpy(&frame.video_, static_cast<const uint8_t*>(frame.view_) + sizeof(h) + h.dataBytes,
+            sizeof(VideoInfo));
+        if (frame.video_.width < h.width || frame.video_.height < h.height)
+            return error(WorkerStatus::InvalidFrame);
+    }
+    return {WorkerStatus::Ok, 0, std::move(frame)};
+}
+} // namespace fp
