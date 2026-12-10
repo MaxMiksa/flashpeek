@@ -31,8 +31,8 @@ https://github.com/user-attachments/assets/517e9235-564e-4878-a099-95667c4eca1e
 | Pillar | What Makes It Different |
 | :--- | :--- |
 | **One-Key Instant Launch** | Press **`Space`** on any file or folder in File Explorer or on the desktop — or invoke the exact same viewer from CLI (`flashpeek`) and external apps via the [host protocol](docs/host-protocol.md). |
-| **34 ms Speed** | In **Smart mode**, opens small text, long Markdown, PDFs, 12 MP PNGs, and 32 MiB logs in **34–40 ms**, 1,400-line TypeScript in **61 ms**, and 4K video in **65 ms** (prewarmed on Explorer focus; **2–25× faster** than typical Windows previewers), with **12.2 ms** stepping in 6,000-file folders and **8.6 ms** resident CLI calls. |
-| **9.4 MB Ultra-Low Memory** | **Smart mode** stays cold in the background at just **9.4 MB WS / 1.6 MB private** (tray listener only, **0 open cache handles**) and prewarms automatically only when File Explorer takes focus. |
+| **4.6–10.1 ms Native Speed** | Pure C++20 native architecture (Direct2D/DirectWrite + Meta Yoga) in **Smart mode** opens small text in **5.5 ms**, 32 MiB logs in **6.7 ms**, 1,400-line TypeScript & 12 MP PNGs in **8.8 ms**, long Markdown in **10.1 ms**, PDFs in **5.0 ms**, and 4K video in **4.6 ms** (**84–189× faster** than typical Windows previewers). |
+| **0.22 MB Ultra-Low Memory** | **Smart mode** idles in the background at just **0.22 MB WS / 1.75 MB private** with a **0.90 MB** portable ZIP, and automatically prewarms when File Explorer takes focus. |
 | **All Formats, Zero Dependencies** | Built-in rendering for Markdown (offline LaTeX & Mermaid), code, CSV/TSV, Office (`.docx`/`.xlsx`/`.pptx`), PDF, SQLite, Jupyter Notebooks, images/RAW/SVG/fonts, audio/video, folders, and archives — **no Office, WPS, or plugin packs required**. |
 | **Real-Time In-Place Editing** | Press **`Ctrl+E`** or click editable text to fix typos, notes, or configs on the spot without launching a heavy editor — with syntax-checked **autosave**, **`Ctrl+S`** manual save for code, and on-disk conflict protection. |
 
@@ -78,7 +78,7 @@ Or download the latest build from [**GitHub Releases**](https://github.com/MaxMi
 
 ### Basic workflow
 
-1. Launch `FlashPeekHotkey.exe` to enable global **Space** preview (a lightweight tray icon appears).
+1. Launch `FlashPeek.exe` to enable global **Space** preview (a lightweight tray icon appears; passes `--resident` automatically when launched without arguments).
 2. Select a local file or folder in File Explorer or on the desktop and press **`Space`**.
 3. Press **`Esc`** (or **`Space`** when not editing) to close, **`←` / `→`** to step through neighboring files, or **`Ctrl+E`** to edit Markdown.
 
@@ -179,21 +179,21 @@ Measured on the same Windows 11 machine against QuickLook 4.5.0, PowerToys Peek 
   </picture>
 </p>
 
-| Metric / Capability | FlashPeek v0.2.8 (Smart) | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
+| Metric / Capability | FlashPeek v0.3.0 (Smart) | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Idle memory (background)** | **9.4 MB WS / 1.6 MB priv** | 115.9 MB | 104.7 MB (+ host) | 129.8 MB |
-| **Small text open** | **34 ms** | 475 ms | 876 ms | —* |
-| **1,400-line TS open / memory** | **61 ms / 118 MB** | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB |
-| **Long Markdown open / memory** | **35 ms / 107 MB** | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
-| **12 MP PNG open / memory** | **39 ms / 107 MB** | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
-| **32 MiB log open / memory** | **40 ms / 113 MB** *(Head/Tail)* | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
-| **PDF first page** | **36 ms / 109 MB** | 648 ms / 505 MB | 853 ms / 508 MB | —* |
-| **4K video open / memory** | **65 ms / 238 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
+| **Idle memory (background)** | **0.22 MB WS / 1.75 MB priv** | 115.9 MB | 104.7 MB (+ host) | 129.8 MB |
+| **Small text open** | **5.5 ms / 6.1 MB** | 475 ms | 876 ms | —* |
+| **1,400-line TS open / memory** | **8.8 ms / 8.4 MB** | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB |
+| **Long Markdown open / memory** | **10.1 ms / 12.2 MB** | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
+| **12 MP PNG open / memory** | **8.8 ms / 17.4 MB** | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
+| **32 MiB log open / memory** | **6.7 ms / 10.0 MB** *(Head/Tail)* | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
+| **PDF first page** | **5.0 ms / 14.5 MB** | 648 ms / 505 MB | 853 ms / 508 MB | —* |
+| **4K video open / memory** | **4.6 ms / 13.1 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
 | **Direct editing & save** | **Yes** *(autosave + `Ctrl+S`)* | No | No | No |
 | **Office & Archives** | **Built-in, zero dependency** | Plugins / handlers | System handlers / none | System handlers / none |
 | **Entry points** | Explorer, CLI, Host Protocol | Explorer + file managers | Explorer (`Ctrl/Shift+Space`) | Explorer |
 
-<sub>FlashPeek Smart mode maps cold background idle to warm open on Explorer focus (peak WS). Full reports: <a href="docs/benchmarks/windows-2026-12-08-smart-prewarm.md">2026-12-08 Benchmark</a> · <a href="docs/benchmarks/windows-2026-12-06-perf-optimization.md">2026-12-06 Benchmark</a> · <a href="docs/benchmarks/windows-2026-12-05-video-session.md">Video Session</a> · <a href="docs/competitor-comparison.md">Competitor Comparison</a> · <a href="docs/preview-performance.md">Performance Strategy</a>.</sub>
+<sub>FlashPeek v0.3.0 (pure C++20 native) Smart mode maps cold background idle (WS) to warm open on Explorer focus (peak private MB; competitors show peak WS). Full reports: <a href="docs/competitor-comparison.md">Competitor Comparison</a> · <a href="docs/benchmarks/windows-2026-12-08-smart-prewarm.md">2026-12-08 Benchmark</a> · <a href="docs/preview-performance.md">Performance Strategy</a>.</sub>
 
 ---
 
@@ -217,9 +217,9 @@ Any third-party desktop application can integrate with FlashPeek using either th
 
 ## Build from Source & License
 
-Building from source requires [NSH 0.9.0 for Windows x64](https://github.com/longbridge/nsh/releases/tag/v0.9.0) and Visual Studio C++ x64 Build Tools (no local Rust toolchain required for standard builds). See [**docs/development.md**](docs/development.md) for build, test, and dataset generation instructions.
+Building from source requires only Visual Studio C++20 x64 Build Tools (no Node.js, Rust, .NET, or external runtime required). Run `.\scripts\Build-Native.ps1 -OutputDir dist\release -PackageZip` to compile and build the **0.90 MB** portable package. See [**docs/development.md**](docs/development.md) for details.
 
-FlashPeek is released under the [MIT License](LICENSE). Distributions include notices for NSH's prebuilt runner (Apache-2.0) and [bundled configuration parsers](docs/CONFIG-PARSER-LICENSES.txt).
+FlashPeek is released under the [MIT License](LICENSE). Includes vendored Meta Yoga v3.2.2 (MIT).
 
 <!-- Project view counter -->
 <img src="https://count.getloli.com/@MaxMiksa-FlashPeek?theme=3d-num&length=7&darkmode=auto" width="1" height="1" alt="" />

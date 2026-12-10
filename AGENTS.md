@@ -21,23 +21,22 @@
 
 | 改动域 | 最小必跑验收 |
 | :--- | :--- |
-| 前端逻辑 / UI（`app/`） | 先跑对应单测 `node --test app/<file>.test.mjs`，通过后跑 `node --test app/*.test.mjs` 与 `nsh test .` |
-| 原生热键 / 启动器（`windows/hotkey/`、`windows/launch/`） | `.\scripts\Test-Preview.ps1 -NativeOnly` |
-| C# 后端 / 协议 / 更新器（`windows/*.cs`、`updater/`） | `.\scripts\Test-Preview.ps1 -NshExe <path>`（仅做回归时可加 `-ProductRegressionsOnly`） |
-| 窗口弹出 / 复用 / 隐藏 / 关闭 / 焦点 | 必须按 [窗口焦点验收](docs/development.md#window-focus-acceptance) 在真实 Windows 桌面检查键盘去向（运行 `python scripts/test-nested-window-focus.py <packaged FlashPeek.exe>`），不以“看得到窗口”、置顶或无头测试替代 |
+| 原生核心 / UI / 渲染器 / 布局（`native/`） | `.\scripts\Build-Native.ps1 -CoreTestsOnly` / `-Phase2TestsOnly` / `-Phase3TestsOnly` / `-Phase4TestsOnly` 与 `.\scripts\Build-Native.ps1 -OutputDir dist\native -PackageZip` |
+| 设计 Token（`native/theme/design-tokens.json`） | `.\scripts\Generate-DesignTokens.ps1` 后跑原生单测 |
+| 窗口弹出 / 复用 / 隐藏 / 关闭 / 焦点 | 必须按 [窗口焦点验收](docs/development.md#window-focus-acceptance) 在真实 Windows 桌面检查键盘去向，不以“看得到窗口”、置顶或无头测试替代 |
 | 性能敏感改动（解码 / 解析 / 驻留 / 延迟） | 按 [性能基准触发规则](scripts/benchmark/AGENTS.md) 决定是否手动触发对应档位 Benchmark |
 | 纯文档 / 静态展示资源 | 免跑代码测试与打包构建 |
 
 ## 部署与拉起
 
 - 正式版安装目录为 `D:\Apps\FlashPeek`。
-- `FlashPeek.exe` 为瞬时启动器，执行后会退出；拉起并校验存活时，应直接指定常驻进程 `FlashPeekHotkey.exe`。
+- 主程序 `FlashPeek.exe --resident`（双击无参自动进入常驻托盘模式）为常驻进程；拉起并校验存活时，应直接指定 `FlashPeek.exe --resident`。
 
 ## 宣传视频交付规范
 
 - 渲染管线保持 **4K（3840×2160）超采样渲染 → 1080p 输出**，禁止为压缩体积直接降低渲染分辨率到 720p 及以下。
 - Web / README 交付版（[flashpeek-promo.mp4](assets/videos/flashpeek-promo.mp4)）统一由 `FlashPeek-Promo-Lab` 原始 RGB 帧直出 **1080p · 24 fps · 2-pass `libx264`**（目标体积约 **8 MB**，视频码率 `910k`、`preset slow`、`g=120`、`deblock=-2,-2:aq-mode=2:bframes=4:ref=5`，音频 `AAC 96k`），禁止先出有损母版再二次转码或叠加 CAS 锐化。
-- 生成命令：`python studio/film_v12.py --light --web`。
+- 生成命令：`python studio/film_v12.py --light`（默认即输出 24 fps Web 交付版；如需 60 fps 母版可加 `--60fps`）。
 
 ## 项目自治
 

@@ -1,12 +1,12 @@
 {
   "meta": {
     "project": "FlashPeek Pure-Native Extreme Rewrite",
-    "branch": "feat/native-extreme",
-    "worktree": "d:/Max/Projects/Dev/FlashPeek-native",
-    "architecture": "2-process pure C++20 Win32 + Direct2D/DirectWrite/DirectComposition/WIC/MediaFoundation/DXVA2/WinRT-PDF (FlashPeek.exe resident core + FlashPeekWorker.exe on-demand zero-copy sandbox)",
+    "branch": "main",
+    "worktree": "d:/Max/Projects/Dev/FlashPeek",
+    "architecture": "2-process pure C++20 Win32 + Direct2D/DirectWrite/DirectComposition/WIC/MediaFoundation/DXVA2/WinRT-PDF + Meta Yoga v3.2.2 (FlashPeek.exe resident core + FlashPeekWorker.exe on-demand zero-copy sandbox)",
     "created_at": "2026-12-10",
-    "updated_at": "2026-12-10",
-    "current_phase": "phase-7-monochrome-parity-and-sizing",
+    "updated_at": "2026-12-11",
+    "current_phase": "released-v0.3.0",
     "status_legend": ["pending", "in_progress", "implemented", "verified", "optimized"]
   },
   "benchmarks": {
@@ -233,6 +233,29 @@
           "large.png": 0.52, "video-4k.mp4": 0.19
         },
         "finding": "46/46 checklist items verified (21/21 unit test suites passed, 0 warnings /W4 /WX). Isolated warm open: small.txt 2.68ms / 4.43MB P (21x faster, 18.4x lower Private vs Initial 0.9.0!), code.ts 5.47ms / 7.35MB P, log-32m.log 5.59ms / 7.57MB P, large.png 4.28ms / 17.25MB P, video 7.88ms / 13.34MB P (25x lower Private!). Portable ZIP is 0.63 MB (41x smaller than NSH 0.9.0's 25.87 MB)."
+      },
+      {
+        "version": "v0.3.0 / native-v9 (Meta Yoga + Monochrome Noto Sans SC + Full NSH Parity + 30x Faster Markdown + Default Pin + Real Smart Residency)",
+        "date": "2026-12-11",
+        "binary_mb": 1.65,
+        "binary_breakdown_mb": { "FlashPeek.exe": 1.40, "FlashPeekWorker.exe": 0.25, "FlashPeek-Native.zip": 0.90 },
+        "cold_standby_private_mb": 1.75,
+        "cold_standby_ws_mb": 0.22,
+        "warm_ready_ms": {
+          "small.txt": 5.53, "code.ts": 8.78, "reading.md": 10.09, "log-32m.log": 6.67,
+          "large.png": 8.83, "document.pdf": 4.95, "video-4k.mp4": 4.63
+        },
+        "warm_peak_private_mb": {
+          "small.txt": 6.07, "code.ts": 8.44, "reading.md": 12.15, "log-32m.log": 10.01,
+          "large.png": 17.35, "document.pdf": 14.50, "video-4k.mp4": 13.14
+        },
+        "after_dismiss_ws_mb": {
+          "min": 0.18, "max": 1.60
+        },
+        "after_dismiss_private_mb": {
+          "min": 2.62, "max": 11.04
+        },
+        "finding": "Official v0.3.0 release merged into main (legacy NSH archived on nsh branch). All 28/28 unit test suites pass with /W4 /WX (0 warnings). All 7 core fixtures open in 4.63-10.09 ms warm with 6.07-17.35 MB peak Private and 0.22 MB cold standby WS; 0.90 MB portable ZIP."
       }
     ]
   },

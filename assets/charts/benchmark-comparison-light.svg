@@ -4,181 +4,181 @@
   </style>
   <defs>
     <linearGradient id="fpGradH" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#1D4ED8"/>
-      <stop offset="100%" stop-color="#3B82F6"/>
+      <stop offset="0%" stop-color="#18181B"/>
+      <stop offset="100%" stop-color="#3F3F46"/>
     </linearGradient>
     <linearGradient id="fpGradV" x1="0%" y1="100%" x2="0%" y2="0%">
-      <stop offset="0%" stop-color="#1D4ED8"/>
-      <stop offset="100%" stop-color="#3B82F6"/>
+      <stop offset="0%" stop-color="#18181B"/>
+      <stop offset="100%" stop-color="#3F3F46"/>
     </linearGradient>
   </defs>
-  <rect x="0.5" y="0.5" width="999" height="709" rx="14" fill="#FFFFFF" stroke="#D8DEE4" stroke-width="1"/>
+  <rect x="0.5" y="0.5" width="999" height="709" rx="14" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1"/>
 
   <!-- Header & Legend -->
-  <text x="24" y="34" font-size="16.5" font-weight="800" fill="#0F172A">FlashPeek v0.2.8 · Windows 11 Benchmark</text>
-  <text x="24" y="52" font-size="11.5" fill="#64748B">Same-machine medians · Smart mode · Lower is better</text>
+  <text x="24" y="34" font-size="16.5" font-weight="800" fill="#09090B">FlashPeek v0.3.0 · Windows 11 Benchmark</text>
+  <text x="24" y="52" font-size="11.5" fill="#71717A">Pure C++20 Native · Same-machine medians · Smart mode · Lower is better</text>
 
   <g transform="translate(510, 23)">
     <rect x="0" y="0" width="13" height="13" rx="3.5" fill="url(#fpGradH)"/>
-    <text x="19" y="11" font-size="12" font-weight="800" fill="#1D4ED8">FlashPeek (Smart)</text>
-    <rect x="140" y="1" width="11" height="11" rx="2.5" fill="#94A3B8"/>
-    <text x="156" y="10.5" font-size="11.5" fill="#64748B">WinQuickLook</text>
-    <rect x="252" y="1" width="11" height="11" rx="2.5" fill="#AEB8C4"/>
-    <text x="268" y="10.5" font-size="11.5" fill="#64748B">QuickLook</text>
-    <rect x="342" y="1" width="11" height="11" rx="2.5" fill="#CBD5E1"/>
-    <text x="358" y="10.5" font-size="11.5" fill="#64748B">PowerToys Peek</text>
+    <text x="19" y="11" font-size="12" font-weight="800" fill="#09090B">FlashPeek (Smart)</text>
+    <rect x="140" y="1" width="11" height="11" rx="2.5" fill="#A1A1AA"/>
+    <text x="156" y="10.5" font-size="11.5" fill="#71717A">WinQuickLook</text>
+    <rect x="252" y="1" width="11" height="11" rx="2.5" fill="#C4C4CC"/>
+    <text x="268" y="10.5" font-size="11.5" fill="#71717A">QuickLook</text>
+    <rect x="342" y="1" width="11" height="11" rx="2.5" fill="#D4D4D8"/>
+    <text x="358" y="10.5" font-size="11.5" fill="#71717A">PowerToys Peek</text>
   </g>
 
   <!-- Top Panel: Open Latency -->
-  <rect x="24" y="68" width="952" height="298" rx="12" fill="#F8FAFC" stroke="#D8DEE4" stroke-width="1"/>
-  <text x="42" y="96" font-size="13.5" font-weight="700" fill="#0F172A">Open Latency <tspan font-weight="400" fill="#64748B">(ms, lower is better)</tspan></text>
-  <line x1="80" y1="332.0" x2="956" y2="332.0" stroke="#E2E8F0" stroke-width="1"/>
-  <text x="72" y="335.5" text-anchor="end" font-size="10" fill="#64748B">0</text>
-  <line x1="80" y1="284.0" x2="956" y2="284.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,3"/>
-  <text x="72" y="287.5" text-anchor="end" font-size="10" fill="#64748B">250</text>
-  <line x1="80" y1="236.0" x2="956" y2="236.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,3"/>
-  <text x="72" y="239.5" text-anchor="end" font-size="10" fill="#64748B">500</text>
-  <line x1="80" y1="188.0" x2="956" y2="188.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,3"/>
-  <text x="72" y="191.5" text-anchor="end" font-size="10" fill="#64748B">750</text>
-  <line x1="80" y1="140.0" x2="956" y2="140.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,3"/>
-  <text x="72" y="143.5" text-anchor="end" font-size="10" fill="#64748B">1,000</text>
-  <rect x="112.1" y="320.3" width="24" height="11.7" rx="3.5" fill="url(#fpGradV)"/>
-  <text x="124.1" y="315.3" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1D4ED8">61</text>
-  <rect x="141.1" y="315.1" width="24" height="16.9" rx="3.5" fill="#94A3B8"/>
-  <text x="153.1" y="310.1" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">88</text>
-  <rect x="170.1" y="241.6" width="24" height="90.4" rx="3.5" fill="#AEB8C4"/>
-  <text x="182.1" y="236.6" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">471</text>
-  <rect x="199.1" y="168.6" width="24" height="163.4" rx="3.5" fill="#CBD5E1"/>
-  <text x="211.1" y="163.6" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">851</text>
-  <rect x="131.6" y="108" width="72" height="19" rx="9.5" fill="#DBEAFE"/>
-  <text x="167.6" y="121" text-anchor="middle" font-size="9.8" font-weight="700" fill="#1E40AF">14× faster</text>
-  <text x="167.6" y="352" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F172A">1,400-line TS</text>
-  <rect x="287.3" y="325.3" width="24" height="6.7" rx="3.5" fill="url(#fpGradV)"/>
-  <text x="299.3" y="320.3" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1D4ED8">35</text>
-  <rect x="316.3" y="315.7" width="24" height="16.3" rx="3.5" fill="#94A3B8"/>
-  <text x="328.3" y="310.7" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">85</text>
-  <rect x="345.3" y="236.8" width="24" height="95.2" rx="3.5" fill="#AEB8C4"/>
-  <text x="357.3" y="231.8" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">496</text>
-  <rect x="374.3" y="168.2" width="24" height="163.8" rx="3.5" fill="#CBD5E1"/>
-  <text x="386.3" y="163.2" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">853</text>
-  <rect x="306.8" y="108" width="72" height="19" rx="9.5" fill="#DBEAFE"/>
-  <text x="342.8" y="121" text-anchor="middle" font-size="9.8" font-weight="700" fill="#1E40AF">25× faster</text>
-  <text x="342.8" y="352" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F172A">Long Markdown</text>
-  <rect x="462.5" y="324.3" width="24" height="7.7" rx="3.5" fill="url(#fpGradV)"/>
-  <text x="474.5" y="319.3" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1D4ED8">40</text>
-  <rect x="491.5" y="223.7" width="24" height="108.3" rx="3.5" fill="#94A3B8"/>
-  <text x="503.5" y="218.7" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">564</text>
-  <rect x="520.5" y="163.0" width="24" height="169.0" rx="3.5" fill="#AEB8C4"/>
-  <text x="532.5" y="158.0" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">880</text>
-  <rect x="549.5" y="169.0" width="24" height="163.0" rx="3.5" fill="#CBD5E1"/>
-  <text x="561.5" y="164.0" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">849</text>
-  <rect x="482.0" y="108" width="72" height="19" rx="9.5" fill="#DBEAFE"/>
-  <text x="518.0" y="121" text-anchor="middle" font-size="9.8" font-weight="700" fill="#1E40AF">22× faster</text>
-  <text x="518.0" y="352" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F172A">32 MiB log</text>
-  <rect x="637.7" y="324.5" width="24" height="7.5" rx="3.5" fill="url(#fpGradV)"/>
-  <text x="649.7" y="319.5" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1D4ED8">39</text>
-  <rect x="666.7" y="306.7" width="24" height="25.3" rx="3.5" fill="#94A3B8"/>
-  <text x="678.7" y="301.7" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">132</text>
-  <rect x="695.7" y="245.0" width="24" height="87.0" rx="3.5" fill="#AEB8C4"/>
-  <text x="707.7" y="240.0" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">453</text>
-  <rect x="724.7" y="168.8" width="24" height="163.2" rx="3.5" fill="#CBD5E1"/>
-  <text x="736.7" y="163.8" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">850</text>
-  <rect x="657.2" y="108" width="72" height="19" rx="9.5" fill="#DBEAFE"/>
-  <text x="693.2" y="121" text-anchor="middle" font-size="9.8" font-weight="700" fill="#1E40AF">22× faster</text>
-  <text x="693.2" y="352" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F172A">12 MP PNG</text>
-  <rect x="812.9" y="319.5" width="24" height="12.5" rx="3.5" fill="url(#fpGradV)"/>
-  <text x="824.9" y="314.5" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1D4ED8">65</text>
-  <rect x="841.9" y="310.3" width="24" height="21.7" rx="3.5" fill="#94A3B8"/>
-  <text x="853.9" y="305.3" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">113</text>
-  <rect x="870.9" y="227.2" width="24" height="104.8" rx="3.5" fill="#AEB8C4"/>
-  <text x="882.9" y="222.2" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">546</text>
-  <rect x="899.9" y="163.8" width="24" height="168.2" rx="3.5" fill="#CBD5E1"/>
-  <text x="911.9" y="158.8" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">876</text>
-  <rect x="832.4" y="108" width="72" height="19" rx="9.5" fill="#DBEAFE"/>
-  <text x="868.4" y="121" text-anchor="middle" font-size="9.8" font-weight="700" fill="#1E40AF">14× faster</text>
-  <text x="868.4" y="352" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F172A">4K video</text>
+  <rect x="24" y="68" width="952" height="298" rx="12" fill="#FAFAFA" stroke="#E4E4E7" stroke-width="1"/>
+  <text x="42" y="96" font-size="13.5" font-weight="700" fill="#09090B">Open Latency <tspan font-weight="400" fill="#71717A">(ms, lower is better)</tspan></text>
+  <line x1="80" y1="332.0" x2="956" y2="332.0" stroke="#E4E4E7" stroke-width="1"/>
+  <text x="72" y="335.5" text-anchor="end" font-size="10" fill="#71717A">0</text>
+  <line x1="80" y1="284.0" x2="956" y2="284.0" stroke="#E4E4E7" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="72" y="287.5" text-anchor="end" font-size="10" fill="#71717A">250</text>
+  <line x1="80" y1="236.0" x2="956" y2="236.0" stroke="#E4E4E7" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="72" y="239.5" text-anchor="end" font-size="10" fill="#71717A">500</text>
+  <line x1="80" y1="188.0" x2="956" y2="188.0" stroke="#E4E4E7" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="72" y="191.5" text-anchor="end" font-size="10" fill="#71717A">750</text>
+  <line x1="80" y1="140.0" x2="956" y2="140.0" stroke="#E4E4E7" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="72" y="143.5" text-anchor="end" font-size="10" fill="#71717A">1,000</text>
+  <rect x="112.1" y="326.0" width="24" height="6.0" rx="3.5" fill="url(#fpGradV)"/>
+  <text x="124.1" y="321.0" text-anchor="middle" font-size="11.5" font-weight="800" fill="#09090B">8.8</text>
+  <rect x="141.1" y="315.1" width="24" height="16.9" rx="3.5" fill="#A1A1AA"/>
+  <text x="153.1" y="310.1" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">88</text>
+  <rect x="170.1" y="241.6" width="24" height="90.4" rx="3.5" fill="#C4C4CC"/>
+  <text x="182.1" y="236.6" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">471</text>
+  <rect x="199.1" y="168.6" width="24" height="163.4" rx="3.5" fill="#D4D4D8"/>
+  <text x="211.1" y="163.6" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">851</text>
+  <rect x="127.6" y="108" width="80" height="19" rx="9.5" fill="#18181B"/>
+  <text x="167.6" y="121" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FAFAFA">97× faster</text>
+  <text x="167.6" y="352" text-anchor="middle" font-size="11.5" font-weight="600" fill="#09090B">1,400-line TS</text>
+  <rect x="287.3" y="326.0" width="24" height="6.0" rx="3.5" fill="url(#fpGradV)"/>
+  <text x="299.3" y="321.0" text-anchor="middle" font-size="11.5" font-weight="800" fill="#09090B">10.1</text>
+  <rect x="316.3" y="315.7" width="24" height="16.3" rx="3.5" fill="#A1A1AA"/>
+  <text x="328.3" y="310.7" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">85</text>
+  <rect x="345.3" y="236.8" width="24" height="95.2" rx="3.5" fill="#C4C4CC"/>
+  <text x="357.3" y="231.8" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">496</text>
+  <rect x="374.3" y="168.2" width="24" height="163.8" rx="3.5" fill="#D4D4D8"/>
+  <text x="386.3" y="163.2" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">853</text>
+  <rect x="302.8" y="108" width="80" height="19" rx="9.5" fill="#18181B"/>
+  <text x="342.8" y="121" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FAFAFA">84× faster</text>
+  <text x="342.8" y="352" text-anchor="middle" font-size="11.5" font-weight="600" fill="#09090B">Long Markdown</text>
+  <rect x="462.5" y="326.0" width="24" height="6.0" rx="3.5" fill="url(#fpGradV)"/>
+  <text x="474.5" y="321.0" text-anchor="middle" font-size="11.5" font-weight="800" fill="#09090B">6.7</text>
+  <rect x="491.5" y="223.7" width="24" height="108.3" rx="3.5" fill="#A1A1AA"/>
+  <text x="503.5" y="218.7" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">564</text>
+  <rect x="520.5" y="163.0" width="24" height="169.0" rx="3.5" fill="#C4C4CC"/>
+  <text x="532.5" y="158.0" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">880</text>
+  <rect x="549.5" y="169.0" width="24" height="163.0" rx="3.5" fill="#D4D4D8"/>
+  <text x="561.5" y="164.0" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">849</text>
+  <rect x="478.0" y="108" width="80" height="19" rx="9.5" fill="#18181B"/>
+  <text x="518.0" y="121" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FAFAFA">132× faster</text>
+  <text x="518.0" y="352" text-anchor="middle" font-size="11.5" font-weight="600" fill="#09090B">32 MiB log</text>
+  <rect x="637.7" y="326.0" width="24" height="6.0" rx="3.5" fill="url(#fpGradV)"/>
+  <text x="649.7" y="321.0" text-anchor="middle" font-size="11.5" font-weight="800" fill="#09090B">8.8</text>
+  <rect x="666.7" y="306.7" width="24" height="25.3" rx="3.5" fill="#A1A1AA"/>
+  <text x="678.7" y="301.7" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">132</text>
+  <rect x="695.7" y="245.0" width="24" height="87.0" rx="3.5" fill="#C4C4CC"/>
+  <text x="707.7" y="240.0" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">453</text>
+  <rect x="724.7" y="168.8" width="24" height="163.2" rx="3.5" fill="#D4D4D8"/>
+  <text x="736.7" y="163.8" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">850</text>
+  <rect x="653.2" y="108" width="80" height="19" rx="9.5" fill="#18181B"/>
+  <text x="693.2" y="121" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FAFAFA">96× faster</text>
+  <text x="693.2" y="352" text-anchor="middle" font-size="11.5" font-weight="600" fill="#09090B">12 MP PNG</text>
+  <rect x="812.9" y="326.0" width="24" height="6.0" rx="3.5" fill="url(#fpGradV)"/>
+  <text x="824.9" y="321.0" text-anchor="middle" font-size="11.5" font-weight="800" fill="#09090B">4.6</text>
+  <rect x="841.9" y="310.3" width="24" height="21.7" rx="3.5" fill="#A1A1AA"/>
+  <text x="853.9" y="305.3" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">113</text>
+  <rect x="870.9" y="227.2" width="24" height="104.8" rx="3.5" fill="#C4C4CC"/>
+  <text x="882.9" y="222.2" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">546</text>
+  <rect x="899.9" y="163.8" width="24" height="168.2" rx="3.5" fill="#D4D4D8"/>
+  <text x="911.9" y="158.8" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">876</text>
+  <rect x="828.4" y="108" width="80" height="19" rx="9.5" fill="#18181B"/>
+  <text x="868.4" y="121" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FAFAFA">189× faster</text>
+  <text x="868.4" y="352" text-anchor="middle" font-size="11.5" font-weight="600" fill="#09090B">4K video</text>
 
   <!-- Bottom Panel: Memory Usage -->
-  <rect x="24" y="382" width="952" height="298" rx="12" fill="#F8FAFC" stroke="#D8DEE4" stroke-width="1"/>
-  <text x="42" y="410" font-size="13.5" font-weight="700" fill="#0F172A">Memory Usage <tspan font-weight="400" fill="#64748B">(MB, lower is better)</tspan></text>
-  <line x1="80" y1="646.0" x2="956" y2="646.0" stroke="#E2E8F0" stroke-width="1"/>
-  <text x="72" y="649.5" text-anchor="end" font-size="10" fill="#64748B">0</text>
-  <line x1="80" y1="601.7" x2="956" y2="601.7" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,3"/>
-  <text x="72" y="605.2" text-anchor="end" font-size="10" fill="#64748B">300</text>
-  <line x1="80" y1="557.4" x2="956" y2="557.4" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,3"/>
-  <text x="72" y="560.9" text-anchor="end" font-size="10" fill="#64748B">600</text>
-  <line x1="80" y1="513.1" x2="956" y2="513.1" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,3"/>
-  <text x="72" y="516.6" text-anchor="end" font-size="10" fill="#64748B">900</text>
-  <line x1="80" y1="468.8" x2="956" y2="468.8" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,3"/>
-  <text x="72" y="472.3" text-anchor="end" font-size="10" fill="#64748B">1,200</text>
-  <rect x="95.5" y="424" width="115.0" height="248" rx="8" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="0.9"/>
+  <rect x="24" y="382" width="952" height="298" rx="12" fill="#FAFAFA" stroke="#E4E4E7" stroke-width="1"/>
+  <text x="42" y="410" font-size="13.5" font-weight="700" fill="#09090B">Memory Usage <tspan font-weight="400" fill="#71717A">(MB, lower is better)</tspan></text>
+  <line x1="80" y1="646.0" x2="956" y2="646.0" stroke="#E4E4E7" stroke-width="1"/>
+  <text x="72" y="649.5" text-anchor="end" font-size="10" fill="#71717A">0</text>
+  <line x1="80" y1="601.7" x2="956" y2="601.7" stroke="#E4E4E7" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="72" y="605.2" text-anchor="end" font-size="10" fill="#71717A">300</text>
+  <line x1="80" y1="557.4" x2="956" y2="557.4" stroke="#E4E4E7" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="72" y="560.9" text-anchor="end" font-size="10" fill="#71717A">600</text>
+  <line x1="80" y1="513.1" x2="956" y2="513.1" stroke="#E4E4E7" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="72" y="516.6" text-anchor="end" font-size="10" fill="#71717A">900</text>
+  <line x1="80" y1="468.8" x2="956" y2="468.8" stroke="#E4E4E7" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="72" y="472.3" text-anchor="end" font-size="10" fill="#71717A">1,200</text>
+  <rect x="95.5" y="424" width="115.0" height="248" rx="8" fill="#F4F4F5" stroke="#D4D4D8" stroke-width="0.9"/>
   <rect x="105.5" y="640.0" width="20" height="6.0" rx="3.5" fill="url(#fpGradV)"/>
-  <text x="115.5" y="635.0" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1D4ED8">9.4</text>
-  <rect x="130.5" y="626.8" width="20" height="19.2" rx="3.5" fill="#94A3B8"/>
-  <text x="140.5" y="621.8" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">129.8</text>
-  <rect x="155.5" y="628.9" width="20" height="17.1" rx="3.5" fill="#AEB8C4"/>
-  <text x="165.5" y="623.9" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">115.9</text>
-  <rect x="180.5" y="630.5" width="20" height="15.5" rx="3.5" fill="#CBD5E1"/>
-  <text x="190.5" y="625.5" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">104.7</text>
-  <rect x="117.0" y="422" width="72" height="19" rx="9.5" fill="#DBEAFE"/>
-  <text x="153.0" y="435" text-anchor="middle" font-size="9.8" font-weight="700" fill="#1E40AF">14× less</text>
-  <text x="153.0" y="666" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1D4ED8">Idle (bg)</text>
-  <rect x="251.5" y="628.6" width="20" height="17.4" rx="3.5" fill="url(#fpGradV)"/>
-  <text x="261.5" y="623.6" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1D4ED8">118</text>
-  <rect x="276.5" y="614.7" width="20" height="31.3" rx="3.5" fill="#94A3B8"/>
-  <text x="286.5" y="609.7" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">212</text>
-  <rect x="301.5" y="582.8" width="20" height="63.2" rx="3.5" fill="#AEB8C4"/>
-  <text x="311.5" y="577.8" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">428</text>
-  <rect x="326.5" y="561.5" width="20" height="84.5" rx="3.5" fill="#CBD5E1"/>
-  <text x="336.5" y="556.5" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">572</text>
-  <rect x="263.0" y="422" width="72" height="19" rx="9.5" fill="#DBEAFE"/>
-  <text x="299.0" y="435" text-anchor="middle" font-size="9.8" font-weight="700" fill="#1E40AF">4.8× less</text>
-  <text x="299.0" y="666" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F172A">1,400-line TS</text>
-  <rect x="397.5" y="630.2" width="20" height="15.8" rx="3.5" fill="url(#fpGradV)"/>
-  <text x="407.5" y="625.2" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1D4ED8">107</text>
-  <rect x="422.5" y="584.7" width="20" height="61.3" rx="3.5" fill="#94A3B8"/>
-  <text x="432.5" y="579.7" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">415</text>
-  <rect x="447.5" y="544.1" width="20" height="101.9" rx="3.5" fill="#AEB8C4"/>
-  <text x="457.5" y="539.1" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">690</text>
-  <rect x="472.5" y="585.0" width="20" height="61.0" rx="3.5" fill="#CBD5E1"/>
-  <text x="482.5" y="580.0" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">413</text>
-  <rect x="409.0" y="422" width="72" height="19" rx="9.5" fill="#DBEAFE"/>
-  <text x="445.0" y="435" text-anchor="middle" font-size="9.8" font-weight="700" fill="#1E40AF">6.5× less</text>
-  <text x="445.0" y="666" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F172A">Long Markdown</text>
-  <rect x="543.5" y="629.3" width="20" height="16.7" rx="3.5" fill="url(#fpGradV)"/>
-  <text x="553.5" y="624.3" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1D4ED8">113</text>
-  <rect x="568.5" y="572.6" width="20" height="73.4" rx="3.5" fill="#94A3B8"/>
-  <text x="578.5" y="567.6" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">497</text>
-  <rect x="593.5" y="571.6" width="20" height="74.4" rx="3.5" fill="#AEB8C4"/>
-  <text x="603.5" y="566.6" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">504</text>
-  <rect x="618.5" y="520.8" width="20" height="125.2" rx="3.5" fill="#CBD5E1"/>
-  <text x="628.5" y="515.8" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">848</text>
-  <rect x="555.0" y="422" width="72" height="19" rx="9.5" fill="#DBEAFE"/>
-  <text x="591.0" y="435" text-anchor="middle" font-size="9.8" font-weight="700" fill="#1E40AF">7.5× less</text>
-  <text x="591.0" y="666" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F172A">32 MiB log</text>
-  <rect x="689.5" y="630.2" width="20" height="15.8" rx="3.5" fill="url(#fpGradV)"/>
-  <text x="699.5" y="625.2" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1D4ED8">107</text>
-  <rect x="714.5" y="575.6" width="20" height="70.4" rx="3.5" fill="#94A3B8"/>
-  <text x="724.5" y="570.6" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">477</text>
-  <rect x="739.5" y="569.6" width="20" height="76.4" rx="3.5" fill="#AEB8C4"/>
-  <text x="749.5" y="564.6" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">517</text>
-  <rect x="764.5" y="600.5" width="20" height="45.5" rx="3.5" fill="#CBD5E1"/>
-  <text x="774.5" y="595.5" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">308</text>
-  <rect x="701.0" y="422" width="72" height="19" rx="9.5" fill="#DBEAFE"/>
-  <text x="737.0" y="435" text-anchor="middle" font-size="9.8" font-weight="700" fill="#1E40AF">4.8× less</text>
-  <text x="737.0" y="666" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F172A">12 MP PNG</text>
-  <rect x="835.5" y="610.8" width="20" height="35.2" rx="3.5" fill="url(#fpGradV)"/>
-  <text x="845.5" y="605.8" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1D4ED8">238</text>
-  <rect x="860.5" y="544.7" width="20" height="101.3" rx="3.5" fill="#94A3B8"/>
-  <text x="870.5" y="539.7" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">686</text>
-  <rect x="885.5" y="468.5" width="20" height="177.5" rx="3.5" fill="#AEB8C4"/>
-  <text x="895.5" y="463.5" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">1,202</text>
-  <rect x="910.5" y="569.8" width="20" height="76.2" rx="3.5" fill="#CBD5E1"/>
-  <text x="920.5" y="564.8" text-anchor="middle" font-size="9.5" font-weight="500" fill="#64748B">516</text>
-  <rect x="847.0" y="422" width="72" height="19" rx="9.5" fill="#DBEAFE"/>
-  <text x="883.0" y="435" text-anchor="middle" font-size="9.8" font-weight="700" fill="#1E40AF">5.1× less</text>
-  <text x="883.0" y="666" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F172A">4K video</text>
+  <text x="115.5" y="635.0" text-anchor="middle" font-size="11.5" font-weight="800" fill="#09090B">0.22</text>
+  <rect x="130.5" y="626.8" width="20" height="19.2" rx="3.5" fill="#A1A1AA"/>
+  <text x="140.5" y="621.8" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">129.8</text>
+  <rect x="155.5" y="628.9" width="20" height="17.1" rx="3.5" fill="#C4C4CC"/>
+  <text x="165.5" y="623.9" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">115.9</text>
+  <rect x="180.5" y="630.5" width="20" height="15.5" rx="3.5" fill="#D4D4D8"/>
+  <text x="190.5" y="625.5" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">104.7</text>
+  <rect x="113.0" y="422" width="80" height="19" rx="9.5" fill="#18181B"/>
+  <text x="153.0" y="435" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FAFAFA">476× less</text>
+  <text x="153.0" y="666" text-anchor="middle" font-size="11.5" font-weight="700" fill="#09090B">Idle (bg)</text>
+  <rect x="251.5" y="640.0" width="20" height="6.0" rx="3.5" fill="url(#fpGradV)"/>
+  <text x="261.5" y="635.0" text-anchor="middle" font-size="11.5" font-weight="800" fill="#09090B">8.4</text>
+  <rect x="276.5" y="614.7" width="20" height="31.3" rx="3.5" fill="#A1A1AA"/>
+  <text x="286.5" y="609.7" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">212</text>
+  <rect x="301.5" y="582.8" width="20" height="63.2" rx="3.5" fill="#C4C4CC"/>
+  <text x="311.5" y="577.8" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">428</text>
+  <rect x="326.5" y="561.5" width="20" height="84.5" rx="3.5" fill="#D4D4D8"/>
+  <text x="336.5" y="556.5" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">572</text>
+  <rect x="259.0" y="422" width="80" height="19" rx="9.5" fill="#18181B"/>
+  <text x="299.0" y="435" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FAFAFA">68× less</text>
+  <text x="299.0" y="666" text-anchor="middle" font-size="11.5" font-weight="600" fill="#09090B">1,400-line TS</text>
+  <rect x="397.5" y="640.0" width="20" height="6.0" rx="3.5" fill="url(#fpGradV)"/>
+  <text x="407.5" y="635.0" text-anchor="middle" font-size="11.5" font-weight="800" fill="#09090B">12.2</text>
+  <rect x="422.5" y="584.7" width="20" height="61.3" rx="3.5" fill="#A1A1AA"/>
+  <text x="432.5" y="579.7" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">415</text>
+  <rect x="447.5" y="544.1" width="20" height="101.9" rx="3.5" fill="#C4C4CC"/>
+  <text x="457.5" y="539.1" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">690</text>
+  <rect x="472.5" y="585.0" width="20" height="61.0" rx="3.5" fill="#D4D4D8"/>
+  <text x="482.5" y="580.0" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">413</text>
+  <rect x="405.0" y="422" width="80" height="19" rx="9.5" fill="#18181B"/>
+  <text x="445.0" y="435" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FAFAFA">57× less</text>
+  <text x="445.0" y="666" text-anchor="middle" font-size="11.5" font-weight="600" fill="#09090B">Long Markdown</text>
+  <rect x="543.5" y="640.0" width="20" height="6.0" rx="3.5" fill="url(#fpGradV)"/>
+  <text x="553.5" y="635.0" text-anchor="middle" font-size="11.5" font-weight="800" fill="#09090B">10</text>
+  <rect x="568.5" y="572.6" width="20" height="73.4" rx="3.5" fill="#A1A1AA"/>
+  <text x="578.5" y="567.6" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">497</text>
+  <rect x="593.5" y="571.6" width="20" height="74.4" rx="3.5" fill="#C4C4CC"/>
+  <text x="603.5" y="566.6" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">504</text>
+  <rect x="618.5" y="520.8" width="20" height="125.2" rx="3.5" fill="#D4D4D8"/>
+  <text x="628.5" y="515.8" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">848</text>
+  <rect x="551.0" y="422" width="80" height="19" rx="9.5" fill="#18181B"/>
+  <text x="591.0" y="435" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FAFAFA">85× less</text>
+  <text x="591.0" y="666" text-anchor="middle" font-size="11.5" font-weight="600" fill="#09090B">32 MiB log</text>
+  <rect x="689.5" y="640.0" width="20" height="6.0" rx="3.5" fill="url(#fpGradV)"/>
+  <text x="699.5" y="635.0" text-anchor="middle" font-size="11.5" font-weight="800" fill="#09090B">17.4</text>
+  <rect x="714.5" y="575.6" width="20" height="70.4" rx="3.5" fill="#A1A1AA"/>
+  <text x="724.5" y="570.6" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">477</text>
+  <rect x="739.5" y="569.6" width="20" height="76.4" rx="3.5" fill="#C4C4CC"/>
+  <text x="749.5" y="564.6" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">517</text>
+  <rect x="764.5" y="600.5" width="20" height="45.5" rx="3.5" fill="#D4D4D8"/>
+  <text x="774.5" y="595.5" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">308</text>
+  <rect x="697.0" y="422" width="80" height="19" rx="9.5" fill="#18181B"/>
+  <text x="737.0" y="435" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FAFAFA">30× less</text>
+  <text x="737.0" y="666" text-anchor="middle" font-size="11.5" font-weight="600" fill="#09090B">12 MP PNG</text>
+  <rect x="835.5" y="640.0" width="20" height="6.0" rx="3.5" fill="url(#fpGradV)"/>
+  <text x="845.5" y="635.0" text-anchor="middle" font-size="11.5" font-weight="800" fill="#09090B">13.1</text>
+  <rect x="860.5" y="544.7" width="20" height="101.3" rx="3.5" fill="#A1A1AA"/>
+  <text x="870.5" y="539.7" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">686</text>
+  <rect x="885.5" y="468.5" width="20" height="177.5" rx="3.5" fill="#C4C4CC"/>
+  <text x="895.5" y="463.5" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">1,202</text>
+  <rect x="910.5" y="569.8" width="20" height="76.2" rx="3.5" fill="#D4D4D8"/>
+  <text x="920.5" y="564.8" text-anchor="middle" font-size="9.5" font-weight="500" fill="#71717A">516</text>
+  <rect x="843.0" y="422" width="80" height="19" rx="9.5" fill="#18181B"/>
+  <text x="883.0" y="435" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FAFAFA">91× less</text>
+  <text x="883.0" y="666" text-anchor="middle" font-size="11.5" font-weight="600" fill="#09090B">4K video</text>
 
   <!-- Footnote -->
-  <text x="24" y="698" font-size="10.5" fill="#64748B">Smart mode: 9.4 MB cold idle (1.6 MB private) · warm open on Explorer focus · peak WS memory</text>
+  <text x="24" y="698" font-size="10.5" fill="#71717A">Smart mode: 0.22 MB cold idle WS (1.75 MB private) · warm open on Explorer focus · FlashPeek peak private MB vs competitor peak WS MB</text>
 </svg>

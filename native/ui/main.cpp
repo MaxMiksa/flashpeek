@@ -24,7 +24,7 @@ constexpr UINT trayMessage = WM_APP + 1, gestureMessage = WM_APP + 2, pipeMessag
 constexpr UINT_PTR trimTimer = 1, updateTimer = 2;
 constexpr wchar_t updateFeed[] = L"https://github.com/MaxMiksa/flashpeek/releases/latest/download/flashpeek-update.json";
 #ifndef FLASHPEEK_NATIVE_VERSION
-#define FLASHPEEK_NATIVE_VERSION L"0.2.8"
+#define FLASHPEEK_NATIVE_VERSION L"0.3.0"
 #endif
 constexpr int clipboardHotkey = 1;
 constexpr wchar_t trayClass[] = L"FlashPeek.Native.Tray";

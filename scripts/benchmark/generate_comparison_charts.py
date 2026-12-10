@@ -6,74 +6,73 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = ROOT / "assets" / "charts"
 
 # Smart mode standard mapping (per AGENTS.md):
-# - Background idle memory: cold standby (tray listener only, 9.4 MB WS / 1.6 MB private)
-# - File open latency: warm prewarmed open (Explorer in foreground, 2026-12-08 v0.2.8 medians)
+# - Background idle memory: cold standby (native resident tray, 0.22 MB WS / 1.75 MB private)
+# - File open latency: warm prewarmed open (Explorer in foreground, v0.3.0 Native C++20 medians)
 # Order: FlashPeek (Smart) -> WinQuickLook -> QuickLook -> PowerToys Peek
-# See docs/benchmarks/windows-2026-12-08-smart-prewarm.md.
 LATENCY_ROWS = [
     # (label, FlashPeek, WinQuickLook, QuickLook, PowerToys Peek, badge)
-    ("1,400-line TS", 61, 88, 471, 851, "14× faster"),
-    ("Long Markdown", 35, 85, 496, 853, "25× faster"),
-    ("32 MiB log", 40, 564, 880, 849, "22× faster"),
-    ("12 MP PNG", 39, 132, 453, 850, "22× faster"),
-    ("4K video", 65, 113, 546, 876, "14× faster"),
+    ("1,400-line TS", 8.8, 88, 471, 851, "97× faster"),
+    ("Long Markdown", 10.1, 85, 496, 853, "84× faster"),
+    ("32 MiB log", 6.7, 564, 880, 849, "132× faster"),
+    ("12 MP PNG", 8.8, 132, 453, 850, "96× faster"),
+    ("4K video", 4.6, 113, 546, 876, "189× faster"),
 ]
 
 MEMORY_ROWS = [
     # (label, FlashPeek, WinQuickLook, QuickLook, PowerToys Peek, badge)
-    ("Idle (bg)", 9.4, 129.8, 115.9, 104.7, "14× less"),
-    ("1,400-line TS", 118, 212, 428, 572, "4.8× less"),
-    ("Long Markdown", 107, 415, 690, 413, "6.5× less"),
-    ("32 MiB log", 113, 497, 504, 848, "7.5× less"),
-    ("12 MP PNG", 107, 477, 517, 308, "4.8× less"),
-    ("4K video", 238, 686, 1202, 516, "5.1× less"),
+    ("Idle (bg)", 0.22, 129.8, 115.9, 104.7, "476× less"),
+    ("1,400-line TS", 8.4, 212, 428, 572, "68× less"),
+    ("Long Markdown", 12.2, 415, 690, 413, "57× less"),
+    ("32 MiB log", 10.0, 497, 504, 848, "85× less"),
+    ("12 MP PNG", 17.4, 477, 517, 308, "30× less"),
+    ("4K video", 13.1, 686, 1202, 516, "91× less"),
 ]
 
 THEMES = {
     "light": {
         "bg": "#FFFFFF",
-        "panel_bg": "#F8FAFC",
-        "highlight_row": "#EFF6FF",
-        "card_border": "#BFDBFE",
-        "border": "#D8DEE4",
-        "grid": "#E2E8F0",
-        "text": "#0F172A",
-        "muted": "#64748B",
-        "fp_start": "#1D4ED8",
-        "fp_end": "#3B82F6",
-        "fp_text": "#1D4ED8",
-        "badge_bg": "#DBEAFE",
-        "badge_text": "#1E40AF",
-        "wql": "#94A3B8",
-        "ql": "#AEB8C4",
-        "peek": "#CBD5E1",
-        "comp_text": "#64748B",
+        "panel_bg": "#FAFAFA",
+        "highlight_row": "#F4F4F5",
+        "card_border": "#D4D4D8",
+        "border": "#E4E4E7",
+        "grid": "#E4E4E7",
+        "text": "#09090B",
+        "muted": "#71717A",
+        "fp_start": "#18181B",
+        "fp_end": "#3F3F46",
+        "fp_text": "#09090B",
+        "badge_bg": "#18181B",
+        "badge_text": "#FAFAFA",
+        "wql": "#A1A1AA",
+        "ql": "#C4C4CC",
+        "peek": "#D4D4D8",
+        "comp_text": "#71717A",
     },
     "dark": {
-        "bg": "#0D1117",
-        "panel_bg": "#161B22",
-        "highlight_row": "#132238",
-        "card_border": "#1F3A5F",
-        "border": "#30363D",
-        "grid": "#262C36",
-        "text": "#F0F6FC",
-        "muted": "#8B949E",
-        "fp_start": "#2563EB",
-        "fp_end": "#60A5FA",
-        "fp_text": "#60A5FA",
-        "badge_bg": "#172E4F",
-        "badge_text": "#93C5FD",
-        "wql": "#6E7681",
-        "ql": "#58616B",
-        "peek": "#484F58",
-        "comp_text": "#8B949E",
+        "bg": "#09090B",
+        "panel_bg": "#111113",
+        "highlight_row": "#18181B",
+        "card_border": "#3F3F46",
+        "border": "#27272A",
+        "grid": "#27272A",
+        "text": "#FAFAFA",
+        "muted": "#A1A1AA",
+        "fp_start": "#E4E4E7",
+        "fp_end": "#FFFFFF",
+        "fp_text": "#FFFFFF",
+        "badge_bg": "#FAFAFA",
+        "badge_text": "#09090B",
+        "wql": "#71717A",
+        "ql": "#52525B",
+        "peek": "#3F3F46",
+        "comp_text": "#A1A1AA",
     },
 }
 
 
 def fmt(v: float) -> str:
     if isinstance(v, float) and not v.is_integer():
-        return f"{v:.1f}"
+        return f"{v:.2f}" if v < 1.0 else f"{v:.1f}"
     return f"{int(round(v)):,}"
 
 
@@ -136,7 +135,7 @@ def render_v_panel(
                 f'fill="{t["fp_text"] if is_fp else t["comp_text"]}">{fmt(val)}</text>'
             )
 
-        out.append(f'<rect x="{cx_mid - 36:.1f}" y="{py + 40}" width="72" height="19" rx="9.5" fill="{t["badge_bg"]}"/>')
+        out.append(f'<rect x="{cx_mid - 40:.1f}" y="{py + 40}" width="80" height="19" rx="9.5" fill="{t["badge_bg"]}"/>')
         out.append(
             f'<text x="{cx_mid:.1f}" y="{py + 53}" text-anchor="middle" font-size="9.8" font-weight="700" fill="{t["badge_text"]}">{badge}</text>'
         )
@@ -171,8 +170,8 @@ def render_svg(theme_name: str) -> str:
   <rect x="0.5" y="0.5" width="{W - 1}" height="{H - 1}" rx="14" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>
 
   <!-- Header & Legend -->
-  <text x="24" y="34" font-size="16.5" font-weight="800" fill="{t["text"]}">FlashPeek v0.2.8 · Windows 11 Benchmark</text>
-  <text x="24" y="52" font-size="11.5" fill="{t["muted"]}">Same-machine medians · Smart mode · Lower is better</text>
+  <text x="24" y="34" font-size="16.5" font-weight="800" fill="{t["text"]}">FlashPeek v0.3.0 · Windows 11 Benchmark</text>
+  <text x="24" y="52" font-size="11.5" fill="{t["muted"]}">Pure C++20 Native · Same-machine medians · Smart mode · Lower is better</text>
 
   <g transform="translate(510, 23)">
     <rect x="0" y="0" width="13" height="13" rx="3.5" fill="url(#fpGradH)"/>
@@ -192,7 +191,7 @@ def render_svg(theme_name: str) -> str:
   {bot}
 
   <!-- Footnote -->
-  <text x="24" y="{H - 12}" font-size="10.5" fill="{t["muted"]}">Smart mode: 9.4 MB cold idle (1.6 MB private) · warm open on Explorer focus · peak WS memory</text>
+  <text x="24" y="{H - 12}" font-size="10.5" fill="{t["muted"]}">Smart mode: 0.22 MB cold idle WS (1.75 MB private) · warm open on Explorer focus · FlashPeek peak private MB vs competitor peak WS MB</text>
 </svg>
 '''
 
