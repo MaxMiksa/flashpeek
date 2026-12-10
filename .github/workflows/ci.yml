@@ -25,110 +25,43 @@ concurrency:
   group: flashpeek-ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  NSH_VERSION: '0.9.0'
-  NSH_LINUX_SHA256: 'd6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200'
-  NSH_WINDOWS_SHA256: '2fded0e8d9634a81e4d9cabba297a7e1a17786664f318eb19851c873e856a8c4'
-
 jobs:
-  preview-checks:
-    name: Preview logic and headless UI
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - name: Run preview logic tests
-        run: node --test app/*.test.mjs
-      - name: Cache the extracted Linux NSH SDK
-        id: linux-sdk-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/nsh
-          key: nsh-sdk-${{ runner.os }}-${{ env.NSH_VERSION }}-${{ env.NSH_LINUX_SHA256 }}
-      - name: Download and verify the pinned Linux NSH SDK
-        if: ${{ steps.linux-sdk-cache.outputs.cache-hit != 'true' }}
-        shell: bash
-        run: |
-          archive="$RUNNER_TEMP/nsh-linux-x86_64.tar.gz"
-          curl --fail --location --retry 3 --max-time 180 \
-            "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/nsh-linux-x86_64.tar.gz" \
-            --output "$archive"
-          echo "$NSH_LINUX_SHA256  $archive" | sha256sum --check
-          tar -xzf "$archive" -C "$RUNNER_TEMP"
-      - name: Verify the Linux NSH executable is available
-        shell: bash
-        run: test -x "$RUNNER_TEMP/nsh/bin/nsh"
-      - name: Exercise preview UI in the headless NSH runner
-        working-directory: app
-        run: '"$RUNNER_TEMP/nsh/bin/nsh" test .'
-
-  windows-package:
-    name: Windows native tests and portable package
+  windows-native:
+    name: Windows C++20 native tests and portable package
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Cache the extracted Windows NSH SDK
-        id: windows-sdk-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}\nsh-sdk
-          key: nsh-sdk-${{ runner.os }}-${{ env.NSH_VERSION }}-${{ env.NSH_WINDOWS_SHA256 }}
-      - name: Download and verify the pinned Windows NSH SDK
-        if: ${{ steps.windows-sdk-cache.outputs.cache-hit != 'true' }}
+      - name: Verify generated design tokens are up to date
         shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
-          $uri = "https://github.com/longbridge/nsh/releases/download/v$env:NSH_VERSION/nsh-windows-x86_64.zip"
-          Invoke-WebRequest -Uri $uri -OutFile $archive -MaximumRetryCount 3 -TimeoutSec 180
-          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ine $env:NSH_WINDOWS_SHA256) {
-            throw 'NSH Windows SDK checksum mismatch.'
-          }
-          $root = Join-Path $env:RUNNER_TEMP 'nsh-sdk'
-          Expand-Archive -LiteralPath $archive -DestinationPath $root
-      - name: Locate and export the Windows NSH executable
-        id: windows-sdk
-        shell: pwsh
-        run: |
-          $root = Join-Path $env:RUNNER_TEMP 'nsh-sdk'
-          $binary = @(Get-ChildItem $root -Recurse -File -Filter 'nsh.exe' | Where-Object { $_.Directory.Name -eq 'bin' })
-          if ($binary.Count -ne 1) { throw 'Expected exactly one NSH SDK bin/nsh.exe.' }
-          "NSH_EXE=$($binary[0].FullName)" >> $env:GITHUB_ENV
-      - name: Run type checking and Windows native tests
-        env:
-          # Server 2025 does not ship the WIC WebP extension. The tests still
-          # fail unless both the direct worker and COM confirm it is absent.
-          FLASHPEEK_CI_ALLOW_MISSING_WEBP: "1"
-        shell: powershell
-        run: .\scripts\Test-Preview.ps1 -NshExe "$env:NSH_EXE"
-      - name: Build the portable distribution
-        id: portable-build
-        # Keep packaging diagnostics even if a native test fails. The failed
-        # step still fails the job and prevents uploading an unverified ZIP.
-        if: ${{ !cancelled() && steps.windows-sdk.outcome == 'success' }}
-        shell: powershell
-        run: .\scripts\Build-Preview.ps1 -NshExe "$env:NSH_EXE" -OutputDir .\dist
-      - name: Validate the packaged launcher and installer inputs
-        if: ${{ !cancelled() && steps.portable-build.outcome == 'success' }}
-        shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          .\scripts\Test-PreviewCliPipes.ps1 -PackageDir .\dist\FlashPeek
-          python .\scripts\test-installer-payload.py .\dist
-          if ($LASTEXITCODE -ne 0) { throw 'Installer input validation failed.' }
-      - name: Upload the portable build for manual testing
+          .\scripts\Generate-DesignTokens.ps1
+          git diff --exit-code native/core/DesignTokensGenerated.h
+      - name: Run all 28 native test suites (Core, Phase2, Phase3, Phase4)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\scripts\Build-Native.ps1 -CoreTestsOnly
+          .\scripts\Build-Native.ps1 -Phase2TestsOnly
+          .\scripts\Build-Native.ps1 -Phase3TestsOnly
+          .\scripts\Build-Native.ps1 -Phase4TestsOnly
+      - name: Build LTCG release binaries and portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\scripts\Build-Native.ps1 -OutputDir .\dist\release -PackageZip
+          Copy-Item -LiteralPath .\dist\release\FlashPeek-Native.zip -Destination .\dist\release\FlashPeek.zip -Force
+          if (!(Test-Path -LiteralPath .\dist\release\FlashPeek.zip -PathType Leaf)) {
+            throw 'FlashPeek.zip was not produced.'
+          }
+      - name: Upload portable build artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: FlashPeek-Windows-x64
-          path: dist/FlashPeek.zip
+          path: dist/release/FlashPeek.zip
           if-no-files-found: error
           retention-days: 5
           compression-level: 0
