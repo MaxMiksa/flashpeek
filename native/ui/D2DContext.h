@@ -13,7 +13,7 @@
 #include <string_view>
 #include <vector>
 
-namespace fp { struct ThemePalette; }
+namespace fp { struct ThemePalette; struct DesignTokens; }
 namespace fp::ui {
 using Microsoft::WRL::ComPtr;
 
@@ -21,7 +21,8 @@ enum class UiFont { Title, Meta, Normal, Heading, Icon, LegacyIcon };
 
 class D2DContext {
 public:
-    D2DContext() = default;
+    explicit D2DContext(const DesignTokens& tokens) noexcept : tokens_(tokens) {}
+    const DesignTokens& tokens() const noexcept { return tokens_; }
     ~D2DContext() { reset(); }
     D2DContext(const D2DContext&) = delete;
     D2DContext& operator=(const D2DContext&) = delete;
@@ -34,6 +35,7 @@ public:
     HDC dc() const noexcept { return memoryDC_; }
     D2D1_SIZE_F size() const noexcept { return {static_cast<float>(width_) * pixelDip(),
                                                static_cast<float>(height_) * pixelDip()}; }
+    float dpi() const noexcept { return static_cast<float>(dpi_); }
     float pixelDip() const noexcept { return 96.0f / static_cast<float>(dpi_); }
     int px(float dip) const noexcept;
     RECT pixels(D2D1_RECT_F bounds) const noexcept;
@@ -53,7 +55,8 @@ public:
     void gradient(float width, float height, D2D1_COLOR_F top, D2D1_COLOR_F bottom,
                   D2D1_COLOR_F edge) const noexcept;
     HFONT font(UiFont kind) noexcept;
-    HFONT bodyFont(bool code, float size) noexcept;
+    HFONT bodyFont(bool code, float zoom) noexcept;
+    void clearFonts() noexcept;
     void selectFont(HFONT font) const noexcept;
     void text(int x, int y, std::wstring_view value, D2D1_COLOR_F color, const RECT* clip = nullptr) const noexcept;
     static void setWindowAppearance(HWND window, bool dark, bool fullscreen) noexcept;
@@ -76,7 +79,7 @@ public:
     };
 
 private:
-    void clearFonts() noexcept;
+    const DesignTokens& tokens_;
     RECT rasterBounds(D2D1_RECT_F bounds, bool& complexClip) const noexcept;
     HWND window_ = nullptr;
     HDC memoryDC_ = nullptr;

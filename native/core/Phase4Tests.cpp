@@ -3,6 +3,7 @@
 #include "ThemeTokens.h"
 #include "Updater.h"
 #include "YogaLayout.h"
+#include "../ui/ChromeLayout.h"
 #include "../worker/WorkerClient.h"
 
 #include <objidl.h>
@@ -187,6 +188,32 @@ void yogaLayout() {
     requireRect(rect, 2 / 1.5f, 2 / 1.5f, 18 / 1.5f, 10 / 1.5f, "144 DPI layout relative to root, not its margin");
     for (const float edge : {rect.left, rect.top, rect.right, rect.bottom})
         require(std::abs(edge * 1.5f - std::round(edge * 1.5f)) < .001f, "each DIP edge maps to a whole physical pixel");
+}
+
+void chromeLayout() {
+    using namespace fp::ui;
+    const D2D1_RECT_F viewport{20, 40, 260, 200};
+    const auto panes = splitRail(viewport, 80, 144);
+    requireRect(panes.rail, 20, 40, 100, 200, "rail tracks the viewport origin");
+    requireRect(panes.main, 100, 40, 260, 200, "main pane abuts rail");
+    const auto unsplit = splitRail(viewport, 0, 96);
+    requireRect(unsplit.main, 20, 40, 260, 200, "hidden rail uses the whole viewport");
+
+    LayoutCache<PillKey, PillLayout> cache;
+    PillKey key{LayoutBox(panes.main), 96, 120, 40, 10, 10, 4, 4, 4, {90, 90}, 2};
+    int builds = 0;
+    const auto build = [&] { ++builds; return arrangePill(panes.main, key); };
+    const auto& first = cache.get(key, build);
+    requireRect(first.bounds, 120, 150, 240, 190, "pill is centered above its bottom margin");
+    requireRect(first.buttons[0], 130, 154, 178, 186, "narrow pill shrinks the left control");
+    requireRect(first.buttons[1], 182, 154, 230, 186, "narrow pill preserves gap and right padding");
+    cache.get(key, build);
+    require(builds == 1, "repaints reuse cached geometry");
+    key.bottomMargin = 16;
+    requireRect(cache.get(key, build).bounds, 120, 144, 240, 184, "token changes invalidate geometry");
+    key.dpi = 120;
+    cache.get(key, build);
+    require(builds == 3, "DPI changes invalidate geometry");
 }
 
 fp::FileIdentity identity(const fs::path& path) {
@@ -435,7 +462,8 @@ int wmain(int argc, wchar_t** argv) {
         fontWorker();
         designTokens(fixtures.path, argc == 2 ? argv[1] : nullptr);
         yogaLayout();
-        std::cout << "Phase4Tests: 6/6 suites passed (SourceWatcher, Updater, RAW worker, Font worker, DesignTokens, YogaLayout).\n";
+        chromeLayout();
+        std::cout << "Phase4Tests: 7/7 suites passed (SourceWatcher, Updater, RAW worker, Font worker, DesignTokens, YogaLayout, ChromeLayout).\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Phase4Tests: " << error.what() << '\n';

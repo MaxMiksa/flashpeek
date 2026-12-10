@@ -188,7 +188,7 @@ struct ImageRenderer::Animation {
     std::unique_ptr<uint32_t, FreePixels> undo; // Only for GIF Restore Previous.
 };
 
-ImageRenderer::ImageRenderer() = default;
+ImageRenderer::ImageRenderer(const DesignTokens& tokens) noexcept : tokens_(tokens) {}
 ImageRenderer::~ImageRenderer() { releasePixels(); }
 
 UINT ImageRenderer::animationDelay() const noexcept { return animation_ ? animation_->delay : 0; }
@@ -625,8 +625,8 @@ float ImageRenderer::nativePixelDip(float pixelDip) const noexcept {
     return pixelDip * std::min(1.0f, maxExtentPx / static_cast<float>(std::max(1u, longest)));
 }
 
-void ImageRenderer::arrange(Buttons& buttons, const PreviewDocument& doc, D2D1_RECT_F viewport, float pixelDip,
-                            bool svgSource) {
+void ImageRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocument& doc,
+                            D2D1_RECT_F viewport, bool svgSource) {
     pill_ = {};
     const float w = std::min(348.0f, viewport.right - viewport.left - 16.0f);
     const float wide = viewport.right - viewport.left, tall = viewport.bottom - viewport.top;
@@ -637,20 +637,23 @@ void ImageRenderer::arrange(Buttons& buttons, const PreviewDocument& doc, D2D1_R
     const auto sw = static_cast<float>(sideways ? height_ : width_);
     const auto sh = static_cast<float>(sideways ? width_ : height_);
     const float fit = std::min(wide / sw, tall / sh);
-    actualZoom_ = (nativePixelDip(pixelDip) * static_cast<float>(sideways ? ih : iw) / sw) / fit;
-    constexpr auto m = design_tokens::metrics;
+    actualZoom_ = (nativePixelDip(gfx.pixelDip()) * static_cast<float>(sideways ? ih : iw) / sw) / fit;
+    const auto& m = tokens_.metrics;
     if (w < 155.0f || tall < m.pillHeight + m.pillBottomMargin) return;
     zoomLabel_ = std::to_wstring(std::lround(std::clamp(scale() * 100.0f, 1.0f, 99999.0f))) + L"%";
-    const float middle = (viewport.left + viewport.right) * .5f;
-    pill_ = {middle - w * .5f, viewport.bottom - (m.pillHeight + m.pillBottomMargin),
-             middle + w * .5f, viewport.bottom - m.pillBottomMargin};
-    float x = pill_.left + m.pillPadX;
-    const float cell = (w - 2 * m.pillPadX) / 6.0f;
+    const float cell = w / 6.0f;
+    const PillKey key{LayoutBox(viewport), gfx.dpi(), w, m.pillHeight, m.pillBottomMargin,
+        m.pillPadX, m.pillGap, tokens_.spacing.xs, tokens_.spacing.xs, {cell, cell, cell, cell, cell, cell}, 6};
+    const auto& layout = pillLayout_.get(key, [&] { return arrangePill(viewport, key); });
+    pill_ = layout.bounds;
+    for (size_t i = 0; i < dividers_.size(); ++i)
+        dividers_[i] = (layout.buttons[i + 2].right + layout.buttons[i + 3].left) * .5f;
+    size_t index = 0;
     const auto add = [&](Action action, const wchar_t* label, const wchar_t* glyph, const wchar_t* en,
                          const wchar_t* zh, bool active = false) {
-        buttons.add({action, {x + m.pillGap * .5f, pill_.top + 4, x + cell - m.pillGap * .5f, pill_.bottom - 4},
-                     label, doc.zh ? zh : en, glyph, true, active});
-        x += cell;
+        const auto bounds = layout.buttons[index++];
+        if (boxWidth(bounds) >= 4)
+            buttons.add({action, bounds, label, doc.zh ? zh : en, glyph, true, active});
     };
     add(Action::ImageZoomOut, L"−", L"\uE71F", L"Zoom out", L"缩小");
     add(Action::ImageFit, zoomLabel_.c_str(), nullptr,
@@ -672,17 +675,14 @@ void ImageRenderer::arrange(Buttons& buttons, const PreviewDocument& doc, D2D1_R
 void ImageRenderer::draw(D2DContext& gfx, const ThemePalette& palette, D2D1_RECT_F viewport) {
     drawImage(gfx, palette, viewport);
     if (pill_.right <= pill_.left) return;
-    constexpr auto m = design_tokens::metrics;
-    constexpr auto e = design_tokens::elevation;
-    gfx.floatingPill(pill_, design_tokens::radius.pill, palette.pill, palette.pillEdge, e.pillShadowAlpha);
-    const float cell = (pill_.right - pill_.left - 2 * m.pillPadX) / 6.0f;
-    for (const float index : {3.0f, 4.0f, 5.0f}) {
-        const float x = pill_.left + m.pillPadX + index * cell;
-        gfx.fill({x, pill_.top + 11, x + gfx.pixelDip(), pill_.bottom - 11}, palette.codeBorder);
-    }
+    const auto& m = tokens_.metrics;
+    const auto& e = tokens_.elevation;
+    gfx.floatingPill(pill_, tokens_.radius.pill, palette.pill, palette.pillEdge, e.pillShadowAlpha);
+    for (const auto x : dividers_)
+        if (x > pill_.left) gfx.fill({x, pill_.top + 11, x + gfx.pixelDip(), pill_.bottom - 11}, palette.codeBorder);
     if (!showInfo_) return;
-    const float bottom = pill_.top - design_tokens::spacing.sm;
-    const float available = bottom - (viewport.top + TopOverlay::height);
+    const float bottom = pill_.top - tokens_.spacing.sm;
+    const float available = bottom - (viewport.top + m.topBarHeight);
     const bool camera = !exifCamera_.empty() && available >= 68.0f;
     const bool date = !exifDate_.empty() && available >= (camera ? 87.0f : 68.0f);
     const float h = 49.0f + (camera ? 19.0f : 0.0f) + (date ? 19.0f : 0.0f);

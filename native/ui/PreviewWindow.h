@@ -1,4 +1,5 @@
 #pragma once
+#include "DevPreview.h"
 #include "ImageRenderer.h"
 #include "MarkdownRenderer.h"
 #include "MediaRenderer.h"
@@ -39,6 +40,7 @@ public:
     double focusUs() const noexcept { return focusUs_; }
     bool waitForContent();
     void syncTheme();
+    void enableDevPreview(DevPreviewOptions options);
 
 private:
     enum class Drag { None, Button, Text, Image, Raster, PdfThumb, PdfText, MediaSeek };
@@ -74,6 +76,8 @@ private:
     void edited();
     bool key(WPARAM key, LPARAM detail, bool system);
     bool character(wchar_t c, LPARAM detail);
+    bool mockupKey(WPARAM key, LPARAM detail);
+    void reloadDevTokens();
     void shellAction(bool locate);
     bool draftVeto();
     bool usesText() const noexcept;
@@ -117,7 +121,9 @@ private:
     bool hostReady_ = false, hostLegacyLocate_ = false;
     std::vector<OfficeSheet> sheets_;
     std::optional<WorkerRequest> richRequest_;
-    ThemePalette palette_ = lightPalette();
+    DesignTokens tokens_ = defaultDesignTokens();
+    const ThemePalette& palette() const noexcept { return dark_ ? tokens_.dark : tokens_.light; }
+    std::unique_ptr<DevPreview> dev_;
     bool dark_ = false, reducedMotion_ = false;
     bool opened_ = false, opening_ = false, fullscreen_ = false;
     bool frameDirty_ = true, presentedOnShow_ = false, appearanceSet_ = false;

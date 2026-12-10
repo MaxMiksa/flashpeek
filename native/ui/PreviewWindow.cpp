@@ -154,9 +154,37 @@ double elapsedUs(LONGLONG first, LONGLONG last) noexcept {
     return static_cast<double>(last - first) * units;
 }
 
-PreviewWindow::PreviewWindow(std::function<void(uint64_t)> ended) : ended_(std::move(ended)) {}
+PreviewWindow::PreviewWindow(std::function<void(uint64_t)> ended)
+    : ended_(std::move(ended)), gfx_(tokens_), overlay_(tokens_), text_(tokens_), image_(tokens_),
+      markdown_(tokens_), pdf_(tokens_), media_(tokens_), status_(tokens_) {}
+
+void PreviewWindow::enableDevPreview(DevPreviewOptions options) {
+    if (options.enabled()) dev_ = std::make_unique<DevPreview>(std::move(options));
+}
+
+void PreviewWindow::reloadDevTokens() {
+    DesignTokens candidate;
+    if (!dev_ || !dev_->readTokens(candidate)) return;
+    const bool fontsChanged = differentTypography(tokens_, candidate);
+    tokens_ = candidate;
+    if (fontsChanged) {
+        gfx_.clearFonts();
+        text_.releaseDevice();
+        markdown_.invalidateTypography();
+        pdf_.invalidateTypography();
+        if (searchBox_) InvalidateRect(searchBox_, nullptr, TRUE);
+    }
+    redraw();
+}
+
+bool PreviewWindow::mockupKey(WPARAM key, LPARAM detail) {
+    if (!dev_ || !down(VK_CONTROL) || !down(VK_MENU) || !dev_->handleMockupKey(key, repeated(detail))) return false;
+    redraw();
+    return true;
+}
 
 PreviewWindow::~PreviewWindow() {
+    dev_.reset();
     closeDoc();
     releaseDevice();
     if (window_) DestroyWindow(window_);
@@ -176,6 +204,7 @@ bool PreviewWindow::create() {
                          wc.hInstance, this)) return false;
     const BOOL instant = TRUE;
     DwmSetWindowAttribute(window_, DWMWA_TRANSITIONS_FORCEDISABLED, &instant, sizeof(instant));
+    if (dev_) dev_->start(window_, tokens_);
     return true;
 }
 
@@ -1080,7 +1109,6 @@ void PreviewWindow::syncTheme() {
     }
     dark_ = dark;
     reducedMotion_ = isSystemReducedMotion();
-    palette_ = dark_ ? darkPalette() : lightPalette();
     if (searchBox_) InvalidateRect(searchBox_, nullptr, TRUE);
     redraw();
 }
@@ -1124,7 +1152,7 @@ void PreviewWindow::closeSearch(bool restoreFocus) noexcept {
 }
 
 void PreviewWindow::arrangeSearch(float width) {
-    float top = TopOverlay::height + 5.0f;
+    float top = tokens_.metrics.topBarHeight + 5.0f;
     float right = width - 10;
     float left = std::max(10.0f, right - 302);
     if (pageJump_) {
@@ -1187,6 +1215,7 @@ void PreviewWindow::stepSearch(int direction) {
 LRESULT CALLBACK PreviewWindow::searchProcedure(HWND window, UINT msg, WPARAM wp, LPARAM lp,
                                                 UINT_PTR id, DWORD_PTR data) try {
     auto& self = *reinterpret_cast<PreviewWindow*>(data);
+    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && self.mockupKey(wp, lp)) return 0;
     if (msg == WM_KEYDOWN) {
         if ((!down(VK_CONTROL) && (wp == VK_ESCAPE || wp == VK_RETURN || wp == VK_F3)) ||
             (down(VK_CONTROL) && (wp == 'F' || wp == 'S' || (wp == 'T' && down(VK_SHIFT))))) {
@@ -1235,7 +1264,7 @@ void PreviewWindow::arrange() {
     else if (grace) SetTimer(window_, headerTimer, static_cast<UINT>(headerGraceUntil_ - now), nullptr);
     else KillTimer(window_, headerTimer);
     overlayShown_ = wanted || headerAlpha_ > 0.0f;
-    if (overlayShown_) overlay_.arrange(buttons_, size.width, doc_, fullscreen_, markdownSource_,
+    if (overlayShown_) overlay_.arrange(gfx_, buttons_, size.width, doc_, sizeLabel_, fullscreen_, markdownSource_,
         usesMarkdown() && markdown_.hasOutline(), markdown_.outline(), svgSource_, windowPinned_, pdf_.thumbs());
     arrangeSourceNotice();
     auto body = viewport_;
@@ -1251,22 +1280,22 @@ void PreviewWindow::arrange() {
         }
         graphBounds_ = {};
         if (!graphLabel_.empty()) {
-            const float top = std::max(content.top, TopOverlay::height);
+            const float top = std::max(content.top, tokens_.metrics.topBarHeight);
             graphBounds_ = {0, top, size.width, top + 32};
             content.top = graphBounds_.bottom;
         }
         text_.arrange(gfx_, buttons_, doc_, content);
     }
     else if (usesMarkdown()) markdown_.arrange(gfx_, body);
-    else if (usesTable()) table_.arrange(body);
+    else if (usesTable()) table_.arrange(body, tokens_.metrics.topBarHeight);
     else if (doc_.kind == PreviewKind::Pdf) {
-        pdf_.arrange(buttons_, doc_, body);
+        pdf_.arrange(gfx_, buttons_, doc_, body);
         if (searchBox_) arrangeSearch(size.width);
         wakePdfAux();
     }
-    else if (doc_.kind == PreviewKind::Image) image_.arrange(buttons_, doc_, body, gfx_.pixelDip(), svgSource_);
+    else if (doc_.kind == PreviewKind::Image) image_.arrange(gfx_, buttons_, doc_, body, svgSource_);
     else if (usesMedia()) media_.arrange(gfx_, buttons_, doc_, body);
-    else if (doc_.kind != PreviewKind::Image) status_.arrange(buttons_, body, doc_);
+    else if (doc_.kind != PreviewKind::Image) status_.arrange(gfx_, buttons_, body, doc_);
     if (focus_ != Action::None) {
         const auto* item = buttons_.find(focus_);
         if (!item || !item->enabled) focus_ = Action::None;
@@ -1282,89 +1311,91 @@ void PreviewWindow::arrange() {
 
 bool PreviewWindow::renderFrame() {
     if (!gfx_.ready()) return false;
-    if (doc_.kind != PreviewKind::Image || svgSource_) gfx_.clear(palette_.background);
+    if (doc_.kind != PreviewKind::Image || svgSource_) gfx_.clear(palette().background);
     if (rasterMode_ != WorkerMode::Primary) {
-        gfx_.fill(imageBounds_, palette_.mediaMatte);
+        gfx_.fill(imageBounds_, palette().mediaMatte);
         if (const auto* pixels = workerRaster_.pixels()) {
             const auto& frame = workerRaster_.frame;
             workerView_.draw(gfx_, pixels, frame.width, frame.height, imageBounds_);
             if (rasterMode_ == WorkerMode::Font && (frame.reserved & worker_protocol::fontHasCjk)) {
-                const D2D1_RECT_F badge{14, TopOverlay::height + 12, 70, TopOverlay::height + 38};
-                gfx_.rounded(badge, 13, &palette_.selected, &palette_.border);
-                drawLabel(gfx_, UiFont::Meta, L"CJK", badge, palette_.link, true);
+                const D2D1_RECT_F badge{14, tokens_.metrics.topBarHeight + 12, 70, tokens_.metrics.topBarHeight + 38};
+                gfx_.rounded(badge, tokens_.metrics.badgeRadius, &palette().selected, &palette().border);
+                drawLabel(gfx_, UiFont::Meta, L"CJK", badge, palette().link, true);
             }
         } else {
             const auto* label = workerRasterFailed_
                 ? (doc_.zh ? L"无法解码此预览" : L"Could not decode this preview")
                 : (doc_.zh ? L"正在准备预览…" : L"Preparing preview…");
-            drawLabel(gfx_, UiFont::Heading, label, imageBounds_, palette_.foreground, true);
+            drawLabel(gfx_, UiFont::Heading, label, imageBounds_, palette().foreground, true);
         }
     } else if (usesText()) {
-        text_.draw(gfx_, palette_, doc_, GetFocus() == window_ && focus_ == Action::None);
+        text_.draw(gfx_, palette(), doc_, GetFocus() == window_ && focus_ == Action::None);
         if (!graphLabel_.empty()) {
-            gfx_.fill(graphBounds_, palette_.codePanel);
+            gfx_.fill(graphBounds_, palette().codePanel);
             auto label = graphBounds_;
             label.left += 12;
             label.right -= 8;
-            drawLabel(gfx_, UiFont::Title, graphLabel_, label, palette_.foreground);
+            drawLabel(gfx_, UiFont::Title, graphLabel_, label, palette().foreground);
         }
     }
     else if (doc_.kind == PreviewKind::Image)
-        image_.draw(gfx_, palette_, imageBounds_);
+        image_.draw(gfx_, palette(), imageBounds_);
     else if (usesMarkdown())
-        markdown_.draw(gfx_, palette_, doc_, pointer_);
+        markdown_.draw(gfx_, palette(), doc_, pointer_);
     else if (usesTable())
-        table_.draw(gfx_, palette_, doc_);
+        table_.draw(gfx_, palette(), doc_);
     else if (doc_.kind == PreviewKind::Pdf)
-        pdf_.draw(gfx_, palette_, doc_);
+        pdf_.draw(gfx_, palette(), doc_);
     else if (usesMedia())
-        media_.draw(gfx_, palette_, doc_);
+        media_.draw(gfx_, palette(), doc_);
     else
-        status_.draw(gfx_, palette_, doc_, sizeLabel_);
+        status_.draw(gfx_, palette(), doc_, sizeLabel_);
     if (overlayShown_ && headerAlpha_ > 0)
-        overlay_.draw(gfx_, palette_, viewport_.right, doc_, sizeLabel_, headerAlpha_);
+        overlay_.draw(gfx_, palette(), viewport_.right, doc_, sizeLabel_, headerAlpha_);
     if (sourceNotice_ != SourceNotice::None) {
-        gfx_.fill(sourceNoticeBounds_, palette_.warningSurface);
+        gfx_.fill(sourceNoticeBounds_, palette().warningSurface);
         const auto& r = sourceNoticeBounds_;
-        gfx_.fill({r.left, r.top, r.right, r.top + gfx_.pixelDip()}, palette_.warningBorder);
+        gfx_.fill({r.left, r.top, r.right, r.top + gfx_.pixelDip()}, palette().warningBorder);
         const auto* label = sourceNotice_ == SourceNotice::Unavailable
             ? (doc_.zh ? L"源文件不可用，已保留当前预览" : L"Source unavailable · Showing last preview")
             : confirmReload_ ? (doc_.zh ? L"重新加载将丢弃草稿" : L"Reloading discards the draft")
             : keepDraft_ ? (doc_.zh ? L"已保留草稿，自动保存已暂停" : L"Draft kept · Autosave paused")
             : (doc_.zh ? L"磁盘上的文件已更改" : L"File changed on disk");
-        drawLabel(gfx_, UiFont::Title, label, sourceNoticeLabel_, palette_.warningFg);
+        drawLabel(gfx_, UiFont::Title, label, sourceNoticeLabel_, palette().warningFg);
     }
     const bool keyFocused = GetFocus() == window_;
-    buttons_.draw(gfx_, palette_, hover_, pressed_, keyFocused ? focus_ : Action::None, headerAlpha_);
+    buttons_.draw(gfx_, palette(), hover_, pressed_, keyFocused ? focus_ : Action::None, headerAlpha_);
     if (overlayShown_) {
         const Action hint = keyFocused && overlay_.isAction(focus_) ? focus_ : tipShown_ ? hover_ : Action::None;
         if (overlay_.isAction(hint)) {
             if (const auto* button = buttons_.find(hint))
-                overlay_.drawTip(gfx_, palette_, viewport_.right, *button, headerAlpha_);
+                overlay_.drawTip(gfx_, palette(), viewport_.right, *button, headerAlpha_);
         }
     }
     if (searchBox_) {
         const auto count = doc_.kind == PreviewKind::Pdf ? pdf_.searchCount(doc_.zh) :
             std::to_wstring(text_.matchPosition()) + L" / " + std::to_wstring(text_.matchCount());
-        const auto& edge = GetFocus() == searchBox_ ? palette_.ring : palette_.border;
-        gfx_.rounded(searchBounds_, 6, &palette_.noticeSurface, &edge);
-        if (!pageJump_) drawLabel(gfx_, UiFont::Meta, count, searchCountBounds_, palette_.secondaryForeground, true);
+        const auto& edge = GetFocus() == searchBox_ ? palette().ring : palette().border;
+        gfx_.rounded(searchBounds_, 6, &palette().noticeSurface, &edge);
+        if (!pageJump_) drawLabel(gfx_, UiFont::Meta, count, searchCountBounds_, palette().secondaryForeground, true);
     }
     if (!zoomLabel_.empty()) {
         const float x = viewport_.right - 72;
-        const float top = searchBox_ ? searchBounds_.bottom + 6 : 52.0f;
+        const float top = searchBox_ ? searchBounds_.bottom + 6 : tokens_.metrics.topBarHeight + 4;
         const D2D1_RECT_F bubble{x - 4, top, x + 60, top + 28};
-        gfx_.rounded(bubble, 5, &palette_.noticeSurface, &palette_.border);
-        drawLabel(gfx_, UiFont::Normal, zoomLabel_, bubble, palette_.foreground, true);
+        gfx_.rounded(bubble, 5, &palette().noticeSurface, &palette().border);
+        drawLabel(gfx_, UiFont::Normal, zoomLabel_, bubble, palette().foreground, true);
     }
     if (!toast_.empty()) {
         const float middle = viewport_.right * .5f;
         const float top = viewport_.bottom - 104.0f;
         const float halfWidth = std::min(146.0f, middle - 8.0f);
         const D2D1_RECT_F bubble{middle - halfWidth, top, middle + halfWidth, top + 32};
-        gfx_.floatingPill(bubble, 16, palette_.pill, palette_.pillEdge, .20f);
-        drawLabel(gfx_, UiFont::Normal, toast_, bubble, palette_.foreground, true);
+        gfx_.floatingPill(bubble, tokens_.metrics.badgeRadius, palette().pill, palette().pillEdge,
+                          tokens_.elevation.badgeShadowAlpha);
+        drawLabel(gfx_, UiFont::Normal, toast_, bubble, palette().foreground, true);
     }
+    if (dev_) dev_->draw(gfx_, palette());
     frameDirty_ = false;
     return true;
 }
@@ -1818,7 +1849,7 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
         ScreenToClient(window_, &p);
         const auto scale = 96.0f / static_cast<float>(dpi_);
         const D2D1_POINT_2F point{static_cast<float>(p.x) * scale, static_cast<float>(p.y) * scale};
-        if (opened_ && point.y >= 0.0f && point.y < TopOverlay::height && buttons_.hit(point) == Action::None)
+        if (opened_ && point.y >= 0.0f && point.y < tokens_.metrics.topBarHeight && buttons_.hit(point) == Action::None)
             return HTCAPTION;
         return HTCLIENT;
     }
@@ -1831,9 +1862,9 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLOREDIT:
         if (searchBox_ && reinterpret_cast<HWND>(lp) == searchBox_) {
             const auto dc = reinterpret_cast<HDC>(wp);
-            const auto background = rgb(palette_.noticeSurface);
+            const auto background = rgb(palette().noticeSurface);
             SetBkColor(dc, background);
-            SetTextColor(dc, rgb(palette_.foreground));
+            SetTextColor(dc, rgb(palette().foreground));
             SetDCBrushColor(dc, background);
             return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
         }
@@ -1936,6 +1967,7 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (text_.editing() || focus_ != Action::None) redraw();
         return 0;
     case WM_SYSKEYDOWN: case WM_KEYDOWN:
+        if (mockupKey(wp, lp)) return 0;
         if (key(wp, lp, msg == WM_SYSKEYDOWN)) return 0;
         break;
     case WM_SYSCHAR:
@@ -2176,6 +2208,10 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     default: break;
+    }
+    if (msg == devTokensChangedMessage) {
+        reloadDevTokens();
+        return 0;
     }
     if (msg == sourceChangeMessage) {
         if (opened_ && !opening_ && wp == static_cast<WPARAM>(contentVersion_)) {

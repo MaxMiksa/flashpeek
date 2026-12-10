@@ -9,7 +9,6 @@
 namespace fp::ui {
 namespace {
 constexpr float thumbPitch = 119.0f, thumbInset = 5.0f, numberHeight = 19.0f;
-constexpr float lineHeight = design_tokens::typography.pdfLineHeight;
 constexpr uint32_t thumbWidth = 128, thumbHeight = 152;
 constexpr size_t maxQuery = 256, maxLineRun = 512;
 
@@ -327,18 +326,22 @@ bool PdfRenderer::apply(const Task& task, WorkerResult result) {
     return true;
 }
 
-void PdfRenderer::arrange(Buttons& buttons, const PreviewDocument& doc, D2D1_RECT_F r) {
+void PdfRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocument& doc, D2D1_RECT_F r) {
     if (sourcePath_.empty() && sameIdentity(sourceIdentity_, doc.identity)) sourcePath_ = doc.sourcePath;
-    const float bodyTop = std::min(r.bottom, std::max(r.top, TopOverlay::height));
+    const auto& m = tokens_.metrics;
+    const float bodyTop = std::min(r.bottom, std::max(r.top, m.topBarHeight));
     rail_ = thumbViewport_ = thumbTrack_ = {};
-    auto main = D2D1_RECT_F{r.left, bodyTop, r.right, r.bottom};
-    constexpr auto m = design_tokens::metrics;
-    if (thumbs() && width(r) >= 260 && height(main) > 34) {
-        const auto right = r.left + std::clamp(width(r) * .213f, m.pdfThumbRailMinWidth, m.pdfThumbRailWidth);
-        rail_ = {r.left, r.top, right, r.bottom};
-        thumbViewport_ = {r.left, bodyTop, right - 11, r.bottom};
-        thumbTrack_ = {right - 10, bodyTop + 6, right - 2, r.bottom - 6};
-        main.left = right;
+    const D2D1_RECT_F body{r.left, bodyTop, r.right, r.bottom};
+    const float railWidth = thumbs() && width(r) >= 260 && height(body) > 34 ?
+        std::clamp(width(r) * .213f, m.pdfThumbRailMinWidth, m.pdfThumbRailWidth) : 0.0f;
+    const auto& panes = split_.get({LayoutBox(body), railWidth, gfx.dpi()}, [&] { return splitRail(body, railWidth, gfx.dpi()); });
+    const auto main = panes.main;
+    if (width(panes.rail) > 0) {
+        const auto right = panes.rail.right;
+        const float trackWidth = std::min(m.scrollbarHotWidth, width(panes.rail) * .25f);
+        rail_ = {panes.rail.left, r.top, right, r.bottom};
+        thumbViewport_ = {rail_.left, bodyTop, right - trackWidth - 3, r.bottom};
+        thumbTrack_ = {right - trackWidth - 2, bodyTop + 6, right - 2, r.bottom - 6};
         if (revealThumb_ && page()) {
             const auto top = (static_cast<double>(page()) - 1) * thumbPitch;
             if (top < thumbScroll_) thumbScroll_ = top;
@@ -349,36 +352,36 @@ void PdfRenderer::arrange(Buttons& buttons, const PreviewDocument& doc, D2D1_REC
         thumbScroll_ = std::clamp(thumbScroll_, 0.0, maxThumbScroll());
     }
 
-    const auto room = std::max(0.0f, width(main) - 12);
+    const auto room = std::max(0.0f, width(main) - tokens_.spacing.md);
     const auto step = std::clamp(room * .118f, 18.0f, 43.0f);
-    const auto labelWidth = std::max(0.0f, std::min(111.0f, room - step * 5 - 2 * m.pdfPillPadX));
-    const auto pillWidth = 5 * step + labelWidth + 2 * m.pdfPillPadX;
-    const auto x = (main.left + main.right - pillWidth) / 2;
+    const auto labelWidth = std::clamp(room - step * 5 - 2 * m.pillPadX, 22.0f, 111.0f);
+    const auto pillWidth = std::min(room, 5 * step + labelWidth + 2 * m.pillPadX + 5 * m.pillGap);
     pill_ = {};
-    if (room >= 118 && height(main) >= 52)
-        pill_ = {x, r.bottom - (m.pdfPillHeight + m.pdfPillBottomMargin), x + pillWidth, r.bottom - m.pdfPillBottomMargin};
     dividers_ = {};
-    if (width(pill_) > 0) {
+    if (room >= 118 && height(main) >= m.pillHeight + m.pillBottomMargin) {
+        const PillKey key{LayoutBox(main), gfx.dpi(), pillWidth, m.pillHeight, m.pillBottomMargin,
+            m.pillPadX, m.pillGap, tokens_.spacing.xs, tokens_.spacing.xs,
+            {step, labelWidth, step, step, step, step}, 6};
+        const auto& layout = pillLayout_.get(key, [&] { return arrangePill(main, key); });
+        pill_ = layout.bounds;
         jumpLabel_ = pages_ ? std::to_wstring(page()) + L" / " + std::to_wstring(pages_) : L"—";
-        if (pages_ && labelWidth >= 83) jumpLabel_.insert(0, doc.zh ? L"页 " : L"Page ");
+        if (pages_ && width(layout.buttons[1]) >= 83) jumpLabel_.insert(0, doc.zh ? L"页 " : L"Page ");
         if (pending_ && pages_) jumpLabel_ += L" …";
-        if (failed_ && page_) jumpLabel_ = doc.zh ? L"页面不可用" : L"Page unavailable";
-        float left = x + m.pdfPillPadX;
+        if (failed_ && page_) jumpLabel_ += doc.zh ? L" 页面不可用" : L" Page unavailable";
+        size_t index = 0;
         const auto add = [&](Action action, const wchar_t* label, const wchar_t* glyph,
-                             const wchar_t* en, const wchar_t* zh, bool enabled, bool active = false,
-                             float span = 0) {
-            if (!span) span = step;
-            buttons.add({action, {left + m.pillGap * .5f, pill_.top + 4, left + span - m.pillGap * .5f, pill_.bottom - 4},
-                label, doc.zh ? zh : en, glyph, enabled, active});
-            left += span;
+                             const wchar_t* en, const wchar_t* zh, bool enabled, bool active = false) {
+            const auto bounds = layout.buttons[index++];
+            if (width(bounds) >= 4)
+                buttons.add({action, bounds, label, doc.zh ? zh : en, glyph, enabled, active});
         };
         add(Action::PdfPrev, L"‹", L"\uE76B", L"Previous page", L"上一页", turn(-1) != 0);
-        add(Action::PdfJump, jumpLabel_.c_str(), nullptr, L"Go to page", L"跳转到页", pages_ != 0, false, labelWidth);
+        add(Action::PdfJump, jumpLabel_.c_str(), nullptr, L"Go to page", L"跳转到页", pages_ != 0);
         add(Action::PdfNext, L"›", L"\uE76C", L"Next page", L"下一页", turn(1) != 0);
-        dividers_[0] = left;
+        dividers_[0] = (layout.buttons[2].right + layout.buttons[3].left) * .5f;
         add(Action::PdfZoomOut, L"−", L"\uE71F", L"Zoom out", L"缩小", page_ != 0 && raster_.scale() > .35f);
         add(Action::PdfZoomIn, L"+", L"\uE8A3", L"Zoom in", L"放大", page_ != 0 && raster_.scale() < 5.0f);
-        dividers_[1] = left;
+        dividers_[1] = (layout.buttons[4].right + layout.buttons[5].left) * .5f;
         add(Action::PdfSearch, L"Find", L"\uE721", L"Find on this page (Ctrl+F)", L"在当前页查找 (Ctrl+F)",
             page_ != 0, searchOpen_);
     }
@@ -390,7 +393,7 @@ void PdfRenderer::arrange(Buttons& buttons, const PreviewDocument& doc, D2D1_REC
         const auto top = std::max(main.top + 16, bottom - std::clamp(height(main) * .35f, 75.0f, 220.0f));
         if (bottom > top + 26) {
             textPanel_ = {main.left + 8, top, main.right - 8, bottom};
-            textViewport_ = {textPanel_.left + 10, top + 30, textPanel_.right - 12, bottom - 6};
+            textViewport_ = {textPanel_.left + 10, top + 30, textPanel_.right - (m.scrollbarHotWidth + 4), bottom - 6};
             textScroll_ = std::clamp(textScroll_, 0.0f, maxTextScroll());
             content_.bottom = top - 4;
         }
@@ -408,8 +411,8 @@ void PdfRenderer::drawThumbs(D2DContext& gfx, const ThemePalette& p) {
         const auto index = static_cast<uint32_t>(n);
         const auto card = thumbCard(index);
         const bool active = page() == index;
-        if (active) gfx.rounded(card, 8, &p.selected, &p.accent);
-        else if (hot == index) gfx.rounded(card, 8, &p.hover);
+        if (active) gfx.rounded(card, tokens_.radius.lg, &p.selected, &p.accent);
+        else if (hot == index) gfx.rounded(card, tokens_.radius.lg, &p.hover);
         const D2D1_RECT_F image{card.left + 6, card.top + 4, card.right - 6, card.bottom - numberHeight};
         auto* cached = findThumb(index);
         if (cached) cached->used = ++thumbClock_;
@@ -443,8 +446,8 @@ void PdfRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDocu
             p, contains(rail_, pointer_));
     if (searchOpen_) drawPageText(gfx, p, doc.zh);
     if (width(pill_) > 0) {
-        gfx.floatingPill(pill_, design_tokens::metrics.pdfPillHeight * .5f, p.pill, p.pillEdge,
-                         design_tokens::elevation.pillShadowAlpha);
+        gfx.floatingPill(pill_, std::min(tokens_.radius.pill, height(pill_) * .5f), p.pill, p.pillEdge,
+                         tokens_.elevation.pillShadowAlpha);
         for (const auto x : dividers_)
             if (x > pill_.left) gfx.fill({x, pill_.top + 11, x + gfx.pixelDip(), pill_.bottom - 11}, p.pillEdge);
     }
@@ -553,7 +556,7 @@ bool PdfRenderer::selectAllText() noexcept {
 }
 
 float PdfRenderer::maxTextScroll() const noexcept {
-    return std::max(0.0f, static_cast<float>(lines_.size()) * lineHeight - std::max(0.0f, height(textViewport_)));
+    return std::max(0.0f, static_cast<float>(lines_.size()) * tokens_.typography.pdfLineHeight - std::max(0.0f, height(textViewport_)));
 }
 
 bool PdfRenderer::scrollText(float dip) noexcept {
@@ -569,7 +572,7 @@ void PdfRenderer::layoutText(D2DContext& gfx) {
     const auto textWidth = std::max(1, gfx.px(width(textViewport_)));
     if (textWidthPx_ != textWidth || textDpiDip_ != gfx.pixelDip()) {
         gfx.selectFont(gfx.font(UiFont::Normal));
-        const auto topLine = static_cast<size_t>(textScroll_ / lineHeight);
+        const auto topLine = static_cast<size_t>(textScroll_ / tokens_.typography.pdfLineHeight);
         const auto anchor = topLine < lines_.size() ? lines_[topLine].begin : 0u;
         lines_.clear();
         const std::wstring_view text(pageText_);
@@ -601,17 +604,17 @@ void PdfRenderer::layoutText(D2DContext& gfx) {
         textDpiDip_ = gfx.pixelDip();
         const auto anchored = std::upper_bound(lines_.begin(), lines_.end(), anchor,
             [](uint32_t offset, const TextLine& line) { return offset < line.begin; });
-        if (anchored != lines_.begin()) textScroll_ = static_cast<float>(anchored - lines_.begin() - 1) * lineHeight;
+        if (anchored != lines_.begin()) textScroll_ = static_cast<float>(anchored - lines_.begin() - 1) * tokens_.typography.pdfLineHeight;
     }
     if (revealMatch_) {
         const auto current = matches_[activeMatch_];
         const auto line = std::upper_bound(lines_.begin(), lines_.end(), current,
             [](uint32_t offset, const TextLine& row) { return offset < row.begin; });
         if (line != lines_.begin()) {
-            const auto y = static_cast<float>(line - lines_.begin() - 1) * lineHeight;
+            const auto y = static_cast<float>(line - lines_.begin() - 1) * tokens_.typography.pdfLineHeight;
             if (y < textScroll_) textScroll_ = y;
-            else if (y + lineHeight > textScroll_ + height(textViewport_))
-                textScroll_ = y + lineHeight - height(textViewport_);
+            else if (y + tokens_.typography.pdfLineHeight > textScroll_ + height(textViewport_))
+                textScroll_ = y + tokens_.typography.pdfLineHeight - height(textViewport_);
         }
         revealMatch_ = false;
     }
@@ -620,7 +623,7 @@ void PdfRenderer::layoutText(D2DContext& gfx) {
 
 uint32_t PdfRenderer::textOffset(D2DContext& gfx, D2D1_POINT_2F point) const noexcept {
     if (lines_.empty()) return 0;
-    const auto row = static_cast<size_t>(std::max(0.0f, point.y - textViewport_.top + textScroll_) / lineHeight);
+    const auto row = static_cast<size_t>(std::max(0.0f, point.y - textViewport_.top + textScroll_) / tokens_.typography.pdfLineHeight);
     if (row >= lines_.size()) return static_cast<uint32_t>(pageText_.size());
     const auto line = lines_[row];
     std::array<wchar_t, maxLineRun> buffer;
@@ -651,8 +654,8 @@ bool PdfRenderer::beginTextSelection(D2DContext& gfx, D2D1_POINT_2F point) {
 bool PdfRenderer::extendTextSelection(D2DContext& gfx, D2D1_POINT_2F point) {
     if (!searchOpen_ || pending_ || pageText_.empty() || height(textViewport_) <= 0) return false;
     layoutText(gfx);
-    const auto scrolled = point.y < textViewport_.top ? scrollText(-lineHeight) :
-        point.y >= textViewport_.bottom ? scrollText(lineHeight) : false;
+    const auto scrolled = point.y < textViewport_.top ? scrollText(-tokens_.typography.pdfLineHeight) :
+        point.y >= textViewport_.bottom ? scrollText(tokens_.typography.pdfLineHeight) : false;
     point.y = std::clamp(point.y, textViewport_.top, textViewport_.bottom - .01f);
     const auto offset = textOffset(gfx, point);
     const bool changed = scrolled || offset != selectionEnd_;
@@ -681,12 +684,12 @@ void PdfRenderer::drawPageText(D2DContext& gfx, const ThemePalette& p, bool zh) 
     const auto clip = gfx.pixels(textViewport_);
     const auto [selFirst, selLast] = std::minmax(selectionAnchor_, selectionEnd_);
     const auto queryLength = static_cast<uint32_t>(query_.size());
-    const auto firstRow = static_cast<size_t>(textScroll_ / lineHeight);
+    const auto firstRow = static_cast<size_t>(textScroll_ / tokens_.typography.pdfLineHeight);
     auto match = firstRow < lines_.size() ? std::lower_bound(matches_.begin(), matches_.end(), lines_[firstRow].begin,
         [queryLength](uint32_t offset, uint32_t begin) { return offset + queryLength <= begin; }) : matches_.end();
     std::array<wchar_t, maxLineRun> buffer;
     for (size_t n = firstRow; n < lines_.size(); ++n) {
-        const auto top = textViewport_.top + static_cast<float>(n) * lineHeight - textScroll_;
+        const auto top = textViewport_.top + static_cast<float>(n) * tokens_.typography.pdfLineHeight - textScroll_;
         if (top >= textViewport_.bottom) break;
         const auto row = lines_[n];
         const auto value = displayRun(std::wstring_view(pageText_).substr(row.begin, row.end - row.begin), buffer);
@@ -701,7 +704,7 @@ void PdfRenderer::drawPageText(D2DContext& gfx, const ThemePalette& p, bool zh) 
                 const auto x1 = textViewport_.left + static_cast<float>(left ? extents[left - 1] : 0) * gfx.pixelDip();
                 const auto x2 = textViewport_.left + static_cast<float>(extents[right - 1]) * gfx.pixelDip();
                 gfx.rounded({x1, std::max(textViewport_.top, top + 1), std::min(x2, textViewport_.right),
-                    std::min(textViewport_.bottom, top + lineHeight - 1)}, 3, &color);
+                    std::min(textViewport_.bottom, top + tokens_.typography.pdfLineHeight - 1)}, 3, &color);
             };
             for (; match != matches_.end() && *match < row.end; ++match) {
                 auto ink = p.accent;
@@ -714,8 +717,8 @@ void PdfRenderer::drawPageText(D2DContext& gfx, const ThemePalette& p, bool zh) 
         gfx.text(clip.left, gfx.px(top + 2), value, p.foreground, &clip);
     }
     if (const auto maximum = maxTextScroll(); maximum > 0) {
-        const D2D1_RECT_F track{textViewport_.right + 3, textViewport_.top,
-            textPanel_.right - 3, textViewport_.bottom};
+        const float right = textPanel_.right - 3;
+        const D2D1_RECT_F track{right - tokens_.metrics.scrollbarHotWidth, textViewport_.top, right, textViewport_.bottom};
         gfx.thinScrollbar(track, scrollbar(track, height(textViewport_), textScroll_, maximum), p,
             contains(textViewport_, pointer_));
     }

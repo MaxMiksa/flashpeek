@@ -1,4 +1,5 @@
 #pragma once
+#include "ChromeLayout.h"
 #include "PreviewLayout.h"
 #include "../core/ThemeTokens.h"
 #include <array>
@@ -39,9 +40,10 @@ private:
 
 class TopOverlay {
 public:
-    static constexpr float height = design_tokens::metrics.topBarHeight;
+    explicit TopOverlay(const DesignTokens& tokens) noexcept : tokens_(tokens) {}
     bool visible(float clientHeight, D2D1_POINT_2F pointer, bool inside, bool buttonsFocused) const noexcept;
-    void arrange(Buttons& buttons, float width, const PreviewDocument& doc, bool fullscreen,
+    void arrange(D2DContext& gfx, Buttons& buttons, float width, const PreviewDocument& doc,
+                 std::wstring_view size, bool fullscreen,
                  bool source = false, bool outlineAvailable = false, bool outlineVisible = false,
                  bool svgSource = false, bool windowPinned = false, bool pdfThumbs = false);
     void draw(D2DContext& gfx, const ThemePalette& palette, float width,
@@ -52,8 +54,19 @@ public:
     void readPreference() noexcept;
     void togglePin() noexcept;
 private:
+    const DesignTokens& tokens_;
     bool pinned_ = false;
-    float controlsLeft_ = 0.0f;
-    std::array<float, 3> separators_{};
+    struct Key {
+        float width, height, dpi, padX, rightPad, gap;
+        size_t actions;
+        bool meta;
+        bool operator==(const Key&) const = default;
+    };
+    struct Layout {
+        D2D1_RECT_F badge{}, brand{}, title{}, meta{};
+        std::array<D2D1_RECT_F, 10> buttons{};
+    };
+    LayoutCache<Key, Layout> layout_;
+    const Layout* current_ = nullptr;
 };
 }  // namespace fp::ui

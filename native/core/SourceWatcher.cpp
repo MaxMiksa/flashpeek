@@ -11,7 +11,6 @@ namespace fp {
 namespace {
 struct Close { void operator()(void* h) const { CloseHandle(h); } };
 using Handle = std::unique_ptr<void, Close>;
-constexpr DWORD debounceMs = 180;
 constexpr DWORD changes = FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_FILE_NAME;
 constexpr DWORD unavailable = FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_REPARSE_POINT |
     FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
@@ -63,6 +62,7 @@ struct SourceWatcher::State {
     alignas(DWORD) std::array<BYTE, 16 * 1024> buffer{};
     std::wstring path, basename, shortName;
     Callback callback;
+    DWORD debounceMs = 180;
     std::mutex baselineMutex;
     FileIdentity baseline;
     std::thread thread;
@@ -154,7 +154,7 @@ struct SourceWatcher::State {
 SourceWatcher::SourceWatcher() = default;
 SourceWatcher::~SourceWatcher() { stop(); }
 
-bool SourceWatcher::start(const std::wstring& filePath, const FileIdentity& baseline, Callback callback) {
+bool SourceWatcher::start(const std::wstring& filePath, const FileIdentity& baseline, Callback callback, DWORD debounceMs) {
     stop();
     auto path = absolute(filePath);
     if (path.empty() || !callback) return false;
@@ -189,6 +189,7 @@ bool SourceWatcher::start(const std::wstring& filePath, const FileIdentity& base
     }
     state->baseline = baseline;
     state->callback = std::move(callback);
+    state->debounceMs = debounceMs;
     if (!state->arm()) return false;
     try { state->thread = std::thread([active = state.get()] { active->watch(); }); }
     catch (...) {

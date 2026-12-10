@@ -41,6 +41,10 @@ struct ThemePalette {
     D2D1_COLOR_F codeBorder;
     D2D1_COLOR_F pill;
     D2D1_COLOR_F pillEdge;
+    D2D1_COLOR_F brandAccent;
+    D2D1_COLOR_F onAccent;
+    D2D1_COLOR_F closeHover;
+    D2D1_COLOR_F closePressed;
 };
 
 struct TypographyTokens {
@@ -116,12 +120,7 @@ struct MetricTokens {
     float pillPadX;
     float pillGap;
     float pillBottomMargin;
-    float pdfPillHeight;
-    float pdfPillPadX;
-    float pdfPillBottomMargin;
-    float mediaPillHeight;
-    float mediaPillPadX;
-    float mediaPillBottomMargin;
+    float mediaTimelineHeight;
     float scrollbarWidth;
     float scrollbarHotWidth;
     float scrollbarThumbRadius;
@@ -164,6 +163,10 @@ inline constexpr ThemePalette light{
     .codeBorder = rgba(0xe4, 0xe8, 0xee),
     .pill = rgba(0xf9, 0xfb, 0xff, 0xed),
     .pillEdge = rgba(0xcb, 0xd7, 0xe9, 0xee),
+    .brandAccent = rgba(0x0e, 0x67, 0xe7),
+    .onAccent = rgba(0xff, 0xff, 0xff),
+    .closeHover = rgba(0xc4, 0x2b, 0x42),
+    .closePressed = rgba(0xa6, 0x18, 0x2d),
 };
 
 inline constexpr ThemePalette dark{
@@ -197,6 +200,10 @@ inline constexpr ThemePalette dark{
     .codeBorder = rgba(0x39, 0x45, 0x5d),
     .pill = rgba(0x1e, 0x22, 0x2b, 0xe8),
     .pillEdge = rgba(0xff, 0xff, 0xff, 0x26),
+    .brandAccent = rgba(0x0e, 0x67, 0xe7),
+    .onAccent = rgba(0xff, 0xff, 0xff),
+    .closeHover = rgba(0xc4, 0x2b, 0x42),
+    .closePressed = rgba(0xa6, 0x18, 0x2d),
 };
 
 inline constexpr TypographyTokens typography{
@@ -272,12 +279,7 @@ inline constexpr MetricTokens metrics{
     .pillPadX = 1E+01f,
     .pillGap = 2.0f,
     .pillBottomMargin = 18.0f,
-    .pdfPillHeight = 4E+01f,
-    .pdfPillPadX = 5.0f,
-    .pdfPillBottomMargin = 1E+01f,
-    .mediaPillHeight = 64.0f,
-    .mediaPillPadX = 12.0f,
-    .mediaPillBottomMargin = 12.0f,
+    .mediaTimelineHeight = 22.0f,
     .scrollbarWidth = 6.0f,
     .scrollbarHotWidth = 8.0f,
     .scrollbarThumbRadius = 3.0f,
@@ -327,6 +329,10 @@ inline constexpr TokenField<ThemePalette, D2D1_COLOR_F> ThemePaletteFields[]{
     {"codeBorder", &ThemePalette::codeBorder},
     {"pill", &ThemePalette::pill},
     {"pillEdge", &ThemePalette::pillEdge},
+    {"brandAccent", &ThemePalette::brandAccent},
+    {"onAccent", &ThemePalette::onAccent},
+    {"closeHover", &ThemePalette::closeHover},
+    {"closePressed", &ThemePalette::closePressed},
 };
 
 inline constexpr TokenField<TypographyTokens, float> TypographyTokensFields[]{
@@ -402,12 +408,7 @@ inline constexpr TokenField<MetricTokens, float> MetricTokensFields[]{
     {"pillPadX", &MetricTokens::pillPadX},
     {"pillGap", &MetricTokens::pillGap},
     {"pillBottomMargin", &MetricTokens::pillBottomMargin},
-    {"pdfPillHeight", &MetricTokens::pdfPillHeight},
-    {"pdfPillPadX", &MetricTokens::pdfPillPadX},
-    {"pdfPillBottomMargin", &MetricTokens::pdfPillBottomMargin},
-    {"mediaPillHeight", &MetricTokens::mediaPillHeight},
-    {"mediaPillPadX", &MetricTokens::mediaPillPadX},
-    {"mediaPillBottomMargin", &MetricTokens::mediaPillBottomMargin},
+    {"mediaTimelineHeight", &MetricTokens::mediaTimelineHeight},
     {"scrollbarWidth", &MetricTokens::scrollbarWidth},
     {"scrollbarHotWidth", &MetricTokens::scrollbarHotWidth},
     {"scrollbarThumbRadius", &MetricTokens::scrollbarThumbRadius},

@@ -268,13 +268,14 @@ public:
         if (trayIcon_) DestroyIcon(trayIcon_);
     }
 
-    int run(const std::wstring& exe) {
+    int run(const std::wstring& exe, DevPreviewOptions dev) {
         const auto mutexName = residentMutex(exe);
         if (mutexName.empty()) return 1;
         const Handle instance(CreateMutexW(nullptr, FALSE, mutexName.c_str()));
         const DWORD mutexError = GetLastError();
         if (!instance) return 1;
         if (mutexError == ERROR_ALREADY_EXISTS) return 0;
+        if (dev.enabled()) preview_.enableDevPreview(std::move(dev));
 
         WNDCLASSW wc{};
         wc.lpfnWndProc = procedure;
@@ -675,6 +676,7 @@ int usage(bool error) {
            "FlashPeek [--resident | --tray]\n"
            "FlashPeek [--wait] [--new-window] --clipboard\n"
            "FlashPeek [--wait] [--new-window] [--read-only] [--bench-trace] <path>\n"
+           "FlashPeek [--dev-tokens <file>] [--mockup <image> [--mockup-alpha <0..100>]] <path>\n"
            "FlashPeek --close\n"
            "FlashPeek --bench-warm <path> [trials]\n");
     return error ? 2 : 0;
@@ -737,7 +739,7 @@ int waitForClose(std::string_view token) {
     return WaitForSingleObject(closing, INFINITE) == WAIT_OBJECT_0 ? 0 : 1;
 }
 
-int cli(const std::wstring& exe, const CliRequest& request, LONGLONG started) {
+int cli(const std::wstring& exe, const CliRequest& request, LONGLONG started, DevPreviewOptions dev) {
     if (isHostRequest(request.path)) {
         // A preparing request owns no window or resident UI thread. Wait here
         // for the atomic manifest replacement or cancellation before dispatch.
@@ -753,7 +755,7 @@ int cli(const std::wstring& exe, const CliRequest& request, LONGLONG started) {
             return 1;
         }
     }
-    if (!request.newWindow) {
+    if (!request.newWindow && !dev.enabled()) {
         CliResponse reply;
         // Grant the matching resident foreground rights when invoked from the
         // foreground shell. Win32 ignores the grant if we're not entitled.
@@ -778,6 +780,7 @@ int cli(const std::wstring& exe, const CliRequest& request, LONGLONG started) {
     if (request.close) return closeStandalone(exe, request.foregroundHwnd);
 
     PreviewWindow preview;
+    if (dev.enabled()) preview.enableDevPreview(std::move(dev));
     const auto result = preview.showDocument(request.path, request.readOnly, request.foregroundHwnd, {}, started);
     if (result != OpenResult::Opened) {
         output(STD_ERROR_HANDLE, "Could not show the preview.\n");
@@ -822,6 +825,20 @@ struct Arguments {
     wchar_t** values = nullptr;
     ~Arguments() { LocalFree(values); }
 };
+
+std::wstring devEnvironmentPath(const wchar_t* name) {
+    const DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
+    if (size <= 1 || size > 32768) return {};
+    std::wstring value(size, L'\0');
+    if (const DWORD used = GetEnvironmentVariableW(name, value.data(), size); used > 0 && used < size)
+        return absolutePath(value.c_str());
+    return {};
+}
+
+void readDevEnvironment(DevPreviewOptions& dev) {
+    if (dev.tokenPath.empty()) dev.tokenPath = devEnvironmentPath(L"FLASHPEEK_DEV_TOKENS");
+    if (dev.mockupPath.empty()) dev.mockupPath = devEnvironmentPath(L"FLASHPEEK_MOCKUP");
+}
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
@@ -839,8 +856,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
         return path.empty() ? 1 : dismissHost(exe, path, count == 3);
     }
     if (count == 1 || (count == 2 && (first == L"--resident" || first == L"--tray"))) {
+        DevPreviewOptions dev;
+        readDevEnvironment(dev);
         Resident tray;
-        return tray.run(exe);
+        return tray.run(exe, std::move(dev));
     }
     if (count == 2 && (first == L"--help" || first == L"-h")) return usage(false);
     if (first == L"--bench-warm") {
@@ -860,6 +879,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
         return path.empty() ? usage(true) : benchmark(path, trials);
     }
     CliRequest request{};
+    DevPreviewOptions dev;
+    bool suppliedOpacity = false;
     request.foregroundHwnd = GetForegroundWindow();
     bool flags = true;
     for (int i = 1; i < count; ++i) {
@@ -870,6 +891,25 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
         else if (flags && arg == L"--read-only") request.readOnly = true;
         else if (flags && arg == L"--bench-trace") request.benchTrace = true;
         else if (flags && arg == L"--close") request.close = true;
+        else if (flags && (arg == L"--dev-tokens" || arg == L"--mockup")) {
+            if (++i >= count || std::wstring_view(args.values[i]).starts_with(L"--")) return usage(true);
+            auto& path = arg == L"--dev-tokens" ? dev.tokenPath : dev.mockupPath;
+            if (!path.empty()) return usage(true);
+            path = absolutePath(args.values[i]);
+            if (path.empty()) return usage(true);
+        } else if (flags && arg == L"--mockup-alpha") {
+            if (suppliedOpacity || ++i >= count) return usage(true);
+            const std::wstring_view value(args.values[i]);
+            if (value.empty() || value.size() > 3) return usage(true);
+            unsigned percent = 0;
+            for (const auto c : value) {
+                if (c < L'0' || c > L'9') return usage(true);
+                percent = percent * 10 + static_cast<unsigned>(c - L'0');
+            }
+            if (percent > 100) return usage(true);
+            dev.opacity = percent;
+            suppliedOpacity = true;
+        }
         else if (flags && arg == L"--clipboard") {
             if (!request.path.empty()) return usage(true);
             request.path = clipboardIpcPath;
@@ -883,7 +923,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
     }
     if (request.close ? (!request.path.empty() || request.wait || request.newWindow || request.readOnly) :
                         request.path.empty()) return usage(true);
-    return cli(exe, request, started);
+    if (request.close) {
+        if (dev.enabled() || suppliedOpacity) return usage(true);
+    } else {
+        readDevEnvironment(dev);
+        if (suppliedOpacity && dev.mockupPath.empty()) return usage(true);
+    }
+    return cli(exe, request, started, std::move(dev));
 } catch (...) {
     output(STD_ERROR_HANDLE, "FlashPeek encountered an unexpected error.\n");
     return 1;

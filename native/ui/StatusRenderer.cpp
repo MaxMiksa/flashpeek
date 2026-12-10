@@ -1,4 +1,5 @@
 #include "StatusRenderer.h"
+#include "../core/YogaLayout.h"
 #include <algorithm>
 
 namespace fp::ui {
@@ -47,28 +48,53 @@ const wchar_t* reason(const PreviewDocument& doc) {
 }
 }  // namespace
 
-void StatusRenderer::arrange(Buttons& buttons, D2D1_RECT_F viewport, const PreviewDocument& doc) {
-    const float w = std::max(0.0f, std::min(386.0f, viewport.right - viewport.left - 24.0f));
-    const float h = std::max(0.0f, std::min(132.0f, viewport.bottom - viewport.top - 12.0f));
-    const float x = (viewport.left + viewport.right - w) * 0.5f;
-    const float y = (viewport.top + viewport.bottom - h) * 0.5f;
-    card_ = {x, y, x + w, y + h};
-    const float middle = x + w * 0.5f;
-    const float btn = std::min(90.0f, (w - 24.0f) * 0.5f);
-    if (btn <= 0.0f || h < 108.0f) return;
-    buttons.add({Action::StatusOpen, {middle - btn - 4, y + h - 44, middle - 4, y + h - 12},
-                 doc.zh ? L"打开" : L"Open", doc.zh ? L"打开文件" : L"Open file", nullptr, doc.openable});
-    buttons.add({Action::StatusLocate, {middle + 4, y + h - 44, middle + btn + 4, y + h - 12},
-                 doc.zh ? L"定位" : L"Locate", doc.zh ? L"在资源管理器中显示" : L"Show in Explorer", nullptr, doc.locatable});
+void StatusRenderer::arrange(D2DContext& gfx, Buttons& buttons, D2D1_RECT_F viewport, const PreviewDocument& doc) {
+    const auto& t = tokens_.typography;
+    const Key key{LayoutBox(viewport), gfx.dpi(), tokens_.metrics.cardPadding, tokens_.spacing.xs,
+                  t.uiIconSize, t.uiHeadingSize, t.uiMetaSize, t.uiNormalSize};
+    current_ = &layout_.get(key, [&] {
+        Layout layout{};
+        const float availableWidth = boxWidth(viewport), availableHeight = boxHeight(viewport);
+        const float w = std::min(386.0f, availableWidth - 24);
+        const float h = std::min(availableHeight - 12, 2 * key.pad + 4 * key.gap + key.iconSize +
+                                 key.titleSize + key.metaSize + key.bodySize + 56);
+        if (w < 24 || h < 24) return layout;
+        const float pad = std::min({key.pad, w * .25f, h * .15f});
+        const float gap = std::min(key.gap, h * .04f);
+        FlexTree tree(key.dpi);
+        const auto root = tree.root().column().justifyContent(YGJustifyCenter).alignItems(YGAlignCenter);
+        const auto card = root.child().column().width(w).height(h).padding(pad).gap(gap);
+        const auto icon = card.child().height(key.iconSize + 5).flexShrink(1);
+        const auto title = card.child().height(key.titleSize + 6).flexShrink(1);
+        const auto meta = card.child().height(key.metaSize + 4).flexShrink(1);
+        const auto message = card.child().height(key.bodySize + 8).flexShrink(1);
+        const auto row = card.child().row().height(h >= 100 ? 32.0f : 0.0f)
+            .justifyContent(YGJustifyCenter).gap(std::min(gap * 2, w * .1f));
+        const auto open = row.child().width(90).flexShrink(1);
+        const auto locate = row.child().width(90).flexShrink(1);
+        tree.compute(availableWidth, availableHeight);
+        const auto at = [&](NodeId node) {
+            auto rect = tree.rect(node);
+            return D2D1_RECT_F{rect.left + viewport.left, rect.top + viewport.top,
+                               rect.right + viewport.left, rect.bottom + viewport.top};
+        };
+        return Layout{at(card.id()), at(icon.id()), at(title.id()), at(meta.id()), at(message.id()),
+                      at(open.id()), at(locate.id())};
+    });
+    if (boxHeight(current_->open) < 8 || boxWidth(current_->open) < 8) return;
+    buttons.add({Action::StatusOpen, current_->open, doc.zh ? L"打开" : L"Open",
+                 doc.zh ? L"打开文件" : L"Open file", nullptr, doc.openable});
+    buttons.add({Action::StatusLocate, current_->locate, doc.zh ? L"定位" : L"Locate",
+                 doc.zh ? L"在资源管理器中显示" : L"Show in Explorer", nullptr, doc.locatable});
 }
 
 void StatusRenderer::draw(D2DContext& gfx, const ThemePalette& palette, const PreviewDocument& doc,
                           std::wstring_view size) const {
-    constexpr auto m = design_tokens::metrics;
-    gfx.rounded(card_, m.cardRadius, &palette.noticeSurface, &palette.border);
-    const float x = card_.left + m.cardPadding, right = card_.right - m.cardPadding, y = card_.top;
-    drawLabel(gfx, UiFont::Heading, doc.displayName, {x, y + 10, right, y + 34}, palette.foreground, true);
-    drawLabel(gfx, UiFont::Meta, size, {x, y + 33, right, y + 51}, palette.mutedForeground, true);
-    drawLabel(gfx, UiFont::Normal, reason(doc), {x, y + 52, right, y + 80}, palette.secondaryForeground, true);
+    if (!current_ || boxWidth(current_->card) <= 0) return;
+    gfx.rounded(current_->card, tokens_.metrics.cardRadius, &palette.noticeSurface, &palette.border);
+    drawIconLabel(gfx, L"\uE946", L"ⓘ", current_->icon, palette.accent);
+    drawLabel(gfx, UiFont::Heading, doc.displayName, current_->title, palette.foreground, true);
+    drawLabel(gfx, UiFont::Meta, size, current_->detail, palette.mutedForeground, true);
+    drawLabel(gfx, UiFont::Normal, reason(doc), current_->message, palette.secondaryForeground, true);
 }
 }  // namespace fp::ui

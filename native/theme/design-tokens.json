@@ -29,7 +29,11 @@
     "accent": "#0067C0",
     "codeBorder": "#E4E8EE",
     "pill": "#F9FBFFED",
-    "pillEdge": "#CBD7E9EE"
+    "pillEdge": "#CBD7E9EE",
+    "brandAccent": "#0E67E7",
+    "onAccent": "#FFFFFF",
+    "closeHover": "#C42B42",
+    "closePressed": "#A6182D"
   },
   "dark": {
     "background": "#181A20",
@@ -61,7 +65,11 @@
     "accent": "#4CC2FF",
     "codeBorder": "#39455D",
     "pill": "#1E222BE8",
-    "pillEdge": "#FFFFFF26"
+    "pillEdge": "#FFFFFF26",
+    "brandAccent": "#0E67E7",
+    "onAccent": "#FFFFFF",
+    "closeHover": "#C42B42",
+    "closePressed": "#A6182D"
   },
   "typography": {
     "uiNormalSize": 13,
@@ -132,12 +140,7 @@
     "pillPadX": 10,
     "pillGap": 2,
     "pillBottomMargin": 18,
-    "pdfPillHeight": 40,
-    "pdfPillPadX": 5,
-    "pdfPillBottomMargin": 10,
-    "mediaPillHeight": 64,
-    "mediaPillPadX": 12,
-    "mediaPillBottomMargin": 12,
+    "mediaTimelineHeight": 22,
     "scrollbarWidth": 6,
     "scrollbarHotWidth": 8,
     "scrollbarThumbRadius": 3,

@@ -1,4 +1,5 @@
 #pragma once
+#include "ChromeLayout.h"
 #include "RichSupport.h"
 #include <array>
 #include <vector>
@@ -6,8 +7,10 @@
 namespace fp::ui {
 class PdfRenderer {
 public:
+    explicit PdfRenderer(const DesignTokens& tokens) noexcept : tokens_(tokens) {}
     ~PdfRenderer();
     void reset(bool keepFrame = false) noexcept;
+    void invalidateTypography() noexcept { textWidthPx_ = 0; }
     bool expire() noexcept { return cache_.expire(); }
     bool reuse(const WorkerRequest& request, PreviewDocument& doc) noexcept;
     bool accept(WorkerPayload& payload, PreviewDocument& doc, const WorkerRequest& request);
@@ -45,11 +48,14 @@ public:
     // UI-thread timer: accepts a completed result, then schedules the next visible request.
     bool poll();
     bool hasPendingWork() const noexcept;
-    void arrange(Buttons& buttons, const PreviewDocument& doc, D2D1_RECT_F viewport);
+    void arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocument& doc, D2D1_RECT_F viewport);
     void draw(D2DContext& gfx, const ThemePalette& palette, const PreviewDocument& doc);
     RasterView& view() noexcept { return raster_; }
     D2D1_RECT_F content() const noexcept { return content_; }
 private:
+    const DesignTokens& tokens_;
+    LayoutCache<RailKey, RailLayout> split_;
+    LayoutCache<PillKey, PillLayout> pillLayout_;
     enum class Work { None, Thumbnail, Text };
     struct Task {
         Work kind = Work::None;

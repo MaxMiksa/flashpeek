@@ -1,22 +1,24 @@
 #pragma once
+#include "ChromeLayout.h"
 #include "TopOverlay.h"
 #include <limits>
 
 namespace fp::ui {
 class MarkdownRenderer {
 public:
+    explicit MarkdownRenderer(const DesignTokens& tokens) noexcept : tokens_(tokens) {}
     struct Position { float scroll, zoom, railScroll; bool outline; };
     Position position() const noexcept { return {scroll_, zoom_, outlineScroll_, outline_}; }
     void restore(Position prior) noexcept {
         scroll_ = prior.scroll; zoom_ = prior.zoom; outlineScroll_ = prior.railScroll; outline_ = prior.outline;
     }
-    MarkdownRenderer() = default;
     MarkdownRenderer(const MarkdownRenderer&) = delete;
     MarkdownRenderer& operator=(const MarkdownRenderer&) = delete;
     ~MarkdownRenderer();
     void load(const PreviewDocument& doc, bool preserve = false);
     void load(MarkdownDocument model, bool partial, bool preserve = false);
     void reset() noexcept;
+    void invalidateTypography() noexcept { fontsReset(); layoutZoom_ = 0; }
     bool cacheable() const noexcept { return identity_.valid; }
     void idle() noexcept;
     bool expire() noexcept;
@@ -36,6 +38,8 @@ public:
     bool outline() const noexcept { return outline_; }
     std::wstring_view currentHeading() const noexcept;
 private:
+    const DesignTokens& tokens_;
+    LayoutCache<RailKey, RailLayout> split_;
     enum Style : uint8_t { Plain, Strong, Emphasis, InlineCode, Link, Badge, Strike };
     struct Span { uint32_t start, length; Style style; };
     struct Run { uint32_t start, length; float x, y, width; Style style; };

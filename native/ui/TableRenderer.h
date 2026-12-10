@@ -14,7 +14,7 @@ public:
     std::optional<size_t> railStep(int direction) const noexcept;
     bool railWheel(D2D1_POINT_2F point, float delta) noexcept;
     void reset() noexcept { *this = {}; }
-    void arrange(D2D1_RECT_F viewport);
+    void arrange(D2D1_RECT_F viewport, float topBarHeight);
     void draw(D2DContext& gfx, const ThemePalette& palette, const PreviewDocument& doc) const;
     void scroll(float dip) noexcept;
     void scrollX(float dip) noexcept;

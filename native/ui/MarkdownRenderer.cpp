@@ -351,8 +351,8 @@ void MarkdownRenderer::ensureFonts(D2DContext& gfx) {
     fontsReset();
     fontDpi_ = gfx.pixelDip();
     fontZoom_ = zoom_;
-    constexpr auto t = design_tokens::typography;
-    constexpr float sizes[] = {t.markdownBodySize, t.markdownCodeSize, t.markdownBodySize,
+    const auto& t = tokens_.typography;
+    const float sizes[] = {t.markdownBodySize, t.markdownCodeSize, t.markdownBodySize,
         t.markdownH1Size, t.markdownH2Size, t.markdownH3Size, t.markdownH4Size, t.markdownH5Size, t.markdownH6Size,
         t.markdownBodySize, t.markdownBodySize, t.markdownInlineCodeSize, t.markdownFormulaSize,
         t.markdownBodySize, t.markdownSmallFormulaSize};
@@ -376,13 +376,17 @@ void MarkdownRenderer::ensureFonts(D2DContext& gfx) {
 void MarkdownRenderer::arrange(D2DContext& gfx, D2D1_RECT_F viewport) {
     const float available = viewport.right - viewport.left;
     const float railWidth = outline_ && hasOutline() && available >= 380 ?
-        std::clamp(available * .29f, design_tokens::metrics.outlineRailMinWidth,
-                   design_tokens::metrics.outlineRailWidth) : 0.0f;
-    const float top = std::max(viewport.top, TopOverlay::height);
-    rail_ = {viewport.left, top, viewport.left + railWidth, viewport.bottom};
+        std::clamp(available * .29f, tokens_.metrics.outlineRailMinWidth,
+                   tokens_.metrics.outlineRailWidth) : 0.0f;
+    const float top = std::min(viewport.bottom, std::max(viewport.top, tokens_.metrics.topBarHeight));
+    const D2D1_RECT_F body{viewport.left, top, viewport.right, viewport.bottom};
+    const auto& panes = split_.get({LayoutBox(body), railWidth, gfx.dpi()}, [&] {
+        return splitRail(body, railWidth, gfx.dpi());
+    });
+    rail_ = panes.rail;
     const float margin = std::clamp(available * .026f, 12.0f, 29.0f);
-    const float x = viewport.left + railWidth + margin;
-    const float right = std::max(x + 1.0f, viewport.right - margin - 8);
+    const float x = panes.main.left + margin;
+    const float right = std::max(x + 1.0f, panes.main.right - margin - tokens_.metrics.scrollbarHotWidth);
     article_ = {x, top + 10, right, std::max(top + 10, viewport.bottom - (partial_ ? 28 : 14))};
     ensureFonts(gfx);
     if (width_ != right - x || dpiScale_ != gfx.pixelDip() || layoutZoom_ != zoom_) reflow(gfx);
@@ -404,7 +408,7 @@ size_t MarkdownRenderer::headingAt(size_t block) const noexcept {
 float MarkdownRenderer::measureRich(D2DContext& gfx, View text, RichText& rich, float width, size_t font) {
     rich.runs.clear();
     float x = 0, y = 0;
-    const float step = static_cast<float>(lineHeights_[font]) * dpiScale_ + design_tokens::typography.markdownLineGap * zoom_;
+    const float step = static_cast<float>(lineHeights_[font]) * dpiScale_ + tokens_.typography.markdownLineGap * zoom_;
     const auto fontFor = [font](Style style) {
         if (style == InlineCode) return inlineFont;
         if (style == Strong && font == bodyFont) return boldFont;
@@ -484,7 +488,7 @@ void MarkdownRenderer::paintRich(D2DContext& gfx, const ThemePalette& p, View te
         write(gfx, text, bounds);
         return;
     }
-    const float step = static_cast<float>(lineHeights_[font]) * dpiScale_ + design_tokens::typography.markdownLineGap * zoom_;
+    const float step = static_cast<float>(lineHeights_[font]) * dpiScale_ + tokens_.typography.markdownLineGap * zoom_;
     const float clipped = std::max(0.0f, article_.top - bounds.top - step);
     const auto first = std::lower_bound(rich.runs.begin(), rich.runs.end(), clipped,
         [](const Run& run, float y) { return run.y < y; });
@@ -846,7 +850,7 @@ void MarkdownRenderer::reflow(D2DContext& gfx) {
         } else if (codeCard(block.kind) && item) {
             if (block.kind == Kind::Mermaid) height = arrangeDiagram(block, *item);
             if (height == 0) {
-                const float row = static_cast<float>(lineHeights_[codeFont]) * dpiScale_ + design_tokens::typography.markdownLineGap * zoom_;
+                const float row = static_cast<float>(lineHeights_[codeFont]) * dpiScale_ + tokens_.typography.markdownLineGap * zoom_;
                 box.codeGutter = (20.0f + static_cast<float>(std::to_wstring(item->lines.size()).size()) * 7) * zoom_;
                 size_t longest = 0;
                 for (const auto start : item->lines) {
@@ -907,7 +911,7 @@ void MarkdownRenderer::paintCode(D2DContext& gfx, const ThemePalette& p, const M
     }
 
     const float top = card.top + 36 * z;
-    const float rowHeight = static_cast<float>(lineHeights_[codeFont]) * dpiScale_ + design_tokens::typography.markdownLineGap * z;
+    const float rowHeight = static_cast<float>(lineHeights_[codeFont]) * dpiScale_ + tokens_.typography.markdownLineGap * z;
     const float bodyLeft = card.left + box.codeGutter;
     const float firstVisible = std::max(0.0f, article_.top - top);
     const size_t first = static_cast<size_t>(firstVisible / rowHeight);
@@ -987,7 +991,8 @@ void MarkdownRenderer::paintCode(D2DContext& gfx, const ThemePalette& p, const M
 }
 
 D2D1_RECT_F MarkdownRenderer::scrollbar() const noexcept {
-    return {article_.right + 10, article_.top + 1, article_.right + 18, article_.bottom};
+    const float x = article_.right + 10;
+    return {x, article_.top + 1, x + tokens_.metrics.scrollbarHotWidth, article_.bottom};
 }
 
 void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDocument& doc, D2D1_POINT_2F pointer) {
@@ -1201,7 +1206,7 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
         }
         const float total = static_cast<float>(outlineRows_.size()) * railRow, visible = body.bottom - body.top;
         if (visible > 1 && total > visible) {
-            const auto track = D2D1_RECT_F{body.right - 11, body.top, body.right - 3, body.bottom};
+            const auto track = D2D1_RECT_F{body.right - 3 - tokens_.metrics.scrollbarHotWidth, body.top, body.right - 3, body.bottom};
             gfx.thinScrollbar(track, thumbFor(track, visible, total, outlineScroll_), p, contains(track, pointer));
         }
     }

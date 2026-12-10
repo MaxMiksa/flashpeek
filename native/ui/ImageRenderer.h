@@ -1,4 +1,5 @@
 #pragma once
+#include "ChromeLayout.h"
 #include "PreviewLayout.h"
 #include "../core/ThemeTokens.h"
 #include <wincodec.h>
@@ -11,9 +12,9 @@ class Buttons;
 
 class ImageRenderer {
 public:
+    explicit ImageRenderer(const DesignTokens& tokens) noexcept;
     struct Position { float zoom, x, y; unsigned rotation = 0; bool actualSize = false; };
     ~ImageRenderer();
-    ImageRenderer();
     ImageRenderer(const ImageRenderer&) = delete;
     ImageRenderer& operator=(const ImageRenderer&) = delete;
     HRESULT load(PreviewDocument& doc, UINT stagedWidth = 0, UINT stagedHeight = 0);
@@ -32,7 +33,7 @@ public:
     bool expire() noexcept;
     void reset() noexcept;
     void releasePixels() noexcept;
-    void arrange(Buttons& buttons, const PreviewDocument& doc, D2D1_RECT_F viewport, float pixelDip,
+    void arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocument& doc, D2D1_RECT_F viewport,
                  bool svgSource = false);
     void draw(D2DContext& gfx, const ThemePalette& palette, D2D1_RECT_F viewport);
     void zoom(int direction) noexcept;
@@ -49,6 +50,9 @@ public:
         rotation_ = prior.rotation & 3u; actualSize_ = prior.actualSize;
     }
 private:
+    const DesignTokens& tokens_;
+    LayoutCache<PillKey, PillLayout> pillLayout_;
+    std::array<float, 3> dividers_{};
     struct Animation;
     HRESULT beginAnimation(PreviewDocument& doc, std::unique_ptr<Animation> state, IWICBitmapFrameDecode* first);
     HRESULT loadFrame(PreviewDocument& doc, IWICImagingFactory* wic, IWICBitmapSource* source,

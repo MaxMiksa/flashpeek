@@ -45,6 +45,7 @@ if ($CoreTestsOnly) {
     $subsystem = 'CONSOLE'
     if (!$OutputDir) { $OutputDir = Join-Path $PSScriptRoot '..\dist\native-tests' }
     $coreSources = @($coreSources | Where-Object Name -In $phase4Sources)
+    $sources += '..\native\ui\ChromeLayout.cpp'
     $libraries += 'windowscodecs.lib'
 } else {
     $name = 'FlashPeek.exe'
@@ -55,8 +56,7 @@ if ($CoreTestsOnly) {
     $uiSources = @(Get-ChildItem -LiteralPath $uiDir -Filter '*.cpp' -File)
     if (!$uiSources.Count) { throw 'The native UI sources are not present.' }
     $sources += @($uiSources | ForEach-Object { "..\native\ui\$($_.Name)" })
-    # Overrides are development-only; the release UI uses the generated constants.
-    $coreSources = @($coreSources | Where-Object { $_.Name -notlike '*Tests.cpp' -and $_.Name -ne 'DesignTokens.cpp' })
+    $coreSources = @($coreSources | Where-Object Name -NotLike '*Tests.cpp')
     $libraries += @('gdi32.lib', 'dwmapi.lib', 'windowscodecs.lib', 'uxtheme.lib', 'xmllite.lib')
 }
 $sources += @($coreSources | ForEach-Object { "..\native\core\$($_.Name)" })
@@ -96,6 +96,7 @@ if ($testModes.Count) {
     else { & $output }
     if ($LASTEXITCODE -ne 0) { throw "$name failed." }
 } elseif ($PackageZip) {
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $repoRoot = Join-Path $PSScriptRoot '..'
     $iconDir = Join-Path $repoRoot 'assets\icons'
@@ -112,6 +113,9 @@ if ($testModes.Count) {
             }
             [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                 $archive, (Join-Path $repoRoot 'LICENSE'), 'LICENSE.txt', [IO.Compression.CompressionLevel]::Optimal)
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, (Join-Path $nativeRoot 'third_party\yoga\LICENSE'), 'Yoga-LICENSE.txt',
+                [IO.Compression.CompressionLevel]::Optimal)
         } finally {
             $archive.Dispose()
         }

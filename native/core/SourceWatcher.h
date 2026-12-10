@@ -19,7 +19,7 @@ public:
     SourceWatcher(const SourceWatcher&) = delete;
     SourceWatcher& operator=(const SourceWatcher&) = delete;
 
-    bool start(const std::wstring& filePath, const FileIdentity& baseline, Callback callback);
+    bool start(const std::wstring& filePath, const FileIdentity& baseline, Callback callback, DWORD debounceMs = 180);
     void markSelfSave(const FileIdentity& newIdentity);
     void stop() noexcept;
 

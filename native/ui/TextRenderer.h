@@ -1,9 +1,11 @@
 #pragma once
+#include "../core/DesignTokens.h"
 #include "TopOverlay.h"
 
 namespace fp::ui {
 class TextRenderer {
 public:
+    explicit TextRenderer(const DesignTokens& tokens) noexcept : tokens_(tokens) {}
     struct Position { float scroll, zoom; size_t caret; bool editing; };
     void load(const PreviewDocument& doc);
     void reset() noexcept;
@@ -53,6 +55,7 @@ public:
     bool hitText(D2D1_POINT_2F point) const noexcept { return contains(viewport_, point); }
 
 private:
+    const DesignTokens& tokens_;
     struct Row { size_t begin, end, line; };
     std::wstring_view body(const PreviewDocument& doc) const noexcept;
     void indexLines(std::wstring_view value);

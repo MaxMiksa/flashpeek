@@ -2,8 +2,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
-#include <filesystem>
-#include <fstream>
+#include <memory>
 
 namespace fp {
 namespace {
@@ -194,19 +193,28 @@ bool parseDesignTokensJson(std::string_view json, DesignTokens& out, std::wstrin
 }
 
 bool loadDesignTokensFile(const std::wstring& path, DesignTokens& out, std::wstring& error) {
-    std::ifstream file(std::filesystem::path(path), std::ios::binary | std::ios::ate);
-    const auto size = static_cast<std::streamoff>(file.tellg());
-    if (size < 0 || size > static_cast<std::streamoff>(maxTokenFileBytes)) {
+    const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        error = L"Could not open design tokens file";
+        return false;
+    }
+    const auto close = [](void* file) noexcept { CloseHandle(file); };
+    const std::unique_ptr<void, decltype(close)> file(handle, close);
+    LARGE_INTEGER size{};
+    if (GetFileType(file.get()) != FILE_TYPE_DISK || !GetFileSizeEx(file.get(), &size) ||
+        size.QuadPart < 0 || size.QuadPart > static_cast<LONGLONG>(maxTokenFileBytes)) {
         error = L"Could not open design tokens file or it exceeds 64 KiB";
         return false;
     }
-    std::string json(static_cast<size_t>(size), '\0');
-    if (!file.seekg(0).read(json.data(), static_cast<std::streamsize>(size)) ||
-        file.peek() != std::char_traits<char>::eof() || file.bad()) {
+    const auto bytes = static_cast<DWORD>(size.QuadPart);
+    DWORD read = 0;
+    std::string json(static_cast<size_t>(bytes) + 1, '\0');
+    if (!ReadFile(file.get(), json.data(), bytes + 1, &read, nullptr) || read != bytes) {
         error = L"Could not read design tokens file";
         return false;
     }
-    return parseDesignTokensJson(json, out, error);
+    return parseDesignTokensJson(std::string_view(json.data(), read), out, error);
 }
 
 } // namespace fp

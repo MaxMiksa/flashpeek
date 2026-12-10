@@ -1,5 +1,5 @@
 #include "D2DContext.h"
-#include "../core/ThemeTokens.h"
+#include "../core/DesignTokens.h"
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -324,9 +324,9 @@ void D2DContext::floatingPill(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F
     shadow = unit(shadow);
     // Three low-alpha falloff bands give the glass surface lift without a blur buffer.
     if (shadow > 0.0f) {
-        constexpr auto e = design_tokens::elevation;
-        constexpr float spreads[]{e.shadowOuterSpread, e.shadowMidSpread, e.shadowInnerSpread};
-        constexpr float weights[]{e.shadowOuterWeight, e.shadowMidWeight, e.shadowInnerWeight};
+        const auto& e = tokens_.elevation;
+        const float spreads[]{e.shadowOuterSpread, e.shadowMidSpread, e.shadowInnerSpread};
+        const float weights[]{e.shadowOuterWeight, e.shadowMidWeight, e.shadowInnerWeight};
         for (size_t i = 0; i < std::size(spreads); ++i) {
             const float spread = spreads[i];
             const D2D1_COLOR_F shade{0.0f, 0.0f, 0.0f, weights[i] * shadow};
@@ -342,11 +342,12 @@ void D2DContext::thinScrollbar(D2D1_RECT_F track, D2D1_RECT_F thumb, const Theme
     if (track.left >= track.right || track.top >= track.bottom ||
         thumb.left >= thumb.right || thumb.top >= thumb.bottom) return;
     const bool vertical = track.bottom - track.top >= track.right - track.left;
-    constexpr auto m = design_tokens::metrics;
-    constexpr auto e = design_tokens::elevation;
+    const auto& m = tokens_.metrics;
+    const auto& e = tokens_.elevation;
     const float thickness = std::min(hot ? m.scrollbarHotWidth : m.scrollbarWidth,
                                      vertical ? track.right - track.left : track.bottom - track.top);
-    const float capRadius = thickness * (m.scrollbarThumbRadius / m.scrollbarWidth);
+    const float capRadius = std::min(thickness * .5f,
+                                     m.scrollbarThumbRadius + (hot ? (m.scrollbarHotWidth - m.scrollbarWidth) * .5f : 0.0f));
     if (vertical) {
         const float center = (track.right + track.left) * 0.5f;
         thumb = {center - thickness * 0.5f, std::max(track.top, thumb.top),
@@ -405,8 +406,8 @@ HFONT D2DContext::font(UiFont kind) noexcept {
     auto& slot = fonts_[index];
     if (!fontResolved_[index]) {
         fontResolved_[index] = true;
-        constexpr auto t = design_tokens::typography;
-        constexpr float sizes[]{t.uiTitleSize, t.uiMetaSize, t.uiNormalSize, t.uiHeadingSize,
+        const auto& t = tokens_.typography;
+        const float sizes[]{t.uiTitleSize, t.uiMetaSize, t.uiNormalSize, t.uiHeadingSize,
                                 t.uiIconSize, t.uiIconSize};
         const int pixels = px(sizes[index]);
         if (kind == UiFont::Icon) slot = tryFont(memoryDC_, pixels, FW_NORMAL, L"Segoe Fluent Icons");
@@ -423,7 +424,8 @@ HFONT D2DContext::font(UiFont kind) noexcept {
     return slot;
 }
 
-HFONT D2DContext::bodyFont(bool code, float size) noexcept {
+HFONT D2DContext::bodyFont(bool code, float zoom) noexcept {
+    const float size = tokens_.typography.textSize * zoom;
     if (!body_ || bodyCode_ != code || bodySize_ != size) {
         if (body_) {
             SelectObject(memoryDC_, GetStockObject(DEFAULT_GUI_FONT));

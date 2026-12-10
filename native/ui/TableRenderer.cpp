@@ -158,9 +158,9 @@ void TableRenderer::measure(bool overview) {
     for (const auto width : widths_) totalWidth_ += width;
 }
 
-void TableRenderer::arrange(D2D1_RECT_F viewport) {
+void TableRenderer::arrange(D2D1_RECT_F viewport, float topBarHeight) {
     float x = viewport.left + 12;
-    const float r = std::max(x, viewport.right - 12), y = viewport.top + TopOverlay::height;
+    const float r = std::max(x, viewport.right - 12), y = viewport.top + topBarHeight;
     rail_ = railHeading_ = {};
     if (choices_.size() > 1) {
         const float end = x + std::min(166.0f, (r - x) * .32f);
