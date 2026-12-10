@@ -1,5 +1,6 @@
 #include "ImageRenderer.h"
 #include "RichSupport.h"
+#include "UiInput.h"
 #include "../core/ThemeTokens.h"
 #include <algorithm>
 #include <cmath>
@@ -140,6 +141,40 @@ HRESULT createMemoryDecoder(IWICImagingFactory* wic, std::span<uint8_t> data,
 }
 
 struct FreePixels { void operator()(void* p) const noexcept { VirtualFree(p, 0, MEM_RELEASE); } };
+
+std::wstring metadataText(IWICMetadataQueryReader* reader, const wchar_t* first, const wchar_t* second) {
+    for (const auto key : {first, second}) {
+        PROPVARIANT value{};
+        struct Clear { PROPVARIANT& value; ~Clear() { PropVariantClear(&value); } } clear{value};
+        if (FAILED(reader->GetMetadataByName(key, &value))) continue;
+        std::wstring label;
+        for (size_t i = 0; i < 72; ++i) {
+            wchar_t ch = 0;
+            if (value.vt == VT_LPWSTR && value.pwszVal) ch = value.pwszVal[i];
+            else if (value.vt == VT_LPSTR && value.pszVal) {
+                const auto c = static_cast<unsigned char>(value.pszVal[i]);
+                ch = c < 0x80 ? static_cast<wchar_t>(c) : L'\ufffd';
+            }
+            if (!ch) break;
+            // Metadata is untrusted. Do not let embedded controls or bidi overrides shape the UI.
+            if (ch >= L' ' && !(ch >= 0x7f && ch <= 0x9f) &&
+                ch != 0x061c && ch != 0x200e && ch != 0x200f &&
+                !(ch >= 0x2028 && ch <= 0x202e) && !(ch >= 0x2066 && ch <= 0x2069))
+                label += ch;
+        }
+        const auto start = label.find_first_not_of(L' ');
+        if (start != label.npos) return label.substr(start, label.find_last_not_of(L' ') - start + 1);
+    }
+    return {};
+}
+
+uint32_t onChecker(uint32_t p, uint32_t back) noexcept {
+    const unsigned inverse = 255u - (p >> 24);
+    if (!inverse) return p;
+    const uint32_t rb = (((back & 0x00ff00ffu) * inverse + 0x00800080u) >> 8) & 0x00ff00ffu;
+    const uint32_t g = (((back & 0x0000ff00u) * inverse + 0x00008000u) >> 8) & 0x0000ff00u;
+    return (p & 0x00ffffffu) + rb + g;
+}
 }  // namespace
 
 struct ImageRenderer::Animation {
@@ -181,8 +216,8 @@ HRESULT ImageRenderer::beginAnimation(PreviewDocument& doc, std::unique_ptr<Anim
     pixels_ = static_cast<uint32_t*>(VirtualAlloc(nullptr, size_t{width_} * height_ * 4,
         MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     if (!pixels_) return E_OUTOFMEMORY;
-    doc.imageWidth = state->canvasWidth;
-    doc.imageHeight = state->canvasHeight;
+    doc.imageWidth = intrinsicWidth_ = state->canvasWidth;
+    doc.imageHeight = intrinsicHeight_ = state->canvasHeight;
     identity_ = doc.identity;
     animation_ = std::move(state);
     const HRESULT hr = paintAnimationFrame(first, 0);
@@ -495,8 +530,7 @@ bool ImageRenderer::reuse(PreviewDocument& doc) noexcept {
 }
 
 void ImageRenderer::idle() noexcept {
-    zoom_ = 1.0f;
-    panX_ = panY_ = 0;
+    resetView();
     if (pixels_) idleUntil_ = GetTickCount64() + 5000;
 }
 
@@ -512,29 +546,172 @@ void ImageRenderer::releasePixels() noexcept {
     if (pixels_) VirtualFree(pixels_, 0, MEM_RELEASE);
     pixels_ = nullptr;
     width_ = height_ = 0;
+    intrinsicWidth_ = intrinsicHeight_ = 0;
     alphaBounds_ = {};
     identity_ = {};
     idleUntil_ = 0;
+    exifRead_ = false;
+    std::wstring().swap(exifCamera_);
+    std::wstring().swap(exifDate_);
+    resetView();
 }
 
 void ImageRenderer::reset() noexcept {
     releasePixels();
+}
+
+void ImageRenderer::resetView() noexcept {
+    zoom_ = actualZoom_ = 1.0f;
+    panX_ = panY_ = 0.0f;
+    rotation_ = 0;
+    actualSize_ = showInfo_ = false;
+    pill_ = {};
+    dimensionLabel_.clear();
+    fileSizeLabel_.clear();
+    zoomLabel_.clear();
+}
+
+void ImageRenderer::zoom(int direction) noexcept {
+    const float from = actualSize_ ? actualZoom_ : zoom_;
+    actualSize_ = false;
+    zoom_ = direction == 0 ? 1.0f :
+        std::clamp(from * (direction > 0 ? 1.2f : 1.0f / 1.2f),
+                   std::min(0.2f, actualZoom_), std::max(8.0f, actualZoom_ * 2.0f));
+    if (zoom_ <= 1.0f) panX_ = panY_ = 0.0f;
+}
+
+void ImageRenderer::toggleFit() noexcept {
+    actualSize_ = !actualSize_;
     zoom_ = 1.0f;
     panX_ = panY_ = 0.0f;
 }
 
-void ImageRenderer::zoom(int direction) noexcept {
-    zoom_ = direction == 0 ? 1.0f : std::clamp(zoom_ * (direction > 0 ? 1.2f : 1.0f / 1.2f), 0.2f, 8.0f);
-    if (zoom_ <= 1.0f) panX_ = panY_ = 0.0f;
+void ImageRenderer::rotate(int direction) noexcept {
+    if (!direction) return;
+    rotation_ = (rotation_ + (direction > 0 ? 1u : 3u)) & 3u;
+    panX_ = panY_ = 0.0f;
+}
+
+bool ImageRenderer::copy(HWND owner) const noexcept {
+    return copyBgraDib(owner, pixels_, width_, height_, !IsRectEmpty(&alphaBounds_), rotation_);
+}
+
+void ImageRenderer::loadExif(const PreviewDocument& doc) {
+    exifRead_ = true;
+    if (doc.sourcePath.empty() || !identity_.valid) return;
+    const auto input = LocalInput::open(doc.sourcePath, identity_);
+    if (!input) return;
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICMetadataQueryReader> reader;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateDecoderFromFileHandle(reinterpret_cast<ULONG_PTR>(input.pin.get()), nullptr,
+                                               WICDecodeMetadataCacheOnDemand, &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetMetadataQueryReader(&reader))) return;
+    const auto make = metadataText(reader.Get(), L"/app1/ifd/{ushort=271}", L"/ifd/{ushort=271}");
+    exifCamera_ = metadataText(reader.Get(), L"/app1/ifd/{ushort=272}", L"/ifd/{ushort=272}");
+    if (!make.empty() && !exifCamera_.starts_with(make))
+        exifCamera_ = exifCamera_.empty() ? make : make + L" " + exifCamera_;
+    exifDate_ = metadataText(reader.Get(), L"/app1/ifd/exif/{ushort=36867}", L"/ifd/exif/{ushort=36867}");
+}
+
+float ImageRenderer::nativePixelDip(float pixelDip) const noexcept {
+    // Preserve 1:1 for ordinary images while keeping extreme intrinsic sizes
+    // representable in GDI coordinates when a decoder delivered a bounded preview.
+    constexpr float maxExtentPx = 1048576.0f;
+    const auto longest = std::max(intrinsicWidth_ ? intrinsicWidth_ : width_,
+                                  intrinsicHeight_ ? intrinsicHeight_ : height_);
+    return pixelDip * std::min(1.0f, maxExtentPx / static_cast<float>(std::max(1u, longest)));
+}
+
+void ImageRenderer::arrange(Buttons& buttons, const PreviewDocument& doc, D2D1_RECT_F viewport, float pixelDip,
+                            bool svgSource) {
+    pill_ = {};
+    const float w = std::min(348.0f, viewport.right - viewport.left - 16.0f);
+    const float wide = viewport.right - viewport.left, tall = viewport.bottom - viewport.top;
+    if (svgSource || !pixels_ || wide <= 0.0f || tall <= 0.0f) return;
+    const auto iw = intrinsicWidth_ ? intrinsicWidth_ : width_;
+    const auto ih = intrinsicHeight_ ? intrinsicHeight_ : height_;
+    const bool sideways = (rotation_ & 1u) != 0;
+    const auto sw = static_cast<float>(sideways ? height_ : width_);
+    const auto sh = static_cast<float>(sideways ? width_ : height_);
+    const float fit = std::min(wide / sw, tall / sh);
+    actualZoom_ = (nativePixelDip(pixelDip) * static_cast<float>(sideways ? ih : iw) / sw) / fit;
+    if (w < 155.0f || tall < 60.0f) return;
+    zoomLabel_ = std::to_wstring(std::lround(std::clamp(scale() * 100.0f, 1.0f, 99999.0f))) + L"%";
+    const float middle = (viewport.left + viewport.right) * .5f;
+    pill_ = {middle - w * .5f, viewport.bottom - 60, middle + w * .5f, viewport.bottom - 18};
+    float x = pill_.left + 10;
+    const float cell = (w - 20) / 6.0f;
+    const auto add = [&](Action action, const wchar_t* label, const wchar_t* glyph, const wchar_t* en,
+                         const wchar_t* zh, bool active = false) {
+        buttons.add({action, {x + 1, pill_.top + 4, x + cell - 1, pill_.bottom - 4},
+                     label, doc.zh ? zh : en, glyph, true, active});
+        x += cell;
+    };
+    add(Action::ImageZoomOut, L"−", L"\uE71F", L"Zoom out", L"缩小");
+    add(Action::ImageFit, zoomLabel_.c_str(), nullptr,
+        actualSize_ ? L"Fit to window" : L"Actual size (1:1)",
+        actualSize_ ? L"适应窗口" : L"原始大小 (1:1)", actualSize_);
+    add(Action::ImageZoomIn, L"+", L"\uE8A3", L"Zoom in", L"放大");
+    add(Action::ImageRotate, L"90°", L"\uE7AD", L"Rotate (R / L)", L"旋转 (R / L)");
+    add(Action::ImageCopy, L"Copy", L"\uE8C8", L"Copy image (Ctrl+C)", L"复制图片 (Ctrl+C)");
+    add(Action::ImageInfo, L"EXIF", L"\uE946", L"Image information", L"图片信息", showInfo_);
+    if (showInfo_) {
+        if (!exifRead_) loadExif(doc);
+        dimensionLabel_ = std::to_wstring((rotation_ & 1u) ? ih : iw) + L" × " +
+            std::to_wstring((rotation_ & 1u) ? iw : ih) + L" px";
+        if (!doc.extension.empty()) dimensionLabel_ += L"  ·  " + doc.extension;
+        fileSizeLabel_ = humanSize(doc.fileSize, doc.zh);
+    }
 }
 
 void ImageRenderer::draw(D2DContext& gfx, const ThemePalette& palette, D2D1_RECT_F viewport) {
+    drawImage(gfx, palette, viewport);
+    if (pill_.right <= pill_.left) return;
+    gfx.floatingPill(pill_, 21.0f, palette.pill, palette.pillEdge, .24f);
+    const float cell = (pill_.right - pill_.left - 20) / 6.0f;
+    for (const float index : {3.0f, 4.0f, 5.0f}) {
+        const float x = pill_.left + 10 + index * cell;
+        gfx.fill({x, pill_.top + 11, x + gfx.pixelDip(), pill_.bottom - 11}, palette.codeBorder);
+    }
+    if (!showInfo_) return;
+    const float bottom = pill_.top - 8;
+    const float available = bottom - (viewport.top + TopOverlay::height);
+    const bool camera = !exifCamera_.empty() && available >= 68.0f;
+    const bool date = !exifDate_.empty() && available >= (camera ? 87.0f : 68.0f);
+    const float h = 49.0f + (camera ? 19.0f : 0.0f) + (date ? 19.0f : 0.0f);
+    if (h > available) return;
+    const D2D1_RECT_F badge{pill_.left, bottom - h, pill_.right, bottom};
+    gfx.floatingPill(badge, 12.0f, palette.pill, palette.pillEdge, .20f);
+    D2D1_RECT_F line{badge.left + 12, badge.top + 4, badge.right - 12, badge.top + 26};
+    drawLabel(gfx, UiFont::Normal, dimensionLabel_, line, palette.foreground, true);
+    const auto transformLabel = fileSizeLabel_ + L"  ·  " + zoomLabel_ +
+        L"  ·  " + std::to_wstring(rotation_ * 90u) + L"°";
+    const std::wstring* detail[]{&transformLabel, camera ? &exifCamera_ : nullptr, date ? &exifDate_ : nullptr};
+    for (const auto* text : detail) {
+        if (!text) continue;
+        line.top += 19;
+        line.bottom += 19;
+        drawLabel(gfx, UiFont::Meta, *text, line, palette.secondaryForeground, true);
+    }
+}
+
+void ImageRenderer::drawImage(D2DContext& gfx, const ThemePalette& palette, D2D1_RECT_F viewport) {
     if (!pixels_) return;
     const float width = viewport.right - viewport.left, height = viewport.bottom - viewport.top;
     if (width <= 0 || height <= 0) return;
-    const auto sw = static_cast<float>(width_), sh = static_cast<float>(height_);
-    const float fit = std::min(width / sw, height / sh) * zoom_;
-    const float w = sw * fit, h = sh * fit;
+    const bool sideways = (rotation_ & 1u) != 0;
+    const auto sw = static_cast<float>(sideways ? height_ : width_);
+    const auto sh = static_cast<float>(sideways ? width_ : height_);
+    const float baseFit = std::min(width / sw, height / sh);
+    const auto iw = static_cast<float>(intrinsicWidth_ ? intrinsicWidth_ : width_);
+    const auto ih = static_cast<float>(intrinsicHeight_ ? intrinsicHeight_ : height_);
+    const float nativeDip = nativePixelDip(gfx.pixelDip());
+    const float fit = baseFit * zoom_;
+    const float w = actualSize_ ? (sideways ? ih : iw) * nativeDip : sw * fit;
+    const float h = actualSize_ ? (sideways ? iw : ih) * nativeDip : sh * fit;
     const float maxX = std::max(0.0f, (w - width) * 0.5f), maxY = std::max(0.0f, (h - height) * 0.5f);
     panX_ = std::clamp(panX_, -maxX, maxX);
     panY_ = std::clamp(panY_, -maxY, maxY);
@@ -547,6 +724,10 @@ void ImageRenderer::draw(D2DContext& gfx, const ThemePalette& palette, D2D1_RECT
     DcClip clip(gfx.dc(), view);
     if (dest.left > view.left || dest.top > view.top || dest.right < view.right || dest.bottom < view.bottom)
         gfx.fill(viewport, palette.mediaMatte);
+    if (rotation_) {
+        drawRotated(gfx, palette, dest, view);
+        return;
+    }
 
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
@@ -591,12 +772,39 @@ void ImageRenderer::draw(D2DContext& gfx, const ThemePalette& palette, D2D1_RECT
         uint64_t u = u0;
         for (LONG px = region.left; px < region.right; ++px, ++out, u += step) {
             const uint32_t p = source[u >> 20];
-            const unsigned inverse = 255u - (p >> 24);
-            if (!inverse) { *out = p; continue; }
+            if (p >= 0xff000000u) { *out = p; continue; }
             const uint32_t back = ((static_cast<unsigned>(px - dest.left) / tile + localY / tile) & 1u) ? edge : matte;
-            const uint32_t rb = (((back & 0x00ff00ffu) * inverse + 0x00800080u) >> 8) & 0x00ff00ffu;
-            const uint32_t g = (((back & 0x0000ff00u) * inverse + 0x00008000u) >> 8) & 0x0000ff00u;
-            *out = (p & 0x00ffffffu) + rb + g;
+            *out = onChecker(p, back);
+        }
+    }
+}
+
+void ImageRenderer::drawRotated(D2DContext& gfx, const ThemePalette& palette, RECT dest, RECT view) const noexcept {
+    RECT region{};
+    const RECT surface{0, 0, static_cast<LONG>(gfx.width()), static_cast<LONG>(gfx.height())};
+    if (!IntersectRect(&region, &dest, &view) || !IntersectRect(&region, &region, &surface)) return;
+    auto* bits = gfx.writablePixels();
+    const bool sideways = (rotation_ & 1u) != 0;
+    const UINT rw = sideways ? height_ : width_, rh = sideways ? width_ : height_;
+    const auto dw = static_cast<UINT>(dest.right - dest.left), dh = static_cast<UINT>(dest.bottom - dest.top);
+    const uint64_t step = (uint64_t{rw} << 24) / dw;
+    const auto start = static_cast<UINT>(region.left - dest.left);
+    const unsigned tile = static_cast<unsigned>(std::max(1, gfx.px(10)));
+    const uint32_t matte = bgra(palette.mediaMatte), edge = bgra(palette.border);
+    for (LONG y = region.top; y < region.bottom; ++y) {
+        const auto localY = static_cast<UINT>(y - dest.top);
+        const UINT sy = static_cast<UINT>((uint64_t{2} * localY + 1) * rh / (uint64_t{2} * dh));
+        auto* out = bits + static_cast<size_t>(y) * gfx.width() + static_cast<size_t>(region.left);
+        const uint32_t* base = rotation_ == 1 ? pixels_ + size_t{height_ - 1} * width_ + sy :
+            rotation_ == 2 ? pixels_ + size_t{height_ - 1 - sy} * width_ + width_ - 1 :
+            pixels_ + width_ - 1 - sy;
+        const auto stride = rotation_ == 1 ? -static_cast<ptrdiff_t>(width_) :
+            rotation_ == 2 ? ptrdiff_t{-1} : static_cast<ptrdiff_t>(width_);
+        uint64_t u = step * start + step / 2;
+        auto localX = start;
+        for (LONG x = region.left; x < region.right; ++x, ++out, ++localX, u += step) {
+            const uint32_t p = base[static_cast<ptrdiff_t>(u >> 24) * stride];
+            *out = p >= 0xff000000u ? p : onChecker(p, ((localX / tile + localY / tile) & 1u) ? edge : matte);
         }
     }
 }

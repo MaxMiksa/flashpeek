@@ -7,6 +7,7 @@
 #include "StatusRenderer.h"
 #include "TableRenderer.h"
 #include "TextRenderer.h"
+#include "../core/SourceWatcher.h"
 #include <functional>
 
 namespace fp::ui {
@@ -40,18 +41,20 @@ public:
     void syncTheme();
 
 private:
-    enum class Drag { None, Button, Text, Image, Raster };
+    enum class Drag { None, Button, Text, Image, Raster, PdfThumb, PdfText, MediaSeek };
     enum class SourceNotice { None, Changed, Unavailable };
     OpenResult showDocumentImpl(const std::wstring& path, bool readOnly, HWND anchor,
                                 ExplorerSelectionSnapshot selection, LONGLONG start, const FileIdentity* reload);
     static LRESULT CALLBACK procedure(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK searchProcedure(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT message(UINT, WPARAM, LPARAM);
-    void showSearch();
+    void showSearch(bool pageJump = false);
     void closeSearch(bool restoreFocus = true) noexcept;
     void arrangeSearch(float width);
     void updateSearch();
     void stepSearch(int direction);
+    void submitPageJump();
+    void showToast(std::wstring_view text);
     bool create();
     bool makeDeviceResources();
     void releaseDevice() noexcept;
@@ -80,6 +83,7 @@ private:
     void toggleMarkdown();
     void toggleSvg();
     void checkSource();
+    void startSourceWatch();
     void reloadSource(bool discardDraft);
     void arrangeSourceNotice();
     void openTableChild();
@@ -88,8 +92,16 @@ private:
     void selectCatalog(size_t index);
     void hostReady();
     void startRich(uint32_t page = 1);
+    void queueRich(WorkerRequest request);
     void pollRich();
     void turnPdf(int direction);
+    void wakePdfAux();
+    void tickPdfAux();
+    void copyPdfPage();
+    void stepMedia(int direction);
+    void copyMedia();
+    void queueVideoFrame(WorkerMode mode, uint64_t timestamp);
+    void cancelVideoFrame() noexcept;
     RasterView* raster() noexcept;
 
     static constexpr DWORD style_ = WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
@@ -112,6 +124,13 @@ private:
     bool requestedReadOnly_ = false, suppressReturn_ = false, wicApartment_ = false;
     bool pointerInside_ = false, overlayShown_ = false, tipShown_ = false;
     bool markdownSource_ = false, markdownStale_ = false, svgSource_ = false;
+    bool windowPinned_ = false;
+    bool pageJump_ = false, headerWanted_ = false;
+    bool pdfAuxActive_ = false;
+    uint32_t pdfCopyPage_ = 0;
+    DWORD clipboardSequence_ = 0;
+    float headerAlpha_ = 0.0f;
+    ULONGLONG headerFrame_ = 0, headerGraceUntil_ = 0;
     bool keepDraft_ = false, confirmReload_ = false;
     SourceNotice sourceNotice_ = SourceNotice::None;
     bool movingWithinFolder_ = false;
@@ -122,6 +141,7 @@ private:
     wchar_t pendingSurrogate_ = 0;
     int wheelRemainder_ = 0;
     std::wstring zoomLabel_;
+    std::wstring toast_;
     uint64_t generation_ = 0, contentVersion_ = 0;
     LONGLONG pendingOpenSince_ = 0;
     double showBlitUs_ = 0, commitUs_ = 0, focusUs_ = 0;
@@ -141,6 +161,11 @@ private:
     PdfRenderer pdf_;
     MediaRenderer media_;
     RichDecodeQueue richQueue_;
+    SourceWatcher sourceWatcher_;
+    WorkerMode rasterMode_ = WorkerMode::Primary;
+    FrameCache workerRaster_;
+    RasterView workerView_;
+    bool workerRasterFailed_ = false;
     StatusRenderer status_;
 };
 }  // namespace fp::ui

@@ -8,6 +8,7 @@
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace fp {
@@ -196,9 +197,9 @@ std::wstring decode(Bytes raw, UINT cp = CP_UTF8) {
 }
 bool highSurrogate(wchar_t c) { return c >= 0xd800 && c <= 0xdbff; }
 bool lowSurrogate(wchar_t c) { return c >= 0xdc00 && c <= 0xdfff; }
-std::wstring displayName(std::wstring name) {
-    const bool shortened = name.size() > 255;
-    if (shortened) name.resize(highSurrogate(name[254]) ? 254 : 255);
+std::wstring displayName(std::wstring name, size_t maxUnits = 255) {
+    const bool shortened = name.size() > maxUnits;
+    if (shortened) name.resize(highSurrogate(name[maxUnits - 1]) ? maxUnits - 1 : maxUnits);
     for (size_t i = 0; i < name.size(); ++i) {
         auto& c = name[i];
         if (highSurrogate(c) && i + 1 < name.size() && lowSurrogate(name[i + 1])) {
@@ -335,6 +336,441 @@ uint32_t crc32(Bytes bytes) {
     uint32_t crc = UINT32_MAX;
     for (auto b : bytes) crc = crcTable[(crc ^ b) & 0xff] ^ (crc >> 8);
     return ~crc;
+}
+
+constexpr std::array<uint8_t, 6> sevenSignature{0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c};
+
+void archiveCheck(bool ok, ArchiveNotice notice = ArchiveNotice::Invalid) {
+    if (!ok) throw notice;
+}
+
+class SevenCursor {
+public:
+    explicit SevenCursor(Bytes bytes) : bytes_(bytes) {}
+    Bytes take(uint64_t n) {
+        archiveCheck(n <= bytes_.size());
+        const auto out = bytes_.first(static_cast<size_t>(n));
+        bytes_ = bytes_.subspan(out.size());
+        return out;
+    }
+    uint8_t byte() { return take(1).front(); }
+    uint64_t number() {
+        const auto first = byte();
+        uint64_t value = 0;
+        for (unsigned i = 0, mask = 128; i < 8; ++i, mask >>= 1) {
+            if (!(first & mask)) return value | (uint64_t{first & (mask - 1)} << (8 * i));
+            value |= uint64_t{byte()} << (8 * i);
+        }
+        return value;
+    }
+    size_t count(size_t limit = catalogLimit) {
+        const auto n = number();
+        archiveCheck(n <= limit, ArchiveNotice::Limit);
+        return static_cast<size_t>(n);
+    }
+    bool empty() const { return bytes_.empty(); }
+private:
+    Bytes bytes_;
+};
+
+bool sevenBit(Bytes bits, size_t i) { return (bits[i / 8] & (0x80u >> (i % 8))) != 0; }
+std::vector<bool> sevenDefined(SevenCursor& c, size_t count) {
+    if (c.byte()) return std::vector<bool>(count, true);
+    const auto bits = c.take((count + 7) / 8);
+    std::vector<bool> defined(count);
+    for (size_t i = 0; i < count; ++i) defined[i] = sevenBit(bits, i);
+    return defined;
+}
+std::vector<bool> sevenDigests(SevenCursor& c, size_t count) {
+    auto defined = sevenDefined(c, count);
+    c.take(4 * static_cast<size_t>(std::count(defined.begin(), defined.end(), true)));
+    return defined;
+}
+
+struct SevenFolder {
+    size_t outputs = 0, lastOutput = 0, packedCount = 0, substreams = 1;
+    uint64_t unpacked = 0, packed = 0;
+    bool encrypted = false;
+};
+SevenFolder sevenFolder(SevenCursor& c) {
+    size_t inputs = 0;
+    SevenFolder out;
+    const auto coders = c.count(32);
+    archiveCheck(coders != 0);
+    for (size_t i = 0; i < coders; ++i) {
+        const auto info = c.byte();
+        archiveCheck(!(info & 0xc0) && (info & 0xf) != 0, ArchiveNotice::UnsupportedHeader);
+        const auto method = c.take(info & 0xf);
+        out.encrypted |= method.size() == 4 && u32(method, 0) == 0x0706f106; // 06 F1 06 07 (7zAES)
+        const auto in = (info & 0x10) ? c.count(64) : 1;
+        const auto nout = (info & 0x10) ? c.count(64) : 1;
+        archiveCheck(in && nout && inputs + in <= 64 && out.outputs + nout <= 64);
+        inputs += in;
+        out.outputs += nout;
+        if (info & 0x20) c.take(c.number());
+    }
+    const auto binds = out.outputs - 1;
+    archiveCheck(inputs > binds);
+    std::array<bool, 64> usedIn{}, usedOut{};
+    for (size_t i = 0; i < binds; ++i) {
+        const auto a = c.number(), b = c.number();
+        archiveCheck(a < inputs && b < out.outputs);
+        archiveCheck(!usedIn[static_cast<size_t>(a)] && !usedOut[static_cast<size_t>(b)]);
+        usedIn[static_cast<size_t>(a)] = usedOut[static_cast<size_t>(b)] = true;
+    }
+    while (usedOut[out.lastOutput]) ++out.lastOutput;
+    out.packedCount = inputs - binds;
+    if (out.packedCount > 1) {
+        for (size_t i = 0; i < out.packedCount; ++i) {
+            const auto index = c.number();
+            archiveCheck(index < inputs && !usedIn[static_cast<size_t>(index)]);
+            usedIn[static_cast<size_t>(index)] = true;
+        }
+    }
+    return out;
+}
+
+struct SevenStream { uint64_t size, packed; bool encrypted; };
+struct SevenStreams {
+    std::vector<SevenStream> files;
+    uint64_t packed = 0;
+    bool encrypted = false;
+};
+SevenStreams sevenStreams(SevenCursor& c, uint64_t dataLimit) {
+    SevenStreams info;
+    std::vector<uint64_t> packSizes;
+    std::vector<SevenFolder> folders;
+    std::vector<bool> crc;
+    auto tag = c.byte();
+    if (tag == 6) {
+        const auto packPos = c.number();
+        const auto streams = c.count();
+        archiveCheck(packPos <= dataLimit);
+        tag = c.byte();
+        if (tag == 9) {
+            packSizes.reserve(streams);
+            for (size_t i = 0; i < streams; ++i) {
+                const auto size = c.number();
+                archiveCheck(size <= dataLimit - packPos - info.packed);
+                info.packed += size;
+                packSizes.push_back(size);
+            }
+            tag = c.byte();
+        }
+        archiveCheck(packSizes.size() == streams);
+        if (tag == 10) { sevenDigests(c, streams); tag = c.byte(); }
+        archiveCheck(!tag);
+        tag = c.byte();
+    }
+    if (tag == 7) {
+        archiveCheck(c.byte() == 11);
+        const auto count = c.count();
+        archiveCheck(!c.byte(), ArchiveNotice::UnsupportedHeader);
+        folders.reserve(count);
+        size_t packedIndex = 0;
+        for (size_t i = 0; i < count; ++i) {
+            auto folder = sevenFolder(c);
+            archiveCheck(folder.packedCount <= packSizes.size() - packedIndex);
+            for (size_t j = 0; j < folder.packedCount; ++j) folder.packed += packSizes[packedIndex++];
+            info.encrypted |= folder.encrypted;
+            folders.push_back(folder);
+        }
+        archiveCheck(packedIndex == packSizes.size() && c.byte() == 12);
+        for (auto& folder : folders) {
+            for (size_t j = 0; j < folder.outputs; ++j) {
+                const auto size = c.number();
+                if (j == folder.lastOutput) folder.unpacked = size;
+            }
+        }
+        tag = c.byte();
+        if (tag == 10) { crc = sevenDigests(c, count); tag = c.byte(); }
+        archiveCheck(!tag);
+        tag = c.byte();
+    }
+    archiveCheck(!folders.empty() || packSizes.empty());
+    const bool substreams = tag == 8;
+    if (substreams) {
+        tag = c.byte();
+        if (tag == 13) {
+            for (auto& folder : folders) folder.substreams = c.count();
+            tag = c.byte();
+        }
+    }
+    const bool sizes = substreams && tag == 9;
+    size_t digests = 0;
+    for (size_t i = 0; i < folders.size(); ++i) {
+        const auto& folder = folders[i];
+        archiveCheck(folder.substreams <= catalogLimit - info.files.size(), ArchiveNotice::Limit);
+        if (!folder.substreams) continue;
+        archiveCheck(folder.substreams == 1 || sizes);
+        auto remaining = folder.unpacked;
+        for (size_t n = 1; n < folder.substreams; ++n) {
+            const auto size = c.number();
+            archiveCheck(size <= remaining);
+            info.files.push_back({size, 0, folder.encrypted});
+            remaining -= size;
+        }
+        info.files.push_back({remaining, folder.substreams == 1 ? folder.packed : 0, folder.encrypted});
+        if (folder.substreams != 1 || crc.empty() || !crc[i]) digests += folder.substreams;
+    }
+    if (substreams) {
+        if (sizes) tag = c.byte();
+        if (tag == 10) { sevenDigests(c, digests); tag = c.byte(); }
+        archiveCheck(!tag);
+        tag = c.byte();
+    }
+    archiveCheck(!tag);
+    return info;
+}
+
+void sevenFiles(SevenCursor& c, const SevenStreams& streams, OverviewDocument& doc, uint32_t limit) {
+    const auto count = c.count();
+    Bytes emptyStreams, emptyFiles, antiFiles, names, times;
+    for (auto tag = c.byte(); tag; tag = c.byte()) {
+        const auto data = c.take(c.number());
+        auto save = [&](Bytes& dest) {
+            archiveCheck(dest.empty() && !data.empty());
+            dest = data;
+        };
+        if (tag == 0x0e) save(emptyStreams);
+        if (tag == 0x0f) save(emptyFiles);
+        if (tag == 0x10) save(antiFiles);
+        if (tag == 0x11) save(names);
+        if (tag == 0x14) save(times);
+    }
+    archiveCheck(count == 0 || !names.empty());
+    archiveCheck(emptyStreams.empty() || emptyStreams.size() == (count + 7) / 8);
+    size_t emptyCount = 0;
+    if (!emptyStreams.empty()) for (size_t i = 0; i < count; ++i) emptyCount += sevenBit(emptyStreams, i);
+    archiveCheck(streams.files.size() == count - emptyCount &&
+        (emptyFiles.empty() || emptyFiles.size() == (emptyCount + 7) / 8) &&
+        (antiFiles.empty() || antiFiles.size() == (emptyCount + 7) / 8));
+    SevenCursor fileNames(names), stamps(times);
+    if (!names.empty()) archiveCheck(!fileNames.byte(), ArchiveNotice::UnsupportedHeader);
+    auto defined = times.empty() ? std::vector<bool>{} : sevenDefined(stamps, count);
+    if (!times.empty() && stamps.byte()) defined.clear(); // External timestamps are optional.
+    size_t emptyIndex = 0, streamIndex = 0;
+    for (size_t i = 0; i < count; ++i) {
+        OverviewEntry entry;
+        std::wstring name;
+        const bool keepName = doc.entries.size() < limit;
+        for (;;) {
+            const auto ch = u16(fileNames.take(2), 0);
+            if (!ch) break;
+            if (keepName && name.size() < 1025) name += ch == '\\' ? L'/' : static_cast<wchar_t>(ch);
+        }
+        if (keepName) entry.name = displayName(std::move(name), 1024);
+        if (!defined.empty() && defined[i]) {
+            const auto t = u64(stamps.take(8), 0);
+            entry.modifiedUnixMs = unixMs({static_cast<DWORD>(t), static_cast<DWORD>(t >> 32)});
+        }
+        if (!emptyStreams.empty() && sevenBit(emptyStreams, i)) {
+            const auto index = emptyIndex++;
+            if (!antiFiles.empty() && sevenBit(antiFiles, index)) continue;
+            entry.isDirectory = emptyFiles.empty() || !sevenBit(emptyFiles, index);
+        } else {
+            const auto& stream = streams.files[streamIndex++];
+            entry.size = stream.size;
+            entry.packedSize = stream.packed;
+            entry.isEncrypted = stream.encrypted;
+        }
+        addArchive(doc, std::move(entry), limit);
+    }
+    archiveCheck(fileNames.empty() && (defined.empty() || stamps.empty()));
+    doc.packedBytes = streams.packed; // A solid folder cannot assign packed bytes to individual files.
+}
+
+void scanSeven(ArchiveFile& file, Bytes first, OverviewDocument& doc, uint32_t limit) {
+    archiveCheck(file.size >= 32 && std::equal(sevenSignature.begin(), sevenSignature.end(), first.begin()));
+    archiveCheck(!first[6], ArchiveNotice::UnsupportedHeader);
+    archiveCheck(crc32(first.subspan(12, 20)) == u32(first, 8));
+    const auto offset = u64(first, 12), size = u64(first, 20);
+    archiveCheck(offset <= file.size - 32 && size <= file.size - 32 - offset);
+    doc.headerPackedBytes = size;
+    archiveCheck(size <= headerBudget, ArchiveNotice::Limit);
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    archiveCheck(file.read(32 + offset, bytes) && crc32(bytes) == u32(first, 28));
+    if (bytes.empty()) { archiveCheck(!offset); return; }
+    SevenCursor c(bytes);
+    auto tag = c.byte();
+    if (tag == 0x17) {
+        const auto streams = sevenStreams(c, offset);
+        archiveCheck(c.empty());
+        if (streams.packed) doc.headerPackedBytes = streams.packed;
+        doc.notice = streams.encrypted ? ArchiveNotice::EncryptedHeader : ArchiveNotice::EncodedHeader;
+        return;
+    }
+    archiveCheck(tag == 1);
+    tag = c.byte();
+    if (tag == 2) {
+        while (c.byte()) c.take(c.number());
+        tag = c.byte();
+    }
+    if (tag == 3) { sevenStreams(c, offset); tag = c.byte(); }
+    SevenStreams streams;
+    if (tag == 4) { streams = sevenStreams(c, offset); tag = c.byte(); }
+    if (tag == 5) { sevenFiles(c, streams, doc, limit); tag = c.byte(); }
+    else archiveCheck(streams.files.empty());
+    archiveCheck(!tag && c.empty());
+}
+
+constexpr uint32_t isoSector = 2048;
+uint32_t isoBoth32(Bytes b, size_t at) {
+    const auto be = (uint32_t{b[at + 4]} << 24) | (uint32_t{b[at + 5]} << 16) |
+        (uint32_t{b[at + 6]} << 8) | b[at + 7];
+    const auto le = u32(b, at);
+    archiveCheck(le == be);
+    return le;
+}
+uint16_t isoBoth16(Bytes b, size_t at) {
+    const auto le = u16(b, at);
+    archiveCheck(le == ((uint32_t{b[at + 2]} << 8) | b[at + 3]));
+    return le;
+}
+int64_t isoDate(Bytes b) {
+    SYSTEMTIME t{};
+    t.wYear = static_cast<WORD>(1900 + b[0]);
+    t.wMonth = b[1]; t.wDay = b[2]; t.wHour = b[3]; t.wMinute = b[4]; t.wSecond = b[5];
+    FILETIME f{};
+    const int zone = b[6] < 128 ? b[6] : int{b[6]} - 256;
+    return zone >= -48 && zone <= 52 && SystemTimeToFileTime(&t, &f) ?
+        unixMs(f) - int64_t{zone} * 15 * 60 * 1000 : 0;
+}
+struct IsoExtent { uint64_t pos; uint32_t size; };
+struct IsoVolume {
+    uint64_t size;
+    uint16_t block;
+    IsoExtent root;
+};
+IsoExtent isoExtent(Bytes row, const IsoVolume& volume) {
+    archiveCheck(row.size() >= 34 && row[26] == 0 && row[27] == 0 &&
+        isoBoth16(row, 28) == 1, ArchiveNotice::UnsupportedHeader);
+    const auto pos = (uint64_t{isoBoth32(row, 2)} + row[1]) * volume.block;
+    const auto length = isoBoth32(row, 10);
+    archiveCheck(pos <= volume.size && length <= volume.size - pos);
+    return {pos, length};
+}
+IsoVolume isoVolume(Bytes block, uint64_t fileSize) {
+    const auto size = isoBoth32(block, 80);
+    const auto logical = isoBoth16(block, 128);
+    archiveCheck(logical == 512 || logical == 1024 || logical == 2048, ArchiveNotice::UnsupportedHeader);
+    IsoVolume volume{uint64_t{size} * logical, logical, {}};
+    archiveCheck(volume.size <= fileSize && volume.size >= 17 * isoSector && block[156] == 34 &&
+        (block[181] & 2) && block[188] == 1 && block[189] == 0);
+    volume.root = isoExtent(block.subspan(156, 34), volume);
+    archiveCheck(volume.root.size != 0 && volume.root.pos % isoSector == 0);
+    return volume;
+}
+std::wstring isoName(Bytes name, bool joliet, bool dir) {
+    std::wstring result;
+    if (joliet) {
+        archiveCheck(name.size() % 2 == 0);
+        for (size_t i = 0; i < name.size(); i += 2)
+            result += static_cast<wchar_t>((uint32_t{name[i]} << 8) | name[i + 1]);
+    } else {
+        for (const auto ch : name) result += ch < 128 ? static_cast<wchar_t>(ch) : L'\ufffd';
+    }
+    if (!dir) {
+        const auto semi = result.rfind(L';');
+        if (semi != result.npos && semi + 1 < result.size() &&
+            std::all_of(result.begin() + semi + 1, result.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; }))
+            result.resize(semi);
+        if (result.ends_with(L'.')) result.pop_back();
+    }
+    archiveCheck(!result.empty());
+    for (auto& ch : result) if (ch == L'/' || ch == L'\\') ch = L'\ufffd';
+    if (result == L"." || result == L"..") result.assign(1, L'\ufffd');
+    return displayName(std::move(result));
+}
+
+struct IsoWalk {
+    ArchiveFile& file;
+    OverviewDocument& doc;
+    IsoVolume volume;
+    uint32_t limit;
+    size_t budget = headerBudget, records = 0;
+    std::unordered_set<uint64_t> dirs;
+
+    void directory(IsoExtent extent, const std::wstring& parent, unsigned depth) {
+        if (!dirs.insert(extent.pos).second) { doc.notice = ArchiveNotice::Invalid; doc.truncated = true; return; }
+        archiveCheck(extent.size && extent.pos % isoSector == 0);
+        std::array<uint8_t, isoSector> buffer{};
+        std::optional<OverviewEntry> multipart;
+        for (uint64_t offset = 0; offset < extent.size; offset += isoSector) {
+            const auto count = static_cast<size_t>(std::min<uint64_t>(isoSector, extent.size - offset));
+            archiveCheck(count <= budget, ArchiveNotice::Limit);
+            budget -= count;
+            archiveCheck(file.read(extent.pos + offset, std::span(buffer).first(count)));
+            for (size_t at = 0; at < count && buffer[at];) {
+                const auto n = buffer[at];
+                archiveCheck(n >= 34 && n <= count - at);
+                const auto row = Bytes(buffer).subspan(at, n);
+                at += n;
+                const auto nameLength = row[32];
+                archiveCheck(nameLength != 0 && 33u + nameLength + (nameLength % 2 == 0) <= n);
+                if (nameLength == 1 && row[33] <= 1) continue;
+                archiveCheck(records++ < 5000, ArchiveNotice::Limit);
+                if (depth == 16) {
+                    if (doc.notice == ArchiveNotice::None) doc.notice = ArchiveNotice::Limit;
+                    doc.truncated = true;
+                    return;
+                }
+                const bool dir = (row[25] & 2) != 0, more = (row[25] & 0x80) != 0;
+                const auto child = isoExtent(row, volume);
+                auto name = isoName(row.subspan(33, nameLength), doc.joliet, dir);
+                if (!parent.empty()) name = parent + L'/' + name;
+                if (multipart) {
+                    archiveCheck(!dir && multipart->name == name);
+                    multipart->size += child.size; // <= 5,000 uint32-sized extents.
+                    multipart->packedSize = multipart->size;
+                    if (!more) {
+                        multipart->name = displayName(std::move(multipart->name), 1024);
+                        addArchive(doc, std::move(*multipart), limit);
+                        multipart.reset();
+                    }
+                    continue;
+                }
+                const uint64_t size = dir ? 0 : child.size;
+                OverviewEntry entry{std::move(name), dir, false, size, size, isoDate(row.subspan(18, 7))};
+                if (more) { archiveCheck(!dir); multipart = std::move(entry); continue; }
+                if (dir) {
+                    auto path = std::move(entry.name);
+                    entry.name = displayName(path, 1024);
+                    addArchive(doc, std::move(entry), limit);
+                    directory(child, path, depth + 1);
+                } else {
+                    entry.name = displayName(std::move(entry.name), 1024);
+                    addArchive(doc, std::move(entry), limit);
+                }
+            }
+        }
+        archiveCheck(!multipart);
+    }
+};
+
+void scanIso(ArchiveFile& file, OverviewDocument& doc, uint32_t limit) {
+    std::optional<IsoVolume> primary, joliet;
+    unsigned level = 0;
+    std::array<uint8_t, isoSector> block{};
+    bool terminated = false;
+    for (uint32_t s = 16; s < 80; ++s) {
+        archiveCheck(file.read(uint64_t{s} * isoSector, block) && std::memcmp(block.data() + 1, "CD001", 5) == 0 &&
+            block[6] == 1);
+        if (block[0] == 255) { terminated = true; break; }
+        if (block[0] == 1 && !primary) primary = isoVolume(block, file.size);
+        if (block[0] == 2 && block[88] == '%' && block[89] == '/') {
+            const unsigned candidate = block[90] == '@' ? 1 : block[90] == 'C' ? 2 : block[90] == 'E' ? 3 : 0;
+            if (candidate > level) {
+                try { joliet = isoVolume(block, file.size); level = candidate; }
+                catch (ArchiveNotice) {} // A broken supplementary descriptor needn't hide a valid primary.
+            }
+        }
+    }
+    archiveCheck(terminated && primary.has_value());
+    doc.joliet = joliet.has_value();
+    const auto volume = joliet.value_or(*primary);
+    IsoWalk walk{file, doc, volume, limit, headerBudget, 0, {}};
+    walk.directory(volume.root, std::wstring{}, 0);
 }
 
 std::wstring rar4Name(Bytes bytes, bool unicode) {
@@ -717,8 +1153,13 @@ OverviewDocument scanArchiveOverview(const std::wstring& archivePath, uint32_t m
     else if (hasExtension(L".rar")) doc.kind = L"rar";
     else if (hasExtension(L".tar")) doc.kind = L"tar";
     else if (hasExtension(L".7z")) doc.kind = L"7z";
+    else if (hasExtension(L".iso")) doc.kind = L"iso";
     ArchiveFile file(fullPath(archivePath));
-    if (!file.handle) { doc.truncated = true; return doc; }
+    if (!file.handle) {
+        doc.truncated = true;
+        if (doc.kind == L"7z" || doc.kind == L"iso") doc.notice = ArchiveNotice::Invalid;
+        return doc;
+    }
     std::array<uint8_t, 512> first{};
     if (!file.read(0, std::span(first).first(static_cast<size_t>(std::min<uint64_t>(first.size(), file.size))))) {
         doc.truncated = true;
@@ -727,6 +1168,23 @@ OverviewDocument scanArchiveOverview(const std::wstring& archivePath, uint32_t m
     constexpr uint8_t rarMark[] = {'R', 'a', 'r', '!', 0x1a, 7};
     const bool rar = file.size >= 7 && std::memcmp(first.data(), rarMark, sizeof(rarMark)) == 0;
     const auto sig = u32(first, 0);
+    const bool seven = std::equal(sevenSignature.begin(), sevenSignature.end(), first.begin());
+    if (seven || doc.kind == L"7z" || doc.kind == L"iso") {
+        if (seven) doc.kind = L"7z";
+        try {
+            if (doc.kind == L"7z") scanSeven(file, first, doc, std::min<uint32_t>(maxEntries, catalogLimit));
+            else scanIso(file, doc, std::min(maxEntries, folderLimit));
+        } catch (ArchiveNotice notice) {
+            if (doc.kind == L"7z") {
+                doc.entries.clear();
+                doc.files = doc.folders = doc.totalBytes = doc.packedBytes = 0;
+                doc.listLimited = false;
+            }
+            doc.notice = notice;
+            doc.truncated = true;
+        }
+        return doc;
+    }
     bool complete = false;
     if (rar) {
         doc.kind = L"rar";

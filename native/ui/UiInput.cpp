@@ -57,6 +57,64 @@ bool unsafe(DWORD a) noexcept {
 }
 } // namespace
 
+bool copyBgraDib(HWND owner, const void* pixels, UINT width, UINT height) noexcept {
+    return copyBgraDib(owner, pixels, width, height, false, 0);
+}
+
+bool copyBgraDib(HWND owner, const void* pixels, UINT width, UINT height,
+                 bool premultiplied, unsigned clockwiseTurns) noexcept {
+    constexpr size_t maxBytes = 64 * 1024 * 1024;
+    if (!owner || !pixels || !width || !height || width > 12000 || height > 12000 ||
+        uint64_t{width} * height > (maxBytes - sizeof(BITMAPV5HEADER)) / 4) return false;
+    const size_t bytes = size_t{width} * height * 4;
+    const unsigned turn = clockwiseTurns & 3u;
+    const UINT outWidth = (turn & 1u) ? height : width, outHeight = (turn & 1u) ? width : height;
+    const auto memory = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPV5HEADER) + bytes);
+    if (!memory) return false;
+    auto* storage = static_cast<uint8_t*>(GlobalLock(memory));
+    if (!storage) { GlobalFree(memory); return false; }
+    {
+        const GlobalUnlocker unlock{memory};
+        BITMAPV5HEADER header{};
+        header.bV5Size = sizeof(header);
+        header.bV5Width = static_cast<LONG>(outWidth);
+        header.bV5Height = -static_cast<LONG>(outHeight);
+        header.bV5Planes = 1;
+        header.bV5BitCount = 32;
+        header.bV5Compression = BI_BITFIELDS;
+        header.bV5SizeImage = static_cast<DWORD>(bytes);
+        header.bV5RedMask = 0x00ff0000u;
+        header.bV5GreenMask = 0x0000ff00u;
+        header.bV5BlueMask = 0x000000ffu;
+        header.bV5AlphaMask = 0xff000000u;
+        header.bV5CSType = LCS_sRGB;
+        header.bV5Intent = LCS_GM_IMAGES;
+        std::memcpy(storage, &header, sizeof(header));
+        const auto* src = static_cast<const uint8_t*>(pixels);
+        auto* dst = storage + sizeof(header);
+        if (!turn && !premultiplied) std::memcpy(dst, src, bytes);
+        else for (UINT y = 0; y < outHeight; ++y) for (UINT x = 0; x < outWidth; ++x, dst += 4) {
+            const UINT sx = turn == 1 ? y : turn == 2 ? width - 1 - x : turn == 3 ? width - 1 - y : x;
+            const UINT sy = turn == 1 ? height - 1 - x : turn == 2 ? height - 1 - y : turn == 3 ? x : y;
+            const auto* in = src + (size_t{sy} * width + sx) * 4;
+            const unsigned alpha = in[3];
+            if (!premultiplied || alpha == 255) std::memcpy(dst, in, 4);
+            else {
+                for (unsigned channel = 0; channel < 3; ++channel)
+                    dst[channel] = static_cast<uint8_t>(alpha ?
+                        std::min(255u, (in[channel] * 255u + alpha / 2) / alpha) : 0u);
+                dst[3] = in[3];
+            }
+        }
+    }
+    if (OpenClipboard(owner)) {
+        const ClipboardClose close;
+        if (EmptyClipboard() && SetClipboardData(CF_DIBV5, memory)) return true; // System owns it now.
+    }
+    GlobalFree(memory);
+    return false;
+}
+
 ClipboardCapture captureClipboard(HWND owner) {
     ClipboardCapture data;
     for (unsigned tries = 0; !OpenClipboard(owner); ++tries) {

@@ -1,18 +1,98 @@
 #include "D2DContext.h"
+#include "../core/ThemeTokens.h"
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cwchar>
 #include <dwmapi.h>
+#include <limits>
 
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "gdi32.lib")
 
 namespace fp::ui {
 namespace {
-unsigned channel(float v) noexcept { return static_cast<unsigned>(v * 255.0f + 0.5f); }
-HFONT makeFont(int pixels, int weight, const wchar_t* family) noexcept {
-    return CreateFontW(-std::max(1, pixels), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, family);
+float unit(float value) noexcept { return value > 0.0f ? std::min(value, 1.0f) : 0.0f; }
+unsigned channel(float v) noexcept { return static_cast<unsigned>(unit(v) * 255.0f + 0.5f); }
+
+HFONT tryFont(HDC dc, int pixels, int weight, const wchar_t* family) noexcept {
+    const HFONT font = CreateFontW(-std::max(1, pixels), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, family);
+    if (!font) return nullptr;
+    const HGDIOBJ previous = SelectObject(dc, font);
+    wchar_t actual[LF_FACESIZE]{};
+    const bool mapped = previous && previous != HGDI_ERROR &&
+        GetTextFaceW(dc, LF_FACESIZE, actual) && _wcsicmp(actual, family) == 0;
+    if (previous && previous != HGDI_ERROR) SelectObject(dc, previous);
+    if (mapped) return font;
+    DeleteObject(font);
+    return nullptr;
+}
+
+uint32_t mixRgb(uint32_t before, uint32_t after, unsigned alpha) noexcept {
+    const unsigned inverse = 255u - alpha;
+    const auto blend = [&](unsigned shift) {
+        return (((before >> shift) & 255u) * inverse + ((after >> shift) & 255u) * alpha + 127u) / 255u;
+    };
+    return (blend(16) << 16) | (blend(8) << 8) | blend(0);
+}
+
+struct Scanline {
+    struct Span { float left, right, weight; };
+    std::array<Span, 4> spans{};
+    static constexpr float infinite = std::numeric_limits<float>::infinity();
+    float minLeft = infinite, maxRight = -infinite;
+    float maxLeft = -infinite, minRight = infinite, weight = 0.0f;
+
+    float coverage(float x) const noexcept {
+        if (x + 1.0f <= minLeft || x >= maxRight) return 0.0f;
+        if (x >= maxLeft && x + 1.0f <= minRight) return weight;
+        float area = 0.0f;
+        for (const auto& span : spans)
+            area += std::max(0.0f, std::min(x + 1.0f, span.right) - std::max(x, span.left)) * span.weight;
+        return area;
+    }
+};
+
+// Integrate horizontal pixel overlap at four subpixel rows. Straight edges use
+// exact overlap; only arc intersections use sampled coverage.
+Scanline scan(D2D1_RECT_F rect, float radius, float y) noexcept {
+    Scanline row;
+    if (rect.right <= rect.left || y >= rect.bottom || y + 1.0f <= rect.top) return row;
+    const auto add = [&row](Scanline::Span& span, float left, float right, float weight) {
+        span = {left, right, weight};
+        row.minLeft = std::min(row.minLeft, left);
+        row.maxLeft = std::max(row.maxLeft, left);
+        row.minRight = std::min(row.minRight, right);
+        row.maxRight = std::max(row.maxRight, right);
+        row.weight += weight;
+    };
+    if (radius == 0.0f || (y >= rect.top + radius && y + 1.0f <= rect.bottom - radius)) {
+        add(row.spans.front(), rect.left, rect.right, std::min(y + 1.0f, rect.bottom) - std::max(y, rect.top));
+        return row;
+    }
+    constexpr float step = 1.0f / 4.0f;
+    for (auto& span : row.spans) {
+        const float first = std::max(y, rect.top);
+        const float last = std::min(y + step, rect.bottom);
+        y += step;
+        if (first >= last) continue;
+        const float center = (first + last) * 0.5f;
+        const float dy = std::max({rect.top + radius - center, center - (rect.bottom - radius), 0.0f});
+        const float inset = radius - std::sqrt(std::max(0.0f, radius * radius - dy * dy));
+        add(span, rect.left + inset, rect.right - inset, last - first);
+    }
+    return row;
+}
+
+void drawSelectedLabel(D2DContext& gfx, std::wstring_view value, D2D1_RECT_F bounds,
+                       D2D1_COLOR_F color, bool centered) noexcept {
+    if (value.empty() || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
+    auto rect = gfx.pixels(bounds);
+    SetTextColor(gfx.dc(), rgb(color));
+    const UINT align = centered ? DT_CENTER : DT_LEFT;
+    DrawTextW(gfx.dc(), value.data(), static_cast<int>(value.size()), &rect,
+              align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 }  // namespace
 
@@ -92,6 +172,7 @@ void D2DContext::clearFonts() noexcept {
         if (font) DeleteObject(font);
         font = nullptr;
     }
+    fontResolved_.fill(false);
     if (body_) DeleteObject(body_);
     body_ = nullptr;
 }
@@ -110,10 +191,68 @@ void D2DContext::reset() noexcept {
     originalBitmap_ = nullptr;
     width_ = height_ = 0;
     dpi_ = 96;
+    std::vector<uint32_t>().swap(alphaPixels_);
+    alphaUsed_ = 0;
 }
 
 int D2DContext::px(float dip) const noexcept { return static_cast<int>(std::lround(dip / pixelDip())); }
 RECT D2DContext::pixels(D2D1_RECT_F r) const noexcept { return {px(r.left), px(r.top), px(r.right), px(r.bottom)}; }
+
+RECT D2DContext::rasterBounds(D2D1_RECT_F r, bool& complexClip) const noexcept {
+    complexClip = false;
+    if (!ready() || !(r.left < r.right && r.top < r.bottom)) return {};
+    RECT clip{};
+    const int kind = GetClipBox(memoryDC_, &clip);
+    if (kind == NULLREGION || kind == ERROR) return {};
+    const RECT client{0, 0, static_cast<LONG>(width_), static_cast<LONG>(height_)};
+    if (!IntersectRect(&clip, &clip, &client)) return {};
+    const float scale = pixelDip();
+    const auto fit = [](float value, LONG low, LONG high) {
+        return static_cast<LONG>(std::clamp(value, static_cast<float>(low), static_cast<float>(high)));
+    };
+    complexClip = kind == COMPLEXREGION;
+    return {fit(std::floor(r.left / scale), clip.left, clip.right),
+            fit(std::floor(r.top / scale), clip.top, clip.bottom),
+            fit(std::ceil(r.right / scale), clip.left, clip.right),
+            fit(std::ceil(r.bottom / scale), clip.top, clip.bottom)};
+}
+
+D2DContext::ScopedAlpha::ScopedAlpha(D2DContext& gfx, D2D1_RECT_F bounds, float alpha) noexcept
+    : gfx_(gfx), alpha_(channel(alpha)) {
+    if (alpha_ == 255u) return;
+    bool complexClip = false;
+    rect_ = gfx_.rasterBounds(bounds, complexClip);
+    if (IsRectEmpty(&rect_)) return;
+    const auto stride = static_cast<size_t>(rect_.right - rect_.left);
+    const auto count = stride * static_cast<size_t>(rect_.bottom - rect_.top);
+    offset_ = gfx_.alphaUsed_;
+    if (count > gfx_.alphaPixels_.max_size() - offset_) return;
+    try {
+        if (offset_ + count > gfx_.alphaPixels_.size()) gfx_.alphaPixels_.resize(offset_ + count);
+    } catch (...) {
+        return;  // Keep the overlay usable if a fade cannot allocate scratch space.
+    }
+    auto* saved = gfx_.alphaPixels_.data() + offset_;
+    const auto* src = gfx_.writablePixels() + static_cast<size_t>(rect_.top) * gfx_.width_;
+    for (LONG y = rect_.top; y < rect_.bottom; ++y, src += gfx_.width_, saved += stride)
+        std::copy_n(src + rect_.left, stride, saved);
+    gfx_.alphaUsed_ += count;
+    captured_ = true;
+}
+
+D2DContext::ScopedAlpha::~ScopedAlpha() {
+    if (!captured_) return;
+    const auto stride = static_cast<size_t>(rect_.right - rect_.left);
+    const auto* saved = gfx_.alphaPixels_.data() + offset_;
+    auto* row = gfx_.writablePixels() + static_cast<size_t>(rect_.top) * gfx_.width_;
+    for (LONG y = rect_.top; y < rect_.bottom; ++y, row += gfx_.width_, saved += stride) {
+        auto* dst = row + rect_.left;
+        if (!alpha_) std::copy_n(saved, stride, dst);
+        else for (size_t x = 0; x < stride; ++x)
+            if (dst[x] != saved[x]) dst[x] = mixRgb(saved[x], dst[x], alpha_);
+    }
+    gfx_.alphaUsed_ = offset_;
+}
 
 void D2DContext::clear(D2D1_COLOR_F color) const noexcept {
     auto* bits = writablePixels();
@@ -128,20 +267,106 @@ void D2DContext::fill(D2D1_RECT_F rect, D2D1_COLOR_F color) const noexcept {
 
 void D2DContext::rounded(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F* fillColor,
                          const D2D1_COLOR_F* edge) const noexcept {
-    const auto r = pixels(rect);
-    if (r.left >= r.right || r.top >= r.bottom) return;
-    const HGDIOBJ brush = SelectObject(memoryDC_, GetStockObject(fillColor ? DC_BRUSH : NULL_BRUSH));
-    const HGDIOBJ pen = SelectObject(memoryDC_, GetStockObject(edge ? DC_PEN : NULL_PEN));
-    if (fillColor) SetDCBrushColor(memoryDC_, rgb(*fillColor));
-    if (edge) SetDCPenColor(memoryDC_, rgb(*edge));
-    const int diameter = std::max(1, px(radius * 2.0f));
-    RoundRect(memoryDC_, r.left, r.top, r.right, r.bottom, diameter, diameter);
-    SelectObject(memoryDC_, pen);
-    SelectObject(memoryDC_, brush);
+    const unsigned fillAlpha = fillColor ? channel(fillColor->a) : 0u;
+    const unsigned edgeAlpha = edge ? channel(edge->a) : 0u;
+    if (!fillAlpha && !edgeAlpha) return;
+    bool complexClip = false;
+    const auto r = rasterBounds(rect, complexClip);
+    if (IsRectEmpty(&r)) return;
+    const float d = pixelDip();
+    const D2D1_RECT_F shape{rect.left / d, rect.top / d, rect.right / d, rect.bottom / d};
+    radius = std::min(std::max(0.0f, radius / d), std::min(shape.right - shape.left, shape.bottom - shape.top) * 0.5f);
+    const D2D1_RECT_F inset{shape.left + 1, shape.top + 1, shape.right - 1, shape.bottom - 1};
+    const uint32_t fill = fillAlpha ? bgra(*fillColor) : 0;
+    const uint32_t border = edgeAlpha ? bgra(*edge) : 0;
+    const auto blend = [=](uint32_t p, unsigned body, unsigned rim) {
+        if (!rim) return body == 255u ? fill : mixRgb(p, fill, body);
+        if (!body) return rim == 255u ? border : mixRgb(p, border, rim);
+        const unsigned rest = 255u - body - rim;
+        const auto component = [&](unsigned shift) {
+            return (((p >> shift) & 255u) * rest + ((fill >> shift) & 255u) * body +
+                    ((border >> shift) & 255u) * rim + 127u) / 255u;
+        };
+        return (component(16) << 16) | (component(8) << 8) | component(0);
+    };
+    auto* dst = writablePixels() + static_cast<size_t>(r.top) * width_;
+    for (LONG y = r.top; y < r.bottom; ++y, dst += width_) {
+        const auto outer = scan(shape, radius, static_cast<float>(y));
+        const auto inner = edgeAlpha ? scan(inset, std::max(0.0f, radius - 1.0f), static_cast<float>(y))
+                                     : Scanline{};
+        // Opaque card interiors are contiguous spans, not per-pixel blends.
+        const auto& interior = edgeAlpha ? inner : outer;
+        LONG firstSolid = r.right, lastSolid = r.right;
+        if (!complexClip && fillAlpha == 255u && interior.weight == 1.0f) {
+            firstSolid = std::clamp(static_cast<LONG>(std::ceil(interior.maxLeft)), r.left, r.right);
+            lastSolid = std::clamp(static_cast<LONG>(std::floor(interior.minRight)), firstSolid, r.right);
+        }
+        const auto raster = [&](LONG first, LONG last) {
+            for (LONG x = first; x < last; ++x) {
+                const float outerArea = outer.coverage(static_cast<float>(x));
+                if (outerArea == 0.0f || (complexClip && !PtVisible(memoryDC_, x, y))) continue;
+                const float innerArea = edgeAlpha ? std::min(outerArea, inner.coverage(static_cast<float>(x))) : outerArea;
+                const auto body = static_cast<unsigned>(innerArea * static_cast<float>(fillAlpha) + 0.5f);
+                const auto rim = std::min(255u - body,
+                    static_cast<unsigned>((outerArea - innerArea) * static_cast<float>(edgeAlpha) + 0.5f));
+                if (body || rim) dst[x] = blend(dst[x], body, rim);
+            }
+        };
+        raster(r.left, firstSolid);
+        std::fill(dst + firstSolid, dst + lastSolid, fill);
+        raster(lastSolid, r.right);
+    }
+}
+
+void D2DContext::floatingPill(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F& fill,
+                              const D2D1_COLOR_F& edge, float shadow) const noexcept {
+    if (rect.left >= rect.right || rect.top >= rect.bottom) return;
+    shadow = unit(shadow);
+    // Three low-alpha falloff bands give the glass surface lift without a blur buffer.
+    if (shadow > 0.0f) {
+        constexpr float spreads[]{5.0f, 3.0f, 1.0f};
+        constexpr float weights[]{0.23f, 0.38f, 0.58f};
+        for (size_t i = 0; i < std::size(spreads); ++i) {
+            const float spread = spreads[i];
+            const D2D1_COLOR_F shade{0.0f, 0.0f, 0.0f, weights[i] * shadow};
+            rounded({rect.left - spread, rect.top + 3.0f - spread, rect.right + spread, rect.bottom + 3.0f + spread},
+                    radius + spread, &shade);
+        }
+    }
+    rounded(rect, radius, &fill, &edge);
+}
+
+void D2DContext::thinScrollbar(D2D1_RECT_F track, D2D1_RECT_F thumb, const ThemePalette& p, bool hot) const noexcept {
+    if (track.left >= track.right || track.top >= track.bottom ||
+        thumb.left >= thumb.right || thumb.top >= thumb.bottom) return;
+    const bool vertical = track.bottom - track.top >= track.right - track.left;
+    const float thickness = std::min(hot ? 8.0f : 6.0f, vertical ? track.right - track.left : track.bottom - track.top);
+    if (vertical) {
+        const float center = (track.right + track.left) * 0.5f;
+        thumb = {center - thickness * 0.5f, std::max(track.top, thumb.top),
+                 center + thickness * 0.5f, std::min(track.bottom, thumb.bottom)};
+        track.left = thumb.left;
+        track.right = thumb.right;
+    } else {
+        const float center = (track.top + track.bottom) * 0.5f;
+        thumb = {std::max(track.left, thumb.left), center - thickness * 0.5f,
+                 std::min(track.right, thumb.right), center + thickness * 0.5f};
+        track.top = thumb.top;
+        track.bottom = thumb.bottom;
+    }
+    if (hot) {
+        auto well = p.mutedForeground;
+        well.a *= 0.14f;
+        rounded(track, thickness * 0.5f, &well);
+    }
+    auto grip = p.mutedForeground;
+    grip.a *= hot ? 0.78f : 0.48f;
+    rounded(thumb, thickness * 0.5f, &grip);
 }
 
 void D2DContext::gradient(float width, float height, D2D1_COLOR_F top, D2D1_COLOR_F bottom,
                           D2D1_COLOR_F edge) const noexcept {
+    if (!ready()) return;
     const auto columns = std::min(width_, static_cast<UINT>(std::max(0, px(width))));
     const auto rows = std::min(height_, static_cast<UINT>(std::max(0, px(height))));
     auto* dst = writablePixels();
@@ -170,14 +395,23 @@ void D2DContext::gradient(float width, float height, D2D1_COLOR_F top, D2D1_COLO
 }
 
 HFONT D2DContext::font(UiFont kind) noexcept {
-    auto& slot = fonts_[static_cast<size_t>(kind)];
-    if (!slot) {
-        constexpr int sizes[]{13, 12, 13, 16, 15};
-        const auto index = static_cast<size_t>(kind);
-        slot = makeFont(px(static_cast<float>(sizes[index])),
-                        kind == UiFont::Heading || kind == UiFont::Title ? FW_SEMIBOLD : FW_NORMAL,
-                        kind == UiFont::Icon ? L"Segoe MDL2 Assets" : L"Segoe UI");
+    const auto index = static_cast<size_t>(kind);
+    auto& slot = fonts_[index];
+    if (!fontResolved_[index]) {
+        fontResolved_[index] = true;
+        constexpr float sizes[]{14, 12, 13, 16, 16, 16};
+        const int pixels = px(sizes[index]);
+        if (kind == UiFont::Icon) slot = tryFont(memoryDC_, pixels, FW_NORMAL, L"Segoe Fluent Icons");
+        else if (kind == UiFont::LegacyIcon) slot = tryFont(memoryDC_, pixels, FW_NORMAL, L"Segoe MDL2 Assets");
+        else {
+            const int weight = kind == UiFont::Heading || kind == UiFont::Title ? FW_SEMIBOLD : FW_NORMAL;
+            slot = tryFont(memoryDC_, pixels, weight,
+                           kind == UiFont::Heading || kind == UiFont::Title
+                               ? L"Segoe UI Variable Display" : L"Segoe UI Variable Text");
+            if (!slot) slot = tryFont(memoryDC_, pixels, weight, L"Segoe UI");
+        }
     }
+    if (!slot && kind == UiFont::Icon) return font(UiFont::LegacyIcon);
     return slot;
 }
 
@@ -187,11 +421,19 @@ HFONT D2DContext::bodyFont(bool code, float size) noexcept {
             SelectObject(memoryDC_, GetStockObject(DEFAULT_GUI_FONT));
             DeleteObject(body_);
         }
-        body_ = makeFont(px(size), FW_NORMAL, code ? L"Consolas" : L"Segoe UI");
+        const int pixels = px(size);
+        if (code) {
+            body_ = tryFont(memoryDC_, pixels, FW_NORMAL, L"Cascadia Mono");
+            if (!body_) body_ = tryFont(memoryDC_, pixels, FW_NORMAL, L"Consolas");
+            if (!body_) body_ = tryFont(memoryDC_, pixels, FW_NORMAL, L"Lucida Console");
+        } else {
+            body_ = tryFont(memoryDC_, pixels, FW_NORMAL, L"Segoe UI Variable Text");
+            if (!body_) body_ = tryFont(memoryDC_, pixels, FW_NORMAL, L"Segoe UI");
+        }
         bodySize_ = size;
         bodyCode_ = code;
     }
-    return body_;
+    return body_ ? body_ : static_cast<HFONT>(GetStockObject(code ? SYSTEM_FIXED_FONT : DEFAULT_GUI_FONT));
 }
 
 void D2DContext::selectFont(HFONT f) const noexcept {
@@ -205,11 +447,25 @@ void D2DContext::text(int x, int y, std::wstring_view value, D2D1_COLOR_F color,
 }
 
 void D2DContext::setWindowAppearance(HWND window, bool dark, bool fullscreen) noexcept {
-    const BOOL useDark = dark;
+    HIGHCONTRASTW contrast{};
+    contrast.cbSize = sizeof(contrast);
+    const bool highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, &contrast, 0) &&
+                              (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    const BOOL useDark = dark && !highContrast;
     if (FAILED(DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &useDark, sizeof(useDark))))
         DwmSetWindowAttribute(window, 19, &useDark, sizeof(useDark));
     const DWM_WINDOW_CORNER_PREFERENCE corners = fullscreen ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
     DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
+    const COLORREF border = fullscreen ? DWMWA_COLOR_NONE : highContrast ? DWMWA_COLOR_DEFAULT
+        : dark ? RGB(0x38, 0x3c, 0x46) : RGB(0xd0, 0xd7, 0xe2);
+    DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &border, sizeof(border));
+    const DWM_SYSTEMBACKDROP_TYPE backdrop = fullscreen || highContrast ? DWMSBT_NONE : DWMSBT_MAINWINDOW;
+    const HRESULT result = DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
+    // Extend the native frame only at the edge. The GDI content DIB is opaque
+    // and its unused alpha bytes must never be interpreted as client opacity.
+    const int edge = SUCCEEDED(result) && backdrop != DWMSBT_NONE ? 1 : 0;
+    const MARGINS margins{edge, edge, edge, edge};
+    DwmExtendFrameIntoClientArea(window, &margins);
 }
 
 void D2DContext::trimWorkingSet() noexcept {
@@ -220,11 +476,28 @@ void drawLabel(D2DContext& gfx, UiFont kind, std::wstring_view value, D2D1_RECT_
                D2D1_COLOR_F color, bool centered) {
     if (value.empty() || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
     gfx.selectFont(gfx.font(kind));
-    auto rect = gfx.pixels(bounds);
-    SetTextColor(gfx.dc(), rgb(color));
-    const UINT align = centered ? DT_CENTER : DT_LEFT;
-    DrawTextW(gfx.dc(), value.data(), static_cast<int>(value.size()), &rect,
-              align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    drawSelectedLabel(gfx, value, bounds, color, centered);
+}
+
+void drawIconLabel(D2DContext& gfx, std::wstring_view glyph, std::wstring_view fallback,
+                   D2D1_RECT_F bounds, D2D1_COLOR_F color) {
+    if (glyph.empty()) return drawLabel(gfx, UiFont::Normal, fallback, bounds, color, true);
+    const auto tryGlyph = [&](HFONT font) {
+        if (!font) return false;
+        gfx.selectFont(font);
+        WORD index = 0xFFFFu;
+        if (GetGlyphIndicesW(gfx.dc(), glyph.data(), 1, &index, GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR &&
+            index != 0xFFFFu) {
+            drawSelectedLabel(gfx, glyph, bounds, color, true);
+            return true;
+        }
+        return false;
+    };
+    const HFONT preferred = gfx.font(UiFont::Icon);
+    if (tryGlyph(preferred)) return;
+    const HFONT legacy = gfx.font(UiFont::LegacyIcon);
+    if (legacy != preferred && tryGlyph(legacy)) return;
+    drawLabel(gfx, UiFont::Normal, fallback, bounds, color, true);
 }
 
 bool contains(D2D1_RECT_F rect, D2D1_POINT_2F point) noexcept {

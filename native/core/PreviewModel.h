@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <optional>
+#include <memory>
 #include <windows.h>
 
 namespace fp {
@@ -136,8 +137,11 @@ enum class MarkdownBlockKind : uint8_t {
     ListItem,
     Table,
     ThematicBreak,
+    Math,
+    Mermaid,
 };
 
+struct MermaidDiagram;
 struct MarkdownBlock {
     MarkdownBlockKind kind = MarkdownBlockKind::Paragraph;
     int level = 0;            // heading level or list indent
@@ -149,6 +153,8 @@ struct MarkdownBlock {
     std::wstring text;
     std::vector<std::wstring> tableHeaders;
     std::vector<std::vector<std::wstring>> tableRows;
+    // Present for Mermaid blocks. text retains the original fenced source.
+    std::shared_ptr<const MermaidDiagram> mermaid;
 };
 
 struct MarkdownDocument {
@@ -166,8 +172,9 @@ struct OverviewEntry {
     int64_t modifiedUnixMs = 0;
 };
 
+enum class ArchiveNotice { None, Invalid, Limit, EncodedHeader, EncryptedHeader, UnsupportedHeader };
 struct OverviewDocument {
-    std::wstring kind;        // L"folder", L"zip", L"rar", L"7z", L"tar"
+    std::wstring kind;        // L"folder", L"zip", L"rar", L"7z", L"tar", L"iso"
     uint64_t files = 0;
     uint64_t folders = 0;
     uint64_t totalBytes = 0;
@@ -176,7 +183,12 @@ struct OverviewDocument {
     bool timedOut = false;
     bool listLimited = false;
     std::vector<OverviewEntry> entries;
+    ArchiveNotice notice = ArchiveNotice::None;
+    uint64_t headerPackedBytes = 0; // 7z next header, or packed metadata stream for encoded headers
+    bool joliet = false;
 };
+// Archive entry names are inert display paths, not safe filesystem destinations.
+using ArchiveListing = OverviewDocument;
 
 struct DelimitedTable {
     std::vector<std::wstring> headers;

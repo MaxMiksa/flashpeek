@@ -88,6 +88,17 @@ uint32_t number(std::wstring_view value) {
     require(n && n <= UINT32_MAX);
     return static_cast<uint32_t>(n);
 }
+uint64_t videoTimestamp(std::wstring_view value) {
+    require(!value.empty() && value.size() <= 19);
+    uint64_t n = 0;
+    for (const auto c : value) {
+        require(c >= L'0' && c <= L'9');
+        const auto digit = static_cast<unsigned>(c - L'0');
+        require(n <= (maxVideoTimestampMs - digit) / 10);
+        n = n * 10 + digit;
+    }
+    return n;
+}
 
 struct Size { uint32_t width, height; };
 Size fit(double width, double height, uint32_t maxWidth, uint32_t maxHeight, double scaleLimit = 1.) {
@@ -258,7 +269,8 @@ bool videoContainer(std::wstring_view file) {
         [&](const wchar_t* ext) { return _wcsicmp(file.data() + pos, ext) == 0; });
 }
 
-SharedBitmapHeader renderVideo(const Input& input, uint32_t maxWidth, uint32_t maxHeight, uint8_t* pixels) {
+SharedBitmapHeader renderVideo(const Input& input, uint32_t maxWidth, uint32_t maxHeight, uint8_t* pixels,
+    std::optional<uint64_t> timestamp = {}) {
     require(videoContainer(input.resolved));
     MediaFoundation mf;
     com_ptr<IMFAttributes> attrs;
@@ -277,6 +289,9 @@ SharedBitmapHeader renderVideo(const Input& input, uint32_t maxWidth, uint32_t m
     require(native.width && native.height && native.width <= sourceSideLimit && native.height <= sourceSideLimit &&
         uint64_t{native.width} * native.height <= videoPixelLimit);
     const auto duration = videoDuration(reader.get());
+    UINT32 rate = 0, rateDenom = 0;
+    if (timestamp && (FAILED(MFGetAttributeRatio(nativeType.get(), MF_MT_FRAME_RATE, &rate, &rateDenom)) ||
+        !rate || !rateDenom)) rate = rateDenom = 0;
 
     com_ptr<IMFMediaType> rgb;
     check_hresult(MFCreateMediaType(rgb.put()));
@@ -284,17 +299,18 @@ SharedBitmapHeader renderVideo(const Input& input, uint32_t maxWidth, uint32_t m
     check_hresult(rgb->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32));
     check_hresult(reader->SetCurrentMediaType(video, nullptr, rgb.get()));
 
-    for (unsigned n = 0; n < 120; ++n) {
-        com_ptr<IMFSample> sample;
-        DWORD flags = 0;
-        check_hresult(reader->ReadSample(video, 0, nullptr, &flags, nullptr, sample.put()));
-        if (flags & MF_SOURCE_READERF_ERROR) break;
-        if (!sample) {
-            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
-            continue;
+    LONGLONG target = 0;
+    if (timestamp) {
+        const auto at = duration && *timestamp >= duration ? duration - 1 : *timestamp;
+        target = static_cast<LONGLONG>(at * 10000);
+        if (target) {
+            PROPVARIANT position{};
+            position.vt = VT_I8;
+            position.hVal.QuadPart = target;
+            check_hresult(reader->SetCurrentPosition(GUID_NULL, position));
         }
-        // Start at the source's initial sync point. CleanPoint describes
-        // compressed samples; the RGB converter need not propagate it.
+    }
+    const auto emit = [&](IMFSample* sample, LONGLONG position) {
         com_ptr<IMFMediaType> type;
         check_hresult(reader->GetCurrentMediaType(video, type.put()));
         GUID subtype{};
@@ -321,8 +337,43 @@ SharedBitmapHeader renderVideo(const Input& input, uint32_t maxWidth, uint32_t m
         const MediaBuffer raster(media, stride, source.height);
         writeBgra(pixels, h, raster, source);
         const VideoInfo info{duration, source.width, source.height};
-        std::memcpy(pixels + h.dataBytes, &info, sizeof(info));
+        if (timestamp) {
+            VideoFrameInfo timing;
+            timing.video = info;
+            timing.timestamp100ns = static_cast<uint64_t>(std::max<LONGLONG>(0, position));
+            timing.timestampMs = timing.timestamp100ns / 10000;
+            timing.fpsNumerator = rate;
+            timing.fpsDenominator = rateDenom;
+            LONGLONG delta = 0;
+            if (SUCCEEDED(sample->GetSampleDuration(&delta)) && delta > 0 && delta <= 600000000)
+                timing.frameStep100ns = static_cast<uint64_t>(delta);
+            else if (rate) timing.frameStep100ns = std::max<uint64_t>(1, (10000000ull * rateDenom) / rate);
+            timing.frameStepMs = static_cast<uint32_t>(std::clamp<uint64_t>(timing.frameStep100ns / 10000, 1, UINT32_MAX));
+            std::memcpy(pixels + h.dataBytes, &timing, sizeof(timing));
+        } else std::memcpy(pixels + h.dataBytes, &info, sizeof(info));
         return h;
+    };
+
+    // Media Foundation seeks to a sync point, not necessarily the requested
+    // frame. Decode forward; near EOF return the last available frame.
+    com_ptr<IMFSample> last;
+    LONGLONG lastPosition = 0;
+    for (unsigned n = 0; n < (timestamp ? 600u : 120u); ++n) {
+        com_ptr<IMFSample> sample;
+        DWORD flags = 0;
+        LONGLONG position = 0;
+        check_hresult(reader->ReadSample(video, 0, nullptr, &flags, &position, sample.put()));
+        if (flags & MF_SOURCE_READERF_ERROR) break;
+        if (flags & (MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED | MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED)) last = nullptr;
+        if (sample) {
+            if (!timestamp || position >= target) return emit(sample.get(), position);
+            last = std::move(sample);
+            lastPosition = position;
+        }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+            if (last) return emit(last.get(), lastPosition);
+            break;
+        }
     }
     throw hresult_error(E_FAIL);
 }
@@ -341,6 +392,29 @@ void readAt(const Input& input, uint64_t offset, std::span<BYTE> bytes) {
     DWORD read = 0;
     check_bool(ReadFile(input.pin.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr));
     require(read == bytes.size());
+}
+SharedBitmapHeader readPdfText(const Input& input, uint32_t page, BYTE* payload) {
+    SharedBitmapHeader header{};
+    header.pageIndex = page;
+    const auto length = inputLength(input);
+    if (length > pdfTextMaxFileBytes) {
+        header.reserved = static_cast<uint32_t>(PdfTextStatus::Limit);
+        return header;
+    }
+    if (!length) {
+        header.reserved = static_cast<uint32_t>(PdfTextStatus::Invalid);
+        return header;
+    }
+    const Handle fileMap(CreateFileMappingW(input.pin.get(), nullptr, PAGE_READONLY, 0, 0, nullptr));
+    check_bool(fileMap != nullptr);
+    const Mapping view(MapViewOfFile(fileMap.get(), FILE_MAP_READ, 0, 0, static_cast<SIZE_T>(length)));
+    check_bool(view != nullptr);
+    const auto result = parsePdfPageText({static_cast<const uint8_t*>(view.get()), static_cast<size_t>(length)}, page);
+    header.pageCount = result.pageCount;
+    header.reserved = static_cast<uint32_t>(result.status);
+    header.dataBytes = static_cast<uint32_t>(result.text.size() * sizeof(wchar_t));
+    if (header.dataBytes) std::memcpy(payload, result.text.data(), header.dataBytes);
+    return header;
 }
 
 uint32_t field(const BYTE* bytes, unsigned count, bool little = false) {
@@ -746,13 +820,20 @@ int wmain(int argc, wchar_t** argv) {
     HRESULT error = E_FAIL;
     try {
         const bool video = argc == 6 && std::wstring_view(argv[1]) == L"--video-cover";
+        const bool videoFrame = argc == 7 && std::wstring_view(argv[1]) == L"--video-frame";
         const bool pdf = argc == 7 && std::wstring_view(argv[1]) == L"--pdf-page";
+        const bool pdfThumb = argc == 7 && std::wstring_view(argv[1]) == L"--pdf-thumb";
+        const bool pdfText = argc == 5 && std::wstring_view(argv[1]) == L"--pdf-page-text";
         const bool raw = argc == 6 && std::wstring_view(argv[1]) == L"--raw-preview";
         const bool font = argc == 6 && std::wstring_view(argv[1]) == L"--font-specimen";
-        require(video || pdf || raw || font);
-        const auto page = pdf ? number(argv[3]) : 0;
-        const auto maxWidth = number(argv[argc - 3]), maxHeight = number(argv[argc - 2]);
-        const auto bytes = mappingBytes(maxWidth, maxHeight, video);
+        require(video || videoFrame || pdf || pdfThumb || pdfText || raw || font);
+        const auto page = pdf || pdfThumb || pdfText ? number(argv[3]) : 0;
+        const auto timestamp = videoFrame ? videoTimestamp(argv[3]) : 0;
+        const auto maxWidth = pdfText ? 0 : number(argv[argc - 3]);
+        const auto maxHeight = pdfText ? 0 : number(argv[argc - 2]);
+        require(!pdfThumb || (maxWidth <= pdfThumbMaxWidth && maxHeight <= pdfThumbMaxHeight));
+        const auto bytes = pdfText ? pdfTextMappingBytes : videoFrame ? videoFrameMappingBytes(maxWidth, maxHeight) :
+            mappingBytes(maxWidth, maxHeight, video);
         const std::wstring_view name(argv[argc - 1]);
         require(bytes && name.starts_with(mappingPrefix) && name.size() == mappingPrefix.size() + 38);
         GUID id{};
@@ -763,13 +844,18 @@ int wmain(int argc, wchar_t** argv) {
         check_bool(section != nullptr);
         shared.reset(MapViewOfFile(section.get(), FILE_MAP_WRITE, 0, 0, bytes));
         check_bool(shared != nullptr);
-        const Apartment apartment;
         const Input input(argv[2]);
         auto* pixels = static_cast<uint8_t*>(shared.get()) + sizeof(SharedBitmapHeader);
-        const auto header = video ? renderVideo(input, maxWidth, maxHeight, pixels) :
-            pdf ? renderPdf(input, page, maxWidth, maxHeight, pixels) :
-            raw ? renderRaw(input, maxWidth, maxHeight, pixels) :
-            renderFont(input, maxWidth, maxHeight, section.get());
+        SharedBitmapHeader header;
+        if (pdfText) header = readPdfText(input, page, pixels);
+        else {
+            const Apartment apartment;
+            if (videoFrame) header = renderVideo(input, maxWidth, maxHeight, pixels, timestamp);
+            else if (video) header = renderVideo(input, maxWidth, maxHeight, pixels);
+            else if (pdf || pdfThumb) header = renderPdf(input, page, maxWidth, maxHeight, pixels);
+            else if (raw) header = renderRaw(input, maxWidth, maxHeight, pixels);
+            else header = renderFont(input, maxWidth, maxHeight, section.get());
+        }
         std::memcpy(shared.get(), &header, sizeof(header));
         return 0;
     } catch (const hresult_error& e) {

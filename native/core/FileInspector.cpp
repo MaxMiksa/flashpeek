@@ -451,6 +451,7 @@ PreviewDocument inspectFile(const std::wstring& input, bool readOnly, bool zh) {
     }
 
     const bool image = listed(L"jpg jpeg png webp bmp gif ico tif tiff", doc.extension);
+    const bool archive = doc.extension == L"7z" || doc.extension == L"iso";
     const bool text = knownText(doc.extension, name);
     bool writable = false;
     Handle file;
@@ -472,6 +473,11 @@ PreviewDocument inspectFile(const std::wstring& input, bool readOnly, bool zh) {
         return doc;
     }
     doc.fileSize = doc.identity.size;
+    if (archive) {
+        doc.kind = PreviewKind::Archive;
+        doc.readOnly = true;
+        return doc;
+    }
     if (image) {
         if (doc.fileSize > imageLimit) status(doc, NoticeKind::Limit, L"too-large");
         else doc.kind = PreviewKind::Image;

@@ -1,16 +1,23 @@
 #include "MediaRenderer.h"
+#include "UiInput.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cstdio>
+#include <utility>
 
 namespace fp::ui {
 namespace {
 constexpr wchar_t videoClass[] = L"FlashPeek.Native.Playback";
 constexpr GUID timeFormat{}; // MFP_POSITIONTYPE_100NS (GUID_NULL).
-uint64_t units(const PROPVARIANT& v) noexcept {
-    if (v.vt == VT_I8 && v.hVal.QuadPart > 0) return static_cast<uint64_t>(v.hVal.QuadPart) / 10000;
-    return v.vt == VT_UI8 ? v.uhVal.QuadPart / 10000 : 0;
+constexpr uint64_t ticksPerMs = 10000;
+constexpr std::array speeds{.5f, 1.0f, 1.25f, 1.5f, 2.0f};
+constexpr std::array speedLabels{L"0.5×", L"1×", L"1.25×", L"1.5×", L"2×"};
+constexpr size_t normalSpeed = 1;
+uint64_t ticks(const PROPVARIANT& v) noexcept {
+    if (v.vt == VT_I8 && v.hVal.QuadPart > 0) return static_cast<uint64_t>(v.hVal.QuadPart);
+    return v.vt == VT_UI8 ? std::min(v.uhVal.QuadPart, static_cast<ULONGLONG>(INT64_MAX)) : 0;
 }
 std::wstring timeLabel(uint64_t ms) {
     const auto seconds = ms / 1000;
@@ -18,6 +25,12 @@ std::wstring timeLabel(uint64_t ms) {
     swprintf_s(value, L"%llu:%02llu", static_cast<unsigned long long>(seconds / 60),
                static_cast<unsigned long long>(seconds % 60));
     return value;
+}
+bool hasRect(D2D1_RECT_F r) noexcept { return r.right > r.left && r.bottom > r.top; }
+bool hasFrame(const WorkerFrame& frame) noexcept {
+    const auto& h = frame.header();
+    return h.width && h.height && h.width <= worker_protocol::maxSide && h.height <= worker_protocol::maxSide &&
+        h.stride == h.width * 4 && frame.pixels().size() == size_t{h.stride} * h.height;
 }
 } // namespace
 
@@ -75,6 +88,12 @@ void MediaRenderer::reset(bool keepCover) noexcept {
     raster_.reset();
     duration_ = position_ = 0;
     queuedSeek_.reset();
+    stepRequest_.reset();
+    stepFrame_ = {};
+    frameStep100ns_ = 333333;
+    clearHover();
+    speed_ = normalSpeed;
+    video_ = speedPending_ = false;
     coverFailed_ = playbackFailed_ = muted_ = ended_ = false;
     runtimeUsed_ = false;
     volume_ = .8f;
@@ -105,58 +124,123 @@ void MediaRenderer::accept(WorkerPayload& payload, PreviewDocument& doc, const W
 }
 
 void MediaRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocument& doc, D2D1_RECT_F r) {
-    const float top = r.bottom - 53, left = r.left + 10, right = r.right - 10;
-    footer_ = {r.left, top, r.right, r.bottom};
-    content_ = {r.left, r.top, r.right, top};
-    playBar_ = {left + 65, top + 3, right - 3, top + 22};
-    clock_ = {left + 66, top + 22, std::max(left + 66, right - 112), r.bottom - 3};
-    audioCard_ = {left + 14, std::max(r.top + 12, (r.top + top) / 2 - 49), right - 14, (r.top + top) / 2 + 49};
-    buttons.add({Action::MediaPlay, {left, top + 10, left + 58, r.bottom - 10},
-        playing_ || requested_ ? (doc.zh ? L"暂停" : L"Pause") : (doc.zh ? L"播放" : L"Play"),
-        doc.zh ? L"播放或暂停 (空格)" : L"Play or pause (Space)", nullptr, true, playing_});
-    buttons.add({Action::MediaMute, {right - 104, top + 23, right - 50, r.bottom - 4},
-        muted_ ? (doc.zh ? L"取消静音" : L"Unmute") : (doc.zh ? L"静音" : L"Mute"),
-        doc.zh ? L"切换静音" : L"Toggle mute", nullptr, true, muted_});
-    buttons.add({Action::MediaVolumeDown, {right - 47, top + 23, right - 25, r.bottom - 4},
-        L"−", doc.zh ? L"调低音量" : L"Volume down"});
-    buttons.add({Action::MediaVolumeUp, {right - 22, top + 23, right, r.bottom - 4},
-        L"+", doc.zh ? L"调高音量" : L"Volume up"});
-    if (surface_) {
-        videoBounds_ = {content_.left, content_.top + TopOverlay::height, content_.right,
-                        std::max(content_.top + TopOverlay::height, content_.bottom)};
-        syncVideo(gfx);
+    video_ = doc.kind == PreviewKind::Video;
+    if (!duration_) duration_ = doc.mediaDurationMs;
+    const float width = r.right - r.left;
+    const float middle = (r.left + r.right) * .5f;
+    const float pillHalf = std::max(0.0f, std::min(width - 20.0f, video_ ? 480.0f : 388.0f)) * .5f;
+    const float top = r.bottom - 76.0f;
+    footer_ = {middle - pillHalf, top, middle + pillHalf, r.bottom - 12};
+    content_ = {r.left, std::min(r.bottom, r.top + TopOverlay::height), r.right, top - (video_ ? 22.0f : 8.0f)};
+    if (content_.bottom < content_.top) content_.bottom = content_.top;
+    videoBounds_ = content_;
+    playBar_ = clock_ = audioCard_ = {};
+    if (width >= 166 && top >= r.top) {
+        const float left = footer_.left + 12, right = footer_.right - 12;
+        const float clockWidth = std::min(118.0f, (right - left) * .49f);
+        playBar_ = {left + 2, top + 5, right - clockWidth - 6, top + 28};
+        clock_ = {right - clockWidth, top + 5, right, top + 28};
+
+        const bool pause = playing_ || requested_;
+        const float speedWidth = std::clamp((right - left) * .19f, 35.0f, 58.0f);
+        const float cell = std::min(42.0f, (right - left - speedWidth) / (video_ ? 7.0f : 4.0f));
+        float x = middle - (speedWidth + cell * (video_ ? 7.0f : 4.0f)) * .5f;
+        const auto button = [&](Action action, const wchar_t* label, const wchar_t* glyph, const wchar_t* en,
+                                const wchar_t* zh, bool active = false, float extra = 0.0f) {
+            buttons.add({action, {x, top + 30, x + cell + extra - 1, footer_.bottom - 5},
+                         label, doc.zh ? zh : en, glyph, true, active});
+            x += cell + extra;
+        };
+        if (video_)
+            button(Action::MediaPrevFrame, L"‹", L"\uE892", L"Previous frame (,)", L"上一帧 (,)");
+        button(Action::MediaPlay, pause ? L"Pause" : L"Play", pause ? L"\uE769" : L"\uE768",
+               L"Play or pause (Space)", L"播放或暂停 (空格)", pause);
+        if (video_)
+            button(Action::MediaNextFrame, L"›", L"\uE893", L"Next frame (.)", L"下一帧 (.)");
+        button(Action::MediaMute, L"Mute", muted_ ? L"\uE74F" : L"\uE767",
+               L"Toggle mute", L"切换静音", muted_);
+        button(Action::MediaVolumeDown, L"−", L"\uE992", L"Volume down", L"调低音量");
+        button(Action::MediaVolumeUp, L"+", L"\uE995", L"Volume up", L"调高音量");
+        if (video_)
+            button(Action::MediaCopy, L"Copy", L"\uE8C8", L"Copy frame (Ctrl+C)", L"复制当前帧 (Ctrl+C)");
+        button(Action::MediaSpeed, speedLabels[speed_], nullptr, L"Playback speed", L"播放速度",
+               speed_ != normalSpeed, speedWidth - cell);
     }
+    else footer_ = {};
+    if (!video_ && content_.bottom > content_.top + 54 && width > 64) {
+        const float half = std::min(196.0f, width * .5f - 14);
+        const float center = (content_.top + content_.bottom) * .5f;
+        const float halfHeight = std::min(46.0f, (content_.bottom - content_.top) * .5f - 2);
+        audioCard_ = {middle - half, center - halfHeight, middle + half, center + halfHeight};
+    }
+    if (surface_) syncVideo(gfx);
 }
 void MediaRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDocument& doc) {
-    if (doc.kind == PreviewKind::Video) {
-        gfx.fill(content_, p.mediaMatte);
-        const auto data = cover_.pixels();
-        if (!videoReady_ && data)
-            raster_.draw(gfx, data, cover_.frame.width, cover_.frame.height, content_);
-        if (!videoReady_ && !data) {
+    const auto size = gfx.size();
+    if (video_) {
+        gfx.fill({content_.left, 0, content_.right, hasRect(footer_) ? footer_.bottom + 12 : content_.bottom}, p.mediaMatte);
+        const bool stepped = stepFrame_.header().width != 0;
+        const auto& frame = stepped ? stepFrame_.header() : cover_.frame;
+        const auto* data = stepped ? stepFrame_.pixels().data() : cover_.pixels();
+        if ((!videoReady_ || stepped) && data && hasRect(content_))
+            raster_.draw(gfx, data, frame.width, frame.height, content_);
+        if (!videoReady_ && !data && hasRect(content_)) {
             const auto text = coverFailed_ ? (doc.zh ? L"未能提取封面 · 可尝试播放" : L"No cover available · Try Play") :
                 (doc.zh ? L"正在加载封面…" : L"Loading cover…");
             drawLabel(gfx, UiFont::Heading, text, content_, p.secondaryForeground, true);
         }
-    } else {
-        gfx.rounded(audioCard_, 10, &p.noticeSurface, &p.border);
+    } else if (hasRect(audioCard_)) {
+        gfx.fill({0, 0, size.width, hasRect(footer_) ? footer_.bottom + 12 : content_.bottom}, p.mediaMatte);
+        gfx.floatingPill(audioCard_, 14, p.rail, p.pillEdge, .15f);
         const auto& r = audioCard_;
-        drawLabel(gfx, UiFont::Heading, doc.displayName, {r.left + 12, r.top + 17, r.right - 12, r.top + 49},
-                  p.foreground, true);
-        const auto label = duration_ ? timeLabel(duration_) : (doc.zh ? L"音频" : L"Audio");
-        drawLabel(gfx, UiFont::Meta, label, {r.left + 12, r.top + 53, r.right - 12, r.bottom - 12},
-                  p.mutedForeground, true);
+        const float center = (r.top + r.bottom) * .5f;
+        const bool wide = r.right - r.left > 168;
+        if (wide) {
+            const D2D1_RECT_F art{r.left + 12, center - 26, r.left + 64, center + 26};
+            gfx.floatingPill(art, 11, p.pill, p.pillEdge, 0.0f);
+            drawIconLabel(gfx, L"\uE8D6", L"♪",
+                {art.left, art.top + 2, art.right, center + 7}, p.accent);
+            constexpr std::array wave{3.0f, 6.0f, 10.0f, 7.0f, 13.0f, 5.0f, 3.0f};
+            float x = art.left + 8;
+            for (const float h : wave) {
+                gfx.rounded({x, center + 15 - h * .5f, x + 3, center + 15 + h * .5f}, 1.5f, &p.accent);
+                x += 5.5f;
+            }
+        }
+        const float textLeft = r.left + (wide ? 77.0f : 12.0f);
+        drawLabel(gfx, UiFont::Heading, doc.displayName, {textLeft, center - 23, r.right - 12, center + 2},
+                  p.foreground);
+        std::wstring label = doc.extension;
+        for (auto& letter : label)
+            if (letter >= L'a' && letter <= L'z') letter = static_cast<wchar_t>(letter - L'a' + L'A');
+        if (label.empty()) label = doc.zh ? L"音频" : L"Audio";
+        if (duration_) label += L"  ·  " + timeLabel(duration_);
+        drawLabel(gfx, UiFont::Meta, label, {textLeft, center + 3, r.right - 12, center + 23}, p.secondaryForeground);
     }
-    gfx.fill(footer_, p.noticeSurface);
-    gfx.fill({footer_.left, footer_.top, footer_.right, footer_.top + gfx.pixelDip()}, p.border);
+    if (!hasRect(footer_)) return;
+    gfx.floatingPill(footer_, 19.0f, p.pill, p.pillEdge, .24f);
     const float y = (playBar_.top + playBar_.bottom) / 2;
-    gfx.rounded({playBar_.left, y - 2, playBar_.right, y + 2}, 2, &p.border);
+    gfx.rounded({playBar_.left, y - 1.5f, playBar_.right, y + 1.5f}, 1.5f, &p.codeBorder);
     const double progress = duration_ ? std::clamp(static_cast<double>(position_) / static_cast<double>(duration_), 0.0, 1.0) : 0.0;
     const float end = playBar_.left + (playBar_.right - playBar_.left) * static_cast<float>(progress);
-    if (end > playBar_.left) gfx.rounded({playBar_.left, y - 2, end, y + 2}, 2, &p.ring);
+    if (end > playBar_.left) gfx.rounded({playBar_.left, y - 1.5f, end, y + 1.5f}, 1.5f, &p.accent);
+    if (duration_) gfx.rounded({end - 4, y - 4, end + 4, y + 4}, 4, &p.accent);
     const auto label = playbackFailed_ ? (doc.zh ? L"无法播放" : L"Playback unavailable") :
         timeLabel(position_) + L" / " + (duration_ ? timeLabel(duration_) : L"—");
-    drawLabel(gfx, UiFont::Meta, label, clock_, playbackFailed_ ? p.warningFg : p.secondaryForeground);
+    drawLabel(gfx, UiFont::Meta, label, clock_, playbackFailed_ ? p.warningFg : p.secondaryForeground, true);
+    drawHover(gfx, p);
+}
+
+void MediaRenderer::drawHover(D2DContext& gfx, const ThemePalette& p) {
+    if (!hoverTime_ || !duration_) return;
+    const float progress = static_cast<float>(static_cast<double>(*hoverTime_) / static_cast<double>(duration_));
+    const float marker = playBar_.left + std::clamp(progress, 0.0f, 1.0f) * (playBar_.right - playBar_.left);
+    const float tipCenter = std::clamp(marker, footer_.left + 38, footer_.right - 38);
+    const D2D1_RECT_F tip{tipCenter - 36, footer_.top - 21, tipCenter + 36, footer_.top + 1};
+    // The hint stays outside the MFPlay child, so hover never resizes the video.
+    gfx.rounded(tip, 9, &p.noticeSurface, &p.pillEdge);
+    gfx.rounded({marker - 1, playBar_.top + 3, marker + 1, playBar_.bottom - 3}, 1, &p.accent);
+    drawLabel(gfx, UiFont::Meta, timeLabel(*hoverTime_), tip, p.foreground, true);
 }
 
 bool MediaRenderer::start(HWND parent, const PreviewDocument& doc) {
@@ -189,11 +273,14 @@ bool MediaRenderer::start(HWND parent, const PreviewDocument& doc) {
     player_->SetMute(muted_);
     requested_ = true;
     ended_ = false;
+    speedPending_ = speed_ != normalSpeed;
     return true;
 }
 bool MediaRenderer::toggle(HWND parent, const PreviewDocument& doc) {
+    stepRequest_.reset();
     playbackFailed_ = false;
     if (!player_) {
+        if (stepFrame_.header().width) queuedSeek_ = position_;
         if (start(parent, doc)) return true;
         stop();
         playbackFailed_ = true;
@@ -203,6 +290,17 @@ bool MediaRenderer::toggle(HWND parent, const PreviewDocument& doc) {
         // Cancel startup without waiting for a decoder to deliver a first frame.
         stop();
         return false;
+    }
+    if (stepFrame_.header().width) {
+        const auto& timing = stepFrame_.videoFrameInfo();
+        setPosition(timing.timestampMs, timing.timestamp100ns % ticksPerMs);
+        if (FAILED(player_->Play())) playbackFailed_ = true;
+        else {
+            stepFrame_ = {};
+            queuedSeek_.reset();
+            ended_ = false;
+        }
+        return true;
     }
     if (ended_) {
         setPosition(0);
@@ -220,24 +318,140 @@ void MediaRenderer::volume(int direction) noexcept {
     muted_ = false;
     if (player_) { player_->SetVolume(volume_); player_->SetMute(FALSE); }
 }
-bool MediaRenderer::seek(D2D1_POINT_2F point) noexcept {
-    if (!contains(playBar_, point)) return false;
-    if (!duration_) return true;
+
+bool MediaRenderer::setSpeed(size_t index) noexcept {
+    if (player_ && !requested_ && FAILED(player_->SetRate(speeds[index]))) return false;
+    speed_ = index;
+    speedPending_ = player_ && requested_;
+    return true;
+}
+
+void MediaRenderer::cycleSpeed() noexcept {
+    for (size_t n = 1; n < speeds.size(); ++n)
+        if (setSpeed((speed_ + n) % speeds.size())) return;
+}
+
+uint64_t MediaRenderer::clampTimestamp(uint64_t ms) const noexcept {
+    constexpr auto maxMs = worker_protocol::maxVideoTimestampMs;
+    return std::min(ms, duration_ ? std::min(maxMs, duration_ - 1) : maxMs);
+}
+
+uint64_t MediaRenderer::currentTicks() const noexcept {
+    if (stepFrame_.header().width) return stepFrame_.videoFrameInfo().timestamp100ns;
+    if (player_ && !requested_ && !queuedSeek_) {
+        PROPVARIANT value{};
+        const bool valid = SUCCEEDED(player_->GetPosition(timeFormat, &value)) &&
+            (value.vt == VT_I8 || value.vt == VT_UI8);
+        const auto current = ticks(value);
+        PropVariantClear(&value);
+        if (valid) return current;
+    }
+    return std::min(position_, worker_protocol::maxVideoTimestampMs) * ticksPerMs;
+}
+
+std::optional<uint64_t> MediaRenderer::stepTimestamp(int direction) noexcept {
+    if (!video_ || !direction || stepRequest_) return {};
+    const auto current = currentTicks();
+    if (direction < 0 && !current) return {};
+    const auto ms = direction > 0 ? current / ticksPerMs + 1 :
+        (current > frameStep100ns_ ? current - frameStep100ns_ : 0) / ticksPerMs;
+    const auto target = clampTimestamp(ms);
+    if (direction > 0 && target <= current / ticksPerMs) return {};
+    if (requested_) stop();
+    else if (player_ && playing_ && FAILED(player_->Pause())) return {};
+    queuedSeek_.reset();
+    stepRequest_ = StepRequest{target, current, direction > 0 ? FrameMotion::Forward : FrameMotion::Backward};
+    return target;
+}
+
+bool MediaRenderer::acceptStep(uint64_t requestedMs, WorkerFrame&& frame) noexcept {
+    if (!stepRequest_ || stepRequest_->ms != requestedMs) return false;
+    const auto request = *stepRequest_;
+    stepRequest_.reset();
+    if (!hasFrame(frame)) return false;
+    const auto& info = frame.videoFrameInfo();
+    if (info.video.durationMs) duration_ = info.video.durationMs;
+    frameStep100ns_ = std::max<uint64_t>(info.frameStep100ns, 1);
+    // The worker reads forward from a seek point. Never display a later frame
+    // for a backward step when a variable-rate source misses our estimate.
+    if (request.motion == FrameMotion::Backward && info.timestamp100ns >= request.from100ns) return false;
+    if (request.motion == FrameMotion::Forward && stepFrame_.header().width && info.timestamp100ns <= request.from100ns)
+        return true; // An EOF request may return the very frame already displayed.
+    position_ = info.timestampMs;
+    stepFrame_ = std::move(frame);
+    ended_ = false;
+    return true;
+}
+
+std::optional<uint64_t> MediaRenderer::copyTimestamp() const noexcept {
+    if (!video_ || stepFrame_.header().width || (!videoReady_ && !queuedSeek_ && !position_)) return {};
+    return clampTimestamp(currentTicks() / ticksPerMs);
+}
+
+bool MediaRenderer::copyFrame(HWND owner) const noexcept {
+    if (!video_) return false;
+    if (stepFrame_.header().width) return copyFrame(owner, stepFrame_);
+    return !videoReady_ && !queuedSeek_ && !position_ &&
+        copyBgraDib(owner, cover_.pixels(), cover_.frame.width, cover_.frame.height);
+}
+
+bool MediaRenderer::copyFrame(HWND owner, const WorkerFrame& frame) const noexcept {
+    return video_ && hasFrame(frame) &&
+        copyBgraDib(owner, frame.pixels().data(), frame.header().width, frame.header().height);
+}
+
+std::optional<uint64_t> MediaRenderer::hoverTimestamp(D2D1_POINT_2F point) noexcept {
+    if (!duration_ || !hasRect(playBar_) || !contains(playBar_, point)) {
+        clearHover();
+        return {};
+    }
     const double progress = (point.x - playBar_.left) / (playBar_.right - playBar_.left);
-    const auto position = static_cast<uint64_t>(std::clamp(progress, 0.0, 1.0) * static_cast<double>(duration_));
-    if (player_ && !requested_) setPosition(position);
+    const auto raw = static_cast<uint64_t>(
+        std::clamp(progress, 0.0, 1.0) * static_cast<double>(std::min(duration_, worker_protocol::maxVideoTimestampMs)));
+    const auto wanted = clampTimestamp(raw);
+    if (hoverTime_ == wanted) return {};
+    hoverTime_ = wanted;
+    return wanted;
+}
+
+bool MediaRenderer::clearHover() noexcept {
+    const bool changed = hoverTime_.has_value();
+    hoverTime_.reset();
+    return changed;
+}
+
+bool MediaRenderer::seek(D2D1_POINT_2F point) noexcept {
+    if (!hasRect(playBar_) || !contains(playBar_, point)) return false;
+    if (!duration_) return true;
+    clearHover();
+    stepRequest_.reset();
+    const double progress = (point.x - playBar_.left) / (playBar_.right - playBar_.left);
+    const auto position = clampTimestamp(static_cast<uint64_t>(
+        std::clamp(progress, 0.0, 1.0) * static_cast<double>(std::min(duration_, worker_protocol::maxVideoTimestampMs))));
+    if (player_ && !requested_) {
+        stepFrame_ = {};
+        setPosition(position);
+    }
     else {
+        // Keep the displayed frame stable until the mouse-up seek completes.
         queuedSeek_ = position;
         position_ = position;
     }
     return true;
 }
-void MediaRenderer::setPosition(uint64_t position) noexcept {
+
+std::optional<uint64_t> MediaRenderer::seekFrameTimestamp() noexcept {
+    if (!video_ || player_ || !queuedSeek_ || !duration_) return {};
+    const auto target = clampTimestamp(*queuedSeek_);
+    stepRequest_ = StepRequest{target, currentTicks(), FrameMotion::Seek};
+    return target;
+}
+void MediaRenderer::setPosition(uint64_t position, uint64_t fraction100ns) noexcept {
     if (!player_) return;
     PROPVARIANT target{};
     target.vt = VT_I8;
-    constexpr auto maxValue = static_cast<uint64_t>(INT64_MAX / 10000);
-    target.hVal.QuadPart = static_cast<LONGLONG>(std::min(position, maxValue) * 10000);
+    const auto base = std::min(position, worker_protocol::maxVideoTimestampMs) * ticksPerMs;
+    target.hVal.QuadPart = static_cast<LONGLONG>(std::min(base + fraction100ns, static_cast<uint64_t>(INT64_MAX)));
     if (SUCCEEDED(player_->SetPosition(timeFormat, &target))) position_ = position;
 }
 bool MediaRenderer::tick() noexcept {
@@ -250,15 +464,24 @@ bool MediaRenderer::tick() noexcept {
     }
     const bool oldPlaying = playing_, oldReady = videoReady_;
     const auto oldPosition = position_, oldDuration = duration_;
+    const auto oldSpeed = speed_;
+    bool seekApplied = false;
     MFP_MEDIAPLAYER_STATE state{};
     if (SUCCEEDED(player_->GetState(&state))) {
         playing_ = state == MFP_MEDIAPLAYER_STATE_PLAYING;
         if (playing_ || state == MFP_MEDIAPLAYER_STATE_PAUSED) {
             requested_ = false;
             videoReady_ = surface_ != nullptr;
+            if (speedPending_) {
+                speedPending_ = false;
+                if (!setSpeed(speed_)) speed_ = normalSpeed;
+            }
             if (queuedSeek_) {
-                setPosition(*queuedSeek_);
+                const auto fraction = stepFrame_.header().width ? stepFrame_.videoFrameInfo().timestamp100ns % ticksPerMs : 0;
+                setPosition(*queuedSeek_, fraction);
                 queuedSeek_.reset();
+                stepFrame_ = {};
+                seekApplied = true;
             }
         }
     }
@@ -268,17 +491,22 @@ bool MediaRenderer::tick() noexcept {
         requested_ = false;
     }
     PROPVARIANT value{};
-    if (SUCCEEDED(player_->GetPosition(timeFormat, &value))) position_ = units(value);
+    if (!seekApplied && !queuedSeek_ && !stepFrame_.header().width &&
+        SUCCEEDED(player_->GetPosition(timeFormat, &value))) position_ = ticks(value) / ticksPerMs;
     PropVariantClear(&value);
     if (SUCCEEDED(player_->GetDuration(timeFormat, &value))) {
-        const auto valueMs = units(value);
+        const auto valueMs = ticks(value) / ticksPerMs;
         if (valueMs) duration_ = valueMs;
     }
     PropVariantClear(&value);
-    return oldPlaying != playing_ || oldReady != videoReady_ || oldPosition != position_ || oldDuration != duration_;
+    return oldPlaying != playing_ || oldReady != videoReady_ || oldPosition != position_ ||
+        oldDuration != duration_ || oldSpeed != speed_ || seekApplied;
 }
 void MediaRenderer::syncVideo(D2DContext& gfx) {
-    if (!videoReady_) return;
+    if (!videoReady_ || !hasRect(videoBounds_) || stepFrame_.header().width) {
+        if (IsWindowVisible(surface_)) ShowWindow(surface_, SW_HIDE);
+        return;
+    }
     const auto box = gfx.pixels(videoBounds_);
     RECT old{};
     GetWindowRect(surface_, &old);

@@ -19,19 +19,20 @@ $coreSources = @(Get-ChildItem -LiteralPath (Join-Path $nativeRoot 'core') -Filt
 $sources = @()
 $libraries = @('user32.lib', 'shell32.lib', 'advapi32.lib', 'ole32.lib', 'oleaut32.lib', 'uuid.lib', 'shlwapi.lib')
 $phase3Sources = @('Phase3Tests.cpp', 'SqliteParser.cpp', 'NotebookParser.cpp', 'GraphvizParser.cpp',
-    'OfficeParser.cpp', 'HostProtocolV1.cpp')
+    'OfficeParser.cpp', 'HostProtocolV1.cpp', 'Deflate.cpp')
 $phase4Sources = @('Phase4Tests.cpp', 'SourceWatcher.cpp', 'Updater.cpp', 'HostProtocolV1.cpp', 'NotebookParser.cpp')
 if ($CoreTestsOnly) {
     $name = 'CoreTests.exe'
     $subsystem = 'CONSOLE'
     if (!$OutputDir) { $OutputDir = Join-Path $PSScriptRoot '..\dist\native-tests' }
-    $coreSources = @($coreSources | Where-Object Name -NotIn ($phase3Sources + $phase4Sources + 'Phase2Tests.cpp'))
+    $coreSources = @($coreSources | Where-Object Name -NotIn ($phase3Sources + $phase4Sources + @('Phase2Tests.cpp', 'PdfPageText.cpp')))
 } elseif ($Phase2TestsOnly) {
     $name = 'Phase2Tests.exe'
     $subsystem = 'CONSOLE'
     if (!$OutputDir) { $OutputDir = Join-Path $PSScriptRoot '..\dist\native-tests' }
     $coreSources = @($coreSources | Where-Object Name -In @(
-        'Phase2Tests.cpp', 'MarkdownParser.cpp', 'DelimitedParser.cpp', 'FolderArchive.cpp'))
+        'Phase2Tests.cpp', 'MarkdownParser.cpp', 'DelimitedParser.cpp', 'FolderArchive.cpp',
+        'FileInspector.cpp', 'PdfPageText.cpp', 'Deflate.cpp'))
 } elseif ($Phase3TestsOnly) {
     $name = 'Phase3Tests.exe'
     $subsystem = 'CONSOLE'
@@ -81,7 +82,7 @@ try {
         $workerLibraries = @('ole32.lib', 'oleaut32.lib', 'runtimeobject.lib', 'mfplat.lib', 'mfreadwrite.lib', 'mfuuid.lib',
             'windowscodecs.lib', 'd3d11.lib', 'shcore.lib', 'Windows.Data.Pdf.lib', 'dwrite.lib', 'gdi32.lib', 'user32.lib')
         Build-PreviewNative -OutputFile (Join-Path $targetDir 'FlashPeekWorker.exe') `
-            -Sources '..\native\worker\WorkerMain.cpp' -Subsystem 'CONSOLE' -Libraries $workerLibraries -CppStandard 'c++20'
+            -Sources @('..\native\worker\WorkerMain.cpp', '..\native\core\PdfPageText.cpp', '..\native\core\Deflate.cpp') -Subsystem 'CONSOLE' -Libraries $workerLibraries -CppStandard 'c++20'
     }
     Build-PreviewNative -OutputFile $output -Sources $sources -Subsystem $subsystem -Libraries $libraries -CppStandard 'c++20'
 } finally {
@@ -90,7 +91,8 @@ try {
     }
 }
 if ($testModes.Count) {
-    & $output
+    if ($Phase2TestsOnly) { & $output (Join-Path $PSScriptRoot '..\README.md') }
+    else { & $output }
     if ($LASTEXITCODE -ne 0) { throw "$name failed." }
 } elseif ($PackageZip) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem

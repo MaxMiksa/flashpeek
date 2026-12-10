@@ -28,13 +28,17 @@ bool FrameCache::store(const WorkerFrame& source, const WorkerRequest& key) {
     page_ = key.page;
     width_ = key.width;
     height_ = key.height;
+    mode_ = key.mode;
+    timestampMs_ = key.timestampMs;
     frame = h;
     video = source.videoInfo();
+    videoFrame = source.videoFrameInfo();
     return true;
 }
 bool FrameCache::reuse(const WorkerRequest& key) noexcept {
     if (!pixels_ || expire() || !sameIdentity(identity_, key.identity) ||
         page_ != key.page || width_ != key.width || height_ != key.height ||
+        mode_ != key.mode || timestampMs_ != key.timestampMs ||
         CompareStringOrdinal(path_.c_str(), -1, key.path.c_str(), -1, TRUE) != CSTR_EQUAL) return false;
     deadline_ = 0;
     return true;
@@ -51,6 +55,7 @@ void FrameCache::reset() noexcept {
     std::wstring().swap(path_);
     frame = {};
     video = {};
+    videoFrame = {};
 }
 bool sameIdentity(const FileIdentity& a, const FileIdentity& b) noexcept {
     return a.valid && b.valid && a.volumeSerial == b.volumeSerial && a.fileIndex == b.fileIndex &&
@@ -96,12 +101,65 @@ LocalInput LocalInput::open(const std::wstring& path, const FileIdentity& identi
 }
 
 namespace {
-uint64_t audioDuration(const std::wstring& path) {
+uint64_t pcmOrFlacDuration(const LocalInput& input) noexcept {
+    const auto dot = input.path.find_last_of(L'.');
+    if (dot == input.path.npos) return 0;
+    const auto* extension = input.path.c_str() + dot;
+    const bool wave = CompareStringOrdinal(extension, -1, L".wav", -1, TRUE) == CSTR_EQUAL ||
+        CompareStringOrdinal(extension, -1, L".wave", -1, TRUE) == CSTR_EQUAL;
+    const bool flac = CompareStringOrdinal(extension, -1, L".flac", -1, TRUE) == CSTR_EQUAL;
+    if (!wave && !flac) return 0;
+    const auto file = input.pin.get();
+    LARGE_INTEGER length{};
+    if (!GetFileSizeEx(file, &length) || length.QuadPart < 12) return 0;
+    const auto size = static_cast<uint64_t>(length.QuadPart);
+    const auto read = [&](uint64_t at, void* into, DWORD count) {
+        if (at > size || count > size - at) return false;
+        LARGE_INTEGER where{};
+        where.QuadPart = static_cast<LONGLONG>(at);
+        DWORD actual = 0;
+        return SetFilePointerEx(file, where, nullptr, FILE_BEGIN) &&
+            ReadFile(file, into, count, &actual, nullptr) && actual == count;
+    };
+    uint8_t header[42]{};
+    if (flac) {
+        if (!read(0, header, sizeof(header)) || std::memcmp(header, "fLaC", 4) != 0 ||
+            (header[4] & 0x7f) != 0 || header[5] || header[6] || header[7] != 34) return 0;
+        uint64_t stream = 0;
+        for (size_t i = 18; i < 26; ++i) stream = (stream << 8) | header[i];
+        const auto hz = stream >> 44;
+        return hz ? (stream & 0xfffffffffull) * 1000 / hz : 0;
+    }
+    if (!read(0, header, 12) || std::memcmp(header, "RIFF", 4) != 0 ||
+        std::memcmp(header + 8, "WAVE", 4) != 0) return 0;
+    const auto le32 = [](const uint8_t* p) {
+        return uint32_t{p[0]} | (uint32_t{p[1]} << 8) | (uint32_t{p[2]} << 16) | (uint32_t{p[3]} << 24);
+    };
+    const uint64_t end = std::min(size, uint64_t{le32(header + 4)} + 8);
+    uint32_t bytesPerSecond = 0, dataBytes = 0;
+    for (uint64_t at = 12, chunks = 0; ++chunks <= 64 && at <= end && end - at >= 8;) {
+        if (!read(at, header, 8)) return 0;
+        const auto chunk = le32(header + 4);
+        if (chunk > end - at - 8) return 0;
+        if (std::memcmp(header, "fmt ", 4) == 0 && chunk >= 16) {
+            if (!read(at + 8, header, 16)) return 0;
+            const auto format = static_cast<unsigned>(header[0]) | (static_cast<unsigned>(header[1]) << 8);
+            if (format != 1 && format != 3 && format != 0xfffe) return 0;
+            bytesPerSecond = le32(header + 8);
+        } else if (std::memcmp(header, "data", 4) == 0) dataBytes = chunk;
+        if (bytesPerSecond && dataBytes) return uint64_t{dataBytes} * 1000 / bytesPerSecond;
+        at += 8 + uint64_t{chunk} + (chunk & 1u);
+    }
+    return 0;
+}
+
+uint64_t audioDuration(const LocalInput& input) {
+    if (const auto ms = pcmOrFlacDuration(input)) return ms;
     const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(hr)) return 0;
     struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
     ComPtr<IPropertyStore> store;
-    if (FAILED(SHGetPropertyStoreFromParsingName(path.c_str(), nullptr, GPS_BESTEFFORT, IID_PPV_ARGS(&store))))
+    if (FAILED(SHGetPropertyStoreFromParsingName(input.path.c_str(), nullptr, GPS_BESTEFFORT, IID_PPV_ARGS(&store))))
         return 0;
     // System.Media.Duration, in 100 ns units. Not every installed format supplies it.
     constexpr PROPERTYKEY duration{{0x64440490, 0x4c8b, 0x11d1,
@@ -136,12 +194,18 @@ void RichDecodeQueue::launch(WorkerRequest request) {
             try {
                 const auto input = LocalInput::open(request.path, request.identity);
                 if (input && !job->canceled.load()) {
-                    if (request.kind == PreviewKind::Pdf)
+                    if (request.mode == WorkerMode::Raw)
+                        job->payload.result = WorkerClient::requestRawPreview(input.path, request.width, request.height);
+                    else if (request.mode == WorkerMode::Font)
+                        job->payload.result = WorkerClient::requestFontSpecimen(input.path, request.width, request.height);
+                    else if (request.mode == WorkerMode::VideoFrame || request.mode == WorkerMode::VideoCopy)
+                        job->payload.result = WorkerClient::requestVideoFrame(input.path, request.timestampMs, request.width, request.height);
+                    else if (request.kind == PreviewKind::Pdf)
                         job->payload.result = WorkerClient::renderPdfPage(input.path, request.page, request.width, request.height);
                     else if (request.kind == PreviewKind::Video)
                         job->payload.result = WorkerClient::extractVideoCover(input.path, request.width, request.height);
                     else if (request.kind == PreviewKind::Audio)
-                        job->payload.audioDurationMs = audioDuration(input.path);
+                        job->payload.audioDurationMs = audioDuration(input);
                 }
             } catch (...) {
                 job->payload.result = {};

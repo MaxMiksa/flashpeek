@@ -6,7 +6,7 @@
     "architecture": "2-process pure C++20 Win32 + Direct2D/DirectWrite/DirectComposition/WIC/MediaFoundation/DXVA2/WinRT-PDF (FlashPeek.exe resident core + FlashPeekWorker.exe on-demand zero-copy sandbox)",
     "created_at": "2026-12-10",
     "updated_at": "2026-12-10",
-    "current_phase": "phase-1-core-foundation",
+    "current_phase": "phase-5-visual-and-ux-polish",
     "status_legend": ["pending", "in_progress", "implemented", "verified", "optimized"]
   },
   "benchmarks": {
@@ -300,5 +300,19 @@
     { "id": "opt-zero-copy-bitmap", "name": "Shared-memory BGRA from FlashPeekWorker (zero JPEG/PNG re-encode roundtrip) + 1-slot 5s-idle cache", "phase": 2, "status": "optimized", "target_gain": "PDF 80->14.5ms, Video 146->15.7ms, Large PNG 59->12.8ms" },
     { "id": "opt-dxva2-video", "name": "Lazy mfplay.dll playback unloaded on close + zero-copy cover frame", "phase": 2, "status": "optimized", "target_gain": "Video Private 333 MB -> 14.3 MB (23.3x lower)" },
     { "id": "opt-high-res-bench", "name": "Microsecond stage telemetry (--bench-warm) eliminating 25ms bucket distortion", "phase": 1, "status": "optimized", "target_gain": "Exact 0.01ms stage breakdown" }
+  ],
+  "visual_and_ux_v7": [
+    { "id": "ui-win11-backdrop", "name": "Windows 11 Mica/Acrylic translucent backdrop + subtle 1px luminous border + refined light/dark tokens", "phase": 5, "priority": "P1", "status": "verified" },
+    { "id": "ui-fluent-icons", "name": "Windows 11 Segoe Fluent Icons + refined typography hierarchy, spacing, and crisp rounded-rect anti-aliasing", "phase": 5, "priority": "P1", "status": "verified" },
+    { "id": "ui-floating-pills", "name": "Floating frosted-glass pill toolbars (Image/PDF/Media bottom controls) + subtle fade transitions (respecting reduced motion)", "phase": 5, "priority": "P1", "status": "verified" },
+    { "id": "ui-thin-scrollbar-audio", "name": "Sleek auto-thin custom scrollbars & cinema matte / audio cover-wave card aesthetics", "phase": 5, "priority": "P1", "status": "verified" },
+    { "id": "ux-window-pin", "name": "Window Always-on-Top Pin toggle (Ctrl+Shift+T & top bar button) for side-by-side reference", "phase": 5, "priority": "P2", "status": "verified" },
+    { "id": "ux-image-actions", "name": "Image 90-deg rotate (R/L), 1:1 vs Fit toggle, Ctrl+C copy image to clipboard, and EXIF/dimension badge", "phase": 5, "priority": "P2", "status": "verified" },
+    { "id": "ux-media-actions", "name": "Video frame stepping (comma/period), Ctrl+C copy current frame, playback speed (0.5x-2x), hover timeline preview", "phase": 5, "priority": "P2", "status": "verified" },
+    { "id": "ux-pdf-actions", "name": "PDF collapsible left thumbnail rail, direct page-number jump, text selection/copy & Ctrl+F in-page search", "phase": 5, "priority": "P2", "status": "verified" },
+    { "id": "fmt-archive-7z-iso", "name": "Zero-dep read-only 7z and ISO 9660/Joliet archive directory listing & child preview", "phase": 5, "priority": "P3", "status": "verified" },
+    { "id": "fmt-markdown-math-mermaid", "name": "Offline Markdown math formula rendering & common Mermaid diagram visual blocks + fast README layout (<10ms)", "phase": 5, "priority": "P3", "status": "verified" },
+    { "id": "wire-raw-font-ui", "name": "Wire Camera RAW embedded preview & Font specimen (CJK) worker results directly into PreviewWindow UI", "phase": 5, "priority": "P3", "status": "verified" },
+    { "id": "wire-source-watcher-updater", "name": "Wire event-driven SourceWatcher callback & tray Check-for-Updates action into PreviewWindow/main", "phase": 5, "priority": "P3", "status": "verified" }
   ]
 }

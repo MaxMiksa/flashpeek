@@ -1,6 +1,7 @@
 #include "PreviewWindow.h"
 #include "UiInput.h"
 #include "../core/IpcChannel.h"
+#include "../core/Updater.h"
 #include <algorithm>
 #include <atomic>
 #include <charconv>
@@ -8,6 +9,8 @@
 #include <cwchar>
 #include <psapi.h>
 #include <shellapi.h>
+#include <thread>
+#include <utility>
 #include <windowsx.h>
 
 #pragma comment(lib, "gdi32.lib")
@@ -18,7 +21,11 @@ using namespace fp;
 using namespace fp::ui;
 
 constexpr UINT trayMessage = WM_APP + 1, gestureMessage = WM_APP + 2, pipeMessage = WM_APP + 3;
-constexpr UINT_PTR trimTimer = 1;
+constexpr UINT_PTR trimTimer = 1, updateTimer = 2;
+constexpr wchar_t updateFeed[] = L"https://github.com/MaxMiksa/flashpeek/releases/latest/download/flashpeek-update.json";
+#ifndef FLASHPEEK_NATIVE_VERSION
+#define FLASHPEEK_NATIVE_VERSION L"0.2.8"
+#endif
 constexpr int clipboardHotkey = 1;
 constexpr wchar_t trayClass[] = L"FlashPeek.Native.Tray";
 constexpr wchar_t waitPrefix[] = L"Local\\FlashPeek.Native.Wait.";
@@ -306,6 +313,7 @@ private:
         CliResponse response{};
     };
     struct Gesture { View view; DWORD key = 0, scan = 0; };
+    struct UpdateCheck { UpdateResult result; std::atomic_bool done = false; };
     inline static Resident* self_ = nullptr;
 
     CliResponse dispatch(const CliRequest& request) {
@@ -412,6 +420,50 @@ private:
         return data;
     }
 
+    void updateNotice(std::wstring_view text, DWORD icon = NIIF_INFO) {
+        auto data = iconData();
+        data.uFlags = NIF_INFO;
+        wcscpy_s(data.szInfoTitle, L"FlashPeek");
+        const auto count = std::min(text.size(), std::size(data.szInfo) - 1);
+        std::copy_n(text.data(), count, data.szInfo);
+        data.dwInfoFlags = icon;
+        if (!trayAdded_ || !Shell_NotifyIconW(NIM_MODIFY, &data))
+            MessageBoxW(window_, data.szInfo, data.szInfoTitle, MB_OK |
+                (icon == NIIF_WARNING ? MB_ICONWARNING : MB_ICONINFORMATION));
+    }
+
+    void startUpdateCheck() {
+        if (updateCheck_) return;
+        const bool zh = isChineseLocale();
+        auto pending = std::make_shared<UpdateCheck>();
+        if (SetTimer(window_, updateTimer, 200, nullptr)) {
+            try {
+                std::thread([pending] {
+                    try { pending->result = checkForUpdate(updateFeed, FLASHPEEK_NATIVE_VERSION); }
+                    catch (...) { pending->result.status = UpdateStatus::NetworkError; }
+                    pending->done.store(true, std::memory_order_release);
+                }).detach();
+                updateCheck_ = std::move(pending);
+                return;
+            } catch (...) { KillTimer(window_, updateTimer); }
+        }
+        updateNotice(zh ? L"无法开始检查更新。" : L"Could not start the update check.", NIIF_WARNING);
+    }
+
+    void pollUpdateCheck() {
+        if (!updateCheck_ || !updateCheck_->done.load(std::memory_order_acquire)) return;
+        KillTimer(window_, updateTimer);
+        const auto check = std::exchange(updateCheck_, {});
+        const bool zh = isChineseLocale();
+        if (check->result.status == UpdateStatus::Available)
+            updateNotice((zh ? L"发现新版本：" : L"An update is available: ") + check->result.version);
+        else if (check->result.status == UpdateStatus::UpToDate)
+            updateNotice(zh ? L"已是最新版本。" : L"FlashPeek is up to date.");
+        else updateNotice(zh ? L"暂时无法检查更新，请稍后重试。" :
+                               L"Could not check for updates. Try again later.", NIIF_WARNING);
+        if (!preview_.visible()) D2DContext::trimWorkingSet();
+    }
+
     void updateIcon() noexcept {
         const auto next = eyeIcon();
         const auto old = trayIcon_;
@@ -435,6 +487,9 @@ private:
         AppendMenuW(items, MF_STRING, 3, clipboardHotkeyRegistered_
             ? (zh ? L"预览剪贴板\tCtrl+Alt+V" : L"Preview Clipboard\tCtrl+Alt+V")
             : (zh ? L"预览剪贴板" : L"Preview Clipboard"));
+        AppendMenuW(items, updateCheck_ ? MF_STRING | MF_GRAYED : MF_STRING, 4, updateCheck_
+            ? (zh ? L"正在检查更新…" : L"Checking for updates…")
+            : (zh ? L"检查更新" : L"Check for updates"));
         AppendMenuW(items, MF_STRING, 2, zh ? L"退出 FlashPeek" : L"Exit FlashPeek");
         const HWND anchor = GetForegroundWindow();
         menuActive_ = true;
@@ -446,6 +501,7 @@ private:
         PostMessageW(window_, WM_NULL, 0, 0);
         if (choice == 1) preview_.hideWindow();
         else if (choice == 2) PostMessageW(window_, WM_CLOSE, 0, 0);
+        else if (choice == 4) startUpdateCheck();
         else if (choice == 3) {
             const auto foreground = GetForegroundWindow();
             if (!foreground || foreground == window_ || foreground == anchor) {
@@ -574,7 +630,7 @@ private:
             if (wp == trimTimer) {
                 KillTimer(hwnd, trimTimer);
                 if (!self->preview_.visible()) D2DContext::trimWorkingSet();
-            }
+            } else if (wp == updateTimer) self->pollUpdateCheck();
             return 0;
         case WM_SETTINGCHANGE: case WM_THEMECHANGED:
             if (self->preview_.visible()) self->preview_.syncTheme();
@@ -593,6 +649,7 @@ private:
 
     Apartment apartment_;
     PreviewWindow preview_;
+    std::shared_ptr<UpdateCheck> updateCheck_;
     CliPipeServer pipe_;
     SRWLOCK gate_ = SRWLOCK_INIT;
     Pending* pending_ = nullptr;

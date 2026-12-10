@@ -1,8 +1,10 @@
-#include "PreviewModel.h"
+#include "MarkdownParser.h"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 
 namespace fp {
@@ -10,6 +12,7 @@ namespace {
 using View = std::wstring_view;
 constexpr size_t maxColumns = 64;
 constexpr size_t maxTableCells = 32000; // Per document, including header cells.
+constexpr size_t richSourceLimit = 64 * 1024;
 
 bool space(wchar_t c) { return c == L' ' || c == L'\t'; }
 View ltrim(View s) {
@@ -121,19 +124,349 @@ bool hardBreak(View raw, View text) {
     while (slashes < text.size() && text[text.size() - 1 - slashes] == L'\\') ++slashes;
     return slashes % 2 != 0;
 }
+
+bool asciiLetter(wchar_t c) { return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z'); }
+bool digit(wchar_t c) { return c >= L'0' && c <= L'9'; }
+bool white(wchar_t c) { return space(c) || c == L'\n' || c == L'\r'; }
+bool idChar(wchar_t c) { return asciiLetter(c) || digit(c) || c == L'_' || c >= 0x80; }
+
+void inlineMath(std::wstring& text) {
+    if (text.find(L'$') == text.npos) return;
+    size_t open = text.npos, copied = 0, code = 0;
+    std::wstring result;
+    for (size_t i = 0; i < text.size();) {
+        const auto c = text[i];
+        if (!code && c == L'\\' && i + 1 < text.size()) { i += 2; continue; }
+        if (c == L'\x60') {
+            const auto n = run(View(text).substr(i), c);
+            if (code == n) code = 0;
+            else if (!code) code = n;
+            open = text.npos;
+            i += n;
+            continue;
+        }
+        if (white(c) && c != L' ' && c != L'\t') open = text.npos;
+        if (code || c != L'$') { ++i; continue; }
+        const auto n = run(View(text).substr(i), c);
+        if (n != 1) { open = text.npos; i += n; continue; }
+        const bool closes = i && !white(text[i - 1]) && (i + 1 == text.size() || !digit(text[i + 1]));
+        const bool opens = i + 1 < text.size() && !white(text[i + 1]) &&
+            (!i || !digit(text[i - 1]));
+        if (open != text.npos && closes && i - open > 1 && i - open <= 4096) {
+            const auto formula = View(text).substr(open + 1, i - open - 1);
+            // Be conservative with dollar amounts. A number may start math, but
+            // it needs either a single numeric token or some mathematical syntax.
+            const bool wordsAfterNumber = digit(formula.front()) && formula.find_first_of(L" \t") != View::npos &&
+                formula.find_first_of(L"+-*/=^_\\<>") == View::npos;
+            if (!wordsAfterNumber) {
+                result.append(View(text).substr(copied, open - copied));
+                result += prettifyMarkdownMath(formula);
+                copied = i + 1;
+                open = text.npos;
+                ++i;
+                continue;
+            }
+        }
+        open = opens ? i : text.npos;
+        ++i;
+    }
+    if (copied) {
+        result.append(View(text).substr(copied));
+        text.swap(result);
+    }
+}
+
+struct DiagramBuilder {
+    MermaidDiagram out;
+    std::unordered_map<std::wstring, uint32_t> index;
+    std::optional<uint32_t> node(View id, View label = {}, View value = {}) {
+        if (id.empty() || id.size() > 96 || label.size() > 256 || value.size() > 32) return std::nullopt;
+        const auto found = index.find(std::wstring(id));
+        if (found != index.end()) {
+            if (!label.empty()) out.nodes[found->second].label = label;
+            return found->second;
+        }
+        if (out.nodes.size() == 128) return std::nullopt;
+        const auto i = static_cast<uint32_t>(out.nodes.size());
+        index.emplace(id, i);
+        out.nodes.push_back({std::wstring(id), std::wstring(label.empty() ? id : label), std::wstring(value)});
+        return i;
+    }
+    bool edge(uint32_t from, uint32_t to, View connector, View label) {
+        if (out.edges.size() == 256 || connector.size() > 16 || label.size() > 256) return false;
+        out.edges.push_back({from, to, std::wstring(label), std::wstring(connector)});
+        return true;
+    }
+};
+View withoutQuotes(View text) {
+    text = trim(text);
+    if (text.size() >= 2 && text.front() == L'"' && text.back() == L'"') return text.substr(1, text.size() - 2);
+    return text;
+}
+View takeId(View& line, bool state = false) {
+    line = ltrim(line);
+    size_t n = 0;
+    if (state && line.starts_with(L"[*]")) n = 3;
+    else while (n < line.size() && idChar(line[n])) ++n;
+    const auto id = line.substr(0, n);
+    line = ltrim(line.substr(n));
+    return id;
+}
+std::optional<uint32_t> flowNode(DiagramBuilder& builder, View& line, bool state = false) {
+    const auto id = takeId(line, state);
+    View label;
+    if (id.empty()) return std::nullopt;
+    if (!state && !line.empty() && (line.front() == L'[' || line.front() == L'(' || line.front() == L'{')) {
+        const auto open = line.front(), close = open == L'[' ? L']' : open == L'(' ? L')' : L'}';
+        const auto count = std::min<size_t>(2, run(line, open));
+        size_t at = count;
+        bool quoted = false;
+        for (; at < line.size(); ++at) {
+            if (line[at] == L'"') quoted = !quoted;
+            if (!quoted && line[at] == close) break;
+        }
+        if (at == line.size() || run(line.substr(at), close) < count) return std::nullopt;
+        label = withoutQuotes(line.substr(count, at - count));
+        line = ltrim(line.substr(at + count));
+    }
+    return builder.node(id, label);
+}
+View startsOperator(View s, std::initializer_list<View> tokens) {
+    for (const auto token : tokens) if (s.starts_with(token)) return token;
+    return {};
+}
+bool flowLine(DiagramBuilder& builder, View line, bool state = false) {
+    if (line.ends_with(L';')) line = rtrim(line.substr(0, line.size() - 1));
+    if (state && line.starts_with(L"state ")) line = ltrim(line.substr(6));
+    auto left = flowNode(builder, line, state);
+    if (!left) return false;
+    while (!line.empty()) {
+        auto connector = startsOperator(line, {L"<-->", L"-.->", L"==>", L"-->", L"---", L"--x", L"--o"});
+        View label;
+        if (!state && connector.empty() && line.starts_with(L"-- ")) {
+            const auto arrow = line.find(L"-->", 3);
+            if (arrow == line.npos) return false;
+            label = withoutQuotes(line.substr(3, arrow - 3));
+            connector = L"-->";
+            line.remove_prefix(arrow);
+        }
+        if (connector.empty()) return false;
+        line = ltrim(line.substr(connector.size()));
+        if (line.starts_with(L'|')) {
+            const auto end = line.find(L'|', 1);
+            if (end == line.npos) return false;
+            label = withoutQuotes(line.substr(1, end - 1));
+            line = ltrim(line.substr(end + 1));
+        }
+        const auto right = flowNode(builder, line, state);
+        if (!right) return false;
+        if (state && line.starts_with(L':')) {
+            label = trim(line.substr(1));
+            line = {};
+        }
+        if (!builder.edge(*left, *right, connector, label)) return false;
+        left = right;
+    }
+    return true;
+}
+bool flowStatements(DiagramBuilder& builder, View line, bool state = false) {
+    size_t start = 0;
+    unsigned shape = 0;
+    bool quoted = false, pipeLabel = false, ok = true;
+    for (size_t at = 0; at < line.size(); ++at) {
+        const auto ch = line[at];
+        if (ch == L'"') quoted = !quoted;
+        if (quoted) continue;
+        if (!shape && ch == L'|') pipeLabel = !pipeLabel;
+        if (pipeLabel) continue;
+        if (ch == L'[' || ch == L'{' || ch == L'(') ++shape;
+        if (shape && (ch == L']' || ch == L'}' || ch == L')')) --shape;
+        if (!shape && ch == L';') {
+            const auto command = trim(line.substr(start, at - start));
+            if (!command.empty()) ok = flowLine(builder, command, state) && ok;
+            start = at + 1;
+        }
+    }
+    const auto rest = trim(line.substr(start));
+    return (rest.empty() || flowLine(builder, rest, state)) && ok;
+}
+bool sequenceLine(DiagramBuilder& builder, View line) {
+    if (line.starts_with(L"participant ") || line.starts_with(L"actor ")) {
+        line = ltrim(line.substr(line.find(L' ') + 1));
+        const auto id = takeId(line);
+        if (line.empty()) return builder.node(id).has_value();
+        return line.starts_with(L"as ") && builder.node(id, withoutQuotes(line.substr(3))).has_value();
+    }
+    const auto from = takeId(line);
+    const auto connector = startsOperator(line, {L"-->>", L"->>", L"-->", L"->", L"--x", L"-x", L"--)", L"-)"});
+    if (from.empty() || connector.empty()) return false;
+    line = ltrim(line.substr(connector.size()));
+    if (line.starts_with(L'+') || line.starts_with(L'-')) line = line.substr(1);
+    const auto to = takeId(line);
+    if (to.empty() || !line.starts_with(L':')) return false;
+    const auto a = builder.node(from), b = builder.node(to);
+    return a && b && builder.edge(*a, *b, connector, trim(line.substr(1)));
+}
+bool relationLine(DiagramBuilder& builder, View line, bool entity) {
+    const bool declaration = !entity && line.starts_with(L"class ");
+    if (declaration) line = ltrim(line.substr(6));
+    const auto from = takeId(line);
+    if (from.empty()) return false;
+    if (line.empty()) return builder.node(from).has_value();
+    if (declaration) return false;
+    View connector;
+    if (entity) {
+        const auto end = line.find_first_not_of(L"|o{}.-");
+        connector = line.substr(0, end);
+        if (connector.find(L"--") == connector.npos && connector.find(L"..") == connector.npos) return false;
+    } else connector = startsOperator(line, {L"<|--", L"--|>", L"<|..", L"..|>", L"*--", L"o--", L"--*", L"--o",
+        L"<--", L"-->", L"<..", L"..>", L"--", L".."});
+    if (connector.empty()) return false;
+    line = line.substr(connector.size());
+    const auto to = takeId(line);
+    if (to.empty() || (!line.empty() && !line.starts_with(L':'))) return false;
+    const auto a = builder.node(from), b = builder.node(to);
+    return a && b && builder.edge(*a, *b, connector, line.empty() ? View{} : withoutQuotes(line.substr(1)));
+}
+bool pieLine(DiagramBuilder& builder, View line) {
+    if (line.starts_with(L"title ")) {
+        line = trim(line.substr(6));
+        if (line.size() > 256) return false;
+        builder.out.title = line;
+        return true;
+    }
+    if (!line.starts_with(L'"')) return false;
+    const auto end = line.find(L'"', 1);
+    if (end == line.npos || end <= 1) return false;
+    const auto label = line.substr(1, end - 1);
+    line = ltrim(line.substr(end + 1));
+    if (!line.starts_with(L':')) return false;
+    const auto value = trim(line.substr(1));
+    if (value.empty() || !std::any_of(value.begin(), value.end(), digit)) return false;
+    for (size_t i = 0, dots = 0; i < value.size(); ++i)
+        if (!digit(value[i]) && (value[i] != L'.' || ++dots > 1)) return false;
+    return builder.node(label, label, value).has_value();
+}
 } // namespace
+
+std::wstring prettifyMarkdownMath(std::wstring_view formula) {
+    struct Symbol { View name; wchar_t glyph; };
+    constexpr auto commands = std::to_array<Symbol>({
+        {L"alpha", L'α'}, {L"beta", L'β'}, {L"gamma", L'γ'}, {L"delta", L'δ'}, {L"theta", L'θ'},
+        {L"lambda", L'λ'}, {L"mu", L'μ'}, {L"pi", L'π'}, {L"sigma", L'σ'}, {L"phi", L'φ'},
+        {L"omega", L'ω'}, {L"Delta", L'Δ'}, {L"Gamma", L'Γ'}, {L"Omega", L'Ω'},
+        {L"sum", L'∑'}, {L"prod", L'∏'}, {L"int", L'∫'}, {L"sqrt", L'√'}, {L"leq", L'≤'}, {L"le", L'≤'},
+        {L"geq", L'≥'}, {L"ge", L'≥'}, {L"neq", L'≠'}, {L"ne", L'≠'}, {L"times", L'×'}, {L"cdot", L'·'},
+        {L"pm", L'±'}, {L"infty", L'∞'}, {L"to", L'→'}, {L"rightarrow", L'→'}, {L"leftarrow", L'←'},
+        {L"approx", L'≈'}, {L"partial", L'∂'}, {L"in", L'∈'}, {L"forall", L'∀'}, {L"exists", L'∃'}
+    });
+    constexpr View superIn = L"0123456789+-=()in", superOut = L"⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁱⁿ";
+    constexpr View subIn = L"0123456789+-=()aehijklmnoprstuvx", subOut = L"₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ";
+    static_assert(superIn.size() == superOut.size() && subIn.size() == subOut.size());
+    std::wstring out;
+    out.reserve(std::min(formula.size(), richSourceLimit));
+    formula = formula.substr(0, richSourceLimit);
+    for (size_t i = 0; i < formula.size();) {
+        const auto c = formula[i++];
+        if (c == L'\\' && i < formula.size()) {
+            const auto start = i;
+            while (i < formula.size() && asciiLetter(formula[i])) ++i;
+            if (i == start) { out += c; out += formula[i++]; continue; }
+            const auto name = formula.substr(start, i - start);
+            const auto symbol = std::find_if(commands.begin(), commands.end(), [&](const auto& s) { return s.name == name; });
+            if (symbol == commands.end()) out.append(formula.substr(start - 1, i - start + 1));
+            else out += symbol->glyph;
+            continue;
+        }
+        if ((c == L'^' || c == L'_') && i < formula.size()) {
+            const auto lookup = c == L'^' ? superIn : subIn;
+            const auto glyphs = c == L'^' ? superOut : subOut;
+            auto script = formula.substr(i, 1);
+            size_t consumed = 1;
+            if (script == L"{") {
+                const auto look = formula.substr(i + 1, 17);
+                const auto end = look.find(L'}');
+                if (end != look.npos) { script = look.substr(0, end); consumed = end + 2; }
+            }
+            if (!script.empty() && script.find_first_not_of(lookup) == script.npos) {
+                for (const auto ch : script) out += glyphs[lookup.find(ch)];
+                i += consumed;
+                continue;
+            }
+        }
+        out += c;
+    }
+    return out;
+}
+
+MermaidDiagram parseMermaidDiagram(std::wstring_view source) {
+    DiagramBuilder builder;
+    builder.out.partial = source.size() > richSourceLimit;
+    source = source.substr(0, richSourceLimit);
+    for (size_t n = 0; !source.empty(); ++n) {
+        if (n == 1024) { builder.out.partial = true; break; }
+        const auto end = source.find_first_of(L"\r\n");
+        const auto line = trim(source.substr(0, end));
+        if (end == source.npos) source = {};
+        else source.remove_prefix(end + (source.substr(end).starts_with(L"\r\n") ? 2 : 1));
+        if (line.empty() || line.starts_with(L"%%")) continue;
+        auto& out = builder.out;
+        if (out.kind == MermaidKind::Unknown) {
+            const auto word = line.substr(0, line.find_first_of(L" \t;"));
+            const auto tail = trim(line.substr(word.size()));
+            if (word == L"flowchart" || word == L"graph") {
+                out.kind = MermaidKind::Flowchart;
+                const auto direction = tail.substr(0, tail.find_first_of(L" \t;"));
+                if (direction == L"TD" || direction == L"TB" || direction == L"BT" ||
+                    direction == L"LR" || direction == L"RL") out.direction = direction;
+                else out.partial |= !direction.empty();
+                const auto rest = trim(tail.substr(direction.size()));
+                if (rest.starts_with(L';')) out.partial |= !flowStatements(builder, rest.substr(1));
+                else if (!rest.empty()) out.partial = true;
+            } else if (word == L"sequenceDiagram") out.kind = MermaidKind::Sequence;
+            else if (word == L"stateDiagram" || word == L"stateDiagram-v2") out.kind = MermaidKind::State;
+            else if (word == L"classDiagram") out.kind = MermaidKind::Class;
+            else if (word == L"erDiagram") out.kind = MermaidKind::EntityRelationship;
+            else if (word == L"pie") {
+                out.kind = MermaidKind::Pie;
+                if (tail.starts_with(L"title ")) out.partial |= !pieLine(builder, tail);
+                else out.partial |= !tail.empty() && tail != L"showData";
+            } else { out.partial = true; break; }
+            continue;
+        }
+        bool ok = false;
+        switch (out.kind) {
+        case MermaidKind::Flowchart: ok = flowStatements(builder, line); break;
+        case MermaidKind::Sequence: ok = sequenceLine(builder, line); break;
+        case MermaidKind::State: ok = flowStatements(builder, line, true); break;
+        case MermaidKind::Class: ok = relationLine(builder, line, false); break;
+        case MermaidKind::EntityRelationship: ok = relationLine(builder, line, true); break;
+        case MermaidKind::Pie: ok = pieLine(builder, line); break;
+        case MermaidKind::Unknown: break;
+        }
+        out.partial |= !ok;
+    }
+    return std::move(builder.out);
+}
 
 MarkdownDocument parseMarkdownDocument(const std::wstring& body) {
     MarkdownDocument doc;
     size_t pos = !body.empty() && body.front() == L'\uFEFF' ? 1 : 0;
     size_t fenceSize = 0, fenceIndent = 0, tableBudget = maxTableCells;
     wchar_t fence = 0;
-    bool join = false, paragraphHardBreak = false, paragraphBackslash = false;
+    bool join = false, paragraphHardBreak = false, paragraphBackslash = false, mathOpen = false;
     View singleParagraph;
     std::vector<size_t> listIndents;
     size_t listContentIndent = 0;
     bool tableActive = false;
     size_t tableWidth = 0;
+    const auto appendRich = [&](std::wstring& target, View part, bool newline) {
+        const auto take = std::min(part.size(), richSourceLimit - target.size());
+        target.append(part.substr(0, take));
+        if (newline && target.size() < richSourceLimit) target += L'\n';
+        else if (newline) doc.truncated = true;
+        doc.truncated |= take != part.size();
+    };
     for (; pos < body.size();) {
         const auto start = pos;
         while (pos < body.size() && body[pos] != L'\r' && body[pos] != L'\n') ++pos;
@@ -151,10 +484,24 @@ MarkdownDocument parseMarkdownDocument(const std::wstring& body) {
                 // Remove at most the opening fence's indentation.
                 size_t remove = 0;
                 while (remove < fenceIndent && remove < raw.size() && raw[remove] == L' ') ++remove;
-                auto& code = doc.blocks.back().text;
-                code.append(raw.substr(remove));
-                if (newline) code += L'\n';
+                auto& block = doc.blocks.back();
+                if (block.kind == MarkdownBlockKind::Mermaid) appendRich(block.text, raw.substr(remove), newline);
+                else {
+                    block.text.append(raw.substr(remove));
+                    if (newline) block.text += L'\n';
+                }
             }
+            continue;
+        }
+        if (mathOpen) {
+            auto& text = doc.blocks.back().text;
+            if (line.ends_with(L"$$") && (line.size() == 2 ||
+                (line[line.size() - 3] != L'$' && line[line.size() - 3] != L'\\'))) {
+                appendRich(text, trim(line.substr(0, line.size() - 2)), false);
+                while (!text.empty() && white(text.back())) text.pop_back();
+                text = prettifyMarkdownMath(text);
+                mathOpen = false;
+            } else appendRich(text, line, newline);
             continue;
         }
         if (line.empty()) {
@@ -186,6 +533,21 @@ MarkdownDocument parseMarkdownDocument(const std::wstring& body) {
             block.kind = MarkdownBlockKind::CodeBlock;
             after = trim(after);
             block.lang = after.substr(0, after.find_first_of(L" \t"));
+            if (block.lang == L"mermaid") block.kind = MarkdownBlockKind::Mermaid;
+        } else if (shallow && line.starts_with(L"$$") && run(line, L'$') == 2 &&
+            (line.size() == 2 || (line.size() >= 5 && line.ends_with(L"$$") &&
+                line[line.size() - 3] != L'$' && line[line.size() - 3] != L'\\') ||
+                (line.size() >= 3 && line.find(L'$', 2) == line.npos))) {
+            block.kind = MarkdownBlockKind::Math;
+            if (line.size() >= 5 && line.ends_with(L"$$")) {
+                auto formula = trim(line.substr(2, line.size() - 4));
+                doc.truncated |= formula.size() > richSourceLimit;
+                block.text = prettifyMarkdownMath(formula);
+            } else {
+                mathOpen = true;
+                const auto formula = trim(line.substr(2));
+                appendRich(block.text, formula, !formula.empty() && newline);
+            }
         } else if (shallow && marker == L'>') {
             block.kind = MarkdownBlockKind::BlockQuote;
             const auto contents = trim(line.substr(1));
@@ -286,9 +648,23 @@ MarkdownDocument parseMarkdownDocument(const std::wstring& body) {
         paragraphHardBreak = block.kind == MarkdownBlockKind::Paragraph && hardBreak(raw, line);
         paragraphBackslash = raw.ends_with(L'\\');
         tableActive = false;
-        join = true;
+        join = block.kind != MarkdownBlockKind::Math;
         doc.blocks.push_back(std::move(block));
     }
+    if (mathOpen) {
+        auto& block = doc.blocks.back();
+        block.kind = MarkdownBlockKind::Paragraph;
+        block.text.insert(0, L"$$\n"); // Retain unmatched input as prose.
+    }
+    for (auto& block : doc.blocks) {
+        if (block.kind == MarkdownBlockKind::Mermaid) {
+            block.mermaid = std::make_shared<const MermaidDiagram>(parseMermaidDiagram(block.text));
+        } else if (block.kind == MarkdownBlockKind::Table) {
+            for (auto& cell : block.tableHeaders) inlineMath(cell);
+            for (auto& row : block.tableRows) for (auto& cell : row) inlineMath(cell);
+        } else if (block.kind != MarkdownBlockKind::Math && block.kind != MarkdownBlockKind::CodeBlock) inlineMath(block.text);
+    }
+    for (auto& heading : doc.outline) inlineMath(heading.text);
     return doc;
 }
 

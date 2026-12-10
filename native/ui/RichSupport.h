@@ -15,12 +15,16 @@ struct LocalInput {
     explicit operator bool() const noexcept { return pin != nullptr; }
 };
 
+enum class WorkerMode { Primary, Raw, Font, VideoFrame, VideoCopy };
+
 struct WorkerRequest {
     PreviewKind kind;
     std::wstring path;
     FileIdentity identity;
     uint32_t page = 1;
     uint32_t width = 1600, height = 1800;
+    WorkerMode mode = WorkerMode::Primary;
+    uint64_t timestampMs = 0;
 };
 
 struct WorkerPayload {
@@ -47,11 +51,14 @@ public:
     const void* pixels() const noexcept { return pixels_; }
     SharedBitmapHeader frame{};
     worker_protocol::VideoInfo video{};
+    worker_protocol::VideoFrameInfo videoFrame{};
 private:
     void* pixels_ = nullptr;
     FileIdentity identity_{};
     std::wstring path_;
     uint32_t page_ = 0, width_ = 0, height_ = 0;
+    WorkerMode mode_ = WorkerMode::Primary;
+    uint64_t timestampMs_ = 0;
     ULONGLONG deadline_ = 0;
 };
 

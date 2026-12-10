@@ -1,12 +1,14 @@
-#include "PreviewModel.h"
+#include "MarkdownParser.h"
 #include "../worker/WorkerClient.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <objbase.h>
 #include <stdexcept>
 #include <string_view>
@@ -72,6 +74,72 @@ void markdown() {
     const auto wide = parseMarkdownDocument(header + L'\n' + separator);
     require(wide.truncated && wide.blocks.size() == 1 && wide.blocks[0].tableHeaders.size() == 64,
         "Markdown table column cap");
+}
+
+void richMarkdown(const wchar_t* readmePath) {
+    using Kind = MarkdownBlockKind;
+    const auto doc = parseMarkdownDocument(
+        L"# $\\alpha^2$ and $5.00\n"
+        L"$$ \\sum_{i=0} x_i \\leq \\infty $$\n"
+        L"$$\n\\sqrt{x} \\times \\beta \\neq \\pi\nf \\to g \\pm \\int t \\cdot t \\geq 0\n$$\n"
+        L"Text $x_2 \\rightarrow \\frac{1}{2}$, $5 and $10, $ spaced $, "
+        L"\x60$\\beta$\x60, \\$escaped\\$.\n\n"
+        L"\x60\x60\x60mermaid\nflowchart LR\nA[Start] -->|continue| B{Ready?} --> C[Finish]\n\x60\x60\x60\n"
+        L"~~~mermaid\nsequenceDiagram\nparticipant A as Alice\nactor B as Bob\nA->>B: Ping\nB-->>A: Pong\n~~~\n");
+    require(doc.blocks.size() == 6 && doc.blocks[0].text == L"α² and $5.00" &&
+        doc.outline.front().text == doc.blocks[0].text, "inline math and currency in heading/outline");
+    require(doc.blocks[1].kind == Kind::Math && doc.blocks[1].text == L"∑ᵢ₌₀ xᵢ ≤ ∞" &&
+        doc.blocks[2].kind == Kind::Math && doc.blocks[2].text == L"√{x} × β ≠ π\nf → g ± ∫ t · t ≥ 0",
+        "single-line and multiline display math");
+    require(doc.blocks[3].text ==
+        L"Text x₂ → \\frac{1}{2}, $5 and $10, $ spaced $, \x60$\\beta$\x60, \\$escaped\\$.",
+        "inline math, TeX fallback, currency, whitespace, code and escape handling");
+    require(doc.blocks[4].mermaid && doc.blocks[5].mermaid, "fenced Mermaid blocks have a diagram model");
+    const auto& flow = *doc.blocks[4].mermaid;
+    require(doc.blocks[4].kind == Kind::Mermaid && flow.kind == MermaidKind::Flowchart && flow.direction == L"LR" &&
+        flow.nodes.size() == 3 && flow.nodes[1].label == L"Ready?" && flow.edges.size() == 2 &&
+        flow.edges[0].from == 0 && flow.edges[0].to == 1 && flow.edges[0].label == L"continue" && !flow.partial,
+        "Mermaid flowchart nodes and directed links");
+    const auto& seq = *doc.blocks[5].mermaid;
+    require(seq.kind == MermaidKind::Sequence && seq.nodes.size() == 2 && seq.nodes[0].label == L"Alice" &&
+        seq.edges.size() == 2 && seq.edges[1].from == 1 && seq.edges[1].label == L"Pong" &&
+        seq.edges[1].connector == L"-->>" && !seq.partial && doc.blocks[5].text.find(L"participant A") != std::wstring::npos,
+        "Mermaid participants, ordered messages and inert source");
+    require(parseMermaidDiagram(L"stateDiagram-v2\n[*] --> Idle").edges.size() == 1 &&
+        parseMermaidDiagram(L"classDiagram\nA <|-- B").edges.size() == 1 &&
+        parseMermaidDiagram(L"erDiagram\nA ||--o{ B : owns").edges.size() == 1 &&
+        parseMermaidDiagram(L"pie title Sales\n\"A\": 12.5").nodes[0].value == L"12.5" &&
+        parseMermaidDiagram(L"notADiagram\nclick A \"https://example.test\"").partial,
+        "state, class, ER, pie and unsupported diagram fallback");
+    const auto oneLine = parseMermaidDiagram(L"graph TD; A --> B; B -- done --> C");
+    require(!oneLine.partial && oneLine.edges.size() == 2 && oneLine.edges.back().label == L"done",
+        "semicolon-separated Mermaid links and text connector");
+    std::wstring many = L"graph TD\n";
+    for (int i = 0; i < 130; ++i) many += L"N" + std::to_wstring(i) + L"\n";
+    const auto bounded = parseMermaidDiagram(many);
+    require(bounded.partial && bounded.nodes.size() == 128, "Mermaid node cap");
+    require(parseMarkdownDocument(L"$$\nunclosed").blocks[0].kind == Kind::Paragraph, "unclosed math retains prose");
+
+    if (!readmePath) return;
+    std::ifstream file(fs::path(readmePath), std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    require(!bytes.empty() && bytes.size() < 1024 * 1024, "read real README benchmark fixture");
+    const auto count = static_cast<int>(bytes.size());
+    const auto units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), count, nullptr, 0);
+    require(units > 0, "README UTF-8");
+    std::wstring readme(static_cast<size_t>(units), L'\0');
+    require(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), count, readme.data(), units) == units,
+        "decode README benchmark fixture");
+    std::array<double, 31> ms{};
+    for (auto& sample : ms) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto parsed = parseMarkdownDocument(readme);
+        sample = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        require(!parsed.blocks.empty() && !parsed.outline.empty(), "real README produces blocks and outline");
+    }
+    std::sort(ms.begin(), ms.end());
+    std::cout << "README.md Markdown median: " << ms[ms.size() / 2] << " ms (31 parses)\n";
+    require(ms[ms.size() / 2] < 2.0, "median README Markdown parse under 2 ms");
 }
 
 void delimited() {
@@ -259,14 +327,188 @@ void archives(const fs::path& root) {
     require(!unix.truncated && unix.kind == L"tar" && unix.totalBytes == 3 &&
         unix.entries[0].name == L"dir/abc" && unix.entries[0].modifiedUnixMs == 1000, "POSIX ustar");
 }
-std::string pdf() {
+
+std::string sevenArchive(std::string_view packed, std::string_view next) {
+    std::string start;
+    appendLE(start, packed.size(), 8);
+    appendLE(start, next.size(), 8);
+    appendLE(start, crc32(next), 4);
+    std::string file("\x37\x7a\xbc\xaf\x27\x1c\0\x04", 8);
+    appendLE(file, crc32(start), 4);
+    file += start;
+    file += packed;
+    file += next;
+    return file;
+}
+std::string sevenPlain() {
+    // One Copy coder and one solid folder with two substreams (3 + 2 bytes).
+    std::string next{1, 4, 6, 0, 1, 9, 5, 0, 7, 11, 1, 0, 1, 1, 0, 12, 5, 0, 8, 13, 2, 9, 3, 0, 0,
+        5, 4, 14, 1, static_cast<char>(0x90), 15, 1, 0x40};
+    std::string names(1, '\0');
+    for (const std::wstring_view name : {L"Dir", L"Dir/雪.txt", L"B.txt", L"empty.bin"}) {
+        for (const auto c : name) appendLE(names, c, 2);
+        appendLE(names, 0, 2);
+    }
+    next += char{17};
+    next += static_cast<char>(names.size());
+    next += names;
+    next.append({20, 34, 1, 0});
+    for (int i = 0; i < 4; ++i) appendLE(next, 116444736010000000ull, 8);
+    next.append(2, '\0');
+    return sevenArchive("abcde", next);
+}
+std::string sevenEncoded(bool encrypted) {
+    std::string next{23, 6, 0, 1, 9, 8, 0, 7, 11, 1, 0, 1};
+    if (encrypted) next.append({4, 6, static_cast<char>(0xf1), 6, 7});
+    else next.append({0x21, 0x21, 1, 0x18}); // LZMA2 coder ID and properties.
+    next.append({12, 16, 0, 0});
+    return sevenArchive("12345678", next);
+}
+
+constexpr uint32_t isoFixtureSector = 2048;
+void isoPair(std::string& bytes, size_t offset, unsigned value, unsigned length) {
+    for (unsigned i = 0; i < length; ++i) {
+        const auto c = static_cast<char>(value >> (8 * i));
+        bytes[offset + i] = c;
+        bytes[offset + 2 * length - i - 1] = c;
+    }
+}
+size_t isoRecord(std::string& bytes, size_t offset, uint32_t sector, uint32_t size, std::string_view name, bool dir) {
+    const auto length = 33 + name.size() + (name.size() % 2 == 0 ? 1 : 0);
+    bytes[offset] = static_cast<char>(length);
+    isoPair(bytes, offset + 2, sector, 4);
+    isoPair(bytes, offset + 10, size, 4);
+    bytes.replace(offset + 18, 7, "\x46\x01\x01\0\x0f\0\x01", 7); // 1970-01-01 00:15 UTC+15min.
+    bytes[offset + 25] = dir ? 2 : 0;
+    isoPair(bytes, offset + 28, 1, 2);
+    bytes[offset + 32] = static_cast<char>(name.size());
+    bytes.replace(offset + 33, name.size(), name);
+    return offset + length;
+}
+std::string jolietName(std::wstring_view name) {
+    std::string bytes;
+    for (auto c : name) {
+        bytes += static_cast<char>(c >> 8);
+        bytes += static_cast<char>(c & 255);
+    }
+    return bytes;
+}
+std::string isoFixture(bool joliet, bool cycle = false, bool outOfBounds = false, unsigned many = 0) {
+    constexpr auto sector = isoFixtureSector;
+    const auto blocks = many ? 150u : 26u;
+    std::string file(blocks * sector, '\0');
+    const auto descriptor = [&](unsigned index, uint8_t type) {
+        file[index * sector] = static_cast<char>(type);
+        file.replace(index * sector + 1, 6, "CD001\x01", 6);
+    };
+    const auto volume = [&](unsigned index, uint8_t type, uint32_t root) {
+        descriptor(index, type);
+        const auto offset = index * sector;
+        isoPair(file, offset + 80, blocks, 4);
+        isoPair(file, offset + 120, 1, 2);
+        isoPair(file, offset + 124, 1, 2);
+        isoPair(file, offset + 128, sector, 2);
+        if (type == 2) file.replace(offset + 88, 3, "%/E");
+        isoRecord(file, offset + 156, root, many ? (blocks - 20) * sector : sector, std::string_view("\0", 1), true);
+    };
+    volume(16, 1, 20);
+    if (joliet) volume(17, 2, 21);
+    descriptor(joliet ? 18 : 17, 255);
+    const auto special = [&](size_t at, uint32_t self, uint32_t parent) {
+        at = isoRecord(file, at, self, sector, std::string_view("\0", 1), true);
+        return isoRecord(file, at, parent, sector, std::string_view("\1", 1), true);
+    };
+    auto at = special(20 * sector, 20, 20);
+    if (many) {
+        for (unsigned i = 0; i < many; ++i) {
+            const auto name = "F" + std::to_string(i) + ".TXT;1";
+            if (at % sector + 34 + name.size() > sector) at = (at / sector + 1) * sector;
+            at = isoRecord(file, at, 23, 0, name, false);
+        }
+    } else {
+        isoRecord(file, at, outOfBounds ? 999 : 23, 3, "PLAIN.TXT;1", false);
+        file.replace(23 * sector, 3, "abc");
+        if (joliet) {
+            at = special(21 * sector, 21, 21);
+            isoRecord(file, at, 22, sector, jolietName(L"资料"), true);
+            at = special(22 * sector, 22, 21);
+            const auto recordStart = at;
+            at = isoRecord(file, at, 23, 3, jolietName(L"雪.txt;1"), false);
+            file[recordStart + 23] = 1; // 00:15:01 -> Unix +1 s.
+            if (cycle) isoRecord(file, at, 21, sector, jolietName(L"CYCLE"), true);
+        }
+    }
+    return file;
+}
+
+void newArchives(const fs::path& root) {
+    const auto seven = root / L"catalog.7z";
+    const auto iso = root / L"disk.ISO";
+    put(seven, sevenPlain());
+    const ArchiveListing catalog = scanArchiveOverview(seven.native());
+    require(inspectFile(seven.native(), false, false).kind == PreviewKind::Archive &&
+        catalog.kind == L"7z" && catalog.notice == ArchiveNotice::None && !catalog.truncated &&
+        catalog.files == 3 && catalog.folders == 1 && catalog.totalBytes == 5 && catalog.packedBytes == 5 &&
+        catalog.entries.size() == 4 && catalog.entries[0].isDirectory && catalog.entries[1].name == L"Dir/雪.txt" &&
+        catalog.entries[1].size == 3 && catalog.entries[1].modifiedUnixMs == 1000 && catalog.entries[2].size == 2 &&
+        catalog.entries[3].size == 0 && !catalog.entries[3].isDirectory, "7z files, solid sizes, empty streams and UTF-16");
+    const auto limited = scanArchiveOverview(seven.native(), 1);
+    require(limited.listLimited && limited.entries.size() == 1 && limited.files == 3, "7z visible-entry cap");
+    put(seven, sevenEncoded(false));
+    const auto encoded = scanArchiveOverview(seven.native());
+    require(encoded.notice == ArchiveNotice::EncodedHeader && encoded.headerPackedBytes == 8 &&
+        encoded.entries.empty(), "7z encoded header metadata without decompression");
+    put(seven, sevenEncoded(true));
+    require(scanArchiveOverview(seven.native()).notice == ArchiveNotice::EncryptedHeader, "7z AES header notice");
+    auto broken = sevenPlain();
+    broken.back() ^= 1;
+    put(seven, broken);
+    require(scanArchiveOverview(seven.native()).notice == ArchiveNotice::Invalid, "7z CRC guard");
+    put(seven, sevenArchive({}, std::string(8u * 1024 * 1024 + 1, '\0')));
+    require(scanArchiveOverview(seven.native()).notice == ArchiveNotice::Limit, "7z 8 MiB NextHeader cap");
+    put(seven, sevenArchive({}, std::string({1, 5, 2, 17, 99})));
+    require(scanArchiveOverview(seven.native()).notice == ArchiveNotice::Invalid, "7z malformed property length");
+
+    put(iso, isoFixture(false));
+    const auto normal = scanArchiveOverview(iso.native());
+    require(inspectFile(iso.native(), false, false).kind == PreviewKind::Archive && normal.kind == L"iso" &&
+        !normal.joliet && !normal.truncated && normal.entries.size() == 1 && normal.entries[0].name == L"PLAIN.TXT" &&
+        normal.entries[0].size == 3, "ISO primary descriptor, extent and version suffix");
+    put(iso, isoFixture(true));
+    const auto unicode = scanArchiveOverview(iso.native());
+    require(unicode.joliet && !unicode.truncated && unicode.folders == 1 && unicode.files == 1 &&
+        unicode.entries[0].name == L"资料" && unicode.entries[1].name == L"资料/雪.txt" &&
+        unicode.entries[1].modifiedUnixMs == 1000, "Joliet preferred UTF-16BE directory tree and timezone");
+    put(iso, isoFixture(true, true));
+    require(scanArchiveOverview(iso.native()).notice == ArchiveNotice::Invalid, "ISO directory cycle guard");
+    put(iso, isoFixture(false, false, true));
+    require(scanArchiveOverview(iso.native()).notice == ArchiveNotice::Invalid, "ISO extent bounds guard");
+    put(iso, isoFixture(false, false, false, 5001));
+    const auto capped = scanArchiveOverview(iso.native(), 6000);
+    require(capped.truncated && capped.notice == ArchiveNotice::Limit && capped.files == 5000 &&
+        capped.entries.size() == 5000, "ISO traversal stops at 5,000 entries");
+    auto deep = isoFixture(false);
+    constexpr auto sector = isoFixtureSector;
+    deep.resize(40 * sector, '\0');
+    isoPair(deep, 16 * sector + 80, 40, 4);
+    std::fill(deep.begin() + 20 * sector, deep.end(), '\0');
+    for (uint32_t n = 20; n < 38; ++n) isoRecord(deep, n * sector, n + 1, sector, "SUB", true);
+    put(iso, deep);
+    const auto depth = scanArchiveOverview(iso.native());
+    require(depth.truncated && depth.notice == ArchiveNotice::Limit && depth.folders == 16,
+        "ISO traversal never visits entries beyond depth 16");
+}
+
+std::string pdf(std::string_view stream = "0 0 1 rg\n0 0 120 80 re f\n", bool flate = false,
+    bool encrypted = false) {
     std::string file = "%PDF-1.4\n";
-    const std::string_view stream = "0 0 1 rg\n0 0 120 80 re f\n";
     const std::array<std::string, 4> objects{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 80] /Resources << >> /Contents 4 0 R >>",
-        "<< /Length " + std::to_string(stream.size()) + " >>\nstream\n" + std::string(stream) + "endstream"
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 80] /Resources << /Font << "
+        "/F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents [4 0 R] >>",
+        "<< /Length " + std::to_string(stream.size()) + (flate ? " /Filter [/FlateDecode]" : "") +
+            " >>\nstream\n" + std::string(stream) + "\nendstream"
     };
     std::string xref = "xref\n0 5\n0000000000 65535 f \n";
     for (size_t i = 0; i < objects.size(); ++i) {
@@ -275,7 +517,52 @@ std::string pdf() {
         file += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
     }
     const auto end = std::to_string(file.size());
-    return file + xref + "trailer\n<< /Root 1 0 R /Size 5 >>\nstartxref\n" + end + "\n%%EOF\n";
+    return file + xref + "trailer\n<< /Root 1 0 R /Size 5" + (encrypted ? " /Encr#79pt 8 0 R" : "") +
+        " >>\nstartxref\n" + end + "\n%%EOF\n";
+}
+
+std::string zlibStored(std::string_view plain) {
+    require(plain.size() <= UINT16_MAX, "fixture DEFLATE block size");
+    std::string result("\x78\x01\x01", 3);
+    appendLE(result, plain.size(), 2);
+    appendLE(result, plain.size() ^ 0xffff, 2);
+    result += plain;
+    uint32_t a = 1, b = 0;
+    for (auto c : plain) {
+        a = (a + static_cast<uint8_t>(c)) % 65521;
+        b = (b + a) % 65521;
+    }
+    const auto adler = (b << 16) | a;
+    for (const auto shift : {24, 16, 8, 0}) result += static_cast<char>(adler >> shift);
+    return result;
+}
+
+std::span<const uint8_t> pdfBytes(std::string_view text) {
+    return {reinterpret_cast<const uint8_t*>(text.data()), text.size()};
+}
+void pageText(const fs::path& scratch) {
+    const auto commands = R"(BT /F1 12 Tf 10 60 Td (Hello \(PDF\)) Tj 0 -14 Td [(world) -180 <FEFF96EA>] TJ ET)";
+    const auto plain = pdf(commands);
+    const auto text = parsePdfPageText(pdfBytes(plain), 1);
+    require(text.status == PdfTextStatus::Ok && text.pageCount == 1 && text.text == L"Hello (PDF)\nworld 雪",
+        "plain PDF literal escapes, TJ spacing and UTF-16 text");
+    auto zlib = zlibStored(commands);
+    const auto compressed = pdf(zlib, true);
+    require(parsePdfPageText(pdfBytes(compressed), 1).text == text.text, "FlateDecode PDF content");
+    zlib.back() ^= 1;
+    require(parsePdfPageText(pdfBytes(pdf(zlib, true)), 1).status == PdfTextStatus::Invalid, "invalid PDF Adler-32");
+    require(parsePdfPageText(pdfBytes(plain), 2).status == PdfTextStatus::Invalid &&
+        parsePdfPageText(pdfBytes(pdf()), 1).status == PdfTextStatus::NoText &&
+        parsePdfPageText(pdfBytes(pdf(commands, false, true)), 1).status == PdfTextStatus::Unsupported,
+        "PDF page bounds, blank text layer and encrypted fallback");
+    const auto path = scratch / L"text with spaces 雪.pdf";
+    put(path, compressed);
+    const auto worker = WorkerClient::requestPdfPageText(path.native(), 1, 10000);
+    require(worker && worker.frame.pdfTextStatus() == PdfTextStatus::Ok && worker.frame.header().pageIndex == 1 &&
+        worker.frame.header().pageCount == 1 && worker.frame.text() == text.text &&
+        worker.frame.pixels().empty(), "worker PDF UTF-16 mapping and page metadata");
+    require(WorkerClient::requestPdfPageText(path.native(), 0).status == WorkerStatus::InvalidRequest,
+        "invalid worker PDF text page");
 }
 
 std::string video() {
@@ -330,6 +617,10 @@ void worker(const fs::path& scratch) {
         "PDF page bounds enforced by worker");
     require(WorkerClient::renderPdfPage(source.native(), 1, 0, 60).status == WorkerStatus::InvalidRequest,
         "invalid mapping size rejected");
+    const auto thumb = WorkerClient::requestPdfThumbnail(source.native(), 1, 80, 45, 10000);
+    require(thumb && thumb.frame.header().pageIndex == 1 && thumb.frame.header().pageCount == 1 &&
+        thumb.frame.header().width == 67 && thumb.frame.header().height == 45 &&
+        thumb.frame.pixels().size() == 67 * 45 * 4, "bounded PDF thumbnail mapping and page metadata");
     const auto clip = scratch / L"cover test.mp4";
     put(clip, video());
     auto cover = WorkerClient::extractVideoCover(clip.native(), 16, 16, 10000);
@@ -344,17 +635,32 @@ void worker(const fs::path& scratch) {
     require(v.width == 16 && v.height == 8 && info.width == 96 && info.height == 48 && info.durationMs == 1000 &&
         bgra[blue] > 200 && bgra[blue + 2] < 50 && bgra[red + 2] > 200 && bgra[red] < 50 &&
         bgra[red + 3] == 255 && cover.frame.pixels().empty(), "video scaling, orientation, duration and frame ownership");
+    const auto stepped = WorkerClient::requestVideoFrame(clip.native(), 500, 16, 16, 10000);
+    require(static_cast<bool>(stepped), "seek to a timestamp using the restricted video worker");
+    const auto& timing = stepped.frame.videoFrameInfo();
+    const auto next = stepped.frame.pixels();
+    require(timing.timestampMs == 500 && timing.timestamp100ns == 5000000 && timing.video.durationMs == 1000 &&
+        timing.fpsNumerator == 2 && timing.fpsDenominator == 1 && timing.frameStepMs == 500 &&
+        timing.frameStep100ns == 5000000 && next[blue + 1] > 80 && next[blue] < 60 && next[blue + 2] < 60,
+        "frame-stepping timestamp, FPS, sample duration and BGRA are from the second frame");
+    const auto finalFrame = WorkerClient::requestVideoFrame(clip.native(), 900, 16, 16, 10000);
+    require(finalFrame && finalFrame.frame.videoFrameInfo().timestampMs == 500, "seek near EOF returns the last frame");
+    require(WorkerClient::requestVideoFrame(clip.native(), UINT64_MAX, 16, 16).status == WorkerStatus::InvalidRequest,
+        "timestamp overflow rejected before launch");
 }
 } // namespace
 
-int wmain() try {
+int wmain(int argc, wchar_t** argv) try {
     const Scratch temp;
     markdown();
+    richMarkdown(argc > 1 ? argv[1] : nullptr);
     delimited();
     folder(temp.root);
     archives(temp.root);
+    newArchives(temp.root);
     worker(temp.root);
-    std::cout << "Phase2Tests: 5/5 suites passed (Markdown, CSV/TSV, folder, archives, PDF/video worker).\n";
+    pageText(temp.root);
+    std::cout << "Phase2Tests: 8/8 suites passed (Markdown, math/Mermaid, CSV/TSV, folder, archives, ISO/7z, PDF/video worker, PDF text).\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "Phase2Tests: " << e.what() << '\n';

@@ -11,11 +11,13 @@
 #include <array>
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
+namespace fp { struct ThemePalette; }
 namespace fp::ui {
 using Microsoft::WRL::ComPtr;
 
-enum class UiFont { Title, Meta, Normal, Heading, Icon };
+enum class UiFont { Title, Meta, Normal, Heading, Icon, LegacyIcon };
 
 class D2DContext {
 public:
@@ -43,6 +45,11 @@ public:
     void fill(D2D1_RECT_F rect, D2D1_COLOR_F color) const noexcept;
     void rounded(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F* fill,
                  const D2D1_COLOR_F* edge = nullptr) const noexcept;
+    // Shadow strength is independent of the surface's opacity (zero means no shadow).
+    void floatingPill(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F& fill,
+                      const D2D1_COLOR_F& edge, float shadow) const noexcept;
+    void thinScrollbar(D2D1_RECT_F track, D2D1_RECT_F thumb, const ThemePalette& palette,
+                       bool hot) const noexcept;
     void gradient(float width, float height, D2D1_COLOR_F top, D2D1_COLOR_F bottom,
                   D2D1_COLOR_F edge) const noexcept;
     HFONT font(UiFont kind) noexcept;
@@ -52,24 +59,46 @@ public:
     static void setWindowAppearance(HWND window, bool dark, bool fullscreen) noexcept;
     static void trimWorkingSet() noexcept;
 
+    // Composites everything drawn within bounds (including GDI text) as a group.
+    // Bounds must enclose all drawing being faded; the scope must end before present/resize/reset.
+    class ScopedAlpha {
+    public:
+        ScopedAlpha(D2DContext& gfx, D2D1_RECT_F bounds, float alpha) noexcept;
+        ~ScopedAlpha();
+        ScopedAlpha(const ScopedAlpha&) = delete;
+        ScopedAlpha& operator=(const ScopedAlpha&) = delete;
+    private:
+        D2DContext& gfx_;
+        RECT rect_{};
+        size_t offset_ = 0;
+        unsigned alpha_ = 255;
+        bool captured_ = false;
+    };
+
 private:
     void clearFonts() noexcept;
+    RECT rasterBounds(D2D1_RECT_F bounds, bool& complexClip) const noexcept;
     HWND window_ = nullptr;
     HDC memoryDC_ = nullptr;
     HBITMAP dib_ = nullptr;
     HGDIOBJ originalBitmap_ = nullptr;
     uint32_t* bits_ = nullptr;
-    std::array<HFONT, 5> fonts_{};
+    std::array<HFONT, 6> fonts_{};
+    std::array<bool, 6> fontResolved_{};
     HFONT body_ = nullptr;
     float bodySize_ = 0;
     bool bodyCode_ = false;
     UINT width_ = 0, height_ = 0, dpi_ = 96;
+    std::vector<uint32_t> alphaPixels_;
+    size_t alphaUsed_ = 0;
 };
 
 COLORREF rgb(D2D1_COLOR_F color) noexcept;
 uint32_t bgra(D2D1_COLOR_F color) noexcept;
 void drawLabel(D2DContext& gfx, UiFont font, std::wstring_view text,
                D2D1_RECT_F bounds, D2D1_COLOR_F color, bool centered = false);
+void drawIconLabel(D2DContext& gfx, std::wstring_view glyph, std::wstring_view fallback,
+                   D2D1_RECT_F bounds, D2D1_COLOR_F color);
 bool contains(D2D1_RECT_F rect, D2D1_POINT_2F point) noexcept;
 
 class DcClip {

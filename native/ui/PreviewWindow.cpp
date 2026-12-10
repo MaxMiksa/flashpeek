@@ -4,6 +4,7 @@
 #include <cmath>
 #include <climits>
 #include <commctrl.h>
+#include <cstring>
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -17,10 +18,31 @@
 namespace fp::ui {
 namespace {
 constexpr UINT_PTR saveTimer = 1, scrollTimer = 2, tipTimer = 3, zoomTimer = 4,
-    cacheIdleTimer = 5, richTimer = 6, mediaTimer = 7, mediaReleaseTimer = 8, animTimer = 9, sourceTimer = 10;
+    cacheIdleTimer = 5, richTimer = 6, mediaTimer = 7, mediaReleaseTimer = 8, animTimer = 9, sourceTimer = 10,
+    watchStartTimer = 11, toastTimer = 12, headerTimer = 13, pdfAuxTimer = 14;
+constexpr UINT sourceChangeMessage = WM_APP + 21;
 
 bool down(int key) noexcept { return GetKeyState(key) < 0; }
 bool repeated(LPARAM detail) noexcept { return (static_cast<ULONG_PTR>(detail) & (1u << 30)) != 0; }
+
+bool copyUnicodeText(HWND owner, std::wstring_view text) noexcept {
+    if (text.empty()) return false;
+    const auto memory = GlobalAlloc(GMEM_MOVEABLE, (text.size() + 1) * sizeof(wchar_t));
+    if (!memory) return false;
+    auto* data = static_cast<wchar_t*>(GlobalLock(memory));
+    bool copied = false;
+    if (data) {
+        std::memcpy(data, text.data(), text.size() * sizeof(wchar_t));
+        data[text.size()] = L'\0';
+        GlobalUnlock(memory);
+        if (OpenClipboard(owner)) {
+            copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory);
+            CloseClipboard();
+        }
+    }
+    if (!copied) GlobalFree(memory);
+    return copied;
+}
 
 bool pathEqual(const std::wstring& a, const std::wstring& b) noexcept {
     return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
@@ -49,6 +71,21 @@ void imageFailure(PreviewDocument& doc) {
 
 bool listedExtension(std::wstring_view extension, std::initializer_list<std::wstring_view> list) noexcept {
     return std::find(list.begin(), list.end(), extension) != list.end();
+}
+
+template<class Kind>
+WorkerMode workerRasterMode(Kind kind, const PreviewDocument& doc) noexcept {
+    if (!doc.openable || !doc.identity.valid) return WorkerMode::Primary;
+    if constexpr (requires { Kind::Raw; })
+        if (kind == Kind::Raw) return WorkerMode::Raw;
+    if constexpr (requires { Kind::Font; })
+        if (kind == Kind::Font) return WorkerMode::Font;
+    // Compatibility with Inspectors that still report these formats as unsupported.
+    if (kind != Kind::Status || doc.noticeCode != L"unsupported") return WorkerMode::Primary;
+    if (listedExtension(doc.extension, {L"ttf", L"otf"})) return WorkerMode::Font;
+    if (listedExtension(doc.extension, {L"dng", L"cr2", L"cr3", L"nef", L"nrw", L"arw", L"srf",
+            L"sr2", L"rw2", L"raf", L"orf", L"pef", L"srw"})) return WorkerMode::Raw;
+    return WorkerMode::Primary;
 }
 
 struct TextKindScope {
@@ -229,6 +266,7 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
         return OpenResult::Failed;
     const bool trySvg = !hosted && !fromClipboard && next.extension == L"svg" && next.identity.valid &&
         next.kind == PreviewKind::Text && next.identity.size <= 2u * 1024u * 1024u;
+    const auto nextRaster = hosted ? WorkerMode::Primary : workerRasterMode(next.kind, next);
     if (trySvg) {
         next.readOnly = true;
         next.editable = next.manualSave = false;
@@ -277,6 +315,7 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
         const bool restoreTable = reload && usesTable(), restoreImage = reload && doc_.kind == PreviewKind::Image;
         const bool restoreMarkdownSource = reload && markdownSource_;
         const bool restoreSvgSource = reload && svgSource_;
+        const auto priorWorkerView = workerView_;
         if (restoreText) textPosition = text_.position();
         if (restoreMarkdown) markdownPosition = markdown_.position();
         if (restoreTable) tablePosition = table_.position();
@@ -288,6 +327,8 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
             staged_ = std::move(input);
         }
         doc_ = std::move(next);
+        rasterMode_ = nextRaster;
+        if (reload && rasterMode_ != WorkerMode::Primary) workerView_ = priorWorkerView;
         if (doc_.readOnlyReason == L"directory-link" && doc_.identity.valid)
             linkedSourcePath_ = LocalInput::open(doc_.sourcePath, doc_.identity).path;
         ++contentVersion_;
@@ -300,8 +341,14 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
         KillTimer(window_, cacheIdleTimer);
         if (doc_.kind != PreviewKind::Pdf) pdf_.reset();
         if (doc_.kind != PreviewKind::Video) media_.reset();
+        if (doc_.kind != PreviewKind::Markdown) markdown_.reset();
         loadPhase3(host);
-        if (doc_.kind == PreviewKind::Image || trySvg) {
+        if (rasterMode_ != WorkerMode::Primary) {
+            doc_.readOnly = true;
+            doc_.editable = false;
+            pendingOpenSince_ = start;
+            startRich();
+        } else if (doc_.kind == PreviewKind::Image || trySvg) {
             image_.setTarget(PreviewLayout::imageTarget(anchor, dpi_, style_, exStyle_));
             if (host || fromClipboard || !image_.reuse(doc_)) {
                 image_.reset();
@@ -326,7 +373,9 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
         svgSource_ = restoreSvgSource && doc_.kind == PreviewKind::Image && trySvg;
         if (usesText()) {
             text_.load(doc_);
-        } else if (doc_.kind == PreviewKind::Markdown) markdown_.load(doc_);
+        } else if (doc_.kind == PreviewKind::Markdown) {
+            if (!markdown_.reuse(doc_)) markdown_.load(doc_);
+        }
         else if (!host && (doc_.kind == PreviewKind::Table || doc_.kind == PreviewKind::Folder ||
             doc_.kind == PreviewKind::Archive)) table_.load(doc_);
         else if (doc_.kind == PreviewKind::Pdf || usesMedia()) {
@@ -356,7 +405,10 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
         bool deferredPlacement = false;
         const auto place = [&]() {
             if (fullscreen_ || preserveBounds) return true;
-            const auto rect = PreviewLayout::openingBounds(anchor, doc_, dpi_, style_, exStyle_);
+            PreviewDocument visual;
+            visual.kind = PreviewKind::Image;
+            const auto& sizing = rasterMode_ == WorkerMode::Primary ? doc_ : visual;
+            const auto rect = PreviewLayout::openingBounds(anchor, sizing, dpi_, style_, exStyle_);
             RECT current{};
             if (GetWindowRect(window_, &current) && EqualRect(&rect, &current)) return true;
             // On the same monitor the existing frame insets still apply.
@@ -411,6 +463,10 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
             const float scale = 96.0f / static_cast<float>(dpi_);
             pointer_ = {static_cast<float>(point.x) * scale, static_cast<float>(point.y) * scale};
             pointerInside_ = PtInRect(&client, point) != FALSE;
+        }
+        if (first) {
+            headerAlpha_ = 1.0f;
+            headerGraceUntil_ = GetTickCount64() + 750;
         }
         arrange();
         measured.layoutUs += elapsedUs(layout, qpcNow());
@@ -476,7 +532,9 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
         if (!reload) activate(anchor);
         else if (GetForegroundWindow() == window_ && !GetFocus()) SetFocus(window_);
         if (const auto delay = image_.animationDelay()) SetTimer(window_, animTimer, delay, nullptr);
-        if (hostPath_.empty() && doc_.identity.valid && !doc_.sourcePath.empty()) SetTimer(window_, sourceTimer, 1200, nullptr);
+        if (hostPath_.empty() && doc_.identity.valid && !doc_.sourcePath.empty() &&
+            !SetTimer(window_, watchStartTimer, 55, nullptr))
+            SetTimer(window_, sourceTimer, 1200, nullptr);
         const auto done = qpcNow();
         focusUs_ = elapsedUs(focusStart, done);
         measured.totalReadyUs = elapsedUs(start, done);
@@ -503,9 +561,23 @@ void PreviewWindow::closeDoc(PreviewKind keep, HostMarker terminal) {
         KillTimer(window_, mediaTimer);
         KillTimer(window_, animTimer);
         KillTimer(window_, sourceTimer);
+        KillTimer(window_, watchStartTimer);
+        KillTimer(window_, toastTimer);
+        KillTimer(window_, headerTimer);
+        KillTimer(window_, pdfAuxTimer);
         if (GetCapture() == window_) ReleaseCapture();
     }
     drag_ = Drag::None;
+    headerAlpha_ = 0.0f;
+    headerFrame_ = headerGraceUntil_ = 0;
+    headerWanted_ = false;
+    pdfAuxActive_ = false;
+    pdfCopyPage_ = 0;
+    sourceWatcher_.stop();
+    workerRaster_.reset();
+    workerView_.reset();
+    workerRasterFailed_ = false;
+    rasterMode_ = WorkerMode::Primary;
     text_.reset();
     if (keep == PreviewKind::Image && image_.cacheable()) image_.idle();
     else image_.reset();
@@ -528,7 +600,8 @@ void PreviewWindow::closeDoc(PreviewKind keep, HostMarker terminal) {
     std::wstring().swap(graphLabel_);
     std::wstring().swap(linkedSourcePath_);
     table_.reset();
-    markdown_.reset();
+    if (keep == PreviewKind::Markdown && markdown_.cacheable()) markdown_.idle();
+    else markdown_.reset();
     markdownSource_ = markdownStale_ = svgSource_ = false;
     keepDraft_ = confirmReload_ = false;
     sourceNotice_ = SourceNotice::None;
@@ -541,6 +614,7 @@ void PreviewWindow::closeDoc(PreviewKind keep, HostMarker terminal) {
     selection_ = {};
     std::wstring().swap(sizeLabel_);
     std::wstring().swap(zoomLabel_);
+    std::wstring().swap(toast_);
     buttons_.clear();
     hover_ = pressed_ = focus_ = Action::None;
     pendingSurrogate_ = 0;
@@ -572,11 +646,13 @@ bool PreviewWindow::hideWindow(bool restoreFocus, HostMarker terminal) {
         (doc_.kind != PreviewKind::Image || image_.cacheable()) ? doc_.kind : PreviewKind::None;
     closeDoc(keep, terminal);
     std::vector<FolderLevel>().swap(folderTrail_);
-    if (keep == PreviewKind::Image || keep == PreviewKind::Pdf || keep == PreviewKind::Video) {
+    if (keep == PreviewKind::Image || keep == PreviewKind::Pdf || keep == PreviewKind::Video ||
+        (keep == PreviewKind::Markdown && markdown_.cacheable())) {
         if (!SetTimer(window_, cacheIdleTimer, 5000, nullptr)) {
             image_.reset();
             pdf_.reset();
             media_.reset();
+            markdown_.reset();
         }
     }
     if (fullscreen_) {
@@ -616,6 +692,7 @@ bool PreviewWindow::usesMedia() const noexcept {
     return doc_.kind == PreviewKind::Video || doc_.kind == PreviewKind::Audio;
 }
 RasterView* PreviewWindow::raster() noexcept {
+    if (rasterMode_ != WorkerMode::Primary) return &workerView_;
     if (doc_.kind == PreviewKind::Pdf) return &pdf_.view();
     if (doc_.kind == PreviewKind::Video && !media_.playingSurface()) return &media_.view();
     return nullptr;
@@ -623,8 +700,18 @@ RasterView* PreviewWindow::raster() noexcept {
 
 void PreviewWindow::startRich(uint32_t page) {
     WorkerRequest request{doc_.kind, doc_.sourcePath, doc_.identity, page};
+    request.mode = rasterMode_;
+    if (rasterMode_ == WorkerMode::Raw) { request.width = 1440; request.height = 1080; }
+    if (rasterMode_ == WorkerMode::Font) { request.width = 960; request.height = 640; }
     if (doc_.kind == PreviewKind::Video) { request.width = 1280; request.height = 720; }
-    if (doc_.kind == PreviewKind::Pdf) pdf_.requested(page);
+    if (doc_.kind == PreviewKind::Pdf) {
+        pdfCopyPage_ = 0;
+        pdf_.requested(page);
+    }
+    queueRich(std::move(request));
+}
+
+void PreviewWindow::queueRich(WorkerRequest request) {
     richRequest_ = request;
     richQueue_.request(std::move(request));
     SetTimer(window_, richTimer, 15, nullptr);
@@ -640,8 +727,21 @@ void PreviewWindow::pollRich() {
         payload->kind = doc_.kind;
     }
     const auto decoded = qpcNow();
-    if (doc_.kind == PreviewKind::Pdf) pdf_.accept(*payload, doc_, *richRequest_);
-    else if (usesMedia()) media_.accept(*payload, doc_, *richRequest_);
+    if (rasterMode_ != WorkerMode::Primary)
+        workerRasterFailed_ = !payload->result || !workerRaster_.store(payload->result.frame, *richRequest_);
+    else if (doc_.kind == PreviewKind::Pdf) pdf_.accept(*payload, doc_, *richRequest_);
+    else if (usesMedia()) {
+        if (richRequest_->mode == WorkerMode::VideoFrame) {
+            if (!media_.acceptStep(richRequest_->timestampMs, std::move(payload->result.frame)))
+                showToast(doc_.zh ? L"无法定位此帧" : L"Could not load this frame");
+        } else if (richRequest_->mode == WorkerMode::VideoCopy) {
+            if (clipboardSequence_ == GetClipboardSequenceNumber()) {
+                const bool copied = payload->result && media_.copyFrame(window_, payload->result.frame);
+                showToast(copied ? (doc_.zh ? L"已复制当前帧" : L"Frame copied") :
+                    (doc_.zh ? L"无法复制当前帧" : L"Could not copy this frame"));
+            }
+        } else media_.accept(*payload, doc_, *richRequest_);
+    }
     richRequest_.reset();
     const auto arranged = qpcNow();
     if (pendingOpenSince_) {
@@ -691,6 +791,81 @@ void PreviewWindow::turnPdf(int direction) {
     redraw();
 }
 
+void PreviewWindow::wakePdfAux() {
+    if (!pdfAuxActive_ && doc_.kind == PreviewKind::Pdf && pdf_.hasPendingWork())
+        pdfAuxActive_ = SetTimer(window_, pdfAuxTimer, 25, nullptr) != 0;
+}
+
+void PreviewWindow::tickPdfAux() {
+    if (opened_ && !opening_ && doc_.kind == PreviewKind::Pdf) {
+        if (pdf_.poll()) redraw();
+        if (pdfCopyPage_ && clipboardSequence_ != GetClipboardSequenceNumber()) pdfCopyPage_ = 0;
+        if (pdfCopyPage_ && pdfCopyPage_ == pdf_.page()) {
+            if (const auto text = pdf_.copyCurrentPageData(); !text.empty()) {
+                pdfCopyPage_ = 0;
+                if (copyUnicodeText(window_, text)) showToast(doc_.zh ? L"已复制页面文字" : L"Page text copied");
+                else showToast(doc_.zh ? L"无法复制" : L"Could not copy");
+            } else if (!pdf_.textPending()) {
+                pdfCopyPage_ = 0;
+                showToast(doc_.zh ? L"此页没有可复制的文字" : L"No copyable text on this page");
+            }
+        }
+        if (pdf_.hasPendingWork()) return;
+    }
+    KillTimer(window_, pdfAuxTimer);
+    pdfAuxActive_ = false;
+}
+
+void PreviewWindow::copyPdfPage() {
+    const auto selection = pdf_.copyText();
+    const auto text = pdf_.searchOpen() && !selection.empty() ? selection : pdf_.copyCurrentPageData();
+    if (!text.empty()) {
+        if (copyUnicodeText(window_, text)) showToast(doc_.zh ? L"已复制页面文字" : L"Page text copied");
+        else showToast(doc_.zh ? L"无法复制" : L"Could not copy");
+        return;
+    }
+    pdfCopyPage_ = pdf_.page();
+    clipboardSequence_ = GetClipboardSequenceNumber();
+    const bool expected = pdf_.requestText();
+    wakePdfAux();
+    if (!expected || !pdfAuxActive_) {
+        pdfCopyPage_ = 0;
+        showToast(doc_.zh ? L"此页没有可复制的文字" : L"No copyable text on this page");
+    }
+}
+
+void PreviewWindow::queueVideoFrame(WorkerMode mode, uint64_t timestamp) {
+    WorkerRequest request{doc_.kind, doc_.sourcePath, doc_.identity, 1, 1280, 720};
+    request.mode = mode;
+    request.timestampMs = timestamp;
+    queueRich(std::move(request));
+}
+
+void PreviewWindow::stepMedia(int direction) {
+    if (doc_.kind != PreviewKind::Video || pendingOpenSince_) return;
+    if (const auto time = media_.stepTimestamp(direction)) queueVideoFrame(WorkerMode::VideoFrame, *time);
+    redraw();
+}
+
+void PreviewWindow::copyMedia() {
+    if (doc_.kind != PreviewKind::Video || pendingOpenSince_) return;
+    if (media_.copyFrame(window_)) showToast(doc_.zh ? L"已复制当前帧" : L"Frame copied");
+    else if (const auto time = media_.copyTimestamp()) {
+        // Don't replace an outstanding step: its frame can be copied once visible.
+        if (richRequest_ && richRequest_->mode == WorkerMode::VideoFrame) return;
+        clipboardSequence_ = GetClipboardSequenceNumber();
+        queueVideoFrame(WorkerMode::VideoCopy, *time);
+    } else showToast(doc_.zh ? L"无法复制当前帧" : L"Could not copy this frame");
+}
+
+void PreviewWindow::cancelVideoFrame() noexcept {
+    if (richRequest_ && richRequest_->mode == WorkerMode::VideoFrame) {
+        richQueue_.cancel();
+        richRequest_.reset();
+        KillTimer(window_, richTimer);
+    }
+}
+
 void PreviewWindow::toggleMarkdown() {
     if (doc_.kind != PreviewKind::Markdown) return;
     if (markdownSource_) {
@@ -737,6 +912,19 @@ void PreviewWindow::checkSource() {
         // previews to restart a decoder that may have paused on missing input.
         onExternalSourceChange(true);
     }
+}
+
+void PreviewWindow::startSourceWatch() {
+    if (!opened_ || opening_ || !hostPath_.empty() || !doc_.identity.valid) return;
+    const auto hwnd = window_;
+    const auto version = static_cast<WPARAM>(contentVersion_);
+    bool watching = false;
+    try {
+        watching = sourceWatcher_.start(doc_.sourcePath, doc_.identity, [hwnd, version](bool available) {
+            PostMessageW(hwnd, sourceChangeMessage, version, static_cast<LPARAM>(available));
+        });
+    } catch (...) {}
+    if (!watching) SetTimer(window_, sourceTimer, 1200, nullptr);
 }
 
 void PreviewWindow::onExternalSourceChange(bool available) {
@@ -897,9 +1085,10 @@ void PreviewWindow::syncTheme() {
     redraw();
 }
 
-void PreviewWindow::showSearch() {
+void PreviewWindow::showSearch(bool pageJump) {
+    if (searchBox_ && pageJump_ != pageJump) closeSearch(false);
     if (!searchBox_) {
-        const HWND edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
+        const HWND edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | (pageJump ? ES_NUMBER : 0),
                                           0, 0, 0, 0, window_, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!edit) return;
         if (!SetWindowSubclass(edit, searchProcedure, 1, reinterpret_cast<DWORD_PTR>(this))) {
@@ -907,10 +1096,13 @@ void PreviewWindow::showSearch() {
             return;
         }
         searchBox_ = edit;
-        SendMessageW(edit, EM_LIMITTEXT, 256, 0);
+        pageJump_ = pageJump;
+        if (doc_.kind == PreviewKind::Pdf && !pageJump) pdf_.setSearchOpen(true);
+        SendMessageW(edit, EM_LIMITTEXT, pageJump ? 10 : 256, 0);
         SendMessageW(edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
         SendMessageW(edit, EM_SETCUEBANNER, TRUE,
-                     reinterpret_cast<LPARAM>(doc_.zh ? L"在当前页查找" : L"Find on this page"));
+            reinterpret_cast<LPARAM>(pageJump ? (doc_.zh ? L"输入页码" : L"Page number") :
+                (doc_.zh ? L"在当前页查找" : L"Find on this page")));
         arrange();
         ShowWindow(edit, SW_SHOWNOACTIVATE);
     }
@@ -925,20 +1117,30 @@ void PreviewWindow::closeSearch(bool restoreFocus) noexcept {
     const auto edit = std::exchange(searchBox_, nullptr);
     if (restoreFocus && GetFocus() == edit) SetFocus(window_);
     DestroyWindow(edit);
+    if (doc_.kind == PreviewKind::Pdf && !pageJump_) pdf_.setSearchOpen(false);
+    pageJump_ = false;
     text_.clearSearch();
     redraw();
 }
 
 void PreviewWindow::arrangeSearch(float width) {
-    constexpr float top = TopOverlay::height + 5.0f;
-    const float right = width - 10;
-    const float left = std::max(10.0f, right - 302);
+    float top = TopOverlay::height + 5.0f;
+    float right = width - 10;
+    float left = std::max(10.0f, right - 302);
+    if (pageJump_) {
+        if (const auto* jump = buttons_.find(Action::PdfJump)) {
+            const float center = (jump->bounds.left + jump->bounds.right) * .5f;
+            left = center - 66;
+            right = center + 66;
+            top = jump->bounds.top - 40;
+        }
+    }
     searchBounds_ = {left, top, right, top + 31};
     searchCountBounds_ = {right - 82, top + 1, right - 4, top + 30};
     const auto font = gfx_.font(UiFont::Normal);
     if (reinterpret_cast<HFONT>(SendMessageW(searchBox_, WM_GETFONT, 0, 0)) != font)
         SendMessageW(searchBox_, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-    const auto desired = gfx_.pixels({left + 9, top + 7, right - 85, top + 26});
+    const auto desired = gfx_.pixels({left + 9, top + 7, right - (pageJump_ ? 9.0f : 85.0f), top + 26});
     RECT now{};
     GetWindowRect(searchBox_, &now);
     MapWindowPoints(HWND_DESKTOP, window_, reinterpret_cast<POINT*>(&now), 2);
@@ -947,15 +1149,38 @@ void PreviewWindow::arrangeSearch(float width) {
                      desired.bottom - desired.top, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+void PreviewWindow::submitPageJump() {
+    wchar_t digits[11]{};
+    const int count = GetWindowTextW(searchBox_, digits, ARRAYSIZE(digits));
+    const auto number = pdf_.jumpPage({digits, static_cast<size_t>(count)});
+    if (!number) {
+        MessageBeep(MB_ICONWARNING);
+        SendMessageW(searchBox_, EM_SETSEL, 0, -1);
+        return;
+    }
+    closeSearch();
+    if (number != pdf_.page()) startRich(number);
+}
+
+void PreviewWindow::showToast(std::wstring_view text) {
+    toast_ = text;
+    if (!SetTimer(window_, toastTimer, 1600, nullptr)) toast_.clear();
+    redraw();
+}
+
 void PreviewWindow::updateSearch() {
+    if (pageJump_) return;
     wchar_t term[257]{};
     const int count = GetWindowTextW(searchBox_, term, ARRAYSIZE(term));
-    text_.search(doc_, std::wstring_view(term, static_cast<size_t>(count)));
+    const std::wstring_view query(term, static_cast<size_t>(count));
+    if (doc_.kind == PreviewKind::Pdf) { pdf_.search(query); wakePdfAux(); }
+    else text_.search(doc_, query);
     redraw();
 }
 
 void PreviewWindow::stepSearch(int direction) {
-    text_.stepSearch(direction);
+    if (doc_.kind == PreviewKind::Pdf) pdf_.stepSearch(direction);
+    else text_.stepSearch(direction);
     redraw();
 }
 
@@ -964,7 +1189,7 @@ LRESULT CALLBACK PreviewWindow::searchProcedure(HWND window, UINT msg, WPARAM wp
     auto& self = *reinterpret_cast<PreviewWindow*>(data);
     if (msg == WM_KEYDOWN) {
         if ((!down(VK_CONTROL) && (wp == VK_ESCAPE || wp == VK_RETURN || wp == VK_F3)) ||
-            (down(VK_CONTROL) && (wp == 'F' || wp == 'S'))) {
+            (down(VK_CONTROL) && (wp == 'F' || wp == 'S' || (wp == 'T' && down(VK_SHIFT))))) {
             if (self.key(wp, lp, false)) return 0;
         }
     } else if (msg == WM_CHAR && (wp == VK_RETURN || wp == VK_ESCAPE || wp == 6 || wp == 19)) {
@@ -994,14 +1219,31 @@ void PreviewWindow::arrange() {
     const auto size = gfx_.size();
     viewport_ = {0, 0, size.width, size.height};
     buttons_.clear();
-    overlayShown_ = overlay_.visible(size.height, pointer_, pointerInside_, overlay_.isAction(focus_));
+    const auto now = GetTickCount64();
+    const bool grace = now < headerGraceUntil_;
+    const bool wanted = grace || overlay_.visible(size.height, pointer_, pointerInside_, overlay_.isAction(focus_));
+    const float destination = wanted ? 1.0f : 0.0f;
+    if (reducedMotion_ || overlay_.isAction(focus_)) headerAlpha_ = destination;
+    else if (headerWanted_ == wanted && headerFrame_) {
+        const float delta = static_cast<float>(std::min<ULONGLONG>(now - headerFrame_, 120)) / 120.0f;
+        headerAlpha_ = wanted ? std::min(destination, headerAlpha_ + delta) :
+            std::max(destination, headerAlpha_ - delta);
+    }
+    headerWanted_ = wanted;
+    headerFrame_ = now;
+    if (headerAlpha_ != destination) SetTimer(window_, headerTimer, 15, nullptr);
+    else if (grace) SetTimer(window_, headerTimer, static_cast<UINT>(headerGraceUntil_ - now), nullptr);
+    else KillTimer(window_, headerTimer);
+    overlayShown_ = wanted || headerAlpha_ > 0.0f;
     if (overlayShown_) overlay_.arrange(buttons_, size.width, doc_, fullscreen_, markdownSource_,
-        usesMarkdown() && markdown_.hasOutline(), markdown_.outline(), svgSource_);
+        usesMarkdown() && markdown_.hasOutline(), markdown_.outline(), svgSource_, windowPinned_, pdf_.thumbs());
     arrangeSourceNotice();
     auto body = viewport_;
     if (sourceNotice_ != SourceNotice::None) body.bottom = sourceNoticeBounds_.top;
     imageBounds_ = body;
-    if (usesText()) {
+    if (rasterMode_ != WorkerMode::Primary) {
+        // Raster-only content has no layout or controls to allocate.
+    } else if (usesText()) {
         auto content = body;
         if (searchBox_) {
             arrangeSearch(size.width);
@@ -1017,7 +1259,12 @@ void PreviewWindow::arrange() {
     }
     else if (usesMarkdown()) markdown_.arrange(gfx_, body);
     else if (usesTable()) table_.arrange(body);
-    else if (doc_.kind == PreviewKind::Pdf) pdf_.arrange(buttons_, doc_, body);
+    else if (doc_.kind == PreviewKind::Pdf) {
+        pdf_.arrange(buttons_, doc_, body);
+        if (searchBox_) arrangeSearch(size.width);
+        wakePdfAux();
+    }
+    else if (doc_.kind == PreviewKind::Image) image_.arrange(buttons_, doc_, body, gfx_.pixelDip(), svgSource_);
     else if (usesMedia()) media_.arrange(gfx_, buttons_, doc_, body);
     else if (doc_.kind != PreviewKind::Image) status_.arrange(buttons_, body, doc_);
     if (focus_ != Action::None) {
@@ -1036,7 +1283,23 @@ void PreviewWindow::arrange() {
 bool PreviewWindow::renderFrame() {
     if (!gfx_.ready()) return false;
     if (doc_.kind != PreviewKind::Image || svgSource_) gfx_.clear(palette_.background);
-    if (usesText()) {
+    if (rasterMode_ != WorkerMode::Primary) {
+        gfx_.fill(imageBounds_, palette_.mediaMatte);
+        if (const auto* pixels = workerRaster_.pixels()) {
+            const auto& frame = workerRaster_.frame;
+            workerView_.draw(gfx_, pixels, frame.width, frame.height, imageBounds_);
+            if (rasterMode_ == WorkerMode::Font && (frame.reserved & worker_protocol::fontHasCjk)) {
+                const D2D1_RECT_F badge{14, TopOverlay::height + 12, 70, TopOverlay::height + 38};
+                gfx_.rounded(badge, 13, &palette_.selected, &palette_.border);
+                drawLabel(gfx_, UiFont::Meta, L"CJK", badge, palette_.link, true);
+            }
+        } else {
+            const auto* label = workerRasterFailed_
+                ? (doc_.zh ? L"无法解码此预览" : L"Could not decode this preview")
+                : (doc_.zh ? L"正在准备预览…" : L"Preparing preview…");
+            drawLabel(gfx_, UiFont::Heading, label, imageBounds_, palette_.foreground, true);
+        }
+    } else if (usesText()) {
         text_.draw(gfx_, palette_, doc_, GetFocus() == window_ && focus_ == Action::None);
         if (!graphLabel_.empty()) {
             gfx_.fill(graphBounds_, palette_.codePanel);
@@ -1049,7 +1312,7 @@ bool PreviewWindow::renderFrame() {
     else if (doc_.kind == PreviewKind::Image)
         image_.draw(gfx_, palette_, imageBounds_);
     else if (usesMarkdown())
-        markdown_.draw(gfx_, palette_, doc_);
+        markdown_.draw(gfx_, palette_, doc_, pointer_);
     else if (usesTable())
         table_.draw(gfx_, palette_, doc_);
     else if (doc_.kind == PreviewKind::Pdf)
@@ -1058,8 +1321,8 @@ bool PreviewWindow::renderFrame() {
         media_.draw(gfx_, palette_, doc_);
     else
         status_.draw(gfx_, palette_, doc_, sizeLabel_);
-    if (overlayShown_)
-        overlay_.draw(gfx_, palette_, viewport_.right, doc_, sizeLabel_);
+    if (overlayShown_ && headerAlpha_ > 0)
+        overlay_.draw(gfx_, palette_, viewport_.right, doc_, sizeLabel_, headerAlpha_);
     if (sourceNotice_ != SourceNotice::None) {
         gfx_.fill(sourceNoticeBounds_, palette_.warningSurface);
         const auto& r = sourceNoticeBounds_;
@@ -1072,19 +1335,20 @@ bool PreviewWindow::renderFrame() {
         drawLabel(gfx_, UiFont::Title, label, sourceNoticeLabel_, palette_.warningFg);
     }
     const bool keyFocused = GetFocus() == window_;
-    buttons_.draw(gfx_, palette_, hover_, pressed_, keyFocused ? focus_ : Action::None);
+    buttons_.draw(gfx_, palette_, hover_, pressed_, keyFocused ? focus_ : Action::None, headerAlpha_);
     if (overlayShown_) {
         const Action hint = keyFocused && overlay_.isAction(focus_) ? focus_ : tipShown_ ? hover_ : Action::None;
         if (overlay_.isAction(hint)) {
             if (const auto* button = buttons_.find(hint))
-                overlay_.drawTip(gfx_, palette_, viewport_.right, *button);
+                overlay_.drawTip(gfx_, palette_, viewport_.right, *button, headerAlpha_);
         }
     }
     if (searchBox_) {
-        const auto count = std::to_wstring(text_.matchPosition()) + L" / " + std::to_wstring(text_.matchCount());
+        const auto count = doc_.kind == PreviewKind::Pdf ? pdf_.searchCount(doc_.zh) :
+            std::to_wstring(text_.matchPosition()) + L" / " + std::to_wstring(text_.matchCount());
         const auto& edge = GetFocus() == searchBox_ ? palette_.ring : palette_.border;
         gfx_.rounded(searchBounds_, 6, &palette_.noticeSurface, &edge);
-        drawLabel(gfx_, UiFont::Meta, count, searchCountBounds_, palette_.secondaryForeground, true);
+        if (!pageJump_) drawLabel(gfx_, UiFont::Meta, count, searchCountBounds_, palette_.secondaryForeground, true);
     }
     if (!zoomLabel_.empty()) {
         const float x = viewport_.right - 72;
@@ -1092,6 +1356,14 @@ bool PreviewWindow::renderFrame() {
         const D2D1_RECT_F bubble{x - 4, top, x + 60, top + 28};
         gfx_.rounded(bubble, 5, &palette_.noticeSurface, &palette_.border);
         drawLabel(gfx_, UiFont::Normal, zoomLabel_, bubble, palette_.foreground, true);
+    }
+    if (!toast_.empty()) {
+        const float middle = viewport_.right * .5f;
+        const float top = viewport_.bottom - 104.0f;
+        const float halfWidth = std::min(146.0f, middle - 8.0f);
+        const D2D1_RECT_F bubble{middle - halfWidth, top, middle + halfWidth, top + 32};
+        gfx_.floatingPill(bubble, 16, palette_.pill, palette_.pillEdge, .20f);
+        drawLabel(gfx_, UiFont::Normal, toast_, bubble, palette_.foreground, true);
     }
     frameDirty_ = false;
     return true;
@@ -1104,14 +1376,14 @@ void PreviewWindow::toggleFullscreen() {
         const auto area = PreviewLayout::fullscreenBounds(window_);
         fullscreen_ = true;
         SetWindowLongPtrW(window_, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN);
-        SetWindowPos(window_, HWND_TOP, area.left, area.top, area.right - area.left, area.bottom - area.top,
-                     SWP_FRAMECHANGED | SWP_NOACTIVATE);
+        SetWindowPos(window_, nullptr, area.left, area.top, area.right - area.left, area.bottom - area.top,
+                     SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER);
     } else {
         fullscreen_ = false;
         SetWindowLongPtrW(window_, GWL_STYLE, style_ | WS_VISIBLE);
-        SetWindowPos(window_, HWND_TOP, normalBounds_.left, normalBounds_.top,
+        SetWindowPos(window_, nullptr, normalBounds_.left, normalBounds_.top,
                      normalBounds_.right - normalBounds_.left, normalBounds_.bottom - normalBounds_.top,
-                     SWP_FRAMECHANGED | SWP_NOACTIVATE);
+                     SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER);
     }
     D2DContext::setWindowAppearance(window_, dark_, fullscreen_);
     redraw();
@@ -1178,6 +1450,10 @@ void PreviewWindow::action(Action command) {
     case Action::Previous: navigate(-1); break;
     case Action::Next: navigate(1); break;
     case Action::Pin: overlay_.togglePin(); break;
+    case Action::WindowPin:
+        if (SetWindowPos(window_, windowPinned_ ? HWND_NOTOPMOST : HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) windowPinned_ = !windowPinned_;
+        break;
     case Action::Open: case Action::StatusOpen: shellAction(false); break;
     case Action::Locate: case Action::StatusLocate: shellAction(true); break;
     case Action::Fullscreen: toggleFullscreen(); break;
@@ -1185,6 +1461,15 @@ void PreviewWindow::action(Action command) {
     case Action::Outline: markdown_.toggleOutline(); break;
     case Action::MarkdownMode: toggleMarkdown(); break;
     case Action::SvgMode: toggleSvg(); break;
+    case Action::ImageZoomOut: image_.zoom(-1); break;
+    case Action::ImageFit: image_.toggleFit(); break;
+    case Action::ImageZoomIn: image_.zoom(1); break;
+    case Action::ImageRotate: image_.rotate(1); break;
+    case Action::ImageCopy:
+        if (image_.copy(window_)) showToast(doc_.zh ? L"已复制图像" : L"Image copied");
+        else showToast(doc_.zh ? L"无法复制图像" : L"Could not copy image");
+        break;
+    case Action::ImageInfo: image_.toggleInfo(); break;
     case Action::CopyDraft:
         if (!text_.copyDraft(window_)) MessageBeep(MB_ICONWARNING);
         break;
@@ -1202,10 +1487,20 @@ void PreviewWindow::action(Action command) {
         break;
     case Action::PdfPrev: turnPdf(-1); break;
     case Action::PdfNext: turnPdf(1); break;
+    case Action::PdfThumbs: pdf_.toggleThumbs(); break;
+    case Action::PdfJump: showSearch(true); break;
+    case Action::PdfZoomOut: pdf_.view().zoom(-1); break;
+    case Action::PdfZoomIn: pdf_.view().zoom(1); break;
+    case Action::PdfSearch: showSearch(); break;
     case Action::MediaPlay:
+        cancelVideoFrame();
         if (media_.toggle(window_, doc_)) SetTimer(window_, mediaTimer, 150, nullptr);
         else KillTimer(window_, mediaTimer);
         break;
+    case Action::MediaPrevFrame: stepMedia(-1); break;
+    case Action::MediaNextFrame: stepMedia(1); break;
+    case Action::MediaCopy: copyMedia(); break;
+    case Action::MediaSpeed: media_.cycleSpeed(); break;
     case Action::MediaMute: media_.mute(); break;
     case Action::MediaVolumeDown: media_.volume(-1); break;
     case Action::MediaVolumeUp: media_.volume(1); break;
@@ -1223,6 +1518,7 @@ void PreviewWindow::action(Action command) {
             sourceNotice_ = probeSource(doc_.sourcePath).valid ? SourceNotice::Changed : SourceNotice::Unavailable;
             confirmReload_ = false;
         }
+        if (wasDirty && !text_.dirty()) sourceWatcher_.markSelfSave(doc_.identity);
         if (markdownSource_ && wasDirty && !text_.dirty()) markdownStale_ = true;
         if (doc_.fileSize != oldSize) sizeLabel_ = humanSize(doc_.fileSize, doc_.zh);
         break;
@@ -1292,6 +1588,29 @@ bool PreviewWindow::key(WPARAM keyCode, LPARAM detail, bool system) {
         return true;
     }
     if (system || alt) return false;
+    if (ctrl && shift && keyCode == 'T') {
+        if (!repeated(detail)) action(Action::WindowPin);
+        return true;
+    }
+    if (ctrl && doc_.kind == PreviewKind::Pdf) {
+        if (keyCode == 'C') { if (!repeated(detail)) copyPdfPage(); return true; }
+        if (keyCode == 'A' && pdf_.selectAllText()) { redraw(); return true; }
+    }
+    if (doc_.kind == PreviewKind::Image && rasterMode_ == WorkerMode::Primary && !svgSource_) {
+        if (keyCode == 'R' || (!ctrl && keyCode == 'L')) {
+            if (!repeated(detail)) { image_.rotate(keyCode == 'R' ? 1 : -1); redraw(); }
+            return true;
+        }
+        if (!ctrl && keyCode == 'I') { if (!repeated(detail)) action(Action::ImageInfo); return true; }
+        if (ctrl && keyCode == 'C') { if (!repeated(detail)) action(Action::ImageCopy); return true; }
+    }
+    if (doc_.kind == PreviewKind::Video) {
+        if (ctrl && keyCode == 'C') { if (!repeated(detail)) copyMedia(); return true; }
+        if (!ctrl && (keyCode == VK_OEM_COMMA || keyCode == VK_OEM_PERIOD)) {
+            if (!repeated(detail)) stepMedia(keyCode == VK_OEM_COMMA ? -1 : 1);
+            return true;
+        }
+    }
     if (ctrl && keyCode == 'E' && doc_.kind == PreviewKind::Image && doc_.extension == L"svg") {
         if (!repeated(detail)) toggleSvg();
         return true;
@@ -1300,10 +1619,12 @@ bool PreviewWindow::key(WPARAM keyCode, LPARAM detail, bool system) {
         if (!repeated(detail)) toggleMarkdown();
         return true;
     }
-    if (ctrl && keyCode == 'F' && (usesText() || doc_.kind == PreviewKind::Markdown ||
+    if (ctrl && keyCode == 'F' && (doc_.kind == PreviewKind::Pdf || usesText() || doc_.kind == PreviewKind::Markdown ||
         (doc_.kind == PreviewKind::Image && doc_.extension == L"svg"))) {
         if (!repeated(detail)) {
-            if (!usesText()) { if (doc_.kind == PreviewKind::Image) toggleSvg(); else toggleMarkdown(); }
+            if (!usesText() && doc_.kind != PreviewKind::Pdf) {
+                if (doc_.kind == PreviewKind::Image) toggleSvg(); else toggleMarkdown();
+            }
             showSearch();
         }
         return true;
@@ -1314,7 +1635,9 @@ bool PreviewWindow::key(WPARAM keyCode, LPARAM detail, bool system) {
             return true;
         }
         if (keyCode == VK_F3 || keyCode == VK_RETURN) {
-            stepSearch(shift ? -1 : 1);
+            if (pageJump_) {
+                if (keyCode == VK_RETURN) submitPageJump();
+            } else stepSearch(shift ? -1 : 1);
             if (keyCode == VK_RETURN) suppressReturn_ = true;
             return true;
         }
@@ -1357,7 +1680,9 @@ bool PreviewWindow::key(WPARAM keyCode, LPARAM detail, bool system) {
                 (keyCode == VK_ADD || keyCode == VK_OEM_PLUS) ? 1 : -1;
             float zoom;
             if (usesText()) { text_.zoom(direction); zoom = text_.scale(); }
-            else if (doc_.kind == PreviewKind::Image) { image_.zoom(direction); zoom = image_.scale(); }
+            else if (doc_.kind == PreviewKind::Image && rasterMode_ == WorkerMode::Primary) {
+                image_.zoom(direction); zoom = image_.scale();
+            }
             else if (usesMarkdown()) { markdown_.zoom(direction); zoom = markdown_.scale(); }
             else if (auto* view = raster()) { view->zoom(direction); zoom = view->scale(); }
             else return true;
@@ -1635,6 +1960,9 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_COPY:
         if (usesText()) text_.copy(window_, doc_);
+        else if (doc_.kind == PreviewKind::Pdf) copyPdfPage();
+        else if (doc_.kind == PreviewKind::Image && rasterMode_ == WorkerMode::Primary) action(Action::ImageCopy);
+        else if (doc_.kind == PreviewKind::Video) copyMedia();
         return 0;
     case WM_MOUSEMOVE: case WM_NCMOUSEMOVE: {
         setPointer(lp, msg == WM_NCMOUSEMOVE);
@@ -1642,13 +1970,24 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (drag_ == Drag::Raster)
             if (auto* view = raster()) view->pan(pointer_.x - previous_.x, pointer_.y - previous_.y);
         if (drag_ == Drag::Text && gfx_.ready()) text_.pointCaret(gfx_, doc_, pointer_, true);
+        if (drag_ == Drag::MediaSeek) media_.seek(pointer_);
+        else if (usesMedia()) media_.hoverTimestamp(pointer_);
+        bool pdfHover = false;
+        if (doc_.kind == PreviewKind::Pdf) {
+            pdfHover = pdf_.setPointer(pointer_);
+            if (drag_ == Drag::PdfThumb) pdf_.seekThumbs(pointer_);
+            if (drag_ == Drag::PdfText && gfx_.ready()) pdf_.extendTextSelection(gfx_, pointer_);
+        }
         const Action hit = pointerInside_ ? buttons_.hit(pointer_) : Action::None;
-        const bool show = overlay_.visible(viewport_.bottom, pointer_, pointerInside_, overlay_.isAction(focus_));
-        if (show != overlayShown_ || hit != hover_ || drag_ != Drag::None) redraw();
+        const bool show = GetTickCount64() < headerGraceUntil_ ||
+            overlay_.visible(viewport_.bottom, pointer_, pointerInside_, overlay_.isAction(focus_));
+        if (show != headerWanted_ || hit != hover_ || drag_ != Drag::None || pdfHover || usesMarkdown() || usesMedia())
+            redraw();
         if (msg == WM_MOUSEMOVE) return 0;
         break;
     }
     case WM_MOUSELEAVE: case WM_NCMOUSELEAVE: {
+        if (usesMedia()) media_.clearHover();
         POINT p{};
         if (GetCursorPos(&p) && ScreenToClient(window_, &p)) {
             const float scale = 96.0f / static_cast<float>(dpi_);
@@ -1675,6 +2014,16 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
             if (const Action hit = buttons_.hit(pointer_); hit != Action::None) {
                 pressed_ = hit;
                 drag_ = Drag::Button;
+            } else if (doc_.kind == PreviewKind::Pdf && pdf_.seekThumbs(pointer_)) {
+                drag_ = Drag::PdfThumb;
+                buttonFocus(Action::None);
+            } else if (doc_.kind == PreviewKind::Pdf && contains(pdf_.thumbViewport(), pointer_)) {
+                if (const auto target = pdf_.thumbPage(pointer_); target && target != pdf_.page())
+                    startRich(target);
+                buttonFocus(Action::None);
+            } else if (doc_.kind == PreviewKind::Pdf && pdf_.beginTextSelection(gfx_, pointer_)) {
+                buttonFocus(Action::None);
+                drag_ = Drag::PdfText;
             } else if (usesText() && text_.hitText(pointer_)) {
                 buttonFocus(Action::None);
                 text_.pointCaret(gfx_, doc_, pointer_, down(VK_SHIFT));
@@ -1682,16 +2031,19 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
             } else if (doc_.kind == PreviewKind::Image && !svgSource_ && image_.canPan()) {
                 buttonFocus(Action::None);
                 drag_ = Drag::Image;
-            } else if (usesMarkdown() && markdown_.click(pointer_)) {
+            } else if (usesMarkdown() && markdown_.click(pointer_, window_)) {
                 buttonFocus(Action::None);
             } else if (usesTable()) {
                 if (const auto index = table_.railHit(pointer_)) selectCatalog(*index);
                 else table_.select(pointer_);
                 buttonFocus(Action::None);
             } else if (usesMedia() && media_.seek(pointer_)) {
+                cancelVideoFrame();
                 buttonFocus(Action::None);
+                drag_ = Drag::MediaSeek;
             } else if (const auto* view = raster(); view && view->canPan() &&
-                       contains(doc_.kind == PreviewKind::Pdf ? pdf_.content() : media_.content(), pointer_)) {
+                       contains(rasterMode_ != WorkerMode::Primary ? imageBounds_ :
+                           doc_.kind == PreviewKind::Pdf ? pdf_.content() : media_.content(), pointer_)) {
                 buttonFocus(Action::None);
                 drag_ = Drag::Raster;
             }
@@ -1701,6 +2053,9 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_LBUTTONUP: {
         setPointer(lp, false);
+        if (drag_ == Drag::MediaSeek && !pendingOpenSince_) {
+            if (const auto time = media_.seekFrameTimestamp()) queueVideoFrame(WorkerMode::VideoFrame, *time);
+        }
         const auto invoke = drag_ == Drag::Button && pressed_ == buttons_.hit(pointer_) ? pressed_ : Action::None;
         drag_ = Drag::None;
         pressed_ = Action::None;
@@ -1740,6 +2095,16 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
             const float distance = lines == WHEEL_PAGESCROLL ? text_.page() * 0.9f :
                 text_.lineHeight() * static_cast<float>(lines);
             scroll(-static_cast<float>(ticks) * distance);
+        } else if (doc_.kind == PreviewKind::Pdf && msg == WM_MOUSEWHEEL) {
+            POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(window_, &point);
+            const float dip = gfx_.pixelDip();
+            const D2D1_POINT_2F pos{static_cast<float>(point.x) * dip, static_cast<float>(point.y) * dip};
+            const float distance = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) * -.75f;
+            if (contains(pdf_.thumbViewport(), pos)) pdf_.scrollThumbs(distance);
+            else if (contains(pdf_.textViewport(), pos)) pdf_.scrollText(distance);
+            else if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) pdf_.view().zoom(distance < 0 ? 1 : -1);
+            redraw();
         } else if (usesTable() || usesMarkdown()) {
             POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ScreenToClient(window_, &point);
@@ -1769,12 +2134,22 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
             KillTimer(window_, zoomTimer);
             zoomLabel_.clear();
             redraw();
+        } else if (wp == toastTimer) {
+            KillTimer(window_, toastTimer);
+            toast_.clear();
+            redraw();
+        } else if (wp == headerTimer) {
+            KillTimer(window_, headerTimer);
+            redraw();
         } else if (wp == cacheIdleTimer) {
-            const bool image = image_.expire(), pdf = pdf_.expire(), video = media_.expire();
-            if (image && pdf && video) {
+            const bool image = image_.expire(), pdf = pdf_.expire(), video = media_.expire(), md = markdown_.expire();
+            if (image && pdf && video && md) {
                 KillTimer(window_, cacheIdleTimer);
                 if (!opened_) D2DContext::trimWorkingSet();
             }
+        } else if (wp == watchStartTimer) {
+            KillTimer(window_, watchStartTimer);
+            startSourceWatch();
         } else if (wp == sourceTimer) {
             if (opened_ && !opening_ && !IsIconic(window_)) checkSource();
         } else if (wp == animTimer) {
@@ -1787,6 +2162,8 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
             }
         } else if (wp == richTimer) {
             pollRich();
+        } else if (wp == pdfAuxTimer) {
+            tickPdfAux();
         } else if (wp == mediaTimer) {
             if (media_.tick()) redraw();
             if (!media_.playerActive()) KillTimer(window_, mediaTimer);
@@ -1799,6 +2176,15 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     default: break;
+    }
+    if (msg == sourceChangeMessage) {
+        if (opened_ && !opening_ && wp == static_cast<WPARAM>(contentVersion_)) {
+            // Disappearance can also mean the watch handle failed. Let the
+            // polling fallback reconcile the path and detect its return.
+            if (!lp || IsIconic(window_)) SetTimer(window_, sourceTimer, 1200, nullptr);
+            if (!IsIconic(window_)) checkSource();
+        }
+        return 0;
     }
     return DefWindowProcW(window_, msg, wp, lp);
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../core/PreviewModel.h"
+#include "../core/PdfPageText.h"
 
 #include <span>
 #include <string_view>
@@ -11,6 +12,8 @@ namespace worker_protocol {
 inline constexpr std::wstring_view mappingPrefix = L"Local\\FlashPeek.Bitmap.";
 inline constexpr uint32_t maxSide = 4096;
 inline constexpr uint32_t fontHasCjk = 1u;
+inline constexpr uint32_t pdfThumbMaxWidth = 160, pdfThumbMaxHeight = 220;
+inline constexpr uint64_t maxVideoTimestampMs = INT64_MAX / 10000;
 
 // The video-only trailer starts at sizeof(SharedBitmapHeader) + dataBytes.
 // Use memcpy to read/write it: it need not be naturally aligned.
@@ -20,12 +23,27 @@ struct VideoInfo {
     uint32_t height = 0;
 };
 static_assert(sizeof(SharedBitmapHeader) == 40 && sizeof(VideoInfo) == 16);
+struct VideoFrameInfo {
+    VideoInfo video;
+    uint64_t timestampMs = 0;      // Floor of exact 100-ns source time.
+    uint64_t timestamp100ns = 0;
+    uint64_t frameStep100ns = 330000;
+    uint32_t frameStepMs = 33;
+    uint32_t fpsNumerator = 0, fpsDenominator = 0; // Zero if not reported.
+    uint32_t reserved = 0;
+};
+static_assert(sizeof(VideoFrameInfo) == 56);
 
 constexpr size_t mappingBytes(uint32_t maxWidth, uint32_t maxHeight, bool video) {
     if (!maxWidth || !maxHeight || maxWidth > maxSide || maxHeight > maxSide) return 0;
     return sizeof(SharedBitmapHeader) + size_t{maxWidth} * maxHeight * 4 +
         (video ? sizeof(VideoInfo) : 0);
 }
+constexpr size_t videoFrameMappingBytes(uint32_t maxWidth, uint32_t maxHeight) {
+    const auto base = mappingBytes(maxWidth, maxHeight, false);
+    return base ? base + sizeof(VideoFrameInfo) : 0;
+}
+constexpr size_t pdfTextMappingBytes = sizeof(SharedBitmapHeader) + pdfTextMaxUnits * sizeof(wchar_t);
 } // namespace worker_protocol
 
 class WorkerClient;
@@ -43,13 +61,20 @@ public:
 
     const SharedBitmapHeader& header() const { return header_; }
     const worker_protocol::VideoInfo& videoInfo() const { return video_; }
+    const worker_protocol::VideoFrameInfo& videoFrameInfo() const { return videoFrame_; }
     std::span<const uint8_t> pixels() const;
+    // For PDF text replies only. Like pixels(), lives as long as the frame.
+    std::wstring_view text() const;
+    PdfTextStatus pdfTextStatus() const { return textStatus_; }
 
 private:
     friend class WorkerClient;
     const void* view_ = nullptr;
     SharedBitmapHeader header_{};
     worker_protocol::VideoInfo video_{};
+    worker_protocol::VideoFrameInfo videoFrame_{};
+    PdfTextStatus textStatus_ = PdfTextStatus::Invalid;
+    bool textPayload_ = false;
 };
 
 enum class WorkerStatus { Ok, InvalidRequest, LaunchFailed, TimedOut, DecodeFailed, InvalidFrame };
@@ -69,6 +94,17 @@ public:
         uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs = 4000);
     static WorkerResult extractVideoCover(const std::wstring& path,
         uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs = 5000);
+    // First decodable frame at/after the requested time; falls back to the
+    // last frame at EOF. For stepping, calculate the next request from
+    // timestamp100ns and frameStep100ns before flooring to milliseconds.
+    static WorkerResult requestVideoFrame(const std::wstring& path, uint64_t timestampMs,
+        uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs = 5000);
+    static WorkerResult requestPdfThumbnail(const std::wstring& path, uint32_t page,
+        uint32_t maxWidth = worker_protocol::pdfThumbMaxWidth,
+        uint32_t maxHeight = worker_protocol::pdfThumbMaxHeight, uint32_t timeoutMs = 4000);
+    // WorkerStatus describes transport. A successful transport can contain
+    // NoText/Unsupported/Invalid/Limit; consult frame.pdfTextStatus().
+    static WorkerResult requestPdfPageText(const std::wstring& path, uint32_t page, uint32_t timeoutMs = 3000);
     static WorkerResult requestRawPreview(const std::wstring& path,
         uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs = 4000);
     // Test worker_protocol::fontHasCjk in frame.header().reserved for CJK coverage.
@@ -76,8 +112,8 @@ public:
         uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs = 4000);
 
 private:
-    enum class Mode { Pdf, Video, Raw, Font };
+    enum class Mode { Pdf, Video, Raw, Font, VideoFrame, PdfThumb, PdfText };
     static WorkerResult run(const std::wstring& path, Mode mode, uint32_t page,
-        uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs);
+        uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs, uint64_t timestampMs = 0);
 };
 } // namespace fp

@@ -2,6 +2,7 @@
 
 #include <objbase.h>
 #include <sddl.h>
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <memory>
@@ -126,19 +127,28 @@ struct Attributes {
 
 WorkerFrame::~WorkerFrame() { if (view_) UnmapViewOfFile(view_); }
 WorkerFrame::WorkerFrame(WorkerFrame&& other) noexcept
-    : view_(std::exchange(other.view_, nullptr)), header_(other.header_), video_(other.video_) {}
+    : view_(std::exchange(other.view_, nullptr)), header_(other.header_), video_(other.video_),
+    videoFrame_(other.videoFrame_), textStatus_(other.textStatus_), textPayload_(other.textPayload_) {}
 WorkerFrame& WorkerFrame::operator=(WorkerFrame&& other) noexcept {
     if (this != &other) {
         if (view_) UnmapViewOfFile(view_);
         view_ = std::exchange(other.view_, nullptr);
         header_ = other.header_;
         video_ = other.video_;
+        videoFrame_ = other.videoFrame_;
+        textStatus_ = other.textStatus_;
+        textPayload_ = other.textPayload_;
     }
     return *this;
 }
 std::span<const uint8_t> WorkerFrame::pixels() const {
-    if (!view_) return {};
+    if (!view_ || textPayload_) return {};
     return {static_cast<const uint8_t*>(view_) + sizeof(SharedBitmapHeader), header_.dataBytes};
+}
+std::wstring_view WorkerFrame::text() const {
+    if (!view_ || !textPayload_) return {};
+    const auto* data = static_cast<const uint8_t*>(view_) + sizeof(SharedBitmapHeader);
+    return {reinterpret_cast<const wchar_t*>(data), header_.dataBytes / sizeof(wchar_t)};
 }
 
 WorkerResult WorkerClient::renderPdfPage(const std::wstring& path, uint32_t page,
@@ -148,6 +158,18 @@ WorkerResult WorkerClient::renderPdfPage(const std::wstring& path, uint32_t page
 WorkerResult WorkerClient::extractVideoCover(const std::wstring& path,
     uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs) {
     return run(path, Mode::Video, 0, maxWidth, maxHeight, timeoutMs);
+}
+WorkerResult WorkerClient::requestVideoFrame(const std::wstring& path, uint64_t timestampMs,
+    uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs) {
+    return run(path, Mode::VideoFrame, 0, maxWidth, maxHeight, timeoutMs, timestampMs);
+}
+WorkerResult WorkerClient::requestPdfThumbnail(const std::wstring& path, uint32_t page,
+    uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs) {
+    return run(path, Mode::PdfThumb, page, std::min(maxWidth, worker_protocol::pdfThumbMaxWidth),
+        std::min(maxHeight, worker_protocol::pdfThumbMaxHeight), timeoutMs);
+}
+WorkerResult WorkerClient::requestPdfPageText(const std::wstring& path, uint32_t page, uint32_t timeoutMs) {
+    return run(path, Mode::PdfText, page, 0, 0, timeoutMs);
 }
 WorkerResult WorkerClient::requestRawPreview(const std::wstring& path,
     uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs) {
@@ -159,12 +181,14 @@ WorkerResult WorkerClient::requestFontSpecimen(const std::wstring& path,
 }
 
 WorkerResult WorkerClient::run(const std::wstring& path, Mode mode, uint32_t page,
-    uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs) {
+    uint32_t maxWidth, uint32_t maxHeight, uint32_t timeoutMs, uint64_t timestampMs) {
     using namespace worker_protocol;
-    const bool video = mode == Mode::Video, pdf = mode == Mode::Pdf;
-    const auto bytes = mappingBytes(maxWidth, maxHeight, video);
+    const bool video = mode == Mode::Video, videoFrame = mode == Mode::VideoFrame;
+    const bool pdfText = mode == Mode::PdfText, pdf = mode == Mode::Pdf || mode == Mode::PdfThumb || pdfText;
+    const auto bytes = pdfText ? pdfTextMappingBytes : videoFrame ? videoFrameMappingBytes(maxWidth, maxHeight) :
+        mappingBytes(maxWidth, maxHeight, video);
     const auto error = [](WorkerStatus status, DWORD code = 0) { return WorkerResult{status, code, {}}; };
-    if (!bytes || !timeoutMs || timeoutMs == INFINITE || (pdf && !page) || path.empty() ||
+    if (!bytes || !timeoutMs || timeoutMs == INFINITE || (pdf && !page) || timestampMs > maxVideoTimestampMs || path.empty() ||
         path.find(L'\0') != std::wstring::npos) return error(WorkerStatus::InvalidRequest);
     const auto input = fullPath(path);
     if (input.empty()) return error(WorkerStatus::InvalidRequest);
@@ -201,12 +225,16 @@ WorkerResult WorkerClient::run(const std::wstring& path, Mode mode, uint32_t pag
 
     std::wstring command;
     appendArg(command, worker);
-    appendArg(command, pdf ? L"--pdf-page" : video ? L"--video-cover" :
+    appendArg(command, pdfText ? L"--pdf-page-text" : mode == Mode::PdfThumb ? L"--pdf-thumb" :
+        pdf ? L"--pdf-page" : video ? L"--video-cover" : videoFrame ? L"--video-frame" :
         mode == Mode::Raw ? L"--raw-preview" : L"--font-specimen");
     appendArg(command, input);
     if (pdf) appendArg(command, std::to_wstring(page));
-    appendArg(command, std::to_wstring(maxWidth));
-    appendArg(command, std::to_wstring(maxHeight));
+    if (videoFrame) appendArg(command, std::to_wstring(timestampMs));
+    if (!pdfText) {
+        appendArg(command, std::to_wstring(maxWidth));
+        appendArg(command, std::to_wstring(maxHeight));
+    }
     appendArg(command, name);
     if (command.size() >= 32767) return error(WorkerStatus::InvalidRequest);
     SIZE_T size = 0;
@@ -269,16 +297,36 @@ WorkerResult WorkerClient::run(const std::wstring& path, Mode mode, uint32_t pag
     auto& h = frame.header_;
     std::memcpy(&h, frame.view_, sizeof(h));
     constexpr SharedBitmapHeader expected{};
+    if (h.magic != expected.magic || h.version != expected.version || h.status) return error(WorkerStatus::InvalidFrame);
+    const auto* payload = static_cast<const uint8_t*>(frame.view_) + sizeof(h);
+    if (pdfText) {
+        if (h.width || h.height || h.stride || h.pageIndex != page || h.dataBytes % sizeof(wchar_t) ||
+            h.dataBytes > bytes - sizeof(h) || h.reserved > static_cast<uint32_t>(PdfTextStatus::Limit))
+            return error(WorkerStatus::InvalidFrame);
+        frame.textStatus_ = static_cast<PdfTextStatus>(h.reserved);
+        if ((frame.textStatus_ == PdfTextStatus::Ok) != (h.dataBytes != 0) ||
+            ((frame.textStatus_ == PdfTextStatus::Ok || frame.textStatus_ == PdfTextStatus::NoText) && h.pageCount < page))
+            return error(WorkerStatus::InvalidFrame);
+        frame.textPayload_ = true;
+        return {WorkerStatus::Ok, 0, std::move(frame)};
+    }
     const auto allowedFlags = mode == Mode::Font ? fontHasCjk : 0u;
-    if (h.magic != expected.magic || h.version != expected.version || h.status || (h.reserved & ~allowedFlags) ||
+    const auto trailer = videoFrame ? sizeof(VideoFrameInfo) : video ? sizeof(VideoInfo) : 0;
+    if ((h.reserved & ~allowedFlags) ||
         !h.width || h.width > maxWidth || !h.height || h.height > maxHeight ||
         h.stride != h.width * 4 || h.dataBytes != h.stride * h.height ||
-        h.dataBytes > bytes - sizeof(h) - (video ? sizeof(VideoInfo) : 0) ||
+        h.dataBytes > bytes - sizeof(h) - trailer ||
         (pdf ? (h.pageIndex != page || h.pageCount < page) : (h.pageCount || h.pageIndex)))
         return error(WorkerStatus::InvalidFrame);
-    if (video) {
-        std::memcpy(&frame.video_, static_cast<const uint8_t*>(frame.view_) + sizeof(h) + h.dataBytes,
-            sizeof(VideoInfo));
+    if (videoFrame) {
+        std::memcpy(&frame.videoFrame_, payload + h.dataBytes, sizeof(VideoFrameInfo));
+        const auto& info = frame.videoFrame_;
+        if (info.reserved || info.timestampMs != info.timestamp100ns / 10000 ||
+            info.timestampMs > maxVideoTimestampMs || !info.frameStepMs || !info.frameStep100ns ||
+            ((info.fpsNumerator == 0) != (info.fpsDenominator == 0))) return error(WorkerStatus::InvalidFrame);
+        frame.video_ = info.video;
+    } else if (video) std::memcpy(&frame.video_, payload + h.dataBytes, sizeof(VideoInfo));
+    if (video || videoFrame) {
         if (frame.video_.width < h.width || frame.video_.height < h.height)
             return error(WorkerStatus::InvalidFrame);
     }
