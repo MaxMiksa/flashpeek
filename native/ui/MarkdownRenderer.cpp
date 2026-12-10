@@ -805,9 +805,25 @@ void MarkdownRenderer::reflow(D2DContext& gfx) {
     layoutZoom_ = zoom_;
     DcClip state(gfx.dc(), gfx.pixels(article_));
     std::array<std::array<int, 95>, 9> widths{};
+    std::array<int, 9> cjkWidths{};
+    static constexpr wchar_t ascii95[] =
+        L" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
     for (size_t i = 0; i < widths.size(); ++i) {
         gfx.selectFont(fonts_[i]);
-        if (!GetCharWidth32W(gfx.dc(), 32, 126, widths[i].data())) widths[i].fill(0);
+        if (!GetCharWidth32W(gfx.dc(), 32, 126, widths[i].data())) {
+            int extents[95]{};
+            SIZE sz{};
+            if (GetTextExtentExPointW(gfx.dc(), ascii95, 95, 0, nullptr, extents, &sz)) {
+                int prev = 0;
+                for (int k = 0; k < 95; ++k) {
+                    widths[i][k] = std::max(1, extents[k] - prev);
+                    prev = extents[k];
+                }
+            }
+        }
+        SIZE cjk{};
+        const wchar_t sampleCjk = L'\u4e2d';
+        cjkWidths[i] = GetTextExtentPoint32W(gfx.dc(), &sampleCjk, 1, &cjk) ? cjk.cx : 0;
     }
     size_t selectedFont = noIndex;
     const auto select = [&](size_t index) {
@@ -817,10 +833,12 @@ void MarkdownRenderer::reflow(D2DContext& gfx) {
         const int maxPixels = gfx.px(width);
         int pixels = 0, lines = 1;
         bool simple = family < widths.size() && widths[family][0] > 0;
+        const int cjkW = family < cjkWidths.size() ? cjkWidths[family] : 0;
         if (simple) for (const auto ch : text) {
             if (ch == L'\n') { ++lines; pixels = 0; continue; }
-            if (ch < 32 || ch > 126) { simple = false; break; }
-            pixels += widths[family][ch - 32];
+            if (ch >= 32 && ch <= 126) pixels += widths[family][ch - 32];
+            else if (cjkW > 0 && ch >= 0x4e00 && ch <= 0x9fff) pixels += cjkW;
+            else { simple = false; break; }
             if (pixels + 4 > maxPixels) { simple = false; break; }
         }
         if (simple) return static_cast<float>(lineHeights_[family] * lines) * dpiScale_;
