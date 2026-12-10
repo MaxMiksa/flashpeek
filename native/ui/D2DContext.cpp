@@ -496,8 +496,8 @@ HFONT D2DContext::font(UiFont kind) noexcept {
     return slot;
 }
 
-HFONT D2DContext::bodyFont(bool code, float zoom) noexcept {
-    const float size = tokens_.typography.textSize * zoom;
+HFONT D2DContext::bodyFont(bool code, float zoom, float sizeOverride) noexcept {
+    const float size = (sizeOverride > 0.0f ? sizeOverride : tokens_.typography.textSize) * zoom;
     if (!body_ || bodyCode_ != code || bodySize_ != size) {
         if (body_) {
             SelectObject(memoryDC_, GetStockObject(DEFAULT_GUI_FONT));

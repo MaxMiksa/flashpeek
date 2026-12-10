@@ -82,8 +82,8 @@ void TableRenderer::loadOverview(const PreviewDocument& doc, OverviewDocument da
     if (!folder) headers_.push_back(zh ? L"加密" : L"Encrypted");
     if (folder) {
         summary_ = lower + std::to_wstring(data.folders) + (zh ? L" 文件夹 · " : L" folders · ") +
-            lower + std::to_wstring(data.files) + (zh ? L" 文件 · ≥ " : L" files · ≥ ") +
-            humanSize(data.totalBytes, zh);
+            lower + std::to_wstring(data.files) + (zh ? L" 文件 · " : L" files · ") +
+            lower + humanSize(data.totalBytes, zh);
     } else {
         summary_ = lower + std::to_wstring(data.files + data.folders) + (zh ? L" 项 · " : L" entries · ") +
             lower + humanSize(data.totalBytes, zh);
@@ -361,7 +361,7 @@ void TableRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDo
                 gfx.fill({body_.left, top, body_.left + 2 * gfx.pixelDip(), top + rowHeight_}, p.accent);
             }
             drawRow(rows_[sourceIndex(index)], top, top + rowHeight_, false);
-            gfx.fill({body_.left + 8, top + rowHeight_ - gfx.pixelDip(), body_.right, top + rowHeight_}, p.border);
+            gfx.fill({body_.left, top + rowHeight_ - gfx.pixelDip(), body_.right, top + rowHeight_}, p.border);
         }
     }
     if (maxScrollX() > 0) {

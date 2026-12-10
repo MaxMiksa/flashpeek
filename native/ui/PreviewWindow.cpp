@@ -1281,7 +1281,8 @@ void PreviewWindow::arrange() {
     const TopOverlay::EditState edit{editable, editing, editing && text_.dirty(),
         editing && text_.dirty() && sourceNotice_ == SourceNotice::None,
         editable ? text_.editStatus(doc_.zh) : std::wstring_view{}};
-    overlay_.arrange(gfx_, buttons_, size.width, doc_, sizeLabel_,
+    overlay_.arrange(gfx_, buttons_, size.width, doc_,
+        doc_.kind == PreviewKind::Folder ? std::wstring_view{} : std::wstring_view(sizeLabel_),
         usesTable() ? table_.summary() : std::wstring_view{}, edit, fullscreen_, markdownSource_,
         usesMarkdown() && markdown_.hasOutline(), markdown_.outline(), svgSource_, windowPinned_, pdf_.thumbs());
     arrangeSourceNotice();

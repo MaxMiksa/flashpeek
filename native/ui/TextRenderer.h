@@ -69,7 +69,7 @@ private:
     size_t hitOffset(D2DContext& gfx, const PreviewDocument& doc, size_t row, float x);
     float caretX(D2DContext& gfx, const PreviewDocument& doc, size_t row);
     float maxScroll() const noexcept;
-    float textX() const noexcept { return viewport_.left + 15.0f + gutter_; }
+    float textX() const noexcept { return viewport_.left + leftInset_ + gutter_; }
     void invalidateIndex() noexcept;
     bool replace(const PreviewDocument& doc, size_t first, size_t last, std::wstring_view text);
 
@@ -82,7 +82,7 @@ private:
     std::optional<SaveOutcome> outcome_;
     size_t caret_ = 0, anchor_ = 0, preferredRow_ = static_cast<size_t>(-1);
     float desiredX_ = -1.0f, width_ = 0.0f, lineHeight_ = 21.0f, zoom_ = 1.0f;
-    float scroll_ = 0.0f, targetScroll_ = 0.0f, gutter_ = 0.0f;
+    float scroll_ = 0.0f, targetScroll_ = 0.0f, gutter_ = 0.0f, leftInset_ = 15.0f;
     bool editing_ = false, vetoed_ = false, reveal_ = false, revealMatch_ = false;
     int textTop_ = 0, tabPx_ = 1, monoPx_ = 0;
     float measuredPixelDip_ = 0;

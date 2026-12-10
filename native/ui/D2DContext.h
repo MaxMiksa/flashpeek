@@ -58,7 +58,7 @@ public:
     void gradient(float width, float height, D2D1_COLOR_F top, D2D1_COLOR_F bottom,
                   D2D1_COLOR_F edge) const noexcept;
     HFONT font(UiFont kind) noexcept;
-    HFONT bodyFont(bool code, float zoom) noexcept;
+    HFONT bodyFont(bool code, float zoom, float sizeOverride = 0.0f) noexcept;
     void clearFonts() noexcept;
     void selectFont(HFONT font) const noexcept;
     void text(int x, int y, std::wstring_view value, D2D1_COLOR_F color, const RECT* clip = nullptr) const noexcept;

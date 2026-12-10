@@ -1,6 +1,7 @@
 #include "ChromeLayout.h"
 #include "../core/YogaLayout.h"
 #include <algorithm>
+#include <cmath>
 
 namespace fp::ui {
 namespace {
@@ -51,11 +52,14 @@ TopBarLayout arrangeTopBar(const TopBarKey& key) {
         buttons[i] = strip.child().width(hitSize).height(std::min(key.height, hitSize)).flexShrink(1).minWidth(0).id();
     tree.compute(key.width, key.height);
     if (logo) result.logo = tree.rect(*logo);
-    if (divider) {
-        result.divider = tree.rect(*divider);
-        result.divider.right = result.divider.left + hairline;
-    }
     result.title = tree.rect(title.id());
+    if (divider && logo) {
+        const float divRect = tree.rect(*divider).top;
+        const float divBot = tree.rect(*divider).bottom;
+        const float mid = (result.logo.right + result.title.left) * 0.5f;
+        const float snappedLeft = std::round(mid * (static_cast<float>(key.dpi) / 96.0f)) * hairline;
+        result.divider = {snappedLeft, divRect, snappedLeft + hairline, divBot};
+    }
     const float identityRight = tree.rect(spacer.id()).left;
     result.title.right = std::min(result.title.right, identityRight);
     if (meta) {

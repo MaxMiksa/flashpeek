@@ -9,8 +9,11 @@
 namespace fp::ui {
 namespace {
 bool monospaced(const PreviewDocument& doc) noexcept {
-    return doc.lineNumbers || doc.kind == PreviewKind::Markdown || doc.kind == PreviewKind::Graphviz ||
+    return doc.lineNumbers || doc.kind == PreviewKind::Graphviz ||
         (doc.kind == PreviewKind::Image && doc.extension == L"svg");
+}
+float baseFontSize(const DesignTokens& tokens, const PreviewDocument& doc) noexcept {
+    return doc.kind == PreviewKind::Markdown ? tokens.typography.markdownBodySize : tokens.typography.textSize;
 }
 
 constexpr size_t noRow = static_cast<size_t>(-1);
@@ -102,8 +105,9 @@ void TextRenderer::reflow(D2DContext& gfx, const PreviewDocument& doc, float wid
     const bool hadRows = !rows_.empty();
     const size_t oldTop = hadRows ?
         rows_[std::min(rows_.size() - 1, static_cast<size_t>(scroll_ / lineHeight_))].begin : 0;
-    const float fontSize = tokens_.typography.textSize * zoom_;
-    gfx.selectFont(gfx.bodyFont(monospaced(doc), zoom_));
+    const float baseSize = baseFontSize(tokens_, doc);
+    const float fontSize = baseSize * zoom_;
+    gfx.selectFont(gfx.bodyFont(monospaced(doc), zoom_, baseSize));
     TEXTMETRICW tm{};
     GetTextMetricsW(gfx.dc(), &tm);
     lineHeight_ = std::max(std::ceil(fontSize * tokens_.typography.textLineHeightScale), static_cast<float>(tm.tmHeight) * gfx.pixelDip());
@@ -116,7 +120,25 @@ void TextRenderer::reflow(D2DContext& gfx, const PreviewDocument& doc, float wid
     if (lines_.empty()) indexLines(value);
     std::array<int, 95> advance{};
     advance.fill(gfx.px(fontSize * (mono ? 0.62f : 0.66f)));
-    GetCharWidth32W(gfx.dc(), 32, 126, advance.data());
+    {
+        wchar_t ascii[95];
+        for (int i = 0; i < 95; ++i) ascii[i] = static_cast<wchar_t>(32 + i);
+        int extents[95]{};
+        SIZE sz{};
+        if (GetTextExtentExPointW(gfx.dc(), ascii, 95, 0, nullptr, extents, &sz)) {
+            int prev = 0;
+            for (int i = 0; i < 95; ++i) {
+                advance[i] = std::max(1, extents[i] - prev);
+                prev = extents[i];
+            }
+        }
+    }
+    float cjkAdvance = fontSize * 1.05f;
+    {
+        SIZE cjk{};
+        if (GetTextExtentPoint32W(gfx.dc(), L"\u6c49", 1, &cjk) && cjk.cx > 0)
+            cjkAdvance = static_cast<float>(cjk.cx) * gfx.pixelDip();
+    }
     rows_.clear();
     rows_.reserve(lines_.size());
     const float tab = static_cast<float>(tabPx_) * gfx.pixelDip();
@@ -129,7 +151,8 @@ void TextRenderer::reflow(D2DContext& gfx, const PreviewDocument& doc, float wid
             for (; pos < end && pos - start < 512;) {
                 const wchar_t c = value[pos];
                 const float amount = c == L'\t' ? tab - std::fmod(used, tab) :
-                    (c >= 32 && c <= 126 ? static_cast<float>(advance[c - 32]) * gfx.pixelDip() : fontSize * (highSurrogate(c) ? 1.5f : 1.05f));
+                    (c >= 32 && c <= 126 ? static_cast<float>(advance[c - 32]) * gfx.pixelDip() :
+                    (highSurrogate(c) ? cjkAdvance * 1.35f : cjkAdvance));
                 if (pos > start && used + amount > width) break;
                 used += amount;
                 pos = nextChar(value, pos);
@@ -178,12 +201,21 @@ void TextRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocum
             pageLabel_ = (doc.zh ? L"字节 " : L"Bytes ") + std::to_wstring(pg.chunkStart) + L"–" +
                          std::to_wstring(pg.chunkEnd) + L" / " + std::to_wstring(pg.totalBytes);
     }
-    viewport.top += 8;
+    viewport.top += doc.kind == PreviewKind::Markdown ? tokens_.spacing.md : 8.0f;
     viewport.bottom = std::max(viewport.top, viewport.bottom - 8);
     viewport_ = viewport;
     gutter_ = doc.lineNumbers ? std::max(38.0f, 14.0f + 8.0f * zoom_ *
                                          static_cast<float>(std::to_wstring(lines_.size()).size())) : 0.0f;
-    reflow(gfx, doc, viewport.right - textX() - 16.0f);
+    float contentWidth = viewport.right - viewport.left - 31.0f - gutter_;
+    if (doc.kind == PreviewKind::Markdown && !doc.lineNumbers) {
+        const float paneWidth = std::max(0.0f, viewport.right - viewport.left);
+        const float margin = std::min(tokens_.metrics.markdownPadX, paneWidth * .15f);
+        contentWidth = std::max(1.0f, std::min(tokens_.metrics.markdownMaxWidth, paneWidth - 2.0f * margin));
+        leftInset_ = std::max(margin, (paneWidth - contentWidth) * .5f);
+    } else {
+        leftInset_ = 15.0f;
+    }
+    reflow(gfx, doc, contentWidth);
     targetScroll_ = std::clamp(targetScroll_, 0.0f, maxScroll());
     scroll_ = std::clamp(scroll_, 0.0f, maxScroll());
     if (reveal_) {
@@ -235,7 +267,7 @@ void TextRenderer::draw(D2DContext& gfx, const ThemePalette& palette, const Prev
         const auto value = body(doc);
         const auto x = textX();
         const int pixelX = gfx.px(x);
-        const auto font = gfx.bodyFont(monospaced(doc), zoom_);
+        const auto font = gfx.bodyFont(monospaced(doc), zoom_, baseFontSize(tokens_, doc));
         const HFONT gutterFont = doc.lineNumbers ? gfx.font(UiFont::Meta) : nullptr;
         const RECT clip = gfx.pixels(viewport_);
         DcClip clipped(gfx.dc(), clip);
@@ -529,7 +561,7 @@ size_t TextRenderer::rowAt(size_t offset) const noexcept {
 size_t TextRenderer::hitOffset(D2DContext& gfx, const PreviewDocument& doc, size_t index, float x) {
     const auto& row = rows_[index];
     const auto line = body(doc).substr(row.begin, row.end - row.begin);
-    gfx.selectFont(gfx.bodyFont(monospaced(doc), zoom_));
+    gfx.selectFont(gfx.bodyFont(monospaced(doc), zoom_, baseFontSize(tokens_, doc)));
     Advances offsets;
     positions(gfx, line, offsets);
     const int at = gfx.px(x);
@@ -542,7 +574,7 @@ size_t TextRenderer::hitOffset(D2DContext& gfx, const PreviewDocument& doc, size
 }
 float TextRenderer::caretX(D2DContext& gfx, const PreviewDocument& doc, size_t index) {
     const auto& row = rows_[index];
-    gfx.selectFont(gfx.bodyFont(monospaced(doc), zoom_));
+    gfx.selectFont(gfx.bodyFont(monospaced(doc), zoom_, baseFontSize(tokens_, doc)));
     Advances offsets;
     positions(gfx, body(doc).substr(row.begin, row.end - row.begin), offsets);
     return static_cast<float>(offsets[std::clamp(caret_, row.begin, row.end) - row.begin]) * gfx.pixelDip();

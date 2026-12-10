@@ -53,7 +53,6 @@ size_t fontIndex(const MarkdownBlock& block) {
 float indent(const MarkdownBlock& b, float zoom) {
     if (b.kind == Kind::ListItem)
         return ((b.ordered ? 36.0f : 28.0f) + 14 * static_cast<float>(std::clamp(b.level, 0, 8))) * zoom;
-    if (b.kind == Kind::Heading && (b.level == 2 || b.level == 3)) return 28 * zoom;
     return b.kind == Kind::BlockQuote ? 14 * zoom : 0;
 }
 float gap(const MarkdownBlock& block, float zoom) {
@@ -263,7 +262,8 @@ bool MarkdownRenderer::reuse(const PreviewDocument& doc) noexcept {
 }
 void MarkdownRenderer::load(const PreviewDocument& doc, bool preserve) {
     load(parseMarkdownDocument(doc.textBody), doc.truncated, preserve);
-    if (!preserve && doc.kind == PreviewKind::Markdown) outline_ = hasOutline();
+    if (!preserve && doc.kind == PreviewKind::Markdown)
+        outline_ = hasOutline() && model_.outline.size() >= 6 && model_.blocks.size() >= 18;
     // Keep a single small local Markdown document. Synthetic Markdown from
     // notebooks and Office never enters the cache.
     if (doc.kind == PreviewKind::Markdown && doc.identity.valid && !doc.sourcePath.empty() && !partial_ &&
@@ -1205,17 +1205,6 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
                     const auto marker = b.ordered ? std::to_wstring(b.listNumber) + L"." : L"•";
                     write(gfx, marker, {std::max(x, edge - 36 * z), y, edge - 8 * z, bottom},
                           DT_SINGLELINE | DT_RIGHT | DT_NOPREFIX | DT_END_ELLIPSIS);
-                }
-            } else if (b.kind == Kind::Heading && (b.level == 2 || b.level == 3)) {
-                // A consistent section marker gives headings the mock's icon
-                // gutter without guessing what a section is about.
-                const float cy = y + static_cast<float>(lineHeights_[fontIndex(b)]) * dpiScale_ * .5f;
-                const float a = x + 3 * z, m = x + 8 * z, e = x + 17 * z;
-                const float step = 4 * z;
-                for (int bar = -1; bar <= (b.level == 2 ? 1 : 0); ++bar) {
-                    const float row = cy + static_cast<float>(bar) * step;
-                    gfx.fill({a, row, a + 2 * z, row + gfx.pixelDip()}, p.secondaryForeground);
-                    gfx.fill({m, row, e, row + gfx.pixelDip()}, p.secondaryForeground);
                 }
             }
             const bool subtitle = i == 1 && b.kind == Kind::Paragraph && b.text.size() <= 120 &&
