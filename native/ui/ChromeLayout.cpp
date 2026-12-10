@@ -13,8 +13,9 @@ TopBarLayout arrangeTopBar(const TopBarKey& key) {
     TopBarLayout result{};
     if (key.width <= 0 || key.height <= 0 || key.count == 0 || key.count > maxTopBarButtons) return result;
     constexpr float hitSize = 28.0f;
-    constexpr float logoSize = 24.0f;
-    const float left = std::min(key.padX, key.width * .1f);
+    constexpr float logoSize = 16.0f;
+    const float symmetricInset = std::max(0.0f, (key.height - logoSize) * 0.5f);
+    const float left = std::min(symmetricInset, key.width * .1f);
     const float right = std::min(key.rightPad, key.width * .1f);
     const float usable = key.width - left - right;
     const float count = static_cast<float>(key.count);
@@ -23,7 +24,7 @@ TopBarLayout arrangeTopBar(const TopBarKey& key) {
     const float controlsWidth = std::min(controlsIdeal, usable - std::min(60.0f, usable * .25f) - gap);
     const float identityRoom = usable - controlsWidth - gap;
     const float hairline = 96.0f / key.dpi;
-    const float identityGap = 9.0f;
+    const float identityGap = 12.0f;
     const float logoGroup = logoSize + 2 * identityGap + hairline;
     const bool showLogo = identityRoom >= logoGroup;
     const float prefix = showLogo ? logoGroup : 0.0f;
@@ -38,7 +39,7 @@ TopBarLayout arrangeTopBar(const TopBarKey& key) {
     std::optional<NodeId> logo, divider, meta;
     if (showLogo) {
         logo = identity.child().width(logoSize).height(std::min(key.height, logoSize)).id();
-        divider = identity.child().width(hairline).height(std::min(key.height, 22.0f)).margin(identityGap, 0).id();
+        divider = identity.child().width(hairline).height(std::min(key.height, 14.0f)).margin(identityGap, 0).id();
     }
     const auto title = identity.child().width(key.titleWidth).height(key.height).minWidth(0).flexShrink(1);
     if (showMeta) meta = identity.child().width(metaWidth).height(key.height).id();

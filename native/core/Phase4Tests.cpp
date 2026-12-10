@@ -202,8 +202,8 @@ void chromeLayout() {
     using namespace fp::ui;
     TopBarKey barKey{1000, 42, 96, 12, 12, 4, 71, 60, 4};
     const auto bar = arrangeTopBar(barKey);
-    require(boxWidth(bar.logo) == 24 && bar.divider.left > bar.logo.right && boxWidth(bar.divider) == 1 &&
-        bar.title.left > bar.divider.right && bar.meta.left == bar.title.right &&
+    require(boxWidth(bar.logo) == 16 && bar.logo.left == bar.logo.top && bar.divider.left > bar.logo.right &&
+        boxWidth(bar.divider) == 1 && bar.title.left > bar.divider.right && bar.meta.left == bar.title.right &&
         bar.buttons[0].left > bar.meta.right + 100, "identity stays together before the growing spacer");
     requireRect(bar.buttons[0], 864, 7, 892, 35, "standard 28 DIP action target");
     requireRect(bar.buttons[1], 896, 7, 924, 35, "four DIP action gutter");

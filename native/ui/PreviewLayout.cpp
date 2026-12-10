@@ -178,8 +178,8 @@ DipSize tableSize(const PreviewDocument& doc, const OpeningContent& content, flo
     for (size_t c = 0; c < sample.columns; ++c)
         width += std::clamp(static_cast<float>(sample.chars[c]) * 8.5f + 24.0f, 72.0f, 260.0f);
     return {bounded(width, 520.0f, availableW),
-            bounded(topBar + 34.0f + static_cast<float>(std::min(sample.rows, size_t{18})) * 30.0f + 16.0f,
-                    260.0f, std::min(680.0f, availableH))};
+            bounded(topBar + 34.0f + static_cast<float>(std::min(sample.rows, size_t{24})) * 30.0f + 16.0f,
+                    260.0f, availableH)};
 }
 
 DipSize contentSize(const PreviewDocument& doc, const OpeningContent& content, float availableW, float availableH) {
@@ -205,13 +205,13 @@ DipSize contentSize(const PreviewDocument& doc, const OpeningContent& content, f
     case PreviewKind::Markdown:
     case PreviewKind::Notebook: {
         const auto sample = sampleLines(content.markdown.empty() ? std::wstring_view(doc.textBody) : content.markdown,
-                                        4096, 40, true);
+                                        8192, 60, true);
         const float rail = doc.kind == PreviewKind::Markdown && sample.headings >= 2 ? 228.0f : 0.0f;
-        const float natural = std::max(600.0f, 96.0f + 8.0f * static_cast<float>(sample.longest)) + rail;
-        const float width = std::min({natural, 960.0f, availableW});
-        const auto rows = visualRows(sample, width - rail, 80, 8);
-        const float height = topBar + 36.0f + static_cast<float>(rows * 20 + sample.blocks * 8 + sample.headings * 10);
-        return {width, bounded(height, 360.0f, std::min(720.0f, availableH))};
+        const float natural = std::max(420.0f, 96.0f + 8.5f * static_cast<float>(sample.longest)) + rail;
+        const float width = bounded(natural, rail > 0 ? 640.0f : 420.0f, std::min(1200.0f, availableW));
+        const auto rows = visualRows(sample, width - rail, 80, 8.2f);
+        const float height = topBar + 40.0f + static_cast<float>(rows * 22 + sample.blocks * 10 + sample.headings * 12);
+        return {width, bounded(height, 260.0f, availableH)};
     }
     case PreviewKind::Table:
     case PreviewKind::Folder:
@@ -223,11 +223,10 @@ DipSize contentSize(const PreviewDocument& doc, const OpeningContent& content, f
         const auto sample = sampleLines(doc.textBody, 8192, 60, false);
         const float natural = 74.0f + 8.0f * static_cast<float>(sample.longest);
         const float width = doc.lineNumbers || doc.kind == PreviewKind::Graphviz
-            ? bounded(natural + 40.0f, 820.0f, std::min(920.0f, availableW))
-            : bounded(natural, 340.0f, std::min(820.0f, availableW));
+            ? bounded(natural + 40.0f, 520.0f, std::min(1080.0f, availableW))
+            : bounded(natural, 340.0f, std::min(960.0f, availableW));
         const auto rows = visualRows(sample, width, doc.lineNumbers ? 112.0f : 72.0f, 8);
-        return {width, bounded(topBar + 24.0f + static_cast<float>(rows) * 21.0f, 240.0f,
-                               std::min(680.0f, availableH))};
+        return {width, bounded(topBar + 24.0f + static_cast<float>(rows) * 21.0f, 240.0f, availableH)};
     }
     case PreviewKind::Audio: return {560, 360};
     default: return {460, 260};
