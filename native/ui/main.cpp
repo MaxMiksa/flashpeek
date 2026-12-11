@@ -196,43 +196,13 @@ bool modifiers() noexcept {
            GetAsyncKeyState(VK_MENU) < 0 || GetAsyncKeyState(VK_LWIN) < 0 || GetAsyncKeyState(VK_RWIN) < 0;
 }
 
-// Eye Scan glyph, following the same system-theme ink convention as the tray.
 HICON eyeIcon() noexcept {
-    constexpr char rows[16][17]{
-        "................", ".++++......++++.", ".+............+.", ".+............+.",
-        ".+.....##.....+.", ".....##..##.....", "....#......#....", "...#...##...#...",
-        "...#...##...#...", "....#......#....", ".....##..##.....", ".+.....##.....+.",
-        ".+............+.", ".+............+.", ".++++......++++.", "................"
-    };
     DWORD light = 0, bytes = sizeof(light);
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                  L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &bytes);
-    const DWORD ink = light ? 0x22314du : 0xdce4f7u;
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = 16;
-    info.bmiHeader.biHeight = -16;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    void* data = nullptr;
-    const HBITMAP color = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &data, nullptr, 0);
-    const BYTE masks[32]{};
-    const HBITMAP mask = CreateBitmap(16, 16, 1, 1, masks);
-    HICON icon = nullptr;
-    if (color && mask && data) {
-        auto* pixels = static_cast<DWORD*>(data);
-        constexpr DWORD sub = 0x99;
-        const DWORD shaded = 0x99000000u | (((ink >> 16) & 255u) * sub / 255u << 16) |
-                             (((ink >> 8) & 255u) * sub / 255u << 8) | ((ink & 255u) * sub / 255u);
-        for (const auto& row : rows)
-            for (size_t x = 0; x < 16; ++x)
-                *pixels++ = row[x] == '#' ? 0xff000000u | ink : row[x] == '+' ? shaded : 0u;
-        ICONINFO args{TRUE, 0, 0, mask, color};
-        icon = CreateIconIndirect(&args);
-    }
-    if (mask) DeleteObject(mask);
-    if (color) DeleteObject(color);
-    return icon;
+    return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),
+        MAKEINTRESOURCEW(light ? 2 : 1), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
 }
 
 bool pump(MSG& message) {

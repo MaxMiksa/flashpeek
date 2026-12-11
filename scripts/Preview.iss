@@ -12,7 +12,7 @@ ChangesEnvironment=yes
 OutputDir=.
 OutputBaseFilename=FlashPeek-Setup
 SetupIconFile=FlashPeek\preview.ico
-UninstallDisplayIcon={app}\preview.ico
+UninstallDisplayIcon={app}\FlashPeek.exe
 
 [Tasks]
 Name: addtopath; Description: "Add FlashPeek to my PATH (enables the flashpeek command)"
@@ -23,7 +23,7 @@ Source: "FlashPeek\*"; DestDir: "{app}"; Excludes: "install-manifest.json"; Flag
 Source: "installer-input\install-manifest.json"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\FlashPeek"; Filename: "{app}\FlashPeek.exe"; WorkingDir: "{app}"; IconFilename: "{app}\preview.ico"
+Name: "{userprograms}\FlashPeek"; Filename: "{app}\FlashPeek.exe"; WorkingDir: "{app}"; IconFilename: "{app}\FlashPeek.exe"
 
 [Run]
 Filename: "{app}\FlashPeekHotkey.exe"; Tasks: hotkey; Flags: nowait runhidden

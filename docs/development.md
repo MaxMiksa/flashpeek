@@ -99,3 +99,7 @@ The native media helper uses C++20 for C++/WinRT coroutines; other native helper
 ## Publishing an installed update
 
 Set the version in [app/nsh.json](../app/nsh.json) before tagging the release as `v<version>`. The [release workflow](../.github/workflows/release.yml) checks the tag against the installer manifest and attaches the ZIP, installer, update feed and checksums to a draft. Publish the verified draft as the latest stable release to make it discoverable to installed clients. Portable installations remain manual.
+
+## Windows application icon
+
+The release build links `windows/PreviewIcon.rc` into FlashPeek.exe. Resource 1 is the default Eye Scan icon for Explorer, preview windows and dark taskbars. Resource 2 is the same glyph for light taskbars. Regenerate both with `scripts/Build-PreviewIcons.ps1`.

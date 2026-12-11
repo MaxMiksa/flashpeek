@@ -84,7 +84,7 @@ try {
             -Sources @('..\native\worker\WorkerMain.cpp', '..\native\core\PdfPageText.cpp', '..\native\core\Deflate.cpp') -Subsystem 'CONSOLE' -Libraries $workerLibraries -CppStandard 'c++20' -Ltcg:$release
     }
     Build-PreviewNative -OutputFile $output -Sources $sources -Subsystem $subsystem -Libraries $libraries -CppStandard 'c++20' `
-        -DesignTokens -Yoga:($Phase4TestsOnly -or $release) -Ltcg:$release
+        -AppIcon:$release -DesignTokens -Yoga:($Phase4TestsOnly -or $release) -Ltcg:$release
 } finally {
     foreach ($key in $oldOptions.Keys) {
         [Environment]::SetEnvironmentVariable($key, $oldOptions[$key], 'Process')
