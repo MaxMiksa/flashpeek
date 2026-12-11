@@ -31,8 +31,8 @@ https://github.com/user-attachments/assets/517e9235-564e-4878-a099-95667c4eca1e
 | 核心能力 | 为什么是 FlashPeek |
 | :--- | :--- |
 | **空格一键即启** | 在资源管理器或桌面选中任意文件/文件夹按 **`Space`** 即开；终端 CLI（`flashpeek`）与外部[宿主协议](docs/host-protocol.md)共享完全一致的预览、编辑与安全规则。 |
-| **4.6–10.1 ms 原生极速** | 纯 C++20 原生双进程架构（Direct2D/DirectWrite + Meta Yoga），**智能模式**下小文本仅 **5.5 ms**、32 MiB 日志 **6.7 ms**、1,400 行 TS 与 12MP 大图 **8.8 ms**、长 Markdown **10.1 ms**、PDF **5.0 ms**、4K 视频 **4.6 ms**（比常见 Windows 预览工具快 **84–189 倍**）。 |
-| **0.22 MB 极致低内存** | **智能模式**日常以冷态静默待机，仅占 **0.22 MB 工作集 / 1.75 MB 私有**，便携包仅 **0.90 MB**，切回资源管理器时自动无感切换为热态。 |
+| **14–28 ms 原生极速** | 纯 C++20 原生双进程架构（DirectWrite + GDI 分带渲染 + 自研轻量布局），**智能模式**下文本、代码、Office 与压缩包内部未缓存打开仅 **14–20 ms**，DXGI 真实桌面首帧上屏 **20.8–28.7 ms**（系统缓存命中 4K 视频仅 **18.2 ms**）。 |
+| **0.18 MiB 极致低内存** | **智能模式**日常以冷态静默待机，仅占 **0.18 MiB 工作集 / 1.74 MiB 私有**，轻量格式打开期全进程树仅 **2.7–4.0 MiB**，便携包仅 **0.79 MiB**，切回资源管理器时自动无感切换为热态。 |
 | **全格式零依赖** | 原生内置 Markdown（离线数学公式与 Mermaid）、代码、表格、Office（`.docx`/`.xlsx`/`.pptx`）、PDF、SQLite、Jupyter Notebook、图片/RAW/SVG/字体、音视频、文件夹与压缩包 —— **无需安装 Office、WPS 或任何插件包**。 |
 | **实时编辑与安全保存** | 按 **`Ctrl+E`** 或点击正文即可就地改完就走，不必另开编辑器；文档与配置支持语法校验**自动保存**，源码支持 **`Ctrl+S`** 手动保存，并内置磁盘外部修改冲突保护。 |
 
@@ -179,21 +179,21 @@ SQLite 预览使用 Windows 内置引擎。若数据库仍依赖日志或 WAL �
   </picture>
 </p>
 
-| 指标 / 能力 | FlashPeek v0.3.0（智能模式） | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
-| :--- | :--- | :--- | :--- | :--- |
-| **空闲内存（后台）** | **0.22 MB 工作集 / 1.75 MB 私有** | 115.9 MB | 104.7 MB（+ 宿主） | 129.8 MB |
-| **小文本打开** | **5.5 ms / 6.1 MB** | 475 ms | 876 ms | —* |
-| **1,400 行 TS 打开 / 内存** | **8.8 ms / 8.4 MB** | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB |
-| **长 Markdown 打开 / 内存** | **10.1 ms / 12.2 MB** | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
-| **12MP PNG 打开 / 内存** | **8.8 ms / 17.4 MB** | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
-| **32 MiB 日志打开 / 内存** | **6.7 ms / 10.0 MB** *（Head/Tail）* | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
-| **PDF 首页渲染** | **5.0 ms / 14.5 MB** | 648 ms / 505 MB | 853 ms / 508 MB | —* |
-| **4K 视频打开 / 内存** | **4.6 ms / 13.1 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
-| **直接编辑与保存** | **支持** *（自动保存 + `Ctrl+S`）* | 不支持 | 不支持 | 不支持 |
-| **Office 与压缩包** | **内置零依赖** | 依赖插件 / 系统组件 | 依赖系统组件 / 无 | 依赖系统组件 / 无 |
-| **触发入口** | 资源管理器、CLI、宿主协议 | 资源管理器 + 第三方管理器 | 资源管理器（`Ctrl/Shift+Space`） | 资源管理器 |
+| 指标 / 能力 | FlashPeek（最新智能模式） | qlite 0.1.8 | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **空闲内存（后台）** | **0.18 MiB 工作集 / 1.74 MiB 私有** | 11.05 MiB 工作集 / 1.92 MiB 私有 | 115.9 MB | 104.7 MB（+ 宿主） | 129.8 MB |
+| **小文本打开** | **23.6 ms DXGI / 2.7 MiB** *（内部 14.8 ms）* | 23.3 ms / 3.9 MiB | 475 ms | 876 ms | —* |
+| **1,400 行 TS 打开 / 内存** | **22.2 ms DXGI / 3.0 MiB** *（内部 14.9 ms）* | 21.3 ms / 3.8 MiB | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB |
+| **长 Markdown 打开 / 内存** | **24.1 ms DXGI / 4.0 MiB** *（内部 19.8 ms）* | 23.3 ms / 5.7 MiB | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
+| **12MP PNG 打开 / 内存** | **26.3 ms DXGI / 9.2 MiB** | 28.1 ms / 11.2 MiB | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
+| **32 MiB 日志打开 / 内存** | **25.7 ms DXGI / 3.5 MiB** *（Head/Tail）* | 14.3 ms / 3.9 MiB | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
+| **PDF 首页渲染** | **27.1 ms DXGI / 3.3 MiB** *（冷开 113 ms）* | 22.3 ms / 10.8 MiB | 648 ms / 505 MB | 853 ms / 508 MB | —* |
+| **4K 视频打开 / 内存** | **26.4 ms DXGI / 4.8 MiB** *（缓存缩略图 18.2 ms）* | 118.2 ms / 859.7 MiB | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
+| **直接编辑与保存** | **支持** *（自动保存 + `Ctrl+S`）* | 不支持 | 不支持 | 不支持 | 不支持 |
+| **Office 与压缩包** | **内置零依赖** | 内置 | 依赖插件 / 系统组件 | 依赖系统组件 / 无 | 依赖系统组件 / 无 |
+| **触发入口** | 资源管理器、CLI、宿主协议 | 资源管理器 | 资源管理器 + 第三方管理器 | 资源管理器（`Ctrl/Shift+Space`） | 资源管理器 |
 
-<sub>FlashPeek v0.3.0（纯 C++20 原生版）智能模式平时为冷态低内存待机（WS），切回资源管理器自动切换热态打开（内存为峰值专用 MB，竞品列为峰值工作集）。详细数据：<a href="docs/competitor-comparison.md">竞品详细对比</a> · <a href="docs/benchmarks/windows-2026-12-08-smart-prewarm.md">2026-12-08 历史实测</a> · <a href="docs/preview-performance.md">性能策略</a>。</sub>
+<sub>FlashPeek（纯 C++20 原生版）智能模式平时为冷态低内存待机，切回资源管理器自动切换热态打开。FlashPeek 与 `qlite 0.1.8` 在同一台 100 Hz Windows 机器上通过 DXGI Desktop Duplication（`LastPresentTime`）与全进程树私有内存实测对比；QuickLook / PowerToys Peek / WinQuickLook 为早期 Windows 11 同机对比数据。详细数据：<a href="docs/competitor-comparison.md">竞品详细对比</a> · <a href="scripts/benchmark/baseline-v0.3.0.json">基准数据</a> · <a href="docs/preview-performance.md">性能策略</a>。</sub>
 
 ---
 
@@ -217,9 +217,9 @@ flashpeek --close                    # 关闭当前活动预览窗口
 
 ## 本地构建与开源协议
 
-本地构建仅需 Visual Studio C++20 x64 生成工具（零 Node.js / Rust / .NET 外部依赖）。执行 `.\scripts\Build-Native.ps1 -OutputDir dist\release -PackageZip` 即可完成编译与 **0.90 MB** 便携包构建。详情见 [**docs/development.md**](docs/development.md)。
+本地构建仅需 Visual Studio C++20 x64 生成工具（零 Node.js / Rust / .NET 外部依赖）。执行 `.\scripts\Build-Native.ps1 -OutputDir dist\release -PackageZip` 即可完成编译与 **0.79 MiB** 便携包构建。详情见 [**docs/development.md**](docs/development.md)。
 
-FlashPeek 源码采用 [MIT 协议](LICENSE)开源，内置 Meta Yoga v3.2.2（MIT）。
+FlashPeek 源码采用 [MIT 协议](LICENSE)开源。
 
 <!-- Global view counter -->
 <img src="https://komarev.com/ghpvc/?username=MaxMiksa&color=ffa657&style=flat-square&label=VIEWS" width="1" height="1" alt="" />

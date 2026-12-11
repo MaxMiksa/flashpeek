@@ -31,8 +31,8 @@ https://github.com/user-attachments/assets/517e9235-564e-4878-a099-95667c4eca1e
 | Pillar | What Makes It Different |
 | :--- | :--- |
 | **One-Key Instant Launch** | Press **`Space`** on any file or folder in File Explorer or on the desktop — or invoke the exact same viewer from CLI (`flashpeek`) and external apps via the [host protocol](docs/host-protocol.md). |
-| **4.6–10.1 ms Native Speed** | Pure C++20 native architecture (Direct2D/DirectWrite + Meta Yoga) in **Smart mode** opens small text in **5.5 ms**, 32 MiB logs in **6.7 ms**, 1,400-line TypeScript & 12 MP PNGs in **8.8 ms**, long Markdown in **10.1 ms**, PDFs in **5.0 ms**, and 4K video in **4.6 ms** (**84–189× faster** than typical Windows previewers). |
-| **0.22 MB Ultra-Low Memory** | **Smart mode** idles in the background at just **0.22 MB WS / 1.75 MB private** with a **0.90 MB** portable ZIP, and automatically prewarms when File Explorer takes focus. |
+| **14–28 ms Native Speed** | Pure C++20 native architecture (DirectWrite + banded GDI compositor + custom lightweight layout) in **Smart mode** opens text, code, Office & archives in **14–20 ms** internally and **20.8–28.7 ms** to real DXGI screen present (`18.2 ms` on cached 4K video thumbnails). |
+| **0.18 MiB Ultra-Low Memory** | **Smart mode** idles in the background at **0.18 MiB WS / 1.74 MiB private**, opens lightweight formats at **2.7–4.0 MiB** (full process tree), and packs into a **0.79 MiB** portable ZIP. |
 | **All Formats, Zero Dependencies** | Built-in rendering for Markdown (offline LaTeX & Mermaid), code, CSV/TSV, Office (`.docx`/`.xlsx`/`.pptx`), PDF, SQLite, Jupyter Notebooks, images/RAW/SVG/fonts, audio/video, folders, and archives — **no Office, WPS, or plugin packs required**. |
 | **Real-Time In-Place Editing** | Press **`Ctrl+E`** or click editable text to fix typos, notes, or configs on the spot without launching a heavy editor — with syntax-checked **autosave**, **`Ctrl+S`** manual save for code, and on-disk conflict protection. |
 
@@ -179,21 +179,21 @@ Measured on the same Windows 11 machine against QuickLook 4.5.0, PowerToys Peek 
   </picture>
 </p>
 
-| Metric / Capability | FlashPeek v0.3.0 (Smart) | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
-| :--- | :--- | :--- | :--- | :--- |
-| **Idle memory (background)** | **0.22 MB WS / 1.75 MB priv** | 115.9 MB | 104.7 MB (+ host) | 129.8 MB |
-| **Small text open** | **5.5 ms / 6.1 MB** | 475 ms | 876 ms | —* |
-| **1,400-line TS open / memory** | **8.8 ms / 8.4 MB** | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB |
-| **Long Markdown open / memory** | **10.1 ms / 12.2 MB** | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
-| **12 MP PNG open / memory** | **8.8 ms / 17.4 MB** | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
-| **32 MiB log open / memory** | **6.7 ms / 10.0 MB** *(Head/Tail)* | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
-| **PDF first page** | **5.0 ms / 14.5 MB** | 648 ms / 505 MB | 853 ms / 508 MB | —* |
-| **4K video open / memory** | **4.6 ms / 13.1 MB** | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
-| **Direct editing & save** | **Yes** *(autosave + `Ctrl+S`)* | No | No | No |
-| **Office & Archives** | **Built-in, zero dependency** | Plugins / handlers | System handlers / none | System handlers / none |
-| **Entry points** | Explorer, CLI, Host Protocol | Explorer + file managers | Explorer (`Ctrl/Shift+Space`) | Explorer |
+| Metric / Capability | FlashPeek (Latest Smart) | qlite 0.1.8 | QuickLook 4.5.0 | PowerToys Peek 0.97.2 | WinQuickLook 3.11.11 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Idle memory (background)** | **0.18 MiB WS / 1.74 MiB priv** | 11.05 MiB WS / 1.92 MiB priv | 115.9 MB | 104.7 MB (+ host) | 129.8 MB |
+| **Small text open** | **23.6 ms DXGI / 2.7 MiB** *(14.8 ms internal)* | 23.3 ms / 3.9 MiB | 475 ms | 876 ms | —* |
+| **1,400-line TS open / memory** | **22.2 ms DXGI / 3.0 MiB** *(14.9 ms internal)* | 21.3 ms / 3.8 MiB | 471 ms / 428 MB | 851 ms / 572 MB | 88 ms / 212 MB |
+| **Long Markdown open / memory** | **24.1 ms DXGI / 4.0 MiB** *(19.8 ms internal)* | 23.3 ms / 5.7 MiB | 496 ms / 690 MB | 853 ms / 413 MB | 85 ms / 415 MB |
+| **12 MP PNG open / memory** | **26.3 ms DXGI / 9.2 MiB** | 28.1 ms / 11.2 MiB | 453 ms / 517 MB | 850 ms / 308 MB | 132 ms / 477 MB |
+| **32 MiB log open / memory** | **25.7 ms DXGI / 3.5 MiB** *(Head/Tail)* | 14.3 ms / 3.9 MiB | 880 ms / 504 MB | 849 ms / 848 MB | 564 ms / 497 MB |
+| **PDF first page** | **27.1 ms DXGI / 3.3 MiB** *(113 ms cold)* | 22.3 ms / 10.8 MiB | 648 ms / 505 MB | 853 ms / 508 MB | —* |
+| **4K video open / memory** | **26.4 ms DXGI / 4.8 MiB** *(18.2 ms cached thumb)* | 118.2 ms / 859.7 MiB | 546 ms / 1,202 MB | 876 ms / 516 MB | 113 ms / 686 MB |
+| **Direct editing & save** | **Yes** *(autosave + `Ctrl+S`)* | No | No | No | No |
+| **Office & Archives** | **Built-in, zero dependency** | Built-in | Plugins / handlers | System handlers / none | System handlers / none |
+| **Entry points** | Explorer, CLI, Host Protocol | Explorer | Explorer + file managers | Explorer (`Ctrl/Shift+Space`) | Explorer |
 
-<sub>FlashPeek v0.3.0 (pure C++20 native) Smart mode maps cold background idle (WS) to warm open on Explorer focus (peak private MB; competitors show peak WS). Full reports: <a href="docs/competitor-comparison.md">Competitor Comparison</a> · <a href="docs/benchmarks/windows-2026-12-08-smart-prewarm.md">2026-12-08 Benchmark</a> · <a href="docs/preview-performance.md">Performance Strategy</a>.</sub>
+<sub>FlashPeek (pure C++20 native) Smart mode maps cold background idle to warm open on Explorer focus. FlashPeek vs `qlite 0.1.8` were measured on the same 100 Hz Windows machine using DXGI Desktop Duplication (`LastPresentTime`) and full process-tree Private Bytes; QuickLook / PowerToys Peek / WinQuickLook figures are from the earlier Windows 11 comparison. Full reports: <a href="docs/competitor-comparison.md">Competitor Comparison</a> · <a href="scripts/benchmark/baseline-v0.3.0.json">Baseline Data</a> · <a href="docs/preview-performance.md">Performance Strategy</a>.</sub>
 
 ---
 
@@ -217,9 +217,9 @@ Any third-party desktop application can integrate with FlashPeek using either th
 
 ## Build from Source & License
 
-Building from source requires only Visual Studio C++20 x64 Build Tools (no Node.js, Rust, .NET, or external runtime required). Run `.\scripts\Build-Native.ps1 -OutputDir dist\release -PackageZip` to compile and build the **0.90 MB** portable package. See [**docs/development.md**](docs/development.md) for details.
+Building from source requires only Visual Studio C++20 x64 Build Tools (no Node.js, Rust, .NET, or external runtime required). Run `.\scripts\Build-Native.ps1 -OutputDir dist\release -PackageZip` to compile and build the **0.79 MiB** portable package. See [**docs/development.md**](docs/development.md) for details.
 
-FlashPeek is released under the [MIT License](LICENSE). Includes vendored Meta Yoga v3.2.2 (MIT).
+FlashPeek is released under the [MIT License](LICENSE).
 
 <!-- Project view counter -->
 <img src="https://count.getloli.com/@MaxMiksa-FlashPeek?theme=3d-num&length=7&darkmode=auto" width="1" height="1" alt="" />
