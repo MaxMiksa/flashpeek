@@ -5,13 +5,15 @@ param(
     [switch]$Phase3TestsOnly,
     [switch]$Phase4TestsOnly,
     [string]$OutputDir,
-    [switch]$PackageZip
+    [switch]$PackageZip,
+    [switch]$EnableDevPreview
 )
 
 $ErrorActionPreference = 'Stop'
 $testModes = @($CoreTestsOnly, $Phase2TestsOnly, $Phase3TestsOnly, $Phase4TestsOnly | Where-Object { $_ })
 if ($testModes.Count -gt 1) { throw 'Choose only one native test target.' }
 if ($PackageZip -and $testModes.Count) { throw '-PackageZip requires the full native app build.' }
+if ($EnableDevPreview -and $testModes.Count) { throw '-EnableDevPreview requires the full native app build.' }
 . (Join-Path $PSScriptRoot 'PreviewNativeBuild.ps1')
 
 $nativeRoot = Join-Path $PSScriptRoot '..\native'
@@ -55,6 +57,7 @@ if ($CoreTestsOnly) {
     if (!(Test-Path -LiteralPath $uiDir -PathType Container)) { throw 'The native UI sources are not present.' }
     $uiSources = @(Get-ChildItem -LiteralPath $uiDir -Filter '*.cpp' -File)
     if (!$uiSources.Count) { throw 'The native UI sources are not present.' }
+    if (!$EnableDevPreview) { $uiSources = @($uiSources | Where-Object Name -ne 'DevPreview.cpp') }
     $sources += @($uiSources | ForEach-Object { "..\native\ui\$($_.Name)" })
     $coreSources = @($coreSources | Where-Object Name -NotLike '*Tests.cpp')
     $libraries += @('gdi32.lib', 'dwmapi.lib', 'windowscodecs.lib', 'uxtheme.lib', 'xmllite.lib')
@@ -68,6 +71,12 @@ $output = Join-Path $targetDir $name
 # The shared builder supplies SDK/toolchain discovery and the standard warning flags.
 # CL prepends compiler options; LINK prepends linker options.
 $release = !$testModes.Count
+# Keep rendering, scanning, pixel processing and decompression on the speed profile.
+# Other translation units (CLI/resident setup, updater, layout, etc.) use /O1.
+$speedSources = @('D2DContext.cpp', 'Deflate.cpp', 'DelimitedParser.cpp', 'FileInspector.cpp',
+    'ImageRenderer.cpp', 'MarkdownParser.cpp', 'MarkdownRenderer.cpp', 'MediaRenderer.cpp',
+    'PdfPageText.cpp', 'PdfRenderer.cpp', 'Phase3Views.cpp', 'PreviewWindow.cpp', 'RichSupport.cpp',
+    'SvgRaster.cpp', 'TableRenderer.cpp', 'TextRenderer.cpp', 'TopOverlay.cpp', 'DevPreview.cpp')
 $oldOptions = @{}
 foreach ($key in @('CL', '_CL_', 'LINK', '_LINK_')) {
     $oldOptions[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
@@ -81,10 +90,14 @@ try {
         $workerLibraries = @('ole32.lib', 'oleaut32.lib', 'runtimeobject.lib', 'mfplat.lib', 'mfreadwrite.lib', 'mfuuid.lib',
             'windowscodecs.lib', 'd3d11.lib', 'shcore.lib', 'Windows.Data.Pdf.lib', 'dwrite.lib', 'gdi32.lib', 'user32.lib')
         Build-PreviewNative -OutputFile (Join-Path $targetDir 'FlashPeekWorker.exe') `
-            -Sources @('..\native\worker\WorkerMain.cpp', '..\native\core\PdfPageText.cpp', '..\native\core\Deflate.cpp') -Subsystem 'CONSOLE' -Libraries $workerLibraries -CppStandard 'c++20' -Ltcg:$release
+            -Sources @('..\native\worker\WorkerMain.cpp', '..\native\core\PdfPageText.cpp', '..\native\core\Deflate.cpp') `
+            -Subsystem 'CONSOLE' -Libraries $workerLibraries -CppStandard 'c++20' -Ltcg:$release `
+            -SizeOptimized:$release -SpeedSources @('WorkerMain.cpp', 'PdfPageText.cpp', 'Deflate.cpp')
     }
+    if ($Phase4TestsOnly) { $env:CL += ' /DFLASHPEEK_LAYOUT_TESTS' }
+    if ($EnableDevPreview) { $env:CL += ' /DFLASHPEEK_ENABLE_DEV_PREVIEW' }
     Build-PreviewNative -OutputFile $output -Sources $sources -Subsystem $subsystem -Libraries $libraries -CppStandard 'c++20' `
-        -AppIcon:$release -DesignTokens -Yoga:($Phase4TestsOnly -or $release) -Ltcg:$release
+        -AppIcon:$release -DesignTokens -Ltcg:$release -SizeOptimized:$release -SpeedSources $speedSources
 } finally {
     foreach ($key in $oldOptions.Keys) {
         [Environment]::SetEnvironmentVariable($key, $oldOptions[$key], 'Process')
@@ -99,23 +112,17 @@ if ($testModes.Count) {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $repoRoot = Join-Path $PSScriptRoot '..'
-    $iconDir = Join-Path $repoRoot 'assets\icons'
-    $icons = @(Get-ChildItem -LiteralPath $iconDir -Filter 'preview*.ico' -File)
-    if (!$icons.Count) { throw 'The portable preview icons are not present.' }
     $zip = Join-Path $targetDir 'FlashPeek-Native.zip'
     $tmpZip = Join-Path $targetDir ('.flashpeek-portable-' + [Guid]::NewGuid().ToString('N') + '.zip')
     try {
         $archive = [IO.Compression.ZipFile]::Open($tmpZip, [IO.Compression.ZipArchiveMode]::Create)
         try {
-            foreach ($file in @($output, (Join-Path $targetDir 'FlashPeekWorker.exe')) + $icons.FullName) {
+            foreach ($file in @($output, (Join-Path $targetDir 'FlashPeekWorker.exe'))) {
                 [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                     $archive, $file, [IO.Path]::GetFileName($file), [IO.Compression.CompressionLevel]::Optimal)
             }
             [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                 $archive, (Join-Path $repoRoot 'LICENSE'), 'LICENSE.txt', [IO.Compression.CompressionLevel]::Optimal)
-            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                $archive, (Join-Path $nativeRoot 'third_party\yoga\LICENSE'), 'Yoga-LICENSE.txt',
-                [IO.Compression.CompressionLevel]::Optimal)
         } finally {
             $archive.Dispose()
         }

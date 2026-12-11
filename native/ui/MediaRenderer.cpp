@@ -1,6 +1,10 @@
 #include "MediaRenderer.h"
 #include "../core/YogaLayout.h"
 #include "UiInput.h"
+#include <shobjidl.h>
+#include <shlobj.h>
+#include <thumbcache.h>
+#include <propkey.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -17,6 +21,123 @@ constexpr uint64_t ticksPerMs = 10000;
 constexpr std::array speeds{.5f, 1.0f, 1.25f, 1.5f, 2.0f};
 constexpr std::array speedLabels{L"0.5×", L"1×", L"1.25×", L"1.5×", L"2×"};
 constexpr size_t normalSpeed = 1;
+
+// Shell startup and cache I/O can block. Only wait for the ID on a miss;
+// a late callback owns its inputs and never touches the renderer or window.
+using ProbeHandle = std::unique_ptr<void, LocalInput::Close>;
+std::atomic_flag probingPoster{};
+struct PosterProbe {
+    WorkerRequest key;
+    ProbeHandle hit{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    ProbeHandle finished{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    std::atomic_bool abandoned = false;
+    SharedBitmapHeader size{};
+    worker_protocol::VideoInfo info{};
+    std::unique_ptr<uint32_t[]> pixels;
+
+    void read() {
+        const auto input = LocalInput::open(key.path, key.identity);
+        if (!input) return;
+        ComPtr<IShellItem2> item;
+        ComPtr<IThumbnailCache> cache;
+        const auto pidl = ILCreateFromPathW(input.path.c_str());
+        if (!pidl) return;
+        const auto created = SHCreateItemFromIDList(pidl, IID_PPV_ARGS(&item));
+        ILFree(pidl);
+        if (FAILED(created) ||
+            FAILED(CoCreateInstance(__uuidof(LocalThumbnailCache), nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS(&cache)))) return;
+        WTS_THUMBNAILID id{};
+        WTS_CACHEFLAGS flags{};
+        constexpr UINT edge = 1024;
+        if (FAILED(cache->GetThumbnail(item.Get(), edge, WTS_INCACHEONLY, nullptr, &flags, &id)) ||
+            !(flags & WTS_CACHED) || (flags & WTS_LOWQUALITY) || abandoned.load()) return;
+        SetEvent(hit.get());
+        ComPtr<ISharedBitmap> bitmap;
+        HBITMAP handle{};
+        BITMAP bm{};
+        WTS_ALPHATYPE format{};
+        if (FAILED(cache->GetThumbnailByID(id, edge, &bitmap, nullptr)) || !bitmap ||
+            FAILED(bitmap->GetFormat(&format)) ||
+            FAILED(bitmap->GetSharedBitmap(&handle)) || !handle ||
+            GetObjectW(handle, sizeof(bm), &bm) != sizeof(bm) ||
+            bm.bmWidth < 160 || bm.bmHeight < 160 || bm.bmWidth > 2048 || bm.bmHeight > 2048 ||
+            std::max(bm.bmWidth, bm.bmHeight) < 768 || bm.bmBitsPixel != 32) return;
+
+        // A poster has no reliable media timing or source dimensions.
+        // Require the file properties so the timeline works before Play.
+        ULONGLONG duration{};
+        ULONG width{}, height{};
+        if (FAILED(item->GetUInt64(PKEY_Media_Duration, &duration)) || duration < ticksPerMs ||
+            FAILED(item->GetUInt32(PKEY_Video_FrameWidth, &width)) || !width ||
+            FAILED(item->GetUInt32(PKEY_Video_FrameHeight, &height)) || !height ||
+            abandoned.load()) return;
+        info = {duration / ticksPerMs, width, height};
+        size.width = static_cast<uint32_t>(bm.bmWidth);
+        size.height = static_cast<uint32_t>(bm.bmHeight);
+        BITMAPINFO dib{};
+        dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        dib.bmiHeader.biWidth = bm.bmWidth;
+        dib.bmiHeader.biHeight = -bm.bmHeight;
+        dib.bmiHeader.biPlanes = 1;
+        dib.bmiHeader.biBitCount = 32;
+        auto data = std::make_unique_for_overwrite<uint32_t[]>(size.width * size.height);
+        HDC dc = CreateCompatibleDC(nullptr);
+        if (!dc) return;
+        const auto rows = GetDIBits(dc, handle, 0, size.height, data.get(), &dib, DIB_RGB_COLORS);
+        DeleteDC(dc);
+        if (rows != bm.bmHeight) return;
+        // Ignore borders when checking for blank/corrupt thumbnails.
+        unsigned varied = 0, visible = 0;
+        const auto first = data[(size.height / 8) * size.width + size.width / 8];
+        for (auto y = size.height / 8; y < size.height * 7 / 8; y += size.height / 32)
+            for (auto x = size.width / 8; x < size.width * 7 / 8; x += size.width / 32) {
+                const auto pixel = data[y * size.width + x];
+                if (format == WTSAT_ARGB && !(pixel >> 24)) continue;
+                ++visible;
+                if ((pixel ^ first) & 0x00f8f8f8u) ++varied;
+            }
+        if (visible < 512 || varied < 8 || abandoned.load()) return;
+        for (uint32_t i = 0; i < size.width * size.height; ++i) data[i] |= 0xff000000u;
+        if (LocalInput::open(key.path, key.identity)) pixels = std::move(data);
+    }
+};
+
+void CALLBACK probePoster(PTP_CALLBACK_INSTANCE, void* context) noexcept {
+    std::unique_ptr<std::shared_ptr<PosterProbe>> owner(static_cast<std::shared_ptr<PosterProbe>*>(context));
+    auto& probe = **owner;
+    const auto hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(hr)) {
+        try { probe.read(); } catch (...) {}
+    }
+    probingPoster.clear();
+    SetEvent(probe.finished.get());
+    if (SUCCEEDED(hr)) CoUninitialize();
+}
+
+std::shared_ptr<PosterProbe> cachedPoster(const WorkerRequest& key) {
+    auto probe = std::make_shared<PosterProbe>();
+    probe->key = key;
+    ProbeHandle timer{CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                            TIMER_MODIFY_STATE | SYNCHRONIZE)};
+    LARGE_INTEGER delay{};
+    delay.QuadPart = -26000; // 2.6 ms without changing the system timer resolution.
+    if (!timer || !probe->hit || !probe->finished ||
+        !SetWaitableTimer(timer.get(), &delay, 0, nullptr, nullptr, FALSE)) return {};
+    auto context = std::make_unique<std::shared_ptr<PosterProbe>>(probe);
+    if (probingPoster.test_and_set()) return {};
+    auto* task = context.release();
+    if (!TrySubmitThreadpoolCallback(probePoster, task, nullptr)) {
+        probingPoster.clear();
+        delete task;
+        return {};
+    }
+    HANDLE waits[]{probe->hit.get(), probe->finished.get(), timer.get()};
+    if (WaitForMultipleObjects(3, waits, FALSE, INFINITE) == WAIT_OBJECT_0 &&
+        WaitForSingleObject(probe->finished.get(), 60) == WAIT_OBJECT_0 && probe->pixels) return probe;
+    probe->abandoned = true;
+    return {};
+}
 uint64_t ticks(const PROPVARIANT& v) noexcept {
     if (v.vt == VT_I8 && v.hVal.QuadPart > 0) return static_cast<uint64_t>(v.hVal.QuadPart);
     return v.vt == VT_UI8 ? std::min(v.uhVal.QuadPart, static_cast<ULONGLONG>(INT64_MAX)) : 0;
@@ -87,6 +208,7 @@ void MediaRenderer::reset(bool keepCover) noexcept {
     stop();
     if (keepCover) cover_.idle();
     else cover_.reset();
+    poster_.reset();
     raster_.reset();
     duration_ = position_ = 0;
     queuedSeek_.reset();
@@ -101,7 +223,7 @@ void MediaRenderer::reset(bool keepCover) noexcept {
     volume_ = .8f;
 }
 void MediaRenderer::syncCover(PreviewDocument& doc) noexcept {
-    const auto& info = cover_.video;
+    const auto& info = cover_.video();
     if (info.durationMs && !duration_) duration_ = info.durationMs;
     doc.mediaDurationMs = duration_;
     doc.mediaWidth = info.width;
@@ -110,9 +232,24 @@ void MediaRenderer::syncCover(PreviewDocument& doc) noexcept {
     coverFailed_ = false;
 }
 bool MediaRenderer::reuse(const WorkerRequest& request, PreviewDocument& doc) noexcept {
-    if (!cover_.reuse(request)) return false;
-    syncCover(doc);
-    return true;
+    if (cover_.reuse(request)) {
+        syncCover(doc);
+        return true;
+    }
+    if (request.kind != PreviewKind::Video || request.mode != WorkerMode::Primary ||
+        request.timestampMs || !request.identity.valid) return false;
+    try {
+        const auto probe = cachedPoster(request);
+        if (!probe) return false;
+        cover_.reset();
+        poster_ = std::move(probe->pixels);
+        posterSize_ = probe->size;
+        doc.mediaDurationMs = duration_ = probe->info.durationMs;
+        doc.mediaWidth = probe->info.width;
+        doc.mediaHeight = probe->info.height;
+        doc.mediaHasVideo = true;
+        return true;
+    } catch (...) { return false; }
 }
 void MediaRenderer::accept(WorkerPayload& payload, PreviewDocument& doc, const WorkerRequest& request) {
     if (doc.kind == PreviewKind::Audio) {
@@ -121,7 +258,7 @@ void MediaRenderer::accept(WorkerPayload& payload, PreviewDocument& doc, const W
         doc.mediaHasAudio = true;
         return;
     }
-    coverFailed_ = !payload.result || !cover_.store(payload.result.frame, request);
+    coverFailed_ = !payload.result || !cover_.store(std::move(payload.result.frame), request);
     if (!coverFailed_) syncCover(doc);
 }
 
@@ -137,38 +274,53 @@ void MediaRenderer::arrange(D2DContext& gfx, Buttons& buttons, const PreviewDocu
     const TransportKey key{LayoutBox(body), gfx.dpi(), margin, timelineHeight, video_};
     transport_ = transportLayout_.get(key, [&] {
         if (width < 180.0f || boxHeight(body) < timelineHeight + 49.0f) return Transport{};
+        constexpr float timingGap = 6, controlsHeight = 42, frameGap = 3, playSize = 38;
         const float inner = width - 2 * margin;
-        FlexTree tree(key.dpi);
-        const auto root = tree.root().column().justifyContent(YGJustifyFlexEnd).padding(margin, 0);
-        const auto timing = root.child().row().height(timelineHeight + 6).alignItems(YGAlignCenter).gap(6);
+        const float timingHeight = timelineHeight + timingGap;
+        const float top = boxHeight(body) - (timingHeight + controlsHeight);
+        const LayoutPixels pixels(key.dpi);
+        const auto timing = pixels.at({}, margin, top);
+        const auto controls = pixels.at({}, margin, top + timingHeight);
         const float timeWidth = std::min(46.0f, inner * .19f);
-        const auto elapsed = timing.child().width(timeWidth).height(timelineHeight);
-        const auto track = timing.child().height(timelineHeight).flexGrow(1).minWidth(0);
-        const auto duration = timing.child().width(timeWidth).height(timelineHeight);
-        const auto controls = root.child().row().height(42).alignItems(YGAlignCenter);
-        const auto left = controls.child().row().width(0).flexGrow(1).alignItems(YGAlignCenter);
-        const auto speed = left.child().width(45).height(28).flexShrink(1).minWidth(28);
-        const auto middle = controls.child().row().alignItems(YGAlignCenter).gap(3);
-        std::optional<NodeId> prev, next, copy;
+        const float trackWidth = inner - (2 * timeWidth + 2 * timingGap);
         const float frameWidth = std::clamp((inner - 174.0f) * .26f, 18.0f, 29.0f);
-        if (video_) prev = middle.child().width(frameWidth).height(28).id();
-        const auto play = middle.child().width(38).height(38);
-        if (video_) next = middle.child().width(frameWidth).height(28).id();
-        const auto right = controls.child().row().width(0).flexGrow(1).alignItems(YGAlignCenter)
-            .justifyContent(YGJustifyFlexEnd);
-        if (video_) copy = right.child().width(frameWidth).height(28).flexShrink(1).minWidth(16).id();
-        const auto mute = right.child().width(28).height(28).flexShrink(1).minWidth(18);
-        const auto volume = right.child().width(std::min(96.0f, inner * .2f)).height(26).flexShrink(1).minWidth(12);
-        tree.compute(width, boxHeight(body));
-        const auto at = [&](NodeId node) {
-            const auto b = tree.rect(node);
+        const float middleWidth = video_ ? frameWidth + frameGap + playSize + frameGap + frameWidth : playSize;
+        const float side = (inner - middleWidth) * .5f;
+        constexpr float sideHeight = 28;
+        const float sideTop = (controlsHeight - sideHeight) * .5f;
+        const auto left = pixels.at(controls, 0, sideTop);
+        const auto middle = pixels.at(controls, side, (controlsHeight - playSize) * .5f);
+        const auto right = pixels.at(controls, side + middleWidth, sideTop);
+        // Only a viewport below the normal window minimum can run out of
+        // space for all three minimum widths. Give mute and volume priority.
+        constexpr float copyMin = 16, muteMin = 18, volumeMin = 12;
+        const float copyIdeal = side < copyMin + muteMin + volumeMin
+            ? std::min(frameWidth, std::max(0.0f, side - muteMin - volumeMin)) : frameWidth;
+        std::array<StripItem, 3> trailing{{
+            {copyIdeal, std::min(copyIdeal, copyMin)}, {28, muteMin}, {std::min(96.0f, inner * .2f), volumeMin}}};
+        const float copyLeft = fitStrip(std::span{trailing}.subspan(video_ ? 0 : 1), side);
+        const float muteLeft = copyLeft + trailing[0].width;
+        const auto at = [&](LayoutPixels::Origin row, float x, float y, float w, float h) {
+            const auto b = pixels.rect(pixels.at(row, x, y), w, h);
             return D2D1_RECT_F{b.left + body.left, b.top + body.top, b.right + body.left, b.bottom + body.top};
         };
-        const auto row1 = at(timing.id()), row2 = at(controls.id());
-        return Transport{{row1.left, row1.top, row2.right, row2.bottom}, at(elapsed.id()), at(track.id()),
-            at(duration.id()), at(speed.id()), at(play.id()), at(mute.id()), at(volume.id()),
-            prev ? at(*prev) : D2D1_RECT_F{}, next ? at(*next) : D2D1_RECT_F{},
-            copy ? at(*copy) : D2D1_RECT_F{}};
+        const auto button = [&](LayoutPixels::Origin row, float rowHeight, float x, float w, float h) {
+            return at(row, x, (rowHeight - h) * .5f, w, h);
+        };
+        const auto row1 = at({}, margin, top, inner, timingHeight);
+        const auto row2 = at({}, margin, top + timingHeight, inner, controlsHeight);
+        return Transport{{row1.left, row1.top, row2.right, row2.bottom},
+            at(timing, 0, timingGap * .5f, timeWidth, timelineHeight),
+            at(timing, timeWidth + timingGap, timingGap * .5f, trackWidth, timelineHeight),
+            at(timing, timeWidth + timingGap + trackWidth + timingGap, timingGap * .5f, timeWidth, timelineHeight),
+            button(left, sideHeight, 0, std::clamp(side, 28.0f, 45.0f), sideHeight),
+            button(middle, playSize, video_ ? frameWidth + frameGap : 0, playSize, playSize),
+            button(right, sideHeight, muteLeft, trailing[1].width, sideHeight),
+            button(right, sideHeight, muteLeft + trailing[1].width, trailing[2].width, 26),
+            video_ ? button(middle, playSize, 0, frameWidth, sideHeight) : D2D1_RECT_F{},
+            video_ ? button(middle, playSize, frameWidth + frameGap + playSize + frameGap, frameWidth, sideHeight)
+                   : D2D1_RECT_F{},
+            video_ ? button(right, sideHeight, copyLeft, trailing[0].width, sideHeight) : D2D1_RECT_F{}};
     });
     const auto& t = transport_;
     playBar_ = t.timeline;
@@ -200,8 +352,8 @@ void MediaRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDo
     if (video_) {
         gfx.fill(content_, p.mediaMatte);
         const bool stepped = stepFrame_.header().width != 0;
-        const auto& frame = stepped ? stepFrame_.header() : cover_.frame;
-        const auto* data = stepped ? stepFrame_.pixels().data() : cover_.pixels();
+        const auto& frame = stepped ? stepFrame_.header() : poster_ ? posterSize_ : cover_.header();
+        const void* data = stepped ? stepFrame_.pixels().data() : poster_ ? poster_.get() : cover_.pixels();
         if ((!videoReady_ || stepped) && data && hasRect(content_))
             raster_.draw(gfx, data, frame.width, frame.height, content_);
         if (!videoReady_ && !data && hasRect(content_)) {
@@ -429,15 +581,15 @@ bool MediaRenderer::acceptStep(uint64_t requestedMs, WorkerFrame&& frame) noexce
 }
 
 std::optional<uint64_t> MediaRenderer::copyTimestamp() const noexcept {
-    if (!video_ || stepFrame_.header().width || (!videoReady_ && !queuedSeek_ && !position_)) return {};
+    if (!video_ || stepFrame_.header().width || (!poster_ && !videoReady_ && !queuedSeek_ && !position_)) return {};
     return clampTimestamp(currentTicks() / ticksPerMs);
 }
 
 bool MediaRenderer::copyFrame(HWND owner) const noexcept {
     if (!video_) return false;
     if (stepFrame_.header().width) return copyFrame(owner, stepFrame_);
-    return !videoReady_ && !queuedSeek_ && !position_ &&
-        copyBgraDib(owner, cover_.pixels(), cover_.frame.width, cover_.frame.height);
+    return !poster_ && !videoReady_ && !queuedSeek_ && !position_ &&
+        copyBgraDib(owner, cover_.pixels(), cover_.header().width, cover_.header().height);
 }
 
 bool MediaRenderer::copyFrame(HWND owner, const WorkerFrame& frame) const noexcept {

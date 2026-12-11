@@ -1,4 +1,5 @@
 #include "DevPreview.h"
+#ifdef FLASHPEEK_ENABLE_DEV_PREVIEW
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -170,3 +171,4 @@ void DevPreview::draw(D2DContext& gfx, const ThemePalette& palette) {
 }
 
 } // namespace fp::ui
+#endif

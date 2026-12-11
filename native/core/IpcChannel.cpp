@@ -1,6 +1,7 @@
 #include "IpcChannel.h"
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <sddl.h>
 #include <system_error>
@@ -76,8 +77,8 @@ std::wstring pipeName(const std::wstring& executable, const std::wstring& sid) {
     return L"\\\\.\\pipe\\FlashPeek.Native.v1." + sid + L"." + std::to_wstring(session) + L"." + hex;
 }
 
-// Windows is little-endian. Fixed-width, padding-free headers and separate
-// body writes let the receiver read directly into the result's own strings.
+// Fixed-width, padding-free headers on a byte pipe. The receiver reads
+// directly into the result strings regardless of the sender's write boundaries.
 constexpr uint32_t requestTag = 0x31515046;  // FPQ1
 constexpr uint32_t responseTag = 0x31525046;  // FPR1
 constexpr uint32_t maxPathUnits = 32767;
@@ -265,9 +266,17 @@ bool sendCliPipeRequest(const std::wstring& exePath, const CliRequest& req, CliR
     const RequestHeader request{requestTag, static_cast<uint32_t>(req.path.size()), flags, 0,
         reinterpret_cast<uintptr_t>(req.foregroundHwnd)};
     ResponseHeader header{};
-    if (!io.write(&request, sizeof(request), deadline) ||
-        !io.write(req.path.data(), request.pathUnits * sizeof(wchar_t), deadline) ||
-        !io.read(&header, sizeof(header), deadline) || header.tag != responseTag ||
+    // Post the common header and path in one write so the broker need not
+    // wake up between them. Keep long paths bounded without a second allocation.
+    const DWORD bytes = request.pathUnits * sizeof(wchar_t);
+    unsigned char packet[sizeof(request) + MAX_PATH * sizeof(wchar_t)];
+    if (request.pathUnits <= MAX_PATH) {
+        std::memcpy(packet, &request, sizeof(request));
+        if (bytes) std::memcpy(packet + sizeof(request), req.path.data(), bytes);
+        if (!io.write(packet, static_cast<DWORD>(sizeof(request)) + bytes, deadline)) return false;
+    } else if (!io.write(&request, sizeof(request), deadline) ||
+               !io.write(req.path.data(), bytes, deadline)) return false;
+    if (!io.read(&header, sizeof(header), deadline) || header.tag != responseTag ||
         header.stdoutBytes > maxResponseBytes || header.stderrBytes > maxResponseBytes - header.stdoutBytes) return false;
     CliResponse result;
     result.exitCode = header.exitCode;

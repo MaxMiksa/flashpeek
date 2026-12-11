@@ -60,6 +60,7 @@ private:
     HRESULT paintAnimationFrame(IWICBitmapFrameDecode* frame, UINT index);
     SIZE bounded(UINT width, UINT height, bool rotated = false) const noexcept;
     void scanAlpha() noexcept;
+    uint32_t pixel(UINT x, UINT y) const noexcept;
     void resetView() noexcept;
     float nativePixelDip(float pixelDip) const noexcept;
     void loadExif(const PreviewDocument& doc);
@@ -75,6 +76,7 @@ private:
     UINT intrinsicWidth_ = 0, intrinsicHeight_ = 0;
     ULONGLONG idleUntil_ = 0;
     uint32_t* pixels_ = nullptr;
+    UINT bgrStride_ = 0; // Zero for the 32-bit animation and SVG canvases.
     UINT width_ = 0, height_ = 0;
     RECT alphaBounds_{};
     float zoom_ = 1.0f, panX_ = 0.0f, panY_ = 0.0f;

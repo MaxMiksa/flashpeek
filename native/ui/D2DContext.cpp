@@ -90,6 +90,7 @@ void drawSelectedLabel(D2DContext& gfx, std::wstring_view value, D2D1_RECT_F bou
     if (value.empty() || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
     auto rect = gfx.pixels(bounds);
     SetTextColor(gfx.dc(), rgb(color));
+    if (!centered && gfx.tryPlainLine(value, rect, true)) return;
     const UINT align = centered ? DT_CENTER : DT_LEFT;
     DrawTextW(gfx.dc(), value.data(), static_cast<int>(value.size()), &rect,
               align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -101,31 +102,38 @@ uint32_t bgra(D2D1_COLOR_F c) noexcept {
     return (channel(c.r) << 16) | (channel(c.g) << 8) | channel(c.b);
 }
 
-HRESULT D2DContext::create(HWND window) {
+HRESULT D2DContext::create(HWND window, bool minimal) {
     reset();
-    RECT client{};
-    if (!GetClientRect(window, &client)) return E_HANDLE;
+    RECT client{0, 0, 1, 1};
+    if (!minimal && !GetClientRect(window, &client)) return E_HANDLE;
     memoryDC_ = CreateCompatibleDC(nullptr);
     if (!memoryDC_) return E_OUTOFMEMORY;
     SetBkMode(memoryDC_, TRANSPARENT);
     SetTextAlign(memoryDC_, TA_LEFT | TA_TOP | TA_NOUPDATECP);
-    window_ = window;
     const HRESULT hr = resize(static_cast<UINT>(std::max(1L, client.right)),
                               static_cast<UINT>(std::max(1L, client.bottom)), GetDpiForWindow(window));
     if (FAILED(hr)) reset();
     return hr;
 }
 
-HRESULT D2DContext::resize(UINT width, UINT height, UINT dpi) {
+HRESULT D2DContext::resize(UINT width, UINT height, UINT dpi, PaintSurface surface) {
     if (!width || !height) return S_FALSE;
     if (!memoryDC_) return E_UNEXPECTED;
     if (width > INT_MAX / 4 || height > INT_MAX) return E_INVALIDARG;
     dpi = dpi ? dpi : 96u;
-    if (width != width_ || height != height_ || !dib_) {
+    // More expensive views get taller bands to amortize per-band drawing.
+    // Use the upper budget on wider clients, without exceeding it for a row floor.
+    const bool banded = surface != PaintSurface::Contiguous;
+    const bool wide = width >= 1024;
+    const UINT budgetKi = surface == PaintSurface::PlainText ? (wide ? 96u : 64u) :
+        surface == PaintSurface::FormattedText ? (wide ? 128u : 96u) : (wide ? 192u : 128u);
+    const UINT rows = banded ? std::min(height, std::max(1u, budgetKi * 1024u / width)) : height;
+    if (!setBand(0)) return E_FAIL;
+    if (width != width_ || rows != bitmapRows_ || !dib_) {
         BITMAPINFO info{};
         info.bmiHeader.biSize = sizeof(info.bmiHeader);
         info.bmiHeader.biWidth = static_cast<LONG>(width);
-        info.bmiHeader.biHeight = -static_cast<LONG>(height);
+        info.bmiHeader.biHeight = -static_cast<LONG>(rows);
         info.bmiHeader.biPlanes = 1;
         info.bmiHeader.biBitCount = 32;
         info.bmiHeader.biCompression = BI_RGB;
@@ -142,25 +150,25 @@ HRESULT D2DContext::resize(UINT width, UINT height, UINT dpi) {
         dib_ = next;
         bits_ = static_cast<uint32_t*>(bits);
         width_ = width;
-        height_ = height;
+        bitmapRows_ = rows;
     }
+    height_ = height;
+    if (banded && !alphaPixels_.empty()) std::vector<uint32_t>().swap(alphaPixels_);
     if (dpi_ != dpi) clearFonts();
     dpi_ = dpi;
     return S_OK;
 }
 
-bool D2DContext::present() const noexcept {
-    if (!ready()) return false;
-    const HDC windowDC = GetDC(window_);
-    if (!windowDC) return false;
-    const bool copied = present(windowDC, {0, 0, static_cast<LONG>(width_), static_cast<LONG>(height_)});
-    ReleaseDC(window_, windowDC);
-    return copied;
+bool D2DContext::setBand(UINT top) noexcept {
+    if (top == bandTop_) return true;
+    if (top >= height_ || !SetViewportOrgEx(memoryDC_, 0, -static_cast<int>(top), nullptr)) return false;
+    bandTop_ = top;
+    return true;
 }
 
 bool D2DContext::present(HDC paintDC, RECT update) const noexcept {
     if (!ready() || !paintDC) return false;
-    const RECT bounds{0, 0, static_cast<LONG>(width_), static_cast<LONG>(height_)};
+    const RECT bounds = bandBounds();
     if (!IntersectRect(&update, &update, &bounds)) return true;
     return BitBlt(paintDC, update.left, update.top, update.right - update.left, update.bottom - update.top,
                   memoryDC_, update.left, update.top, SRCCOPY) != FALSE;
@@ -184,12 +192,11 @@ void D2DContext::reset() noexcept {
         DeleteDC(memoryDC_);
     }
     if (dib_) DeleteObject(dib_);
-    window_ = nullptr;
     memoryDC_ = nullptr;
     dib_ = nullptr;
     bits_ = nullptr;
     originalBitmap_ = nullptr;
-    width_ = height_ = 0;
+    width_ = height_ = bitmapRows_ = bandTop_ = 0;
     dpi_ = 96;
     std::vector<uint32_t>().swap(alphaPixels_);
     alphaUsed_ = 0;
@@ -204,7 +211,7 @@ RECT D2DContext::rasterBounds(D2D1_RECT_F r, bool& complexClip) const noexcept {
     RECT clip{};
     const int kind = GetClipBox(memoryDC_, &clip);
     if (kind == NULLREGION || kind == ERROR) return {};
-    const RECT client{0, 0, static_cast<LONG>(width_), static_cast<LONG>(height_)};
+    const RECT client = bandBounds();
     if (!IntersectRect(&clip, &clip, &client)) return {};
     const float scale = pixelDip();
     const auto fit = [](float value, LONG low, LONG high) {
@@ -233,7 +240,7 @@ D2DContext::ScopedAlpha::ScopedAlpha(D2DContext& gfx, D2D1_RECT_F bounds, float 
         return;  // Keep the overlay usable if a fade cannot allocate scratch space.
     }
     auto* saved = gfx_.alphaPixels_.data() + offset_;
-    const auto* src = gfx_.writablePixels() + static_cast<size_t>(rect_.top) * gfx_.width_;
+    const auto* src = gfx_.writablePixels() + static_cast<size_t>(rect_.top - gfx_.bandTop_) * gfx_.width_;
     for (LONG y = rect_.top; y < rect_.bottom; ++y, src += gfx_.width_, saved += stride)
         std::copy_n(src + rect_.left, stride, saved);
     gfx_.alphaUsed_ += count;
@@ -244,7 +251,7 @@ D2DContext::ScopedAlpha::~ScopedAlpha() {
     if (!captured_) return;
     const auto stride = static_cast<size_t>(rect_.right - rect_.left);
     const auto* saved = gfx_.alphaPixels_.data() + offset_;
-    auto* row = gfx_.writablePixels() + static_cast<size_t>(rect_.top) * gfx_.width_;
+    auto* row = gfx_.writablePixels() + static_cast<size_t>(rect_.top - gfx_.bandTop_) * gfx_.width_;
     for (LONG y = rect_.top; y < rect_.bottom; ++y, row += gfx_.width_, saved += stride) {
         auto* dst = row + rect_.left;
         if (!alpha_) std::copy_n(saved, stride, dst);
@@ -256,7 +263,7 @@ D2DContext::ScopedAlpha::~ScopedAlpha() {
 
 void D2DContext::clear(D2D1_COLOR_F color) const noexcept {
     auto* bits = writablePixels();
-    std::fill_n(bits, static_cast<size_t>(width_) * height_, bgra(color));
+    std::fill_n(bits, static_cast<size_t>(width_) * (bandBottom() - bandTop_), bgra(color));
 }
 
 void D2DContext::fill(D2D1_RECT_F rect, D2D1_COLOR_F color) const noexcept {
@@ -291,7 +298,7 @@ void D2DContext::rasterRounded(D2D1_RECT_F rect, float radius, const D2D1_COLOR_
         };
         return (component(16) << 16) | (component(8) << 8) | component(0);
     };
-    auto* dst = writablePixels() + static_cast<size_t>(r.top) * width_;
+    auto* dst = writablePixels() + static_cast<size_t>(r.top - bandTop_) * width_;
     for (LONG y = r.top; y < r.bottom; ++y, dst += width_) {
         const auto outer = scan(shape, radius, static_cast<float>(y));
         const auto inner = edgeAlpha ? scan(inset, std::max(0.0f, radius - edgePixels), static_cast<float>(y))
@@ -378,7 +385,7 @@ void D2DContext::capsuleShadow(D2D1_RECT_F rect, float radius, float opacity) co
     };
     // A single smooth falloff, composited as black so a shadow can never lighten
     // the underlying page. No layer buffers or blur kernel allocations.
-    auto* dst = writablePixels() + static_cast<size_t>(clip.top) * width_;
+    auto* dst = writablePixels() + static_cast<size_t>(clip.top - bandTop_) * width_;
     for (LONG y = clip.top; y < clip.bottom; ++y, dst += width_) {
         const float dy = static_cast<float>(y) + .5f - centerY;
         const float rowDistance2 = dy * dy;
@@ -451,7 +458,7 @@ void D2DContext::gradient(float width, float height, D2D1_COLOR_F top, D2D1_COLO
     const auto columns = std::min(width_, static_cast<UINT>(std::max(0, px(width))));
     const auto rows = std::min(height_, static_cast<UINT>(std::max(0, px(height))));
     auto* dst = writablePixels();
-    for (UINT y = 0; y < rows; ++y, dst += width_) {
+    for (UINT y = bandTop_; y < std::min(rows, bandBottom()); ++y, dst += width_) {
         const float t = rows > 1 ? static_cast<float>(y) / static_cast<float>(rows - 1) : 0.0f;
         const auto lerp = [t](float a, float b) { return a + (b - a) * t; };
         const float a = lerp(top.a, bottom.a);
@@ -520,6 +527,25 @@ HFONT D2DContext::bodyFont(bool code, float zoom, float sizeOverride) noexcept {
 
 void D2DContext::selectFont(HFONT f) const noexcept {
     SelectObject(memoryDC_, f ? f : GetStockObject(DEFAULT_GUI_FONT));
+}
+
+// Avoid the extra DrawText layout pass on short CJK lines with ample
+// room. Latin-only text can use different kerning and numeral glyphs in
+// DrawText, so leave it (and wrapping, ellipsis and complex scripts) there.
+int D2DContext::tryPlainLine(std::wstring_view text, RECT bounds, bool centerVertically) const noexcept {
+    if (text.size() > 256) return 0;
+    bool hasHan = false;
+    for (const wchar_t ch : text) {
+        if (ch >= 0x4e00 && ch <= 0x9fff) hasHan = true;
+        else if ((ch < L' ' || ch > L'~') && ch != 0x00b7) return 0;
+    }
+    if (!hasHan) return 0;
+    SIZE size{};
+    if (!GetTextExtentPoint32W(memoryDC_, text.data(), static_cast<int>(text.size()), &size) ||
+        size.cx + size.cy > bounds.right - bounds.left || size.cy > bounds.bottom - bounds.top) return 0;
+    const int y = bounds.top + (centerVertically ? (bounds.bottom - bounds.top - size.cy) / 2 : 0);
+    return ExtTextOutW(memoryDC_, bounds.left, y, ETO_CLIPPED, &bounds, text.data(),
+                       static_cast<UINT>(text.size()), nullptr) ? size.cy : 0;
 }
 
 void D2DContext::text(int x, int y, std::wstring_view value, D2D1_COLOR_F color, const RECT* clip) const noexcept {

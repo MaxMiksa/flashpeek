@@ -49,8 +49,8 @@ void drawLogo(D2DContext& gfx, D2D1_RECT_F box, D2D1_COLOR_F ink, D2D1_COLOR_F s
     const auto fg = bgra(ink), bg = bgra(surface);
     auto* pixels = gfx.writablePixels();
     const auto right = std::min(rect.right, static_cast<LONG>(gfx.width()));
-    const auto bottom = std::min(rect.bottom, static_cast<LONG>(gfx.height()));
-    for (LONG y = std::max(0L, rect.top); y < bottom; ++y) {
+    const auto bottom = std::min(rect.bottom, static_cast<LONG>(gfx.bandBottom()));
+    for (LONG y = std::max(static_cast<LONG>(gfx.bandTop()), rect.top); y < bottom; ++y) {
         for (LONG x = std::max(0L, rect.left); x < right; ++x) {
             const float u = std::abs((static_cast<float>(x - rect.left) + .5f) / extent - .5f);
             const float v = std::abs((static_cast<float>(y - rect.top) + .5f) / extent - .5f);
@@ -70,7 +70,7 @@ void drawLogo(D2DContext& gfx, D2D1_RECT_F box, D2D1_COLOR_F ink, D2D1_COLOR_F s
             for (const unsigned shift : {0u, 8u, 16u})
                 color |= ((((fg >> shift) & 255u) * alpha + ((bg >> shift) & 255u) * (255u - alpha) +
                            127u) / 255u) << shift;
-            pixels[static_cast<size_t>(y) * gfx.width() + x] = color;
+            pixels[static_cast<size_t>(y - gfx.bandTop()) * gfx.width() + x] = color;
         }
     }
 }
@@ -105,6 +105,7 @@ void Buttons::draw(D2DContext& gfx, const ThemePalette& palette, Action hot, Act
                    const TopOverlay& overlay) const {
     for (size_t i = 0; i < count_; ++i) {
         const auto& button = items_[i];
+        if (!gfx.intersectsBand(button.bounds.top, button.bounds.bottom)) continue;
         const bool header = TopOverlay::isAction(button.action);
         const bool pillLabel = button.action == Action::ImageFit || button.action == Action::PdfJump ||
                                button.action == Action::MediaSpeed;
@@ -162,6 +163,9 @@ void TopOverlay::releaseDevice() noexcept {
     }
     customIconPixels_ = 0;
     current_ = nullptr;
+    std::wstring().swap(meta_);
+    std::wstring().swap(summary_);
+    std::wstring().swap(feedback_);
     invalidateText();
 }
 
@@ -274,6 +278,7 @@ void TopOverlay::arrange(D2DContext& gfx, Buttons& buttons, float width, const P
 void TopOverlay::draw(D2DContext& gfx, const ThemePalette& palette, float width,
                       const PreviewDocument& doc) const {
     const float height = std::min(tokens_.metrics.topBarHeight, gfx.size().height);
+    if (!gfx.intersectsBand(0, height)) return;
     auto surface = palette.glassTop;
     surface.a = 1.0f;
     gfx.fill({0, 0, width, height}, surface);

@@ -6,24 +6,42 @@
 #include <commctrl.h>
 #include <cstring>
 #include <dwmapi.h>
+#include <imm.h>
+#include <shellscalingapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <utility>
 #include <windowsx.h>
 
 #pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "imm32.lib")
+#pragma comment(lib, "shcore.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "user32.lib")
 
 namespace fp::ui {
 namespace {
 constexpr UINT_PTR saveTimer = 1, scrollTimer = 2, tipTimer = 3, zoomTimer = 4,
-    cacheIdleTimer = 5, richTimer = 6, mediaTimer = 7, mediaReleaseTimer = 8, animTimer = 9, sourceTimer = 10,
-    watchStartTimer = 11, toastTimer = 12, pdfAuxTimer = 14;
+    pdfRasterTimer = 5, richTimer = 6, mediaTimer = 7, mediaReleaseTimer = 8, animTimer = 9, sourceTimer = 10,
+    watchStartTimer = 11, toastTimer = 12, pdfAuxTimer = 14, trimTimer = 15;
+constexpr UINT pdfRasterDelayMs = 120, deepIdleDelayMs = 500;
 constexpr UINT sourceChangeMessage = WM_APP + 21;
 
 bool down(int key) noexcept { return GetKeyState(key) < 0; }
 bool repeated(LPARAM detail) noexcept { return (static_cast<ULONG_PTR>(detail) & (1u << 30)) != 0; }
+
+void setRasterSize(WorkerRequest& request, SIZE size) noexcept {
+    request.width = static_cast<uint32_t>(size.cx);
+    request.height = static_cast<uint32_t>(size.cy);
+}
+
+float pdfRasterTier(float zoom) noexcept {
+    if (zoom <= 1.0f) return 1.0f;
+    if (zoom <= 1.5f) return 1.5f;
+    if (zoom <= 2.25f) return 2.25f;
+    if (zoom <= 3.375f) return 3.375f;
+    return 5.0f;
+}
 
 bool copyUnicodeText(HWND owner, std::wstring_view text) noexcept {
     if (text.empty()) return false;
@@ -206,16 +224,32 @@ bool PreviewWindow::create() {
                          wc.hInstance, this)) return false;
     const BOOL instant = TRUE;
     DwmSetWindowAttribute(window_, DWMWA_TRANSITIONS_FORCEDISABLED, &instant, sizeof(instant));
+    // Navigation needs keyboard focus, not a text composition context.
+    // Leave the native search EDIT and other windows on their own contexts.
+    inputEnabled_ = !ImmAssociateContextEx(window_, nullptr, 0);
     syncTheme();
     if (dev_) dev_->start(window_, tokens_);
     return true;
 }
 
-bool PreviewWindow::makeDeviceResources() {
-    if (FAILED(gfx_.create(window_))) return false;
+bool PreviewWindow::makeDeviceResources(bool minimal) {
+    if (FAILED(gfx_.create(window_, minimal))) return false;
     dpi_ = GetDpiForWindow(window_);
     if (!dpi_) dpi_ = 96;
     return true;
+}
+
+bool PreviewWindow::resizeSurface(const RECT& client) {
+    auto surface = PaintSurface::Contiguous;
+    if (!dev_) {
+        if (usesText()) surface = doc_.lineNumbers || !doc_.syntaxSpans.empty() || doc_.textPaging ?
+            PaintSurface::FormattedText : PaintSurface::PlainText;
+        else if (usesMarkdown()) surface = PaintSurface::FormattedText;
+        else if (usesTable() || rasterMode_ != WorkerMode::Primary || doc_.kind == PreviewKind::Image ||
+                 doc_.kind == PreviewKind::Pdf || doc_.kind == PreviewKind::Video) surface = PaintSurface::Complex;
+    }
+    return SUCCEEDED(gfx_.resize(static_cast<UINT>(std::max(1L, client.right)),
+                                  static_cast<UINT>(std::max(1L, client.bottom)), dpi_, surface));
 }
 
 void PreviewWindow::releaseDevice() noexcept {
@@ -227,7 +261,8 @@ void PreviewWindow::releaseDevice() noexcept {
 
 bool PreviewWindow::recoverDevice() {
     releaseDevice();
-    return makeDeviceResources();
+    RECT client{};
+    return GetClientRect(window_, &client) && makeDeviceResources(true) && resizeSurface(client);
 }
 
 OpenResult PreviewWindow::showDocument(const std::wstring& path, bool readOnly, HWND anchor,
@@ -334,8 +369,14 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
     opening_ = true;
     struct OpeningGuard { bool& active; ~OpeningGuard() { active = false; } } guard{opening_};
     try {
+        const bool hadWindow = window_ != nullptr;
         if (!create()) { mark(HostMarker::Failed); return OpenResult::Failed; }
         const bool first = !opened_;
+        if (first && !idleCachePath_.empty() &&
+            (hosted || GetTickCount64() >= reclaimAt_ || !pathEqual(idleCachePath_, next.sourcePath))) evictIdleCache();
+        std::wstring().swap(idleCachePath_);
+        reclaimAt_ = 0;
+        KillTimer(window_, trimTimer);
         if (first || anchor != window_) returnFocus_ = anchor == window_ ? nullptr : anchor;
         if (!reload && !movingWithinFolder_) std::vector<FolderLevel>().swap(folderTrail_);
         const bool preserveBounds = !first && !hosted && hostPath_.empty() && pathEqual(doc_.sourcePath, next.sourcePath);
@@ -359,6 +400,7 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
             staged_ = std::move(input);
         }
         doc_ = std::move(next);
+        lastCacheHit_ = false;
         rasterMode_ = nextRaster;
         if (reload && rasterMode_ != WorkerMode::Primary) workerView_ = priorWorkerView;
         if (doc_.readOnlyReason == L"directory-link" && doc_.identity.valid)
@@ -366,16 +408,17 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
         ++contentVersion_;
         requestedReadOnly_ = readOnly;
         selection_ = std::move(selection);
-        syncTheme();
+        // create() already synchronized a newly created window.
+        if (hadWindow) syncTheme();
 
         const auto decode = qpcNow();
         const auto beforeDecode = elapsedUs(inspected, decode);
-        KillTimer(window_, cacheIdleTimer);
         if (doc_.kind != PreviewKind::Pdf) pdf_.reset();
         if (doc_.kind != PreviewKind::Video) media_.reset();
         if (doc_.kind != PreviewKind::Markdown) markdown_.reset();
         loadPhase3(host);
         if (rasterMode_ != WorkerMode::Primary) {
+            image_.reset();
             doc_.readOnly = true;
             doc_.editable = false;
             pendingOpenSince_ = start;
@@ -398,7 +441,10 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
                     }
                     if (!trySvg) imageFailure(doc_);
                 } else if (trySvg) doc_.kind = PreviewKind::Image;
-            } else if (trySvg) doc_.kind = PreviewKind::Image;
+            } else {
+                lastCacheHit_ = true;
+                if (trySvg) doc_.kind = PreviewKind::Image;
+            }
         } else image_.reset();
         markdownSource_ = restoreMarkdownSource && doc_.kind == PreviewKind::Markdown;
         markdownStale_ = markdownSource_; // Reloaded in source mode; rebuild rendered Markdown on demand.
@@ -406,16 +452,18 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
         if (usesText()) {
             text_.load(doc_);
         } else if (doc_.kind == PreviewKind::Markdown) {
-            if (!markdown_.reuse(doc_)) markdown_.load(doc_);
+            if (markdown_.reuse(doc_)) lastCacheHit_ = true;
+            else { markdown_.reset(); markdown_.load(doc_); }
         }
         else if (doc_.kind == PreviewKind::Table ||
             (!host && (doc_.kind == PreviewKind::Folder || doc_.kind == PreviewKind::Archive))) table_.load(doc_);
         else if (doc_.kind == PreviewKind::Pdf || usesMedia()) {
-            WorkerRequest request{doc_.kind, doc_.sourcePath, doc_.identity};
-            if (doc_.kind == PreviewKind::Video) { request.width = 1280; request.height = 720; }
+            auto request = openingRichRequest(anchor, preserveBounds);
             const bool cached = doc_.kind == PreviewKind::Pdf ? pdf_.reuse(request, doc_) :
                 doc_.kind == PreviewKind::Video && media_.reuse(request, doc_);
-            if (!cached) {
+            if (cached) {
+                lastCacheHit_ = true;
+            } else {
                 pdf_.reset();
                 media_.reset();
                 if (doc_.kind != PreviewKind::Audio) pendingOpenSince_ = start;
@@ -423,10 +471,11 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
                     WorkerPayload metadata;
                     metadata.audioDurationMs = host->asset.durationMs;
                     media_.accept(metadata, doc_, request);
-                } else startRich();
+                } else startRich(std::move(request));
             }
         }
         if (restoreText && usesText()) text_.restore(textPosition, doc_);
+        syncTextInput();
         if (restoreMarkdown && usesMarkdown()) markdown_.restore(markdownPosition);
         if (restoreTable && usesTable()) table_.restore(tablePosition);
         if (restoreImage && doc_.kind == PreviewKind::Image) image_.restore(imagePosition);
@@ -465,10 +514,12 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
             return SetWindowPos(window_, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
                                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_DEFERERASE) != FALSE;
         };
-        if (!place() || (!gfx_.ready() && !makeDeviceResources())) {
+        if (!place() || (!gfx_.ready() && !makeDeviceResources(true))) {
             hideWindow(false, HostMarker::Failed);
             return OpenResult::Failed;
         }
+        // Only the parsed view is needed after sizing for read-only Office files.
+        if (doc_.kind == PreviewKind::Office) std::wstring().swap(doc_.textBody);
         const auto ready = qpcNow();
         measured.layoutUs = beforeDecode + elapsedUs(sized, ready);
 
@@ -482,8 +533,18 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
         else GetClientRect(window_, &client);
         const UINT windowDpi = GetDpiForWindow(window_);
         dpi_ = windowDpi ? windowDpi : 96;
-        if (FAILED(gfx_.resize(static_cast<UINT>(client.right), static_cast<UINT>(client.bottom), dpi_)) &&
-            !recoverDevice()) {
+        // Keep bands as the default: waiting for a complete DIB before show
+        // delayed the first composed text frame. Allow a bounded A/B run on
+        // other displays without changing residency or the activation policy.
+        static const bool singleFrame = [] {
+            wchar_t value[2]{};
+            return GetEnvironmentVariableW(L"FLASHPEEK_GDI_SINGLE_FRAME", value, 2) == 1 && value[0] == L'1';
+        }();
+        bool temporaryFrame = singleFrame && first && !dev_ && usesText() && !doc_.textPaging &&
+            !IsWindowVisible(window_) && client.right > 0 && client.bottom > 0 &&
+            static_cast<uint64_t>(client.right) * client.bottom <= 4u * 1024u * 1024u &&
+            SUCCEEDED(gfx_.resize(client.right, client.bottom, dpi_));
+        if (!temporaryFrame && !resizeSurface(client) && (!recoverDevice() || !resizeSurface(client))) {
             hideWindow(false, HostMarker::Failed);
             return OpenResult::Failed;
         }
@@ -501,6 +562,7 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
         measured.layoutUs += elapsedUs(layout, qpcNow());
         const auto paintStart = qpcNow();
         if (!renderFrame()) {
+            temporaryFrame = false;
             if (!recoverDevice()) {
                 hideWindow(false, HostMarker::Failed);
                 return OpenResult::Failed;
@@ -538,7 +600,8 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
             if (!EqualRect(&actual, &client) || (actualDpi && actualDpi != windowDpi)) {
                 presentedOnShow_ = false;
                 dpi_ = actualDpi ? actualDpi : 96;
-                if (FAILED(gfx_.resize(static_cast<UINT>(actual.right), static_cast<UINT>(actual.bottom), dpi_))) {
+                temporaryFrame = false;
+                if (!resizeSurface(actual)) {
                     hideWindow(false, HostMarker::Failed);
                     return OpenResult::Failed;
                 }
@@ -549,11 +612,17 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
                 }
             }
         }
-        if (!presentedOnShow_ && !gfx_.present()) {
+        if (!presentedOnShow_ && !presentFrame()) {
             hideWindow(false, HostMarker::Failed);
             return OpenResult::Failed;
         }
         ValidateRect(window_, nullptr);
+        if (temporaryFrame) {
+            // The window DC can be clipped while hidden. The full BitBlt is
+            // issued on show, then the normal band DIB needs a fresh paint.
+            GdiFlush();
+            if (resizeSurface(client)) frameDirty_ = true;
+        }
         measured.paintUs += showBlitUs_ + elapsedUs(presentStart, qpcNow());
         opened_ = true;
         if (first) ++generation_;
@@ -572,6 +641,12 @@ OpenResult PreviewWindow::showDocumentImpl(const std::wstring& path, bool readOn
             writeHostProtocolMarker(hostPath_, HostMarker::Presented);
             if (!pendingOpenSince_) hostReady();
         }
+        // A nested message loop during activation may have consumed the wake.
+        if (richRequest_) {
+            const auto signal = richQueue_.signal();
+            if (!signal || WaitForSingleObject(signal, 0) == WAIT_OBJECT_0)
+                PostMessageW(window_, richReadyMessage, reinterpret_cast<WPARAM>(signal), 0);
+        }
         return OpenResult::Opened;
     } catch (...) {
         hideWindow(false, HostMarker::Failed);
@@ -586,6 +661,7 @@ void PreviewWindow::closeDoc(PreviewKind keep, HostMarker terminal) {
         KillTimer(window_, scrollTimer);
         KillTimer(window_, tipTimer);
         KillTimer(window_, zoomTimer);
+        KillTimer(window_, pdfRasterTimer);
         KillTimer(window_, richTimer);
         KillTimer(window_, mediaTimer);
         KillTimer(window_, animTimer);
@@ -604,6 +680,7 @@ void PreviewWindow::closeDoc(PreviewKind keep, HostMarker terminal) {
     workerRasterFailed_ = false;
     rasterMode_ = WorkerMode::Primary;
     text_.reset();
+    syncTextInput();
     if (keep == PreviewKind::Image && image_.cacheable()) image_.idle();
     else image_.reset();
     richQueue_.cancel();
@@ -621,7 +698,6 @@ void PreviewWindow::closeDoc(PreviewKind keep, HostMarker terminal) {
         std::wstring().swap(hostPath_);
     }
     hostReady_ = hostLegacyLocate_ = false;
-    std::vector<OfficeSheet>().swap(sheets_);
     std::wstring().swap(graphLabel_);
     std::wstring().swap(linkedSourcePath_);
     table_.reset();
@@ -632,9 +708,10 @@ void PreviewWindow::closeDoc(PreviewKind keep, HostMarker terminal) {
     sourceNotice_ = SourceNotice::None;
     if (wicApartment_) {
         wicApartment_ = false;
-        CoFreeUnusedLibrariesEx(0, 0);
+        wicRetirePending_ = true;
         CoUninitialize();
     }
+    if (!opened_ && keep != PreviewKind::None) idleCachePath_ = std::move(doc_.sourcePath);
     doc_ = {};
     selection_ = {};
     std::wstring().swap(sizeLabel_);
@@ -655,6 +732,26 @@ bool PreviewWindow::draftVeto() {
     return true;
 }
 
+void PreviewWindow::evictIdleCache() noexcept {
+    image_.reset();
+    pdf_.reset();
+    media_.reset();
+    markdown_.reset();
+    std::wstring().swap(idleCachePath_);
+}
+
+void PreviewWindow::reclaimIdle() noexcept {
+    reclaimAt_ = 0;
+    KillTimer(window_, trimTimer);
+    if (!idleCachePath_.empty()) evictIdleCache();
+    richQueue_.cancel();
+    if (residencyMode_ != ResidencyMode::Instant) releaseDevice();
+    if (std::exchange(wicRetirePending_, false)) MediaRenderer::retireRuntime();
+    // Don't initialize the LFH cache on a text-only resident to do an idle sweep.
+    HeapCompact(GetProcessHeap(), 0);
+    D2DContext::trimWorkingSet();
+}
+
 bool PreviewWindow::hideWindow(bool restoreFocus, HostMarker terminal) {
     if (draftVeto()) return false;
     if (!window_) return true;
@@ -667,20 +764,15 @@ bool PreviewWindow::hideWindow(bool restoreFocus, HostMarker terminal) {
                       SWP_NOMOVE | SWP_NOSIZE | SWP_DEFERERASE)) ShowWindow(window_, SW_HIDE);
     if (restoreFocus && wasForeground && previous && IsWindowVisible(previous) && !IsIconic(previous))
         activateWindow(previous);
-    const bool allowCache = residencyMode_ != ResidencyMode::LowMemory;
-    const auto keep = allowCache && wasOpen && hostPath_.empty() && terminal == HostMarker::Closed &&
-        (doc_.kind != PreviewKind::Image || image_.cacheable()) ? doc_.kind : PreviewKind::None;
+    const bool reusable = (doc_.kind == PreviewKind::Image && !svgSource_ && image_.cacheable()) ||
+        (doc_.kind == PreviewKind::Markdown && !markdownSource_ && markdown_.cacheable()) ||
+        (doc_.kind == PreviewKind::Pdf && doc_.pdfPage != 0) ||
+        (doc_.kind == PreviewKind::Video && doc_.mediaHasVideo);
+    const auto keep = reusable && residencyMode_ != ResidencyMode::LowMemory && wasOpen && hostPath_.empty() &&
+        terminal == HostMarker::Closed && !doc_.sourcePath.empty() ? doc_.kind : PreviewKind::None;
+    if (keep == PreviewKind::None) std::wstring().swap(idleCachePath_);
     closeDoc(keep, terminal);
     std::vector<FolderLevel>().swap(folderTrail_);
-    if (keep == PreviewKind::Image || keep == PreviewKind::Pdf || keep == PreviewKind::Video ||
-        (keep == PreviewKind::Markdown && markdown_.cacheable())) {
-        if (residencyMode_ != ResidencyMode::Instant && !SetTimer(window_, cacheIdleTimer, 5000, nullptr)) {
-            image_.reset();
-            pdf_.reset();
-            media_.reset();
-            markdown_.reset();
-        }
-    }
     if (fullscreen_) {
         fullscreen_ = false;
         SetWindowLongPtrW(window_, GWL_STYLE, style_);
@@ -689,9 +781,13 @@ bool PreviewWindow::hideWindow(bool restoreFocus, HostMarker terminal) {
                      SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE);
         D2DContext::setWindowAppearance(window_, dark_, false);
     }
-    if (residencyMode_ != ResidencyMode::Instant) releaseDevice();
+    if (residencyMode_ != ResidencyMode::Instant || (gfx_.ready() && FAILED(gfx_.resize(1, 1, dpi_)))) releaseDevice();
     if (wasOpen && ended_) ended_(generation_);
-    if (residencyMode_ != ResidencyMode::Instant) D2DContext::trimWorkingSet();
+    // Text and the device backing store are gone now. Only a reusable file's
+    // payload can keep the second reclamation tier waiting a little longer.
+    const UINT delay = keep == PreviewKind::None ? deepIdleDelayMs : previewReuseMs;
+    reclaimAt_ = GetTickCount64() + delay;
+    if (!SetTimer(window_, trimTimer, delay, nullptr)) reclaimIdle();
     return true;
 }
 
@@ -699,16 +795,9 @@ void PreviewWindow::setResidencyMode(ResidencyMode mode) noexcept {
     residencyMode_ = mode;
     if (opened_) return;
     if (mode == ResidencyMode::LowMemory) {
-        if (window_) KillTimer(window_, cacheIdleTimer);
-        image_.reset();
-        pdf_.reset();
-        media_.reset();
-        markdown_.reset();
-        releaseDevice();
-        D2DContext::trimWorkingSet();
+        if (window_) reclaimIdle();
     } else if (mode == ResidencyMode::Instant) {
-        if (window_) KillTimer(window_, cacheIdleTimer);
-        if (create() && !gfx_.ready()) makeDeviceResources();
+        if (create() && !gfx_.ready()) makeDeviceResources(true);
     } else if (mode == ResidencyMode::Smart) {
         releaseDevice();
         D2DContext::trimWorkingSet();
@@ -716,12 +805,17 @@ void PreviewWindow::setResidencyMode(ResidencyMode mode) noexcept {
 }
 
 void PreviewWindow::prewarmSmart() {
-    if (opened_ || residencyMode_ != ResidencyMode::Smart) return;
-    if (create() && !gfx_.ready()) makeDeviceResources();
+    if (opened_ || opening_ || residencyMode_ != ResidencyMode::Smart) return;
+    // Warm the HWND, DC and shared chrome fonts, not the previous file's pixels.
+    if (create() && !gfx_.ready() && makeDeviceResources(true)) {
+        gfx_.font(UiFont::Title);
+        gfx_.font(UiFont::Meta);
+        gfx_.font(UiFont::Icon);
+    }
 }
 
 void PreviewWindow::trimIdle() noexcept {
-    if (opened_ || residencyMode_ == ResidencyMode::Instant) return;
+    if (opened_ || opening_ || residencyMode_ == ResidencyMode::Instant) return;
     releaseDevice();
     D2DContext::trimWorkingSet();
 }
@@ -739,11 +833,11 @@ bool PreviewWindow::usesText() const noexcept {
 }
 bool PreviewWindow::usesTable() const noexcept {
     return doc_.kind == PreviewKind::Table || doc_.kind == PreviewKind::Folder || doc_.kind == PreviewKind::Archive ||
-        doc_.kind == PreviewKind::Sqlite || !sheets_.empty();
+        doc_.kind == PreviewKind::Sqlite || table_.hasSheets();
 }
 bool PreviewWindow::usesMarkdown() const noexcept {
     return (doc_.kind == PreviewKind::Markdown && !markdownSource_) || doc_.kind == PreviewKind::Notebook ||
-        (doc_.kind == PreviewKind::Office && sheets_.empty());
+        (doc_.kind == PreviewKind::Office && !table_.hasSheets());
 }
 bool PreviewWindow::usesMedia() const noexcept {
     return doc_.kind == PreviewKind::Video || doc_.kind == PreviewKind::Audio;
@@ -755,27 +849,94 @@ RasterView* PreviewWindow::raster() noexcept {
     return nullptr;
 }
 
+WorkerRequest PreviewWindow::openingRichRequest(HWND anchor, bool preserveBounds) const {
+    WorkerRequest request{doc_.kind, doc_.sourcePath, doc_.identity};
+    if (doc_.kind != PreviewKind::Pdf && doc_.kind != PreviewKind::Video) return request;
+    UINT dpi = dpi_;
+    RECT client{};
+    if (fullscreen_ || preserveBounds) {
+        GetClientRect(window_, &client);
+    } else {
+        const auto bounds = PreviewLayout::openingBounds(anchor, doc_, dpi, style_, exStyle_);
+        UINT monitorDpi = 0, dpiY = 0;
+        if (SUCCEEDED(GetDpiForMonitor(MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST),
+                                      MDT_EFFECTIVE_DPI, &monitorDpi, &dpiY)) && monitorDpi) dpi = monitorDpi;
+        RECT frame{};
+        AdjustWindowRectExForDpi(&frame, style_, FALSE, exStyle_, dpi);
+        client.right = (bounds.right - bounds.left) - (frame.right - frame.left);
+        client.bottom = (bounds.bottom - bounds.top) - (frame.bottom - frame.top);
+    }
+    const float dip = 96.0f / static_cast<float>(dpi);
+    const float width = static_cast<float>(client.right) * dip;
+    const float body = static_cast<float>(client.bottom) * dip - tokens_.metrics.topBarHeight;
+    if (doc_.kind == PreviewKind::Pdf) {
+        // Allow for the page inset, but not the optional rail until the page count is known.
+        setRasterSize(request, rasterRequestSize(width - 12.0f, body, dpi));
+    } else {
+        // The video's transport sits below the poster. Small windows omit it.
+        const float bottom = std::min(tokens_.spacing.lg, body * .1f);
+        const float timeline = tokens_.metrics.mediaTimelineHeight;
+        const float height = width >= 180.0f && body - bottom >= timeline + 49.0f && body > timeline + 70.0f + bottom ?
+            body - bottom - timeline - 70.0f : body;
+        setRasterSize(request, rasterRequestSize(width, height, dpi));
+    }
+    return request;
+}
+
 void PreviewWindow::startRich(uint32_t page) {
     WorkerRequest request{doc_.kind, doc_.sourcePath, doc_.identity, page};
     request.mode = rasterMode_;
     if (rasterMode_ == WorkerMode::Raw) { request.width = 1440; request.height = 1080; }
     if (rasterMode_ == WorkerMode::Font) { request.width = 960; request.height = 640; }
-    if (doc_.kind == PreviewKind::Video) { request.width = 1280; request.height = 720; }
     if (doc_.kind == PreviewKind::Pdf) {
-        pdfCopyPage_ = 0;
-        pdf_.requested(page);
+        const auto view = pdf_.content();
+        setRasterSize(request, rasterRequestSize(view.right - view.left, view.bottom - view.top, dpi_,
+                                                 pdfRasterTier(pdf_.view().scale())));
     }
+    startRich(std::move(request));
+}
+
+void PreviewWindow::startRich(WorkerRequest request) {
+    if (request.kind == PreviewKind::Pdf) {
+        pdfCopyPage_ = 0;
+        pdf_.requested(request.page);
+    }
+    queueRich(std::move(request));
+}
+
+void PreviewWindow::zoomPdf(int direction) noexcept {
+    pdf_.view().zoom(direction);
+    if (direction > 0 && pdf_.view().scale() > 1.0f) SetTimer(window_, pdfRasterTimer, pdfRasterDelayMs, nullptr);
+}
+
+void PreviewWindow::refreshPdfRaster() {
+    if (opened_ && !opening_ && doc_.kind == PreviewKind::Pdf && richRequest_) return;
+    KillTimer(window_, pdfRasterTimer);
+    if (!opened_ || opening_ || IsIconic(window_) || doc_.kind != PreviewKind::Pdf || !doc_.pdfPage) return;
+    const auto view = pdf_.content();
+    const auto size = rasterRequestSize(view.right - view.left, view.bottom - view.top, dpi_,
+                                        pdfRasterTier(pdf_.view().scale()));
+    const auto current = pdf_.view().requestSize();
+    if (size.cx <= current.cx && size.cy <= current.cy) return;
+    WorkerRequest request{doc_.kind, doc_.sourcePath, doc_.identity, doc_.pdfPage};
+    setRasterSize(request, {std::max(size.cx, current.cx), std::max(size.cy, current.cy)});
+    // Keep the page, selection and zoom live while its sharper raster is produced.
     queueRich(std::move(request));
 }
 
 void PreviewWindow::queueRich(WorkerRequest request) {
     richRequest_ = request;
-    richQueue_.request(std::move(request));
-    SetTimer(window_, richTimer, 15, nullptr);
+    // An initial open publishes its generation only after successful presentation.
+    richGeneration_ = generation_ + (opening_ && !opened_ ? 1 : 0);
+    richVersion_ = contentVersion_;
+    richQueue_.request(std::move(request), window_);
+    SetTimer(window_, richTimer, 250, nullptr);
+    if (!richQueue_.signal()) PostMessageW(window_, richReadyMessage, 0, 0);
 }
 
 void PreviewWindow::pollRich() {
-    if (!opened_ || opening_ || !richRequest_) return;
+    if (!opened_ || opening_ || !richRequest_ ||
+        richGeneration_ != generation_ || richVersion_ != contentVersion_) return;
     auto payload = richQueue_.poll();
     if (!payload && richQueue_.signal()) return;
     KillTimer(window_, richTimer);
@@ -785,7 +946,7 @@ void PreviewWindow::pollRich() {
     }
     const auto decoded = qpcNow();
     if (rasterMode_ != WorkerMode::Primary)
-        workerRasterFailed_ = !payload->result || !workerRaster_.store(payload->result.frame, *richRequest_);
+        workerRasterFailed_ = !payload->result || !workerRaster_.store(std::move(payload->result.frame), *richRequest_);
     else if (doc_.kind == PreviewKind::Pdf) pdf_.accept(*payload, doc_, *richRequest_);
     else if (usesMedia()) {
         if (richRequest_->mode == WorkerMode::VideoFrame) {
@@ -806,7 +967,7 @@ void PreviewWindow::pollRich() {
         arrange();
         const auto paint = qpcNow();
         timings_.layoutUs += elapsedUs(arranged, paint);
-        const bool painted = renderFrame() && gfx_.present();
+        const bool painted = renderFrame() && presentFrame();
         if (painted) ValidateRect(window_, nullptr);
         else if (!hostPath_.empty()) { hideWindow(false, HostMarker::Failed); return; }
         const auto ready = qpcNow();
@@ -1086,9 +1247,8 @@ void PreviewWindow::loadPhase3(std::optional<HostProtocolRequest>& host) {
             else {
                 doc_.truncated = office.truncated;
                 if (office.kind == OfficeKind::Excel) {
-                    sheets_ = std::move(office.sheets);
-                    if (sheets_.empty()) setPhase3Notice(doc_, L"invalid-office");
-                    else table_.loadSheet(doc_, sheets_, 0);
+                    if (office.sheets.empty()) setPhase3Notice(doc_, L"invalid-office");
+                    else table_.loadWorkbook(doc_, std::move(office.sheets));
                 } else {
                     doc_.textBody = std::move(office.markdown);
                     markdown_.load(doc_);
@@ -1125,7 +1285,7 @@ void PreviewWindow::selectCatalog(size_t index) {
         auto data = readSqlitePreview(doc_.sourcePath, index);
         if (!data.noticeCode.empty()) setPhase3Notice(doc_, std::move(data.noticeCode));
         else table_.loadSqlite(doc_, std::move(data), index, true);
-    } else if (!sheets_.empty()) table_.loadSheet(doc_, sheets_, index);
+    } else if (table_.hasSheets()) table_.selectSheet(doc_, index);
     redraw();
 }
 
@@ -1266,7 +1426,17 @@ LRESULT CALLBACK PreviewWindow::searchProcedure(HWND window, UINT msg, WPARAM wp
     return 0;
 }
 
+void PreviewWindow::syncTextInput() noexcept {
+    if (!window_ || inputEnabled_ == text_.editing()) return;
+    // Restoring the thread default also covers source mode and draft reloads.
+    const bool enable = text_.editing();
+    inputEnabled_ = enable; // Context changes can synchronously send window messages.
+    if (!ImmAssociateContextEx(window_, nullptr, enable ? IACE_DEFAULT : 0))
+        inputEnabled_ = !enable;
+}
+
 void PreviewWindow::redraw() noexcept {
+    syncTextInput();
     frameDirty_ = true;
     if (window_ && opened_ && !opening_) InvalidateRect(window_, nullptr, FALSE);
 }
@@ -1328,13 +1498,39 @@ void PreviewWindow::arrange() {
     }
 }
 
-bool PreviewWindow::renderFrame() {
-    if (!gfx_.ready()) return false;
+bool PreviewWindow::presentFrame() {
+    struct WindowDC {
+        HWND window;
+        HDC dc = GetDC(window);
+        ~WindowDC() { if (dc) ReleaseDC(window, dc); }
+    } target{window_};
+    return presentFrame(target.dc, {0, 0, static_cast<LONG>(gfx_.width()), static_cast<LONG>(gfx_.height())});
+}
+
+bool PreviewWindow::presentFrame(HDC dc, RECT update) {
+    if (!dc || !gfx_.ready()) return false;
+    // The first band was prepared before show. Keep one destination DC for the
+    // entire update, including WM_PRINTCLIENT; never reflow between bands.
+    const UINT end = std::min(gfx_.height(), static_cast<UINT>(std::max(0L, update.bottom)));
+    const UINT rows = gfx_.bandRows();
+    UINT top = static_cast<UINT>(std::max(0L, update.top)) / rows * rows;
+    while (top < end) {
+        if (gfx_.bandTop() != top && !renderFrame(top)) return false;
+        if (!gfx_.present(dc, update)) return false;
+        top = gfx_.bandBottom();
+    }
+    return true;
+}
+
+bool PreviewWindow::renderFrame(UINT bandTop) {
+    if (!gfx_.ready() || !gfx_.setBand(bandTop)) return false;
+    const HWND focused = GetFocus();
+    const bool keyFocused = focused == window_;
     if (doc_.kind != PreviewKind::Image || svgSource_) gfx_.clear(palette().background);
     if (rasterMode_ != WorkerMode::Primary) {
         gfx_.fill(imageBounds_, palette().mediaMatte);
         if (const auto* pixels = workerRaster_.pixels()) {
-            const auto& frame = workerRaster_.frame;
+            const auto& frame = workerRaster_.header();
             workerView_.draw(gfx_, pixels, frame.width, frame.height, imageBounds_);
             if (rasterMode_ == WorkerMode::Font && (frame.reserved & worker_protocol::fontHasCjk)) {
                 const D2D1_RECT_F badge{14, tokens_.metrics.topBarHeight + 12, 70, tokens_.metrics.topBarHeight + 38};
@@ -1348,7 +1544,7 @@ bool PreviewWindow::renderFrame() {
             drawLabel(gfx_, UiFont::Heading, label, imageBounds_, palette().foreground, true);
         }
     } else if (usesText()) {
-        text_.draw(gfx_, palette(), doc_, GetFocus() == window_ && focus_ == Action::None);
+        text_.draw(gfx_, palette(), doc_, keyFocused && focus_ == Action::None);
         if (!graphLabel_.empty()) {
             gfx_.fill(graphBounds_, palette().codePanel);
             auto label = graphBounds_;
@@ -1381,15 +1577,14 @@ bool PreviewWindow::renderFrame() {
             : (doc_.zh ? L"磁盘上的文件已更改" : L"File changed on disk");
         drawLabel(gfx_, UiFont::Title, label, sourceNoticeLabel_, palette().warningFg);
     }
-    const bool keyFocused = GetFocus() == window_;
     buttons_.draw(gfx_, palette(), hover_, pressed_, keyFocused ? focus_ : Action::None, overlay_);
     const Action hint = keyFocused && TopOverlay::isAction(focus_) ? focus_ : tipShown_ ? hover_ : Action::None;
     if (TopOverlay::isAction(hint))
         if (const auto* button = buttons_.find(hint)) overlay_.drawTip(gfx_, palette(), viewport_.right, *button);
-    if (searchBox_) {
+    if (searchBox_ && gfx_.intersectsBand(searchBounds_.top, searchBounds_.bottom)) {
         const auto count = doc_.kind == PreviewKind::Pdf ? pdf_.searchCount(doc_.zh) :
             std::to_wstring(text_.matchPosition()) + L" / " + std::to_wstring(text_.matchCount());
-        const auto& edge = GetFocus() == searchBox_ ? palette().ring : palette().border;
+        const auto& edge = focused == searchBox_ ? palette().ring : palette().border;
         gfx_.rounded(searchBounds_, 6, &palette().noticeSurface, &edge);
         if (!pageJump_) drawLabel(gfx_, UiFont::Meta, count, searchCountBounds_, palette().secondaryForeground, true);
     }
@@ -1531,10 +1726,13 @@ void PreviewWindow::action(Action command) {
         break;
     case Action::PdfPrev: turnPdf(-1); break;
     case Action::PdfNext: turnPdf(1); break;
-    case Action::PdfThumbs: pdf_.toggleThumbs(); break;
+    case Action::PdfThumbs:
+        pdf_.toggleThumbs();
+        if (pdf_.view().scale() > 1.0f) SetTimer(window_, pdfRasterTimer, pdfRasterDelayMs, nullptr);
+        break;
     case Action::PdfJump: showSearch(true); break;
-    case Action::PdfZoomOut: pdf_.view().zoom(-1); break;
-    case Action::PdfZoomIn: pdf_.view().zoom(1); break;
+    case Action::PdfZoomOut: zoomPdf(-1); break;
+    case Action::PdfZoomIn: zoomPdf(1); break;
     case Action::PdfSearch: showSearch(); break;
     case Action::MediaPlay:
         cancelVideoFrame();
@@ -1741,6 +1939,7 @@ bool PreviewWindow::key(WPARAM keyCode, LPARAM detail, bool system) {
                 image_.zoom(direction); zoom = image_.scale();
             }
             else if (usesMarkdown()) { markdown_.zoom(direction); zoom = markdown_.scale(); }
+            else if (doc_.kind == PreviewKind::Pdf) { zoomPdf(direction); zoom = pdf_.view().scale(); }
             else if (auto* view = raster()) { view->zoom(direction); zoom = view->scale(); }
             else return true;
             zoomLabel_ = std::to_wstring(static_cast<int>(std::lround(zoom * 100.0f))) + L"%";
@@ -1924,7 +2123,7 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
             }
             RECT client{};
             GetClientRect(window_, &client);
-            gfx_.present(reinterpret_cast<HDC>(wp), client);
+            presentFrame(reinterpret_cast<HDC>(wp), client);
         }
         return 0;
     }
@@ -1939,7 +2138,10 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (opening_) {
             RECT current{};
             GetClientRect(window_, &current);
-            if (current.right != static_cast<LONG>(gfx_.width()) || current.bottom != static_cast<LONG>(gfx_.height()))
+            // A partial show notification cannot satisfy the initial present.
+            // The caller always commits a full frame after placement in this case.
+            if (presentedOnShow_ || !EqualRect(&current, &paint.ps.rcPaint) ||
+                current.right != static_cast<LONG>(gfx_.width()) || current.bottom != static_cast<LONG>(gfx_.height()))
                 return 0;
         }
         if (!opening_ && frameDirty_) {
@@ -1953,14 +2155,10 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (!frameDirty_) {
             const auto start = opening_ ? qpcNow() : 0;
-            const bool copied = gfx_.present(paint.dc, paint.ps.rcPaint);
+            const bool copied = presentFrame(paint.dc, paint.ps.rcPaint);
             if (opening_) {
                 showBlitUs_ += elapsedUs(start, qpcNow());
-                if (copied) {
-                    RECT client{};
-                    GetClientRect(window_, &client);
-                    presentedOnShow_ = presentedOnShow_ || EqualRect(&client, &paint.ps.rcPaint) != FALSE;
-                }
+                presentedOnShow_ = copied;
             }
         }
         return 0;
@@ -1969,8 +2167,10 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (opened_ && !opening_ && wp != SIZE_MINIMIZED && gfx_.ready()) {
             RECT size{};
             GetClientRect(window_, &size);
-            if (FAILED(gfx_.resize(static_cast<UINT>(size.right), static_cast<UINT>(size.bottom), dpi_)))
+            if (!resizeSurface(size))
                 recoverDevice();
+            if (doc_.kind == PreviewKind::Pdf && pdf_.view().scale() > 1.0f)
+                SetTimer(window_, pdfRasterTimer, pdfRasterDelayMs, nullptr);
             redraw();
         }
         return 0;
@@ -1983,8 +2183,9 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
             if (opened_ && gfx_.ready()) {
                 RECT size{};
                 GetClientRect(window_, &size);
-                if (FAILED(gfx_.resize(static_cast<UINT>(size.right), static_cast<UINT>(size.bottom), dpi_)))
+                if (!resizeSurface(size))
                     recoverDevice();
+                if (doc_.kind == PreviewKind::Pdf) SetTimer(window_, pdfRasterTimer, pdfRasterDelayMs, nullptr);
                 redraw();
             }
         }
@@ -2059,7 +2260,8 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         const Action hit = pointerInside_ ? buttons_.hit(pointer_) : Action::None;
         const bool tableHover = usesTable() && table_.setPointer(pointer_);
-        if (hit != hover_ || drag_ != Drag::None || pdfHover || tableHover || usesMarkdown() || usesMedia())
+        const bool moved = pointer_.x != previous_.x || pointer_.y != previous_.y;
+        if (hit != hover_ || drag_ != Drag::None || pdfHover || tableHover || (usesMarkdown() && moved) || usesMedia())
             redraw();
         if (msg == WM_MOUSEMOVE) return 0;
         break;
@@ -2189,7 +2391,7 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
             const float distance = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) * -.75f;
             if (contains(pdf_.thumbViewport(), pos)) pdf_.scrollThumbs(distance);
             else if (contains(pdf_.textViewport(), pos)) pdf_.scrollText(distance);
-            else if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) pdf_.view().zoom(distance < 0 ? 1 : -1);
+            else if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) zoomPdf(distance < 0 ? 1 : -1);
             redraw();
         } else if (usesTable() || usesMarkdown()) {
             POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -2206,6 +2408,10 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
                                    distance, horizontal);
             redraw();
         }
+        return 0;
+    case richReadyMessage:
+        // The handle is an opaque wake token; only poll() can take a ready, uncanceled job.
+        if (wp == reinterpret_cast<WPARAM>(richQueue_.signal())) pollRich();
         return 0;
     case WM_TIMER:
         if (wp == saveTimer) { KillTimer(window_, saveTimer); action(Action::Save); }
@@ -2224,12 +2430,10 @@ LRESULT PreviewWindow::message(UINT msg, WPARAM wp, LPARAM lp) {
             KillTimer(window_, toastTimer);
             toast_.clear();
             redraw();
-        } else if (wp == cacheIdleTimer) {
-            const bool image = image_.expire(), pdf = pdf_.expire(), video = media_.expire(), md = markdown_.expire();
-            if (image && pdf && video && md) {
-                KillTimer(window_, cacheIdleTimer);
-                if (!opened_) D2DContext::trimWorkingSet();
-            }
+        } else if (wp == trimTimer) {
+            if (!opened_ && !opening_ && reclaimAt_ && GetTickCount64() >= reclaimAt_) reclaimIdle();
+        } else if (wp == pdfRasterTimer) {
+            refreshPdfRaster();
         } else if (wp == watchStartTimer) {
             KillTimer(window_, watchStartTimer);
             startSourceWatch();

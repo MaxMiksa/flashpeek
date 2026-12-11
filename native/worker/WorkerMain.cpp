@@ -1,11 +1,15 @@
 #include "WorkerClient.h"
 
 #include <d3d11.h>
+#include <d2d1_1.h>
 #include <dwrite.h>
 #include <dwrite_3.h>
 #include <mfapi.h>
+#include <mferror.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <codecapi.h>
+#include <strmif.h>
 #include <propvarutil.h>
 #include <shcore.h>
 #include <wincodec.h>
@@ -16,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -118,20 +123,66 @@ SharedBitmapHeader frameHeader(Size size) {
     return h;
 }
 
+// One request per process. Keep module references until process exit: COM
+// objects and asynchronous callbacks can outlive individual API calls.
+struct SystemDll {
+    HMODULE module;
+    explicit SystemDll(const wchar_t* name) noexcept
+        : module(LoadLibraryExW(name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {}
+
+    template<class Fn>
+    Fn find(const char* name) const noexcept {
+        return module ? std::bit_cast<Fn>(GetProcAddress(module, name)) : nullptr;
+    }
+
+    template<class Fn>
+    Fn required(const char* name) const {
+        if (auto fn = find<Fn>(name)) return fn;
+        throw hresult_error(HRESULT_FROM_WIN32(module ? ERROR_PROC_NOT_FOUND : ERROR_MOD_NOT_FOUND));
+    }
+};
+
 struct Apartment {
     Apartment() { winrt::init_apartment(winrt::apartment_type::multi_threaded); }
     ~Apartment() { winrt::uninit_apartment(); }
 };
 
+// Bind the bitmap after the protocol header. The software D2D target draws
+// straight into the section; no private render texture or readback copy.
+bool drawPdfToSection(HANDLE section, IPdfRendererNative* renderer, IUnknown* page,
+    const SharedBitmapHeader& h, PDF_RENDER_PARAMS params) {
+    com_ptr<IWICBitmap> bitmap;
+    com_ptr<ID2D1Factory> factory;
+    com_ptr<ID2D1RenderTarget> target;
+    using CreateFactory = HRESULT (WINAPI*)(D2D1_FACTORY_TYPE, REFIID, const D2D1_FACTORY_OPTIONS*, void**);
+    const auto createBitmap = SystemDll(L"WindowsCodecs.dll")
+        .find<decltype(&WICCreateBitmapFromSectionEx)>("WICCreateBitmapFromSectionEx");
+    const auto createFactory = SystemDll(L"d2d1.dll").find<CreateFactory>("D2D1CreateFactory");
+    if (!createBitmap || !createFactory ||
+        FAILED(createBitmap(h.width, h.height, GUID_WICPixelFormat32bppPBGRA,
+            section, h.stride, sizeof(SharedBitmapHeader), WICSectionAccessLevelReadWrite, bitmap.put())) ||
+        FAILED(createFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr, factory.put_void())) ||
+        FAILED(factory->CreateWicBitmapRenderTarget(bitmap.get(), D2D1::RenderTargetProperties(), target.put())))
+        return false;
+    const auto dc = target.try_as<ID2D1DeviceContext>();
+    if (!dc) return false;
+    dc->BeginDraw();
+    dc->Clear(params.BackgroundColor);
+    const auto hr = renderer->RenderPageToDeviceContext(page, dc.get(), &params);
+    return SUCCEEDED(dc->EndDraw()) && SUCCEEDED(hr);
+}
+
 SharedBitmapHeader renderPdf(const Input& input, uint32_t pageNumber, uint32_t maxWidth, uint32_t maxHeight,
-    uint8_t* pixels) {
+    uint8_t* pixels, HANDLE section) {
     char magic[5]{};
     DWORD read{};
     check_bool(ReadFile(input.pin.get(), magic, sizeof(magic), &read, nullptr));
     require(read == sizeof(magic) && std::memcmp(magic, "%PDF-", sizeof(magic)) == 0);
     IRandomAccessStream stream{nullptr};
     constexpr DWORD readOnly = 0; // Windows::Storage::FileAccessMode::Read
-    check_hresult(CreateRandomAccessStreamOnFile(input.resolved.c_str(), readOnly,
+    const auto openStream = SystemDll(L"shcore.dll")
+        .required<decltype(&CreateRandomAccessStreamOnFile)>("CreateRandomAccessStreamOnFile");
+    check_hresult(openStream(input.resolved.c_str(), readOnly,
         winrt::guid_of<IRandomAccessStream>(), winrt::put_abi(stream)));
     const auto doc = PdfDocument::LoadFromStreamAsync(stream).get();
     const auto count = doc.PageCount();
@@ -147,10 +198,22 @@ SharedBitmapHeader renderPdf(const Input& input, uint32_t pageNumber, uint32_t m
 
     com_ptr<ID3D11Device> device;
     com_ptr<ID3D11DeviceContext> context;
-    check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    const auto createDevice = SystemDll(L"d3d11.dll")
+        .required<decltype(&D3D11CreateDevice)>("D3D11CreateDevice");
+    check_hresult(createDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
         nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put()));
     com_ptr<IPdfRendererNative> renderer;
-    check_hresult(PdfCreateRenderer(device.as<IDXGIDevice>().get(), renderer.put()));
+    const auto createRenderer = SystemDll(L"Windows.Data.Pdf.dll")
+        .required<decltype(&PdfCreateRenderer)>("PdfCreateRenderer");
+    check_hresult(createRenderer(device.as<IDXGIDevice>().get(), renderer.put()));
+    auto params = PdfRenderParams(sc_PdfRenderParamsDefaultSrcRect, h.width, h.height);
+    const auto nativePage = page.as<::IUnknown>();
+    if (drawPdfToSection(section, renderer.get(), nativePage.get(), h, params)) {
+        page.Close();
+        return h;
+    }
+
+    // Some systems do not expose a device context on WIC render targets.
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = h.width;
     desc.Height = h.height;
@@ -159,9 +222,7 @@ SharedBitmapHeader renderPdf(const Input& input, uint32_t pageNumber, uint32_t m
     desc.BindFlags = D3D11_BIND_RENDER_TARGET;
     com_ptr<ID3D11Texture2D> texture;
     check_hresult(device->CreateTexture2D(&desc, nullptr, texture.put()));
-    auto params = PdfRenderParams(sc_PdfRenderParamsDefaultSrcRect, h.width, h.height);
-    params.BackgroundColor = {1.f, 1.f, 1.f, 1.f};
-    check_hresult(renderer->RenderPageToSurface(page.as<::IUnknown>().get(),
+    check_hresult(renderer->RenderPageToSurface(nativePage.get(),
         texture.as<IDXGISurface>().get(), POINT{}, &params));
 
     // Read straight from the renderer's staging surface into the IPC payload.
@@ -186,6 +247,15 @@ SharedBitmapHeader renderPdf(const Input& input, uint32_t pageNumber, uint32_t m
 }
 
 struct MediaFoundation {
+    SystemDll platform{L"mfplat.dll"};
+    SystemDll reader{L"mfreadwrite.dll"};
+    decltype(&::MFStartup) MFStartup = platform.required<decltype(&::MFStartup)>("MFStartup");
+    decltype(&::MFShutdown) MFShutdown = platform.required<decltype(&::MFShutdown)>("MFShutdown");
+    decltype(&::MFCreateAttributes) MFCreateAttributes = platform.required<decltype(&::MFCreateAttributes)>("MFCreateAttributes");
+    decltype(&::MFCreateMediaType) MFCreateMediaType = platform.required<decltype(&::MFCreateMediaType)>("MFCreateMediaType");
+    decltype(&::MFGetStrideForBitmapInfoHeader) MFGetStrideForBitmapInfoHeader = platform.required<decltype(&::MFGetStrideForBitmapInfoHeader)>("MFGetStrideForBitmapInfoHeader");
+    decltype(&::MFCreateSourceReaderFromURL) MFCreateSourceReaderFromURL = reader.required<decltype(&::MFCreateSourceReaderFromURL)>("MFCreateSourceReaderFromURL");
+
     MediaFoundation() { check_hresult(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)); }
     ~MediaFoundation() { MFShutdown(); }
 };
@@ -270,16 +340,87 @@ bool videoContainer(std::wstring_view file) {
         [&](const wchar_t* ext) { return _wcsicmp(file.data() + pos, ext) == 0; });
 }
 
-SharedBitmapHeader renderVideo(const Input& input, uint32_t maxWidth, uint32_t maxHeight, uint8_t* pixels,
-    std::optional<uint64_t> timestamp = {}) {
-    require(videoContainer(input.resolved));
-    MediaFoundation mf;
+// Decoders normally size their frame pools for sustained playback on all
+// cores. A one-shot worker needs just one result, even when seeking. Leave
+// reordering and quality settings alone; this hint is optional.
+void limitDecodeThreads(const com_ptr<IMFSourceReader>& reader, DWORD stream, bool cover) {
+    const auto ex = reader.try_as<IMFSourceReaderEx>();
+    GUID category{};
+    com_ptr<IMFTransform> transform;
+    if (!ex || FAILED(ex->GetTransformForStream(stream, 0, &category, transform.put())) ||
+        category != MFT_CATEGORY_VIDEO_DECODER || !transform) return;
+    if (const auto codec = transform.try_as<ICodecAPI>()) {
+        VARIANT threads{};
+        threads.vt = VT_I4;
+        threads.lVal = cover ? 3 : 2;
+        codec->SetValue(&CODECAPI_AVDecNumWorkerThreads, &threads);
+        if (cover) {
+            // The first displayable sample is enough. Avoid queuing a decoder
+            // pipeline of UHD reference/output surfaces. Never change seek order.
+            VARIANT low{};
+            low.vt = VT_UI4;
+            low.ulVal = 1;
+            codec->SetValue(&CODECAPI_AVLowLatencyMode, &low);
+        }
+    }
+}
+
+// Use the HD limited-range BT.709 conversion only for ordinary SDR covers.
+// Leave other colorimetry, rotation, cropping and deinterlacing to MF.
+bool plainHd(IMFMediaType* type) {
+    const auto matrix = MFGetAttributeUINT32(type, MF_MT_YUV_MATRIX, 0);
+    const auto range = MFGetAttributeUINT32(type, MF_MT_VIDEO_NOMINAL_RANGE, 0);
+    const auto primaries = MFGetAttributeUINT32(type, MF_MT_VIDEO_PRIMARIES, 0);
+    const auto transfer = MFGetAttributeUINT32(type, MF_MT_TRANSFER_FUNCTION, 0);
+    const auto interlace = MFGetAttributeUINT32(type, MF_MT_INTERLACE_MODE, 0);
+    return (!matrix || matrix == MFVideoTransferMatrix_BT709) &&
+        (!range || range == MFNominalRange_16_235) &&
+        (!primaries || primaries == MFVideoPrimaries_BT709) && (!transfer || transfer == MFVideoTransFunc_709) &&
+        (interlace == MFVideoInterlace_Progressive || interlace == MFVideoInterlace_MixedInterlaceOrProgressive) &&
+        !MFGetAttributeUINT32(type, MF_MT_VIDEO_ROTATION, 0) &&
+        !MFGetAttributeUINT32(type, MF_MT_PAN_SCAN_ENABLED, 0) &&
+        type->GetItem(MF_MT_MINIMUM_DISPLAY_APERTURE, nullptr) == MF_E_ATTRIBUTENOTFOUND &&
+        type->GetItem(MF_MT_GEOMETRIC_APERTURE, nullptr) == MF_E_ATTRIBUTENOTFOUND;
+}
+
+void writeNv12(uint8_t* output, const SharedBitmapHeader& h, const MediaBuffer& raster, Size source) {
+    // Only accept unambiguous top-down NV12 with tightly adjacent planes.
+    require(raster.base && raster.top == raster.base && raster.pitch >= static_cast<LONG>(source.width) &&
+        uint64_t{source.height} * raster.pitch * 3 / 2 == raster.length);
+    const auto pitch = static_cast<size_t>(raster.pitch);
+    const auto* chroma = raster.top + pitch * source.height;
+    std::array<uint32_t, maxSide> columns{};
+    for (uint32_t x = 0; x < h.width; ++x)
+        columns[x] = (2 * x + 1) * source.width / (2 * h.width);
+    // Match writeBgra's pixel centers, converting only those samples. Use
+    // the same fixed-point studio-range coefficients as the MF RGB32 path.
+    const auto byte = [](int v) { return static_cast<uint8_t>(std::clamp(v >> 8, 0, 255)); };
+    for (uint32_t y = 0; y < h.height; ++y) {
+        const auto row = (2 * y + 1) * source.height / (2 * h.height);
+        const auto* luma = raster.top + row * pitch;
+        const auto* uv = chroma + (row / 2) * pitch;
+        auto* dst = output + size_t{h.stride} * y;
+        for (uint32_t x = 0; x < h.width; ++x) {
+            const auto col = columns[x];
+            const int c = 298 * (luma[col] - 16) + 128;
+            const int u = uv[col & ~1u] - 128, v = uv[col | 1u] - 128;
+            dst[4 * x] = byte(c + 541 * u);
+            dst[4 * x + 1] = byte(c - 55 * u - 136 * v);
+            dst[4 * x + 2] = byte(c + 459 * v);
+            dst[4 * x + 3] = 255;
+        }
+    }
+}
+
+SharedBitmapHeader decodeVideo(const MediaFoundation& mf, const Input& input, uint32_t maxWidth, uint32_t maxHeight, uint8_t* pixels,
+    std::optional<uint64_t> timestamp, bool& nv12) {
+    const bool allowNv12 = std::exchange(nv12, false);
     com_ptr<IMFAttributes> attrs;
-    check_hresult(MFCreateAttributes(attrs.put(), 1));
+    check_hresult(mf.MFCreateAttributes(attrs.put(), 1));
     check_hresult(attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE));
     com_ptr<IMFSourceReader> reader;
     const auto* path = input.resolved.c_str() + (input.resolved.size() < MAX_PATH ? 4 : 0);
-    check_hresult(MFCreateSourceReaderFromURL(path, attrs.get(), reader.put()));
+    check_hresult(mf.MFCreateSourceReaderFromURL(path, attrs.get(), reader.put()));
     constexpr auto video = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
     check_hresult(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE));
     check_hresult(reader->SetStreamSelection(video, TRUE));
@@ -294,11 +435,17 @@ SharedBitmapHeader renderVideo(const Input& input, uint32_t maxWidth, uint32_t m
     if (timestamp && (FAILED(MFGetAttributeRatio(nativeType.get(), MF_MT_FRAME_RATE, &rate, &rateDenom)) ||
         !rate || !rateDenom)) rate = rateDenom = 0;
 
-    com_ptr<IMFMediaType> rgb;
-    check_hresult(MFCreateMediaType(rgb.put()));
-    check_hresult(rgb->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
-    check_hresult(rgb->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32));
-    check_hresult(reader->SetCurrentMediaType(video, nullptr, rgb.get()));
+    GUID codec{};
+    const bool h264 = SUCCEEDED(nativeType->GetGUID(MF_MT_SUBTYPE, &codec)) && codec == MFVideoFormat_H264;
+    const bool large = uint64_t{native.width} * native.height >= 1920 * 1080;
+    nv12 = allowNv12 && h264 && large && native.height >= 720 && !(native.width % 2 || native.height % 2) &&
+        (native.width > maxWidth || native.height > maxHeight) && plainHd(nativeType.get());
+    com_ptr<IMFMediaType> output;
+    check_hresult(mf.MFCreateMediaType(output.put()));
+    check_hresult(output->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
+    check_hresult(output->SetGUID(MF_MT_SUBTYPE, nv12 ? MFVideoFormat_NV12 : MFVideoFormat_RGB32));
+    check_hresult(reader->SetCurrentMediaType(video, nullptr, output.get()));
+    if (h264 && large) limitDecodeThreads(reader, video, nv12);
 
     LONGLONG target = 0;
     if (timestamp) {
@@ -316,27 +463,36 @@ SharedBitmapHeader renderVideo(const Input& input, uint32_t maxWidth, uint32_t m
         check_hresult(reader->GetCurrentMediaType(video, type.put()));
         GUID subtype{};
         check_hresult(type->GetGUID(MF_MT_SUBTYPE, &subtype));
-        require(subtype == MFVideoFormat_RGB32);
+        require(subtype == (nv12 ? MFVideoFormat_NV12 : MFVideoFormat_RGB32));
         Size source{};
         check_hresult(MFGetAttributeSize(type.get(), MF_MT_FRAME_SIZE, &source.width, &source.height));
         require(uint64_t{source.width} * source.height <= videoPixelLimit);
         auto h = frameHeader(fit(source.width, source.height, maxWidth, maxHeight));
 
+        if (nv12) {
+            const auto interlace = MFGetAttributeUINT32(type.get(), MF_MT_INTERLACE_MODE, 0);
+            require(source.width == native.width && source.height == native.height && plainHd(type.get()) &&
+                !MFGetAttributeUINT32(sample, MFSampleExtension_Interlaced, interlace != MFVideoInterlace_Progressive));
+        }
         UINT32 encodedStride = 0;
         LONG stride = 0;
         if (SUCCEEDED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &encodedStride))) {
             static_assert(sizeof(stride) == sizeof(encodedStride));
             std::memcpy(&stride, &encodedStride, sizeof(stride));
         } else {
-            check_hresult(MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, source.width, &stride));
+            check_hresult(mf.MFGetStrideForBitmapInfoHeader(subtype.Data1, source.width, &stride));
         }
         DWORD buffers = 0;
         check_hresult(sample->GetBufferCount(&buffers));
         com_ptr<IMFMediaBuffer> media;
         if (buffers == 1) check_hresult(sample->GetBufferByIndex(0, media.put()));
-        else check_hresult(sample->ConvertToContiguousBuffer(media.put()));
+        else {
+            require(!nv12);
+            check_hresult(sample->ConvertToContiguousBuffer(media.put()));
+        }
         const MediaBuffer raster(media, stride, source.height);
-        writeBgra(pixels, h, raster, source);
+        if (nv12) writeNv12(pixels, h, raster, source);
+        else writeBgra(pixels, h, raster, source);
         const VideoInfo info{duration, source.width, source.height};
         if (timestamp) {
             VideoFrameInfo timing;
@@ -367,7 +523,10 @@ SharedBitmapHeader renderVideo(const Input& input, uint32_t maxWidth, uint32_t m
         if (flags & MF_SOURCE_READERF_ERROR) break;
         if (flags & (MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED | MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED)) last = nullptr;
         if (sample) {
-            if (!timestamp || position >= target) return emit(sample.get(), position);
+            if (!timestamp || position >= target) {
+                last = nullptr;
+                return emit(sample.get(), position);
+            }
             last = std::move(sample);
             lastPosition = position;
         }
@@ -377,6 +536,21 @@ SharedBitmapHeader renderVideo(const Input& input, uint32_t maxWidth, uint32_t m
         }
     }
     throw hresult_error(E_FAIL);
+}
+
+SharedBitmapHeader renderVideo(const Input& input, uint32_t maxWidth, uint32_t maxHeight, uint8_t* pixels,
+    std::optional<uint64_t> timestamp = {}) {
+    require(videoContainer(input.resolved));
+    MediaFoundation mf;
+    bool nv12 = !timestamp;
+    try {
+        return decodeVideo(mf, input, maxWidth, maxHeight, pixels, timestamp, nv12);
+    } catch (const hresult_error&) {
+        if (!nv12) throw;
+        // Release the entire reader before renegotiating RGB32 from frame zero.
+        nv12 = false;
+        return decodeVideo(mf, input, maxWidth, maxHeight, pixels, timestamp, nv12);
+    }
 }
 
 uint64_t inputLength(const Input& input) {
@@ -666,23 +840,48 @@ SharedBitmapHeader renderRaw(const Input& input, uint32_t maxWidth, uint32_t max
     throw hresult_error(WINCODEC_ERR_BADIMAGE);
 }
 
+// Resolve cleanup functions before acquiring any GDI resource.
+struct GdiApi {
+    SystemDll lib{L"gdi32.dll"};
+    decltype(&::AddFontResourceExW) AddFontResourceExW = lib.required<decltype(&::AddFontResourceExW)>("AddFontResourceExW");
+    decltype(&::RemoveFontResourceExW) RemoveFontResourceExW = lib.required<decltype(&::RemoveFontResourceExW)>("RemoveFontResourceExW");
+    decltype(&::DeleteObject) DeleteObject = lib.required<decltype(&::DeleteObject)>("DeleteObject");
+    decltype(&::DeleteDC) DeleteDC = lib.required<decltype(&::DeleteDC)>("DeleteDC");
+    decltype(&::SelectObject) SelectObject = lib.required<decltype(&::SelectObject)>("SelectObject");
+    decltype(&::GetGlyphIndicesW) GetGlyphIndicesW = lib.required<decltype(&::GetGlyphIndicesW)>("GetGlyphIndicesW");
+    decltype(&::CreateCompatibleDC) CreateCompatibleDC = lib.required<decltype(&::CreateCompatibleDC)>("CreateCompatibleDC");
+    decltype(&::CreateDIBSection) CreateDIBSection = lib.required<decltype(&::CreateDIBSection)>("CreateDIBSection");
+    decltype(&::PatBlt) PatBlt = lib.required<decltype(&::PatBlt)>("PatBlt");
+    decltype(&::SetBkMode) SetBkMode = lib.required<decltype(&::SetBkMode)>("SetBkMode");
+    decltype(&::SetTextColor) SetTextColor = lib.required<decltype(&::SetTextColor)>("SetTextColor");
+    decltype(&::CreateFontIndirectW) CreateFontIndirectW = lib.required<decltype(&::CreateFontIndirectW)>("CreateFontIndirectW");
+    decltype(&::GetTextExtentPoint32W) GetTextExtentPoint32W = lib.required<decltype(&::GetTextExtentPoint32W)>("GetTextExtentPoint32W");
+    decltype(&::TextOutW) TextOutW = lib.required<decltype(&::TextOutW)>("TextOutW");
+    decltype(&::GdiFlush) GdiFlush = lib.required<decltype(&::GdiFlush)>("GdiFlush");
+};
+
+const GdiApi& gdi() {
+    static const GdiApi api;
+    return api;
+}
+
 struct PrivateFont {
     const wchar_t* path;
     explicit PrivateFont(const wchar_t* file) : path(file) {
-        if (!AddFontResourceExW(path, FR_PRIVATE, nullptr)) throw hresult_error(E_ACCESSDENIED);
+        if (!gdi().AddFontResourceExW(path, FR_PRIVATE, nullptr)) throw hresult_error(E_ACCESSDENIED);
     }
-    ~PrivateFont() { RemoveFontResourceExW(path, FR_PRIVATE, nullptr); }
+    ~PrivateFont() { gdi().RemoveFontResourceExW(path, FR_PRIVATE, nullptr); }
 };
-struct GdiDelete { void operator()(void* object) const { DeleteObject(object); } };
-struct DcDelete { void operator()(HDC dc) const { DeleteDC(dc); } };
+struct GdiDelete { void operator()(void* object) const { gdi().DeleteObject(object); } };
+struct DcDelete { void operator()(HDC dc) const { gdi().DeleteDC(dc); } };
 using GdiObject = std::unique_ptr<void, GdiDelete>;
 struct Selection {
     HDC dc;
     HGDIOBJ old;
-    Selection(HDC target, HGDIOBJ object) : dc(target), old(SelectObject(target, object)) {
+    Selection(HDC target, HGDIOBJ object) : dc(target), old(gdi().SelectObject(target, object)) {
         check_bool(old && old != HGDI_ERROR);
     }
-    ~Selection() { SelectObject(dc, old); }
+    ~Selection() { gdi().SelectObject(dc, old); }
 };
 
 std::wstring fontLabel(IDWriteFontFace* face, const LOGFONTW& lf) {
@@ -712,7 +911,7 @@ std::wstring fontLabel(IDWriteFontFace* face, const LOGFONTW& lf) {
 bool hasCjkGlyphs(HDC dc, IDWriteFontFace* face, std::wstring_view text) {
     std::vector<WORD> glyphs(text.size());
     const auto count = static_cast<int>(text.size());
-    if (GetGlyphIndicesW(dc, text.data(), count, glyphs.data(), GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR ||
+    if (gdi().GetGlyphIndicesW(dc, text.data(), count, glyphs.data(), GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR ||
         std::find(glyphs.begin(), glyphs.end(), WORD{0xffff}) != glyphs.end()) return false;
     // Also check the file's face directly so a system font with the same
     // family name, or a linked font, can't claim coverage for this specimen.
@@ -730,7 +929,9 @@ SharedBitmapHeader renderFont(const Input& input, uint32_t maxWidth, uint32_t ma
     if (magic != 0x00010000 && magic != 0x4f54544f) throw hresult_error(DWRITE_E_FILEFORMAT);
     const auto* path = input.resolved.c_str() + (input.resolved.size() < MAX_PATH ? 4 : 0);
     com_ptr<IDWriteFactory> factory;
-    check_hresult(DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory),
+    const auto createFactory = SystemDll(L"DWrite.dll")
+        .required<decltype(&DWriteCreateFactory)>("DWriteCreateFactory");
+    check_hresult(createFactory(DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory),
         reinterpret_cast<IUnknown**>(factory.put())));
     com_ptr<IDWriteFontFile> file;
     check_hresult(factory->CreateFontFileReference(path, nullptr, file.put()));
@@ -759,16 +960,16 @@ SharedBitmapHeader renderFont(const Input& input, uint32_t maxWidth, uint32_t ma
     bitmap.bmiHeader.biPlanes = 1;
     bitmap.bmiHeader.biBitCount = 32;
     bitmap.bmiHeader.biCompression = BI_RGB;
-    const std::unique_ptr<std::remove_pointer_t<HDC>, DcDelete> dc(CreateCompatibleDC(nullptr));
+    const std::unique_ptr<std::remove_pointer_t<HDC>, DcDelete> dc(gdi().CreateCompatibleDC(nullptr));
     check_bool(dc != nullptr);
     void* bits = nullptr;
-    const GdiObject dib(CreateDIBSection(dc.get(), &bitmap, DIB_RGB_COLORS, &bits, section, sizeof(SharedBitmapHeader)));
+    const GdiObject dib(gdi().CreateDIBSection(dc.get(), &bitmap, DIB_RGB_COLORS, &bits, section, sizeof(SharedBitmapHeader)));
     // The DIB is backed by the same section as the client view, offset past the header.
     check_bool(dib && bits);
     const Selection canvas(dc.get(), dib.get());
-    check_bool(PatBlt(dc.get(), 0, 0, static_cast<int>(h.width), static_cast<int>(h.height), WHITENESS));
-    SetBkMode(dc.get(), TRANSPARENT);
-    SetTextColor(dc.get(), RGB(32, 37, 45));
+    check_bool(gdi().PatBlt(dc.get(), 0, 0, static_cast<int>(h.width), static_cast<int>(h.height), WHITENESS));
+    gdi().SetBkMode(dc.get(), TRANSPARENT);
+    gdi().SetTextColor(dc.get(), RGB(32, 37, 45));
     const int margin = static_cast<int>(h.width * 36 / 1080);
     const auto row = [&](std::wstring_view content, unsigned y, unsigned size) {
         if (content.empty()) return;
@@ -778,27 +979,27 @@ SharedBitmapHeader renderFont(const Input& input, uint32_t maxWidth, uint32_t ma
         const int available = static_cast<int>(h.width) - 2 * margin;
         const int top = static_cast<int>(h.height * y / 480);
         {
-            const GdiObject font(CreateFontIndirectW(&spec));
+            const GdiObject font(gdi().CreateFontIndirectW(&spec));
             check_bool(font != nullptr);
             const Selection selected(dc.get(), font.get());
             SIZE extent{};
-            check_bool(GetTextExtentPoint32W(dc.get(), content.data(), countChars, &extent));
+            check_bool(gdi().GetTextExtentPoint32W(dc.get(), content.data(), countChars, &extent));
             if (extent.cx <= available) {
-                check_bool(TextOutW(dc.get(), margin, top, content.data(), countChars));
+                check_bool(gdi().TextOutW(dc.get(), margin, top, content.data(), countChars));
                 return;
             }
             spec.lfHeight = -std::max(1L, (-spec.lfHeight * available) / extent.cx);
         }
-        const GdiObject font(CreateFontIndirectW(&spec));
+        const GdiObject font(gdi().CreateFontIndirectW(&spec));
         check_bool(font != nullptr);
         const Selection selected(dc.get(), font.get());
-        check_bool(TextOutW(dc.get(), margin, top, content.data(), countChars));
+        check_bool(gdi().TextOutW(dc.get(), margin, top, content.data(), countChars));
     };
     constexpr std::wstring_view cjk = L"中文字体预览 春风又绿江南岸";
     {
         spec.lfHeight = -32;
         spec.lfWidth = 0;
-        const GdiObject font(CreateFontIndirectW(&spec));
+        const GdiObject font(gdi().CreateFontIndirectW(&spec));
         check_bool(font != nullptr);
         const Selection selected(dc.get(), font.get());
         if (hasCjkGlyphs(dc.get(), face.get(), cjk)) h.reserved |= fontHasCjk;
@@ -807,7 +1008,7 @@ SharedBitmapHeader renderFont(const Input& input, uint32_t maxWidth, uint32_t ma
     row(L"The quick brown fox jumps over the lazy dog.", 132, 44);
     row(L"0123456789  !?&%@", 225, 48);
     if (h.reserved & fontHasCjk) row(cjk, 323, 54);
-    check_bool(GdiFlush());
+    check_bool(gdi().GdiFlush());
     auto* pixels = static_cast<BYTE*>(bits);
     for (size_t i = 3; i < h.dataBytes; i += 4) pixels[i] = 255; // GDI leaves alpha unspecified.
     return h;
@@ -853,7 +1054,7 @@ int wmain(int argc, wchar_t** argv) {
             const Apartment apartment;
             if (videoFrame) header = renderVideo(input, maxWidth, maxHeight, pixels, timestamp);
             else if (video) header = renderVideo(input, maxWidth, maxHeight, pixels);
-            else if (pdf || pdfThumb) header = renderPdf(input, page, maxWidth, maxHeight, pixels);
+            else if (pdf || pdfThumb) header = renderPdf(input, page, maxWidth, maxHeight, pixels, section.get());
             else if (raw) header = renderRaw(input, maxWidth, maxHeight, pixels);
             else header = renderFont(input, maxWidth, maxHeight, section.get());
         }

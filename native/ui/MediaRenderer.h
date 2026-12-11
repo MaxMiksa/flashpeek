@@ -67,6 +67,8 @@ private:
     static LRESULT CALLBACK videoWindow(HWND, UINT, WPARAM, LPARAM);
     void syncCover(PreviewDocument& doc) noexcept;
     FrameCache cover_;
+    std::unique_ptr<uint32_t[]> poster_;
+    SharedBitmapHeader posterSize_{};
     RasterView raster_;
     WorkerFrame stepFrame_;
     LocalInput input_;

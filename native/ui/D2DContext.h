@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <d2d1.h> // Geometry and palette types only; no Direct2D objects.
 #include <wrl/client.h>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string_view>
@@ -18,6 +19,7 @@ namespace fp::ui {
 using Microsoft::WRL::ComPtr;
 
 enum class UiFont { Title, Meta, Normal, Heading, Icon, LegacyIcon };
+enum class PaintSurface { Contiguous, PlainText, FormattedText, Complex };
 
 class D2DContext {
 public:
@@ -26,9 +28,20 @@ public:
     ~D2DContext() { reset(); }
     D2DContext(const D2DContext&) = delete;
     D2DContext& operator=(const D2DContext&) = delete;
-    HRESULT create(HWND window);
-    HRESULT resize(UINT width, UINT height, UINT dpi);
-    bool present() const noexcept;
+    HRESULT create(HWND window, bool minimal = false);
+    HRESULT resize(UINT width, UINT height, UINT dpi, PaintSurface surface = PaintSurface::Contiguous);
+    // Layout and GDI coordinates stay client-relative even with a short backing DIB.
+    bool setBand(UINT top) noexcept;
+    UINT bandTop() const noexcept { return bandTop_; }
+    UINT bandRows() const noexcept { return bitmapRows_; }
+    UINT bandBottom() const noexcept { return std::min(height_, bandTop_ + bitmapRows_); }
+    RECT bandBounds() const noexcept {
+        return {0, static_cast<LONG>(bandTop_), static_cast<LONG>(width_), static_cast<LONG>(bandBottom())};
+    }
+    bool intersectsBand(float top, float bottom) const noexcept {
+        return bottom >= static_cast<float>(bandTop_) * pixelDip() &&
+               top <= static_cast<float>(bandBottom()) * pixelDip();
+    }
     bool present(HDC paintDC, RECT update) const noexcept;
     void reset() noexcept;
     bool ready() const noexcept { return dib_ != nullptr; }
@@ -61,6 +74,7 @@ public:
     HFONT bodyFont(bool code, float zoom, float sizeOverride = 0.0f) noexcept;
     void clearFonts() noexcept;
     void selectFont(HFONT font) const noexcept;
+    int tryPlainLine(std::wstring_view text, RECT bounds, bool centerVertically) const noexcept;
     void text(int x, int y, std::wstring_view value, D2D1_COLOR_F color, const RECT* clip = nullptr) const noexcept;
     static void setWindowAppearance(HWND window, bool dark, bool fullscreen) noexcept;
     static void trimWorkingSet() noexcept;
@@ -88,7 +102,6 @@ private:
     void rasterRounded(D2D1_RECT_F rect, float radius, const D2D1_COLOR_F* fill,
                        const D2D1_COLOR_F* edge, float edgePixels) const noexcept;
     void capsuleShadow(D2D1_RECT_F rect, float radius, float opacity) const noexcept;
-    HWND window_ = nullptr;
     HDC memoryDC_ = nullptr;
     HBITMAP dib_ = nullptr;
     HGDIOBJ originalBitmap_ = nullptr;
@@ -99,6 +112,7 @@ private:
     float bodySize_ = 0;
     bool bodyCode_ = false;
     UINT width_ = 0, height_ = 0, dpi_ = 96;
+    UINT bitmapRows_ = 0, bandTop_ = 0;
     std::vector<uint32_t> alphaPixels_;
     size_t alphaUsed_ = 0;
 };

@@ -51,19 +51,7 @@ void drawThumbnail(D2DContext& gfx, const void* pixels, const SharedBitmapHeader
     const auto scale = std::min(width(bounds) / w, height(bounds) / h);
     const auto x = (bounds.left + bounds.right - w * scale) / 2;
     const D2D1_RECT_F fitted{x, bounds.bottom - h * scale, x + w * scale, bounds.bottom};
-    const auto rect = gfx.pixels(fitted);
-    if (IsRectEmpty(&rect)) return;
-    const auto dc = gfx.dc();
-    const auto saved = SaveDC(dc);
-    if (saved) {
-        const auto curve = gfx.px(2.0f * radius);
-        if (const auto corners = CreateRoundRectRgn(rect.left, rect.top, rect.right, rect.bottom, curve, curve)) {
-            ExtSelectClipRgn(dc, corners, RGN_AND);
-            DeleteObject(corners);
-        }
-    }
-    RasterView{}.draw(gfx, pixels, frame.width, frame.height, fitted);
-    if (saved) RestoreDC(dc, saved);
+    RasterView{}.draw(gfx, pixels, frame.width, frame.height, fitted, radius);
 }
 } // namespace
 
@@ -120,9 +108,11 @@ void PdfRenderer::bind(const FileIdentity& identity) noexcept {
 }
 
 void PdfRenderer::sync(PreviewDocument& doc) noexcept {
-    if (!pages_) thumbsOpen_ = cache_.frame.pageCount > 1;
-    doc.pdfPage = page_ = cache_.frame.pageIndex;
-    doc.pdfPageCount = pages_ = cache_.frame.pageCount;
+    const auto& header = cache_.header();
+    if (!pages_) thumbsOpen_ = header.pageCount > 1;
+    doc.pdfPage = page_ = header.pageIndex;
+    doc.pdfPageCount = pages_ = header.pageCount;
+    raster_.setRequestSize(cache_.requestSize());
     pending_ = failed_ = false;
 }
 
@@ -134,9 +124,10 @@ bool PdfRenderer::reuse(const WorkerRequest& request, PreviewDocument& doc) noex
 }
 
 bool PdfRenderer::accept(WorkerPayload& payload, PreviewDocument& doc, const WorkerRequest& request) {
+    const bool refining = !pending_ && request.page == page_ && cache_.pixels();
     pending_ = false;
-    failed_ = true;
-    if (!payload.result || !cache_.store(payload.result.frame, request)) return false;
+    failed_ = !refining;
+    if (!payload.result || !cache_.store(std::move(payload.result.frame), request)) return false;
     bind(request.identity);
     sync(doc);
     return true;
@@ -413,6 +404,7 @@ void PdfRenderer::drawThumbs(D2DContext& gfx, const ThemePalette& p) {
     if (!range.first) return;
     gfx.fill(rail_, p.rail);
     gfx.fill({rail_.right - gfx.pixelDip(), rail_.top, rail_.right, rail_.bottom}, p.codeBorder);
+    if (!gfx.intersectsBand(thumbViewport_.top, thumbViewport_.bottom)) return;
     const DcClip clip(gfx.dc(), gfx.pixels(thumbViewport_));
     const auto hot = thumbPage(pointer_);
     const auto radius = tokens_.radius.md;
@@ -422,6 +414,7 @@ void PdfRenderer::drawThumbs(D2DContext& gfx, const ThemePalette& p) {
         const auto aligned = gfx.pixels(thumbCard(index));
         const D2D1_RECT_F card{static_cast<float>(aligned.left) * dip, static_cast<float>(aligned.top) * dip,
                                static_cast<float>(aligned.right) * dip, static_cast<float>(aligned.bottom) * dip};
+        if (!gfx.intersectsBand(card.top, card.bottom)) continue;
         const bool active = page() == index;
         if (active) gfx.rounded(card, radius, &p.selected, &p.accent, 2);
         else if (hot == index) gfx.rounded(card, radius, &p.hover);
@@ -433,7 +426,7 @@ void PdfRenderer::drawThumbs(D2DContext& gfx, const ThemePalette& p) {
             const auto& frame = cached->result.frame;
             drawThumbnail(gfx, frame.pixels().data(), frame.header(), image, radius);
         } else if (page_ == index && cache_.pixels()) {
-            drawThumbnail(gfx, cache_.pixels(), cache_.frame, image, radius);
+            drawThumbnail(gfx, cache_.pixels(), cache_.header(), image, radius);
         } else {
             const auto mid = (image.left + image.right) / 2;
             const auto halfWidth = std::min(height(image) * .33f, width(image) / 2);
@@ -447,7 +440,7 @@ void PdfRenderer::drawThumbs(D2DContext& gfx, const ThemePalette& p) {
 void PdfRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDocument& doc) {
     const auto* bitmap = cache_.pixels();
     gfx.fill(content_, p.mediaMatte);
-    raster_.draw(gfx, bitmap, cache_.frame.width, cache_.frame.height, content_);
+    raster_.draw(gfx, bitmap, cache_.header().width, cache_.header().height, content_);
     if (!bitmap) {
         const auto message = failed_ ? (doc.zh ? L"无法预览此 PDF" : L"Could not preview this PDF")
                                      : (doc.zh ? L"正在加载 PDF…" : L"Loading PDF…");
@@ -676,7 +669,7 @@ bool PdfRenderer::extendTextSelection(D2DContext& gfx, D2D1_POINT_2F point) {
 }
 
 void PdfRenderer::drawPageText(D2DContext& gfx, const ThemePalette& p, bool zh) {
-    if (width(textPanel_) <= 0) return;
+    if (width(textPanel_) <= 0 || !gfx.intersectsBand(textPanel_.top, textPanel_.bottom)) return;
     gfx.rounded(textPanel_, 8, &p.background, &p.codeBorder);
     drawLabel(gfx, UiFont::Title, zh ? L"当前页文本" : L"Page text",
         {textViewport_.left, textPanel_.top, textViewport_.right, textViewport_.top}, p.foreground);

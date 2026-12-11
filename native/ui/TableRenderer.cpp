@@ -145,14 +145,25 @@ void TableRenderer::loadSqlite(const PreviewDocument& doc, SqlitePreview data, s
     measure(false);
 }
 
-void TableRenderer::loadSheet(const PreviewDocument& doc, const std::vector<OfficeSheet>& sheets, size_t selected) {
+void TableRenderer::loadWorkbook(const PreviewDocument& doc, std::vector<OfficeSheet> sheets) {
     reset();
-    if (selected >= sheets.size()) return;
+    sheets_ = std::move(sheets);
+    choice_ = sheets_.size();
+    selectSheet(doc, 0);
+}
+
+void TableRenderer::selectSheet(const PreviewDocument& doc, size_t selected) {
+    if (selected >= sheets_.size()) return;
+    // The active sheet lives in rows_, not in two independent cell matrices.
+    if (choice_ < sheets_.size()) sheets_[choice_].rows = std::move(rows_);
+    auto sheets = std::move(sheets_);
+    reset();
+    sheets_ = std::move(sheets);
     choice_ = selected;
-    for (const auto& sheet : sheets) choices_.push_back(sheet.name);
+    for (const auto& sheet : sheets_) choices_.push_back(sheet.name);
     railTitle_ = doc.zh ? L"工作表" : L"Sheets";
-    const auto& sheet = sheets[selected];
-    rows_ = sheet.rows;
+    auto& sheet = sheets_[selected];
+    rows_ = std::move(sheet.rows);
     size_t columns = 0;
     for (const auto& row : rows_) columns = std::max(columns, row.size());
     for (size_t i = 1; i <= columns; ++i) {
@@ -173,7 +184,7 @@ void TableRenderer::measure(bool overview) {
     for (auto& row : rows_) {
         for (size_t i = 0; i < row.size(); ++i) {
             std::replace(row[i].begin(), row[i].end(), L'\n', L'↵');
-            widths_[i] = std::max(widths_[i], textWidth(row[i]));
+            if (widths_[i] < 390.0f) widths_[i] = std::max(widths_[i], textWidth(row[i]));
         }
     }
     if (overview && !widths_.empty()) widths_[0] = std::max(220.0f, widths_[0]);
@@ -300,6 +311,7 @@ void TableRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDo
         size_t i = static_cast<size_t>(railScroll_ / rowHeight_);
         float y = rail_.top + static_cast<float>(i) * rowHeight_ - railScroll_;
         for (; i < choices_.size() && y < rail_.bottom; ++i, y += rowHeight_) {
+            if (!gfx.intersectsBand(y, y + rowHeight_)) continue;
             const D2D1_RECT_F row{rail_.left, y, rail_.right, y + rowHeight_};
             if (i == choice_) {
                 gfx.fill(row, p.selected);
@@ -344,7 +356,7 @@ void TableRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDo
             x = right;
         }
     };
-    {
+    if (gfx.intersectsBand(header_.top, header_.bottom)) {
         DcClip clip(gfx.dc(), gfx.pixels(header_));
         gfx.fill(header_, p.rail);
         drawRow(headers_, header_.top, header_.bottom, true);
@@ -355,6 +367,7 @@ void TableRenderer::draw(D2DContext& gfx, const ThemePalette& p, const PreviewDo
         size_t index = static_cast<size_t>(scroll_ / rowHeight_);
         float top = body_.top + static_cast<float>(index) * rowHeight_ - scroll_;
         for (; index < rows_.size() && top < body_.bottom; ++index, top += rowHeight_) {
+            if (!gfx.intersectsBand(top, top + rowHeight_)) continue;
             const bool selected = selected_ == index;
             if (selected) {
                 gfx.fill({body_.left, top, body_.right, top + rowHeight_}, p.selected);

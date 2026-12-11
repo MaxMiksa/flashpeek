@@ -20,6 +20,9 @@ constexpr size_t bodyFont = 0, codeFont = 1, boldFont = 2, italicFont = 9,
 int write(D2DContext& gfx, View text, D2D1_RECT_F bounds, UINT flags = proseFlags) {
     if (text.empty() || bounds.right <= bounds.left) return 0;
     auto rect = gfx.pixels(bounds);
+    if (flags == proseFlags) {
+        if (const int height = gfx.tryPlainLine(text, rect, false)) return height;
+    }
     return DrawTextW(gfx.dc(), text.data(), static_cast<int>(text.size()), &rect, flags);
 }
 float textWidth(D2DContext& gfx, View value) {
@@ -284,11 +287,30 @@ void MarkdownRenderer::load(MarkdownDocument model, bool partial, bool preserve)
     const auto oldFolded = preserve ? std::move(folded_) : std::vector<bool>{};
     model_ = std::move(model);
     partial_ = partial || model_.truncated;
+    // Collect styles during parsing. Reopening a cached model needs the same
+    // faces, but ordinary prose never needs a math or monospace font probe.
+    usedFonts_.fill(false);
+    usedFonts_[bodyFont] = true;
+    const auto noteStyles = [&](const RichText& rich) {
+        for (const auto& span : rich.spans) {
+            switch (span.style) {
+            case Strong: usedFonts_[boldFont] = true; break;
+            case Emphasis: usedFonts_[italicFont] = true; break;
+            case InlineCode: usedFonts_[inlineFont] = true; break;
+            case Badge: usedFonts_[badgeFont] = true; break;
+            case Link: usedFonts_[linkFont] = true; break;
+            default: break;
+            }
+        }
+    };
+    if (preserve) fontsReset();
     decor_.clear();
     decor_.resize(model_.blocks.size());
     for (size_t i = 0; i < model_.blocks.size(); ++i) {
         auto& b = model_.blocks[i];
+        usedFonts_[fontIndex(b)] = true;
         if (codeCard(b.kind)) {
+            usedFonts_[codeMeta] = true;
             if (b.kind == Kind::Mermaid && !b.mermaid)
                 b.mermaid = std::make_shared<const MermaidDiagram>(parseMermaidDiagram(b.text));
             auto item = std::make_unique<Decor>();
@@ -308,12 +330,14 @@ void MarkdownRenderer::load(MarkdownDocument model, bool partial, bool preserve)
             }
             decor_[i] = std::move(item);
         } else if (b.kind == Kind::Table) {
+            usedFonts_[boldFont] = true;
             const size_t cols = b.tableHeaders.size();
             for (size_t row = 0; row <= b.tableRows.size(); ++row) {
                 auto& cells = row ? b.tableRows[row - 1] : b.tableHeaders;
                 for (size_t col = 0; col < std::min(cols, cells.size()); ++col) {
                     auto rich = parseInline(cells[col]);
                     if (rich.spans.empty()) continue;
+                    noteStyles(rich);
                     if (!decor_[i]) {
                         decor_[i] = std::make_unique<Decor>();
                         decor_[i]->cells.resize(cols * (b.tableRows.size() + 1));
@@ -321,9 +345,12 @@ void MarkdownRenderer::load(MarkdownDocument model, bool partial, bool preserve)
                     decor_[i]->cells[row * cols + col] = std::move(rich);
                 }
             }
-        } else if (b.kind != Kind::Math) {
+        } else if (b.kind == Kind::Math) {
+            usedFonts_[mathFont] = usedFonts_[mathSmall] = true;
+        } else {
             auto rich = parseInline(b.text);
             if (!rich.spans.empty()) {
+                noteStyles(rich);
                 decor_[i] = std::make_unique<Decor>();
                 decor_[i]->prose = std::move(rich);
             }
@@ -380,8 +407,10 @@ void MarkdownRenderer::ensureFonts(D2DContext& gfx) {
     DcClip state(gfx.dc(), gfx.pixels(article_));
     LOGFONTW ui{}, mono{};
     GetObjectW(gfx.font(UiFont::Normal), sizeof(ui), &ui);
-    GetObjectW(gfx.bodyFont(true, 1), sizeof(mono), &mono);
+    if (usedFonts_[codeFont] || usedFonts_[inlineFont])
+        GetObjectW(gfx.bodyFont(true, 1), sizeof(mono), &mono);
     for (size_t i = 0; i < fonts_.size(); ++i) {
+        if (!usedFonts_[i]) continue;
         const auto* family = i == codeFont || i == inlineFont ? (mono.lfFaceName[0] ? mono.lfFaceName : L"Consolas") :
             i == mathFont || i == mathSmall ? L"Cambria Math" : (ui.lfFaceName[0] ? ui.lfFaceName : L"Segoe UI");
         fonts_[i] = CreateFontW(-std::max(1, gfx.px(sizes[i] * zoom_)), 0, 0, 0,
@@ -541,13 +570,15 @@ void MarkdownRenderer::paintRich(D2DContext& gfx, const ThemePalette& p, View te
         return;
     }
     const float step = static_cast<float>(lineHeights_[font]) * dpiScale_ + tokens_.typography.markdownLineGap * zoom_;
-    const float clipped = std::max(0.0f, article_.top - bounds.top - step);
+    const float bandStart = static_cast<float>(gfx.bandTop()) * gfx.pixelDip();
+    const float bandEnd = static_cast<float>(gfx.bandBottom()) * gfx.pixelDip();
+    const float clipped = std::max(0.0f, std::max(article_.top, bandStart) - bounds.top - step);
     const auto first = std::lower_bound(rich.runs.begin(), rich.runs.end(), clipped,
         [](const Run& run, float y) { return run.y < y; });
     for (auto it = first; it != rich.runs.end(); ++it) {
         const auto& run = *it;
         const float y = bounds.top + run.y;
-        if (y >= std::min(bounds.bottom, article_.bottom)) break;
+        if (y >= std::min(bounds.bottom, article_.bottom) || y > bandEnd) break;
         const float x = bounds.left + run.x;
         size_t family = font;
         auto color = foreground;
@@ -894,10 +925,26 @@ void MarkdownRenderer::reflow(D2DContext& gfx) {
         select(family);
         return static_cast<float>(write(gfx, text, {0, 0, width, 0}, proseFlags | DT_CALCRECT)) * dpiScale_;
     };
+    // Repeated formatted paragraphs and cells can share the last measurement.
+    // These references only live for this reflow (one DPI, font set and zoom).
+    const RichText* previousRich = nullptr;
+    View previousText;
+    size_t previousFamily = noIndex;
+    float previousWidth = 0, previousHeight = 0;
     const auto measureText = [&](View text, RichText* rich, float width, size_t family) {
         if (!rich || rich->spans.empty()) return measure(text, width, family);
+        if (previousRich && previousFamily == family && previousWidth == width &&
+            previousText == text && previousRich->spans == rich->spans) {
+            rich->runs = previousRich->runs;
+            return previousHeight;
+        }
+        previousRich = rich;
+        previousText = text;
+        previousFamily = family;
+        previousWidth = width;
         selectedFont = noIndex;
-        return measureRich(gfx, text, *rich, width, family);
+        previousHeight = measureRich(gfx, text, *rich, width, family);
+        return previousHeight;
     };
 
     float top = 2;
@@ -940,6 +987,7 @@ void MarkdownRenderer::reflow(D2DContext& gfx) {
                 for (auto& column : box.widths) column = std::lerp(minColumn, column, share);
                 box.tableWidth = width_;
             }
+            box.rowTops.reserve(block.tableRows.size() + 2);
             box.rowTops.assign(1, 0);
             const auto measureRow = [&](const auto& row, size_t rowIndex, size_t family) {
                 float h = 17 * zoom_;
@@ -1034,6 +1082,7 @@ void MarkdownRenderer::paintCode(D2DContext& gfx, const ThemePalette& p, const M
     for (size_t i = first; i < d.lines.size(); ++i) {
         const float y = top + static_cast<float>(i) * rowHeight;
         if (y >= bottom) break;
+        if (!gfx.intersectsBand(y, y + rowHeight)) continue;
         gfx.selectFont(fonts_[codeMeta]);
         SetTextColor(gfx.dc(), rgb(p.mutedForeground));
         write(gfx, std::to_wstring(i + 1), {card.left + 2, y, bodyLeft - 10 * z, y + rowHeight},
@@ -1114,7 +1163,7 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
             if (y >= article_.bottom) break;
             const float x = article_.left, r = article_.right;
             const float bottom = y + box.height - gap(b, z);
-            if (bottom <= article_.top) continue;
+            if (bottom <= article_.top || !gfx.intersectsBand(y - 1, y + box.height + 1)) continue;
             if (b.kind == Kind::ThematicBreak) {
                 gfx.fill({x, y + 2, r, y + 2 + gfx.pixelDip()}, p.codeBorder);
                 continue;
@@ -1165,6 +1214,7 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
                 cardHeader(gfx, card, y + header, radius, p.codePanel);
                 const auto drawRow = [&](const auto& row, size_t rowIndex, float top, bool heading) {
                     const float h = box.rowTops[rowIndex + 1] - box.rowTops[rowIndex];
+                    if (!gfx.intersectsBand(top, top + h)) return;
                     float left = x - box.tableScrollX;
                     for (size_t c = 0; c < box.widths.size() && left < tableRight; ++c) {
                         const float right = left + box.widths[c];
@@ -1252,7 +1302,7 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
         gfx.fill(rail_, blend(p.background, p.rail, p.rail.a));
         gfx.fill({rail_.right - gfx.pixelDip(), rail_.top, rail_.right, rail_.bottom}, p.codeBorder);
         const auto body = outlineBody();
-        {
+        if (gfx.intersectsBand(rail_.top, body.top)) {
             DcClip head(gfx.dc(), gfx.pixels(rail_));
             const auto collapse = D2D1_RECT_F{rail_.right - 33, rail_.top + 7, rail_.right - 8, body.top - 7};
             if (contains(collapse, pointer))
@@ -1273,6 +1323,7 @@ void MarkdownRenderer::draw(D2DContext& gfx, const ThemePalette& p, const Previe
         size_t row = static_cast<size_t>(outlineScroll_ / railRow);
         for (float top = body.top + static_cast<float>(row) * railRow - outlineScroll_;
              row < outlineRows_.size() && top < body.bottom; ++row, top += railRow) {
+            if (!gfx.intersectsBand(top, top + railRow)) continue;
             const auto i = outlineRows_[row];
             const auto& h = model_.outline[i];
             const float x = body.left + 11 + railIndent * static_cast<float>(std::clamp(h.level, 1, 6) - 1);

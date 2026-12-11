@@ -33,75 +33,76 @@ TopBarLayout arrangeTopBar(const TopBarKey& key) {
         identityRoom >= prefix + std::min(key.titleWidth, 64.0f) + key.metaWidth;
     const float metaWidth = showMeta ? key.metaWidth : 0;
 
-    FlexTree tree(key.dpi);
-    const auto root = tree.root().row().alignItems(YGAlignCenter).padding(left, 0, right, 0);
-    const auto identity = root.child().row().alignItems(YGAlignCenter)
-        .width(std::min(identityRoom, prefix + key.titleWidth + metaWidth));
-    std::optional<NodeId> logo, divider, meta;
-    if (showLogo) {
-        logo = identity.child().width(logoSize).height(std::min(key.height, logoSize)).id();
-        divider = identity.child().width(hairline).height(std::min(key.height, 14.0f)).margin(identityGap, 0).id();
-    }
-    const auto title = identity.child().width(key.titleWidth).height(key.height).minWidth(0).flexShrink(1);
-    if (showMeta) meta = identity.child().width(metaWidth).height(key.height).id();
-
-    const auto spacer = root.child().minWidth(gap).flexGrow(1);
-    const auto strip = root.child().row().width(controlsWidth).alignItems(YGAlignCenter).gap(gap);
-    std::array<std::optional<NodeId>, maxTopBarButtons> buttons;
-    for (size_t i = 0; i < key.count; ++i)
-        buttons[i] = strip.child().width(hitSize).height(std::min(key.height, hitSize)).flexShrink(1).minWidth(0).id();
-    tree.compute(key.width, key.height);
-    if (logo) result.logo = tree.rect(*logo);
-    result.title = tree.rect(title.id());
-    if (divider && logo) {
-        const float divRect = tree.rect(*divider).top;
-        const float divBot = tree.rect(*divider).bottom;
-        const float mid = (result.logo.right + result.title.left) * 0.5f;
-        const float snappedLeft = std::round(mid * (static_cast<float>(key.dpi) / 96.0f)) * hairline;
-        result.divider = {snappedLeft, divRect, snappedLeft + hairline, divBot};
-    }
-    const float identityRight = tree.rect(spacer.id()).left;
+    const LayoutPixels pixels(key.dpi);
+    const auto identity = pixels.at({}, left, 0);
+    const float identityIdeal = prefix + key.titleWidth + metaWidth;
+    const float identityWidth = std::min(identityRoom, identityIdeal);
+    const float titleWidth = std::max(0.0f, key.titleWidth + (identityWidth - identityIdeal));
+    const float identityRight = pixels.snap(left + identityWidth);
+    result.title = pixels.rect(pixels.at(identity, prefix, 0), titleWidth, key.height);
     result.title.right = std::min(result.title.right, identityRight);
-    if (meta) {
-        result.meta = tree.rect(*meta);
+    if (showLogo) {
+        const float logoHeight = std::min(key.height, logoSize);
+        const float dividerHeight = std::min(key.height, 14.0f);
+        result.logo = pixels.rect(pixels.at(identity, 0, (key.height - logoHeight) * .5f), logoSize, logoHeight);
+        const auto divider = pixels.rect(pixels.at(identity, logoSize + identityGap, (key.height - dividerHeight) * .5f),
+                                         hairline, dividerHeight);
+        const float mid = (result.logo.right + result.title.left) * .5f;
+        const float snappedLeft = std::round(mid * (key.dpi / 96.0f)) * hairline;
+        result.divider = {snappedLeft, divider.top, snappedLeft + hairline, divider.bottom};
+    }
+    if (showMeta) {
+        result.meta = pixels.rect(pixels.at(identity, prefix + titleWidth, 0), metaWidth, key.height);
         result.meta.right = std::min(result.meta.right, identityRight);
     }
-    for (size_t i = 0; i < key.count; ++i) result.buttons[i] = tree.rect(*buttons[i]);
+
+    const float free = key.width - (left + right) - (identityWidth + gap + controlsWidth);
+    const auto strip = pixels.at({}, (left + identityWidth) + (gap + std::max(0.0f, free)), 0);
+    std::array<StripItem, maxTopBarButtons> buttons{};
+    for (size_t i = 0; i < key.count; ++i) buttons[i].ideal = hitSize;
+    fitStrip({buttons.data(), key.count}, controlsWidth, gap);
+    const float buttonHeight = std::min(key.height, hitSize);
+    const float top = (key.height - buttonHeight) * .5f;
+    float x = 0;
+    for (size_t i = 0; i < key.count; ++i) {
+        result.buttons[i] = pixels.rect(pixels.at(strip, x, top), buttons[i].width, buttonHeight);
+        x += gap;
+        x += buttons[i].width;
+    }
     return result;
 }
 
 RailLayout splitRail(D2D1_RECT_F viewport, float railWidth, float dpi) {
     if (!(railWidth > 0) || boxWidth(viewport) <= 0 || boxHeight(viewport) <= 0) return {{}, viewport};
-    FlexTree tree(dpi);
-    const auto root = tree.root().row();
-    const auto rail = root.child().width(std::min(railWidth, std::max(0.0f, boxWidth(viewport) - 96.0f))).flexShrink(1);
-    const auto main = root.child().flexGrow(1).minWidth(0);
-    tree.compute(boxWidth(viewport), boxHeight(viewport));
-    return {offset(tree.rect(rail.id()), viewport.left, viewport.top),
-            offset(tree.rect(main.id()), viewport.left, viewport.top)};
+    const LayoutPixels pixels(dpi);
+    const float divider = pixels.snap(std::min(railWidth, std::max(0.0f, boxWidth(viewport) - 96.0f)));
+    const float width = pixels.snap(boxWidth(viewport)), height = pixels.snap(boxHeight(viewport));
+    return {offset({0, 0, divider, height}, viewport.left, viewport.top),
+            offset({divider, 0, width, height}, viewport.left, viewport.top)};
 }
 
 PillLayout arrangePill(D2D1_RECT_F viewport, const PillKey& key) {
     PillLayout result{};
     const float width = std::min(key.width, boxWidth(viewport));
-    if (width <= 0 || key.height <= 0 || boxHeight(viewport) < key.height + key.bottomMargin) return result;
+    if (width <= 0 || key.height <= 0 || boxHeight(viewport) < key.height + key.bottomMargin ||
+        key.count > maxPillButtons) return result;
     const float pad = std::min(key.padX, width * .25f);
     const float gap = key.count > 1 ? std::min(key.gap, (width - 2 * pad) / static_cast<float>(key.count * 2)) : 0;
     const float top = std::min(key.controlTop, key.height * .55f);
     const float bottom = std::min(key.controlBottom, key.height * .30f);
     const float controlHeight = key.height - top - bottom;
-    FlexTree tree(key.dpi);
-    const auto root = tree.root().column().justifyContent(YGJustifyFlexEnd).alignItems(YGAlignCenter)
-        .padding(0, 0, 0, key.bottomMargin);
-    const auto pill = root.child().row().width(width).height(key.height).padding(pad, top, pad, bottom)
-        .gap(gap).justifyContent(YGJustifyCenter);
-    std::array<std::optional<NodeId>, maxPillButtons> nodes;
-    for (size_t i = 0; i < key.count; ++i)
-        nodes[i] = pill.child().width(key.widths[i]).height(controlHeight).flexShrink(1).minWidth(0).id();
-    tree.compute(boxWidth(viewport), boxHeight(viewport));
-    result.bounds = offset(tree.rect(pill.id()), viewport.left, viewport.top);
+    const LayoutPixels pixels(key.dpi);
+    const auto pill = pixels.at({}, (boxWidth(viewport) - width) * .5f,
+                                boxHeight(viewport) - key.bottomMargin - key.height);
+    result.bounds = offset(pixels.rect(pill, width, key.height), viewport.left, viewport.top);
+    std::array<StripItem, maxPillButtons> buttons{};
+    for (size_t i = 0; i < key.count; ++i) buttons[i].ideal = key.widths[i];
+    float x = pad + .5f * fitStrip({buttons.data(), key.count}, width - 2 * pad, gap);
     for (size_t i = 0; i < key.count; ++i) {
-        auto rect = offset(tree.rect(*nodes[i]), viewport.left, viewport.top);
+        auto rect = offset(pixels.rect(pixels.at(pill, x, top), buttons[i].width, controlHeight),
+                           viewport.left, viewport.top);
+        x += gap;
+        x += buttons[i].width;
         // Bound the hit target at extreme sizes and at fractional DPIs.
         rect.left = std::max(result.bounds.left, rect.left);
         rect.right = std::min(result.bounds.right, rect.right);

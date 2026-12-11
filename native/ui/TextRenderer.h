@@ -57,9 +57,13 @@ public:
 
 private:
     const DesignTokens& tokens_;
-    struct Row { size_t begin, end, line; };
+    // Offsets in the decoded chunk or bounded edit draft, never file offsets.
+    struct Row { uint32_t begin, end, line; };
     std::wstring_view body(const PreviewDocument& doc) const noexcept;
     void indexLines(std::wstring_view value);
+    Row logicalRow(size_t index) const noexcept;
+    Row visualRow(size_t index) const noexcept { return rows_.empty() ? logicalRow(index) : rows_[index]; }
+    size_t rowCount() const noexcept { return rows_.empty() ? lines_.size() : rows_.size(); }
     void reflow(D2DContext& gfx, const PreviewDocument& doc, float width);
     static constexpr size_t maxRowUnits = 514;
     using Advances = std::array<int, maxRowUnits + 1>;
@@ -73,8 +77,11 @@ private:
     void invalidateIndex() noexcept;
     bool replace(const PreviewDocument& doc, size_t first, size_t last, std::wstring_view text);
 
-    std::vector<size_t> lines_;
+    std::vector<uint32_t> lines_;
+    uint32_t units_ = 0;
+    // Only materialized when a logical line splits into multiple visual rows.
     std::vector<Row> rows_;
+    bool indexLaidOut_ = false;
     std::wstring query_;
     std::vector<size_t> matches_;
     size_t activeMatch_ = 0;

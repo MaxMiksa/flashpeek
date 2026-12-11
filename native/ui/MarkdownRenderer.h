@@ -43,7 +43,11 @@ private:
     const DesignTokens& tokens_;
     LayoutCache<RailKey, RailLayout> split_;
     enum Style : uint8_t { Plain, Strong, Emphasis, InlineCode, Link, Badge, Strike };
-    struct Span { uint32_t start, length; Style style; };
+    struct Span {
+        uint32_t start, length;
+        Style style;
+        bool operator==(const Span&) const = default;
+    };
     struct Run { uint32_t start, length; float x, y, width; Style style; };
     struct RichText { std::vector<Span> spans; std::vector<Run> runs; };
     struct Decor {
@@ -93,6 +97,7 @@ private:
     std::optional<size_t> anchor_;
     float anchorInset_ = 0;
     std::array<HFONT, 16> fonts_{};
+    std::array<bool, 16> usedFonts_{};
     std::array<int, 16> lineHeights_{};
     std::array<std::array<int, 95>, 9> charWidths_{};
     std::array<int, 9> cjkWidths_{};

@@ -5,13 +5,14 @@
 
 namespace fp::ui {
 
+inline constexpr UINT devTokensChangedMessage = WM_APP + 22;
+
+#ifdef FLASHPEEK_ENABLE_DEV_PREVIEW
 struct DevPreviewOptions {
     std::wstring tokenPath, mockupPath;
     unsigned opacity = 45;
     bool enabled() const noexcept { return !tokenPath.empty() || !mockupPath.empty(); }
 };
-
-inline constexpr UINT devTokensChangedMessage = WM_APP + 22;
 
 class DevPreview {
 public:
@@ -33,5 +34,24 @@ private:
 };
 
 bool differentTypography(const DesignTokens& a, const DesignTokens& b) noexcept;
+
+#else
+// Keep PreviewWindow's shared call sites unchanged. Release has no preview
+// state, resource loading, hotkeys, or drawing behind these no-op hooks.
+struct DevPreviewOptions {
+    constexpr bool enabled() const noexcept { return false; }
+};
+
+class DevPreview {
+public:
+    explicit DevPreview(DevPreviewOptions) noexcept {}
+    constexpr void start(HWND, DesignTokens&) const noexcept {}
+    constexpr bool readTokens(DesignTokens&) const noexcept { return false; }
+    constexpr bool handleMockupKey(WPARAM, bool) const noexcept { return false; }
+    constexpr void draw(D2DContext&, const ThemePalette&) const noexcept {}
+};
+
+inline constexpr bool differentTypography(const DesignTokens&, const DesignTokens&) noexcept { return false; }
+#endif
 
 } // namespace fp::ui

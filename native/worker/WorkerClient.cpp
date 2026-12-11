@@ -144,7 +144,7 @@ WorkerFrame& WorkerFrame::operator=(WorkerFrame&& other) noexcept {
     }
     return *this;
 }
-std::span<const uint8_t> WorkerFrame::pixels() const {
+std::span<const uint8_t> WorkerFrame::pixels() const noexcept {
     if (!view_ || textPayload_) return {};
     return {static_cast<const uint8_t*>(view_) + sizeof(SharedBitmapHeader), header_.dataBytes};
 }
@@ -327,6 +327,7 @@ WorkerResult WorkerClient::run(const std::wstring& path, Mode mode, uint32_t pag
     if (launchStatus != WorkerStatus::Ok) return error(launchStatus, launchCode);
 
     WorkerFrame frame;
+    // The view keeps the section alive after the local mapping handle closes.
     frame.view_ = MapViewOfFile(mapping.get(), FILE_MAP_READ, 0, 0, bytes);
     if (!frame.view_) return error(WorkerStatus::InvalidFrame, GetLastError());
     auto& h = frame.header_;

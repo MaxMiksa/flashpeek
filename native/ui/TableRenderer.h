@@ -15,7 +15,9 @@ public:
     void load(const PreviewDocument& doc);
     void loadOverview(const PreviewDocument& doc, OverviewDocument data);
     void loadSqlite(const PreviewDocument& doc, SqlitePreview data, size_t selected, bool selectable);
-    void loadSheet(const PreviewDocument& doc, const std::vector<OfficeSheet>& sheets, size_t selected);
+    void loadWorkbook(const PreviewDocument& doc, std::vector<OfficeSheet> sheets);
+    bool hasSheets() const noexcept { return !sheets_.empty(); }
+    void selectSheet(const PreviewDocument& doc, size_t selected);
     std::optional<size_t> railHit(D2D1_POINT_2F point) const noexcept;
     std::optional<size_t> railStep(int direction) const noexcept;
     bool railWheel(D2D1_POINT_2F point, float delta) noexcept;
@@ -57,6 +59,7 @@ private:
     size_t selected_ = static_cast<size_t>(-1);
     float scroll_ = 0, scrollX_ = 0, totalWidth_ = 0;
     std::vector<std::wstring> choices_;
+    std::vector<OfficeSheet> sheets_;
     std::wstring railTitle_;
     size_t choice_ = 0;
     bool choicesSelectable_ = true, railArranged_ = false;

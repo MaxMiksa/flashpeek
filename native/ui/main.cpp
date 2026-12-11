@@ -104,8 +104,75 @@ PROCESS_MEMORY_COUNTERS_EX memory() noexcept {
     return sample;
 }
 
+std::string_view kindName(PreviewKind kind) noexcept {
+    switch (kind) {
+    case PreviewKind::Text: return "text";
+    case PreviewKind::Image: return "image";
+    case PreviewKind::Status: return "status";
+    case PreviewKind::Markdown: return "markdown";
+    case PreviewKind::Pdf: return "pdf";
+    case PreviewKind::Video: return "video";
+    case PreviewKind::Audio: return "audio";
+    case PreviewKind::Folder: return "folder";
+    case PreviewKind::Archive: return "archive";
+    case PreviewKind::Office: return "office";
+    case PreviewKind::Sqlite: return "sqlite";
+    case PreviewKind::Notebook: return "notebook";
+    case PreviewKind::Graphviz: return "graphviz";
+    case PreviewKind::Table: return "table";
+    case PreviewKind::None: default: return "none";
+    }
+}
+
+std::string_view noticeName(NoticeKind notice) noexcept {
+    switch (notice) {
+    case NoticeKind::Unsupported: return "unsupported";
+    case NoticeKind::Limit: return "limit";
+    case NoticeKind::Failed: return "failed";
+    case NoticeKind::None: default: return "none";
+    }
+}
+
+void appendJsonString(std::string& out, std::string_view value) {
+    out += '"';
+    for (const unsigned char c : value) {
+        if (c == '"' || c == '\\') { out += '\\'; out += static_cast<char>(c); }
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else if (c < 0x20) {
+            char buf[8]{};
+            std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+            out += buf;
+        } else out += static_cast<char>(c);
+    }
+    out += '"';
+}
+
+std::string wideToUtf8(std::wstring_view text) {
+    if (text.empty()) return {};
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                                          nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return {};
+    std::string out(static_cast<size_t>(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), bytes, nullptr, nullptr);
+    return out;
+}
+
+std::wstring utf8ToWide(std::string_view text) {
+    if (text.empty()) return {};
+    const int chars = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (chars <= 0) return {};
+    std::wstring out(static_cast<size_t>(chars), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), chars);
+    return out;
+}
+
 std::string trace(const StageTimings& values, int trial = 0, PROCESS_MEMORY_COUNTERS_EX before = {},
-                  PROCESS_MEMORY_COUNTERS_EX after = {}, double commitUs = 0, double focusUs = 0) {
+                  PROCESS_MEMORY_COUNTERS_EX after = {}, double commitUs = 0, double focusUs = 0,
+                  PreviewKind kind = PreviewKind::None, NoticeKind notice = NoticeKind::None,
+                  bool cacheHit = false, bool workerFailed = false,
+                  std::string_view fixtureUtf8 = {}, std::string_view status = {}) {
     std::string line = "{";
     const auto field = [&](std::string_view name, auto value) {
         if (line.size() > 1) line += ',';
@@ -115,12 +182,30 @@ std::string trace(const StageTimings& values, int trial = 0, PROCESS_MEMORY_COUN
         if (result.ec == std::errc{}) line.append(digits, result.ptr);
         else line += '0';
     };
+    const auto textField = [&](std::string_view name, std::string_view value) {
+        if (line.size() > 1) line += ',';
+        line += '"'; line += name; line += "\":";
+        appendJsonString(line, value);
+    };
+    const auto boolField = [&](std::string_view name, bool value) {
+        if (line.size() > 1) line += ',';
+        line += '"'; line += name; line += "\":";
+        line += (value ? "true" : "false");
+    };
     if (trial) field("trial", trial);
+    if (!fixtureUtf8.empty()) textField("fixture", fixtureUtf8);
+    if (!status.empty()) textField("status", status);
     field("inspectUs", values.inspectUs);
     field("decodeUs", values.decodeUs);
     field("layoutUs", values.layoutUs);
     field("paintUs", values.paintUs);
     field("totalReadyUs", values.totalReadyUs);
+    if (trial || kind != PreviewKind::None || !status.empty()) {
+        textField("kind", kindName(kind));
+        textField("notice", noticeName(notice));
+        boolField("cacheHit", cacheHit);
+        boolField("workerFailed", workerFailed);
+    }
     if (trial) {
         field("windowCommitUs", commitUs);
         field("focusHandoffUs", focusUs);
@@ -716,9 +801,12 @@ int usage(bool error) {
            "FlashPeek [--resident | --tray]\n"
            "FlashPeek [--wait] [--new-window] --clipboard\n"
            "FlashPeek [--wait] [--new-window] [--read-only] [--bench-trace] <path>\n"
+#ifdef FLASHPEEK_ENABLE_DEV_PREVIEW
            "FlashPeek [--dev-tokens <file>] [--mockup <image> [--mockup-alpha <0..100>]] <path>\n"
+#endif
            "FlashPeek --close\n"
-           "FlashPeek --bench-warm <path> [trials]\n");
+           "FlashPeek --bench-warm <path> [trials]\n"
+           "FlashPeek --bench-sequence <manifest>\n");
     return error ? 2 : 0;
 }
 
@@ -848,9 +936,83 @@ int benchmark(const std::wstring& path, int trials) {
         }
         const StageTimings values = preview.timings();
         const auto opened = memory();
+        const auto kind = preview.previewKind();
+        const auto notice = preview.noticeKind();
+        const bool hit = preview.cacheHit();
+        const bool wf = preview.workerFailed();
+        const double commit = preview.commitUs(), focus = preview.focusUs();
         if (!preview.hideWindow()) return 1;
         const auto dismissed = memory();
-        output(STD_OUTPUT_HANDLE, trace(values, i, opened, dismissed, preview.commitUs(), preview.focusUs()));
+        output(STD_OUTPUT_HANDLE, trace(values, i, opened, dismissed, commit, focus, kind, notice, hit, wf, {}, "ok"));
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if (message.message == WM_QUIT) return 1;
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    return 0;
+}
+
+int benchmarkSequence(const std::wstring& manifestPath) {
+    const Handle file(CreateFileW(manifestPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file) {
+        output(STD_ERROR_HANDLE, "Could not open benchmark manifest.\n");
+        return 1;
+    }
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 || size.QuadPart > (16LL << 20)) {
+        output(STD_ERROR_HANDLE, "Invalid benchmark manifest size.\n");
+        return 1;
+    }
+    std::string raw(static_cast<size_t>(size.QuadPart), '\0');
+    DWORD read = 0;
+    if (!ReadFile(file, raw.data(), static_cast<DWORD>(raw.size()), &read, nullptr)) {
+        output(STD_ERROR_HANDLE, "Could not read benchmark manifest.\n");
+        return 1;
+    }
+    raw.resize(read);
+    if (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
+        static_cast<unsigned char>(raw[1]) == 0xBB && static_cast<unsigned char>(raw[2]) == 0xBF) {
+        raw.erase(0, 3);
+    }
+
+    PreviewWindow preview;
+    const HWND anchor = GetForegroundWindow();
+    int trial = 0;
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        size_t end = raw.find('\n', pos);
+        if (end == std::string::npos) end = raw.size();
+        std::string_view line(raw.data() + pos, end - pos);
+        pos = end + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.remove_suffix(1);
+        while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) line.remove_prefix(1);
+        if (line.empty() || line.front() == '#') continue;
+
+        ++trial;
+        const std::wstring itemPath = absolutePath(utf8ToWide(line).c_str());
+        const std::string itemUtf8 = itemPath.empty() ? std::string(line) : wideToUtf8(itemPath);
+        const auto openedRes = itemPath.empty() ? OpenResult::Failed : preview.showDocument(itemPath, true, anchor);
+        if (openedRes != OpenResult::Opened) {
+            output(STD_OUTPUT_HANDLE, trace({}, trial, {}, memory(), 0, 0,
+                                            PreviewKind::None, NoticeKind::Failed, false, false, itemUtf8,
+                                            openedRes == OpenResult::Blocked ? "blocked" : "failed"));
+            continue;
+        }
+        const bool waited = preview.waitForContent();
+        const StageTimings values = preview.timings();
+        const auto opened = memory();
+        const auto kind = preview.previewKind();
+        const auto notice = preview.noticeKind();
+        const bool hit = preview.cacheHit();
+        const bool wf = preview.workerFailed();
+        const double commit = preview.commitUs(), focus = preview.focusUs();
+        if (!preview.hideWindow()) return 1;
+        const auto dismissed = memory();
+        output(STD_OUTPUT_HANDLE, trace(values, trial, opened, dismissed, commit, focus,
+                                        kind, notice, hit, wf, itemUtf8, waited ? "ok" : "timeout"));
         MSG message{};
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
             if (message.message == WM_QUIT) return 1;
@@ -866,6 +1028,7 @@ struct Arguments {
     ~Arguments() { LocalFree(values); }
 };
 
+#ifdef FLASHPEEK_ENABLE_DEV_PREVIEW
 std::wstring devEnvironmentPath(const wchar_t* name) {
     const DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
     if (size <= 1 || size > 32768) return {};
@@ -879,6 +1042,9 @@ void readDevEnvironment(DevPreviewOptions& dev) {
     if (dev.tokenPath.empty()) dev.tokenPath = devEnvironmentPath(L"FLASHPEEK_DEV_TOKENS");
     if (dev.mockupPath.empty()) dev.mockupPath = devEnvironmentPath(L"FLASHPEEK_MOCKUP");
 }
+#else
+void readDevEnvironment(DevPreviewOptions&) noexcept {}
+#endif
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
@@ -918,9 +1084,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
         const auto path = absolutePath(args.values[2]);
         return path.empty() ? usage(true) : benchmark(path, trials);
     }
+    if (first == L"--bench-sequence") {
+        if (count != 3) return usage(true);
+        const auto manifest = absolutePath(args.values[2]);
+        return manifest.empty() ? usage(true) : benchmarkSequence(manifest);
+    }
     CliRequest request{};
     DevPreviewOptions dev;
+#ifdef FLASHPEEK_ENABLE_DEV_PREVIEW
     bool suppliedOpacity = false;
+#endif
     request.foregroundHwnd = GetForegroundWindow();
     bool flags = true;
     for (int i = 1; i < count; ++i) {
@@ -931,6 +1104,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
         else if (flags && arg == L"--read-only") request.readOnly = true;
         else if (flags && arg == L"--bench-trace") request.benchTrace = true;
         else if (flags && arg == L"--close") request.close = true;
+#ifdef FLASHPEEK_ENABLE_DEV_PREVIEW
         else if (flags && (arg == L"--dev-tokens" || arg == L"--mockup")) {
             if (++i >= count || std::wstring_view(args.values[i]).starts_with(L"--")) return usage(true);
             auto& path = arg == L"--dev-tokens" ? dev.tokenPath : dev.mockupPath;
@@ -950,6 +1124,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
             dev.opacity = percent;
             suppliedOpacity = true;
         }
+#endif
         else if (flags && arg == L"--clipboard") {
             if (!request.path.empty()) return usage(true);
             request.path = clipboardIpcPath;
@@ -963,12 +1138,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
     }
     if (request.close ? (!request.path.empty() || request.wait || request.newWindow || request.readOnly) :
                         request.path.empty()) return usage(true);
+#ifdef FLASHPEEK_ENABLE_DEV_PREVIEW
     if (request.close) {
         if (dev.enabled() || suppliedOpacity) return usage(true);
     } else {
         readDevEnvironment(dev);
         if (suppliedOpacity && dev.mockupPath.empty()) return usage(true);
     }
+#endif
     return cli(exe, request, started, std::move(dev));
 } catch (...) {
     output(STD_ERROR_HANDLE, "FlashPeek encountered an unexpected error.\n");

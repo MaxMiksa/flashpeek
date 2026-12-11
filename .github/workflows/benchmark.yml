@@ -19,6 +19,10 @@ on:
         description: Lightweight 5-fixture smoke benchmark instead of full 21-fixture suite
         default: false
         type: boolean
+      stress_rounds:
+        description: Optional rapid-switch stability rounds (0 = skip, 20 = 100+ switches)
+        default: 0
+        type: number
 
 permissions:
   contents: read
@@ -80,6 +84,7 @@ jobs:
         env:
           BENCH_TRIALS: ${{ inputs.trials }}
           BENCH_SMOKE: ${{ inputs.smoke }}
+          BENCH_STRESS_ROUNDS: ${{ inputs.stress_rounds }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:BENCH_TRIALS -notmatch '^([5-9]|[1-3][0-9]|40)$') { throw 'Select 5–40 trials.' }
@@ -99,7 +104,15 @@ jobs:
             $benchArgs += '--smoke'
           }
           python @benchArgs
-          exit $LASTEXITCODE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ([int]$env:BENCH_STRESS_ROUNDS -gt 0) {
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts/benchmark/Build-BenchCapture.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'bench-capture')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & (Join-Path $env:RUNNER_TEMP 'bench-capture\BenchCapture.exe') --calibrate 20 | Out-File -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'flashpeek-benchmark-report\calibrate.json')
+            python scripts/benchmark/desktop_e2e_native.py --build (Join-Path $env:RUNNER_TEMP 'bench-candidate') --capture (Join-Path $env:RUNNER_TEMP 'bench-capture\BenchCapture.exe') --stress-rounds $env:BENCH_STRESS_ROUNDS --output (Join-Path $env:RUNNER_TEMP 'flashpeek-benchmark-report\e2e')
+            exit $LASTEXITCODE
+          }
+          exit 0
       - name: Upload benchmark report and raw samples
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

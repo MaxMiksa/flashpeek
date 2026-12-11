@@ -62,10 +62,16 @@ private:
 }  // namespace
 
 void TextRenderer::indexLines(std::wstring_view value) {
+    units_ = static_cast<uint32_t>(value.size());
     lines_.clear();
     lines_.push_back(0);
-    for (size_t i = 0; i < value.size(); ++i)
+    for (uint32_t i = 0; i < units_; ++i)
         if (value[i] == L'\n') lines_.push_back(i + 1);
+}
+
+TextRenderer::Row TextRenderer::logicalRow(size_t index) const noexcept {
+    return {lines_[index], index + 1 < lines_.size() ? lines_[index + 1] - 1 : units_,
+            static_cast<uint32_t>(index)};
 }
 
 void TextRenderer::load(const PreviewDocument& doc) {
@@ -77,8 +83,10 @@ void TextRenderer::reset() noexcept {
     releaseDevice();
     clearSearch();
     std::vector<size_t>().swap(matches_);
-    std::vector<size_t>().swap(lines_);
+    std::vector<uint32_t>().swap(lines_);
     std::vector<Row>().swap(rows_);
+    units_ = 0;
+    indexLaidOut_ = false;
     draft_.reset();
     outcome_.reset();
     std::wstring().swap(pageLabel_);
@@ -102,9 +110,9 @@ std::wstring_view TextRenderer::body(const PreviewDocument& doc) const noexcept 
 void TextRenderer::reflow(D2DContext& gfx, const PreviewDocument& doc, float width) {
     width = std::max(1.0f, width);
     if (width_ == width && measuredPixelDip_ == gfx.pixelDip()) return;
-    const bool hadRows = !rows_.empty();
+    const bool hadRows = indexLaidOut_;
     const size_t oldTop = hadRows ?
-        rows_[std::min(rows_.size() - 1, static_cast<size_t>(scroll_ / lineHeight_))].begin : 0;
+        visualRow(std::min(rowCount() - 1, static_cast<size_t>(scroll_ / lineHeight_))).begin : 0;
     const float baseSize = baseFontSize(tokens_, doc);
     const float fontSize = baseSize * zoom_;
     gfx.selectFont(gfx.bodyFont(monospaced(doc), zoom_, baseSize));
@@ -133,23 +141,31 @@ void TextRenderer::reflow(D2DContext& gfx, const PreviewDocument& doc, float wid
             }
         }
     }
-    float cjkAdvance = fontSize * 1.05f;
-    {
-        SIZE cjk{};
-        if (GetTextExtentPoint32W(gfx.dc(), L"\u6c49", 1, &cjk) && cjk.cx > 0)
-            cjkAdvance = static_cast<float>(cjk.cx) * gfx.pixelDip();
-    }
+    float cjkAdvance = 0;
+    const float maxAscii = static_cast<float>(*std::max_element(advance.begin(), advance.end())) * gfx.pixelDip();
     rows_.clear();
-    rows_.reserve(lines_.size());
     const float tab = static_cast<float>(tabPx_) * gfx.pixelDip();
     for (size_t index = 0; index < lines_.size(); ++index) {
-        size_t start = lines_[index];
-        const size_t end = index + 1 < lines_.size() ? lines_[index + 1] - 1 : value.size();
+        const auto logical = logicalRow(index);
+        size_t start = logical.begin;
+        const size_t end = logical.end;
+        // Short printable lines cannot wrap even at the widest measured ASCII
+        // advance. Leave slack for floating point accumulation near a boundary.
+        if (end - start <= 512 && static_cast<float>(end - start) * maxAscii < width * .999f &&
+            std::all_of(value.begin() + start, value.begin() + end, [](wchar_t ch) { return ch >= 32 && ch <= 126; })) {
+            if (!rows_.empty()) rows_.push_back(logical);
+            continue;
+        }
         while (start < end) {
             float used = 0.0f;
             size_t pos = start, wordBreak = start;
             for (; pos < end && pos - start < 512;) {
                 const wchar_t c = value[pos];
+                if (!cjkAdvance && c != L'\t' && (c < 32 || c > 126)) {
+                    SIZE cjk{};
+                    cjkAdvance = GetTextExtentPoint32W(gfx.dc(), L"\u6c49", 1, &cjk) && cjk.cx > 0
+                        ? static_cast<float>(cjk.cx) * gfx.pixelDip() : fontSize * 1.05f;
+                }
                 const float amount = c == L'\t' ? tab - std::fmod(used, tab) :
                     (c >= 32 && c <= 126 ? static_cast<float>(advance[c - 32]) * gfx.pixelDip() :
                     (highSurrogate(c) ? cjkAdvance * 1.35f : cjkAdvance));
@@ -160,11 +176,19 @@ void TextRenderer::reflow(D2DContext& gfx, const PreviewDocument& doc, float wid
             }
             if (pos < end && !doc.lineNumbers && wordBreak > start &&
                 wordBreak - start >= (pos - start) / 2) pos = wordBreak;
-            rows_.push_back({start, pos, index});
+            if (pos < end && rows_.empty()) {
+                rows_.reserve(lines_.size());
+                for (size_t prior = 0; prior < index; ++prior) rows_.push_back(logicalRow(prior));
+                rows_.push_back({logical.begin, static_cast<uint32_t>(pos), logical.line});
+            } else if (!rows_.empty()) {
+                rows_.push_back({static_cast<uint32_t>(start), static_cast<uint32_t>(pos), logical.line});
+            }
             start = pos;
         }
-        if (lines_[index] == end) rows_.push_back({end, end, index});
+        if (!rows_.empty() && logical.begin == logical.end) rows_.push_back(logical);
     }
+    if (rows_.empty()) std::vector<Row>().swap(rows_);
+    indexLaidOut_ = true;
     width_ = width;
     measuredPixelDip_ = gfx.pixelDip();
     if (hadRows) {
@@ -257,13 +281,20 @@ void TextRenderer::positions(D2DContext& gfx, std::wstring_view row, Advances& o
 void TextRenderer::draw(D2DContext& gfx, const ThemePalette& palette, const PreviewDocument& doc,
                         bool focused) {
     const auto* const foreground = &palette.foreground;
-    if (!rows_.empty() && page() > 0.0f) {
-        const size_t first = std::min(rows_.size() - 1, static_cast<size_t>(scroll_ / lineHeight_));
-        const size_t end = std::min(rows_.size(), first + static_cast<size_t>(std::ceil(page() / lineHeight_)) + 1);
+    if (rowCount() && page() > 0.0f) {
+        const size_t visible = std::min(rowCount() - 1, static_cast<size_t>(scroll_ / lineHeight_));
+        const size_t limit = std::min(rowCount(), visible + static_cast<size_t>(std::ceil(page() / lineHeight_)) + 1);
+        // Keep an overlap row for fractional positioning and glyph overhang.
+        const auto rowFor = [&](UINT y) {
+            return static_cast<size_t>(std::max(0.0f, static_cast<float>(y) * gfx.pixelDip() - viewport_.top + scroll_) / lineHeight_);
+        };
+        const size_t bandRow = rowFor(gfx.bandTop());
+        const size_t first = std::clamp(bandRow ? bandRow - 1 : 0, visible, limit - 1);
+        const size_t end = std::min(limit, rowFor(gfx.bandBottom()) + 1);
         const size_t selStart = std::min(anchor_, caret_), selEnd = std::max(anchor_, caret_);
         const size_t caretRow = !editing_ || !focused ? noRow :
-            preferredRow_ < rows_.size() && caret_ >= rows_[preferredRow_].begin &&
-            caret_ <= rows_[preferredRow_].end ? preferredRow_ : rowAt(caret_);
+            preferredRow_ < rowCount() && caret_ >= visualRow(preferredRow_).begin &&
+            caret_ <= visualRow(preferredRow_).end ? preferredRow_ : rowAt(caret_);
         const auto value = body(doc);
         const auto x = textX();
         const int pixelX = gfx.px(x);
@@ -275,7 +306,7 @@ void TextRenderer::draw(D2DContext& gfx, const ThemePalette& palette, const Prev
             gfx.selectFont(gutterFont);
             const int gutterX = gfx.px(5), gutterTop = textTop_ + gfx.px(2);
             for (size_t i = first; i < end; ++i) {
-                const auto& row = rows_[i];
+                const auto row = visualRow(i);
                 if (row.begin != lines_[row.line]) continue;
                 wchar_t number[24];
                 const auto finish = number + ARRAYSIZE(number);
@@ -290,14 +321,14 @@ void TextRenderer::draw(D2DContext& gfx, const ThemePalette& palette, const Prev
         const std::array<const D2D1_COLOR_F*, 6> colors{foreground, &palette.synKeyword, &palette.synString,
                                                        &palette.synComment, &palette.synNumber, &palette.synType};
         auto span = draft_ ? doc.syntaxSpans.end() :
-            std::lower_bound(doc.syntaxSpans.begin(), doc.syntaxSpans.end(), rows_[first].begin,
+            std::lower_bound(doc.syntaxSpans.begin(), doc.syntaxSpans.end(), visualRow(first).begin,
                 [](const SyntaxSpan& t, size_t at) { return static_cast<size_t>(t.start) + t.length <= at; });
         auto match = matches_.empty() ? matches_.end() :
-            std::lower_bound(matches_.begin(), matches_.end(), rows_[first].begin,
+            std::lower_bound(matches_.begin(), matches_.end(), visualRow(first).begin,
                              [&](size_t pos, size_t at) { return pos + query_.size() <= at; });
         gfx.selectFont(font);
         for (size_t i = first; i < end; ++i) {
-            const auto& row = rows_[i];
+            const auto row = visualRow(i);
             const auto line = value.substr(row.begin, row.end - row.begin);
             const float y = viewport_.top + static_cast<float>(i) * lineHeight_ - scroll_;
             const int pixelY = gfx.px(y) + textTop_;
@@ -319,16 +350,16 @@ void TextRenderer::draw(D2DContext& gfx, const ThemePalette& palette, const Prev
                 if (right > left) gfx.fill({dipAt(left), top, dipAt(right), bottom}, bg);
             };
             for (auto it = match; it != matches_.end() && *it < row.end; ++it) {
-                const size_t start = std::max(row.begin, *it) - row.begin;
-                const size_t finish = std::min(row.end, *it + query_.size()) - row.begin;
+                const size_t start = std::max<size_t>(row.begin, *it) - row.begin;
+                const size_t finish = std::min<size_t>(row.end, *it + query_.size()) - row.begin;
                 mark(start, finish, palette.warningSurface, y, y + lineHeight_);
                 if (static_cast<size_t>(it - matches_.begin()) == activeMatch_)
                     mark(start, finish, palette.warningBorder, y + lineHeight_ - 2, y + lineHeight_);
             }
             if (selected) {
-                mark(std::max(row.begin, selStart) - row.begin, std::min(row.end, selEnd) - row.begin,
+                mark(std::max<size_t>(row.begin, selStart) - row.begin, std::min<size_t>(row.end, selEnd) - row.begin,
                      palette.selected, y, y + lineHeight_);
-                if (selEnd > row.end && (i + 1 == rows_.size() || rows_[i + 1].line != row.line)) {
+                if (selEnd > row.end && (i + 1 == rowCount() || visualRow(i + 1).line != row.line)) {
                     const float right = dipAt(line.size());
                     gfx.fill({right, y, right + 5, y + lineHeight_}, palette.selected);
                 }
@@ -337,14 +368,17 @@ void TextRenderer::draw(D2DContext& gfx, const ThemePalette& palette, const Prev
                 while (a < b) {
                     auto stop = tabbed ? line.find(L'\t', a) : line.npos;
                     stop = std::min(stop, b);
-                    if (a != stop) gfx.text(pixelX + offsets[a], pixelY, line.substr(a, stop - a), ink);
+                    // Positions are absolute and the body font has no underline.
+                    // A separator made only of spaces has no ink to submit.
+                    if (a != stop && (line[a] != L' ' || line.substr(a, stop - a).find_first_not_of(L' ') != line.npos))
+                        gfx.text(pixelX + offsets[a], pixelY, line.substr(a, stop - a), ink);
                     a = stop == b ? b : stop + 1;
                 }
             };
             size_t pos = 0;
             for (auto it = span; it != doc.syntaxSpans.end() && it->start < row.end; ++it) {
-                const auto start = std::max(row.begin, static_cast<size_t>(it->start)) - row.begin;
-                const auto finish = std::min(row.end, static_cast<size_t>(it->start) + it->length) - row.begin;
+                const auto start = std::max<size_t>(row.begin, it->start) - row.begin;
+                const auto finish = std::min<size_t>(row.end, static_cast<size_t>(it->start) + it->length) - row.begin;
                 if (pos < start) paint(pos, start, *foreground);
                 const size_t kind = static_cast<size_t>(it->kind);
                 paint(start, finish, kind < colors.size() ? *colors[kind] : *foreground);
@@ -352,7 +386,7 @@ void TextRenderer::draw(D2DContext& gfx, const ThemePalette& palette, const Prev
             }
             paint(pos, line.size(), *foreground);
             if (caretRow == i) {
-                const float at = dipAt(std::clamp(caret_, row.begin, row.end) - row.begin);
+                const float at = dipAt(std::clamp<size_t>(caret_, row.begin, row.end) - row.begin);
                 gfx.fill({at, y + 2, at + std::max(gfx.pixelDip(), 1.0f), y + lineHeight_ - 2}, palette.ring);
             }
         }
@@ -383,7 +417,7 @@ std::wstring_view TextRenderer::editStatus(bool zh) const noexcept {
 }
 
 float TextRenderer::maxScroll() const noexcept {
-    return std::max(0.0f, static_cast<float>(rows_.size()) * lineHeight_ - page());
+    return std::max(0.0f, static_cast<float>(rowCount()) * lineHeight_ - page());
 }
 bool TextRenderer::scroll(float dip, bool smooth) noexcept {
     const float next = std::clamp(targetScroll_ + dip, 0.0f, maxScroll());
@@ -413,8 +447,8 @@ bool TextRenderer::toggleEdit(const PreviewDocument& doc) {
     if (!doc.editable || doc.readOnly) return false;
     if (dirty()) { veto(); return false; }
     editing_ = !editing_;
-    if (editing_ && anchor_ == caret_ && !rows_.empty())
-        anchor_ = caret_ = rows_[std::min(rows_.size() - 1, static_cast<size_t>(scroll_ / lineHeight_))].begin;
+    if (editing_ && anchor_ == caret_ && indexLaidOut_)
+        anchor_ = caret_ = visualRow(std::min(rowCount() - 1, static_cast<size_t>(scroll_ / lineHeight_))).begin;
     reveal_ = editing_;
     return true;
 }
@@ -425,6 +459,7 @@ bool TextRenderer::canAutosave(const PreviewDocument& doc) const noexcept {
 void TextRenderer::invalidateIndex() noexcept {
     lines_.clear();
     rows_.clear();
+    indexLaidOut_ = false;
     width_ = 0.0f;
     preferredRow_ = noRow;
     desiredX_ = -1.0f;
@@ -553,13 +588,16 @@ void TextRenderer::selectAll(const PreviewDocument& doc) noexcept {
 }
 
 size_t TextRenderer::rowAt(size_t offset) const noexcept {
-    if (rows_.empty()) return 0;
+    if (rows_.empty()) {
+        const auto it = std::upper_bound(lines_.begin(), lines_.end(), offset);
+        return it == lines_.begin() ? 0 : static_cast<size_t>(it - lines_.begin() - 1);
+    }
     const auto it = std::upper_bound(rows_.begin(), rows_.end(), offset,
         [](size_t at, const Row& row) { return at < row.begin; });
     return it == rows_.begin() ? 0 : static_cast<size_t>(it - rows_.begin() - 1);
 }
 size_t TextRenderer::hitOffset(D2DContext& gfx, const PreviewDocument& doc, size_t index, float x) {
-    const auto& row = rows_[index];
+    const auto row = visualRow(index);
     const auto line = body(doc).substr(row.begin, row.end - row.begin);
     gfx.selectFont(gfx.bodyFont(monospaced(doc), zoom_, baseFontSize(tokens_, doc)));
     Advances offsets;
@@ -573,17 +611,17 @@ size_t TextRenderer::hitOffset(D2DContext& gfx, const PreviewDocument& doc, size
     return row.end;
 }
 float TextRenderer::caretX(D2DContext& gfx, const PreviewDocument& doc, size_t index) {
-    const auto& row = rows_[index];
+    const auto row = visualRow(index);
     gfx.selectFont(gfx.bodyFont(monospaced(doc), zoom_, baseFontSize(tokens_, doc)));
     Advances offsets;
     positions(gfx, body(doc).substr(row.begin, row.end - row.begin), offsets);
-    return static_cast<float>(offsets[std::clamp(caret_, row.begin, row.end) - row.begin]) * gfx.pixelDip();
+    return static_cast<float>(offsets[std::clamp<size_t>(caret_, row.begin, row.end) - row.begin]) * gfx.pixelDip();
 }
 bool TextRenderer::moveCaret(D2DContext& gfx, const PreviewDocument& doc, WPARAM key, bool extend, bool ctrl) {
-    if (!editing_ || rows_.empty()) return false;
+    if (!editing_ || !indexLaidOut_) return false;
     const auto text = body(doc);
-    size_t index = preferredRow_ < rows_.size() && caret_ >= rows_[preferredRow_].begin &&
-        caret_ <= rows_[preferredRow_].end ? preferredRow_ : rowAt(caret_);
+    size_t index = preferredRow_ < rowCount() && caret_ >= visualRow(preferredRow_).begin &&
+        caret_ <= visualRow(preferredRow_).end ? preferredRow_ : rowAt(caret_);
     switch (key) {
     case VK_LEFT:
     case VK_RIGHT: {
@@ -603,7 +641,7 @@ bool TextRenderer::moveCaret(D2DContext& gfx, const PreviewDocument& doc, WPARAM
     }
     case VK_HOME:
     case VK_END:
-        caret_ = key == VK_HOME ? (ctrl ? 0 : rows_[index].begin) : (ctrl ? text.size() : rows_[index].end);
+        caret_ = key == VK_HOME ? (ctrl ? 0 : visualRow(index).begin) : (ctrl ? text.size() : visualRow(index).end);
         preferredRow_ = ctrl ? noRow : index;
         desiredX_ = -1.0f;
         break;
@@ -615,7 +653,7 @@ bool TextRenderer::moveCaret(D2DContext& gfx, const PreviewDocument& doc, WPARAM
         const size_t distance = key == VK_PRIOR || key == VK_NEXT ?
             std::max<size_t>(1, static_cast<size_t>(page() / lineHeight_)) : 1;
         if (key == VK_UP || key == VK_PRIOR) index = index > distance ? index - distance : 0;
-        else index = std::min(rows_.size() - 1, index + distance);
+        else index = std::min(rowCount() - 1, index + distance);
         caret_ = hitOffset(gfx, doc, index, desiredX_);
         preferredRow_ = index;
         break;
@@ -628,10 +666,10 @@ bool TextRenderer::moveCaret(D2DContext& gfx, const PreviewDocument& doc, WPARAM
 }
 
 void TextRenderer::pointCaret(D2DContext& gfx, const PreviewDocument& doc, D2D1_POINT_2F point, bool extend) {
-    if (rows_.empty()) return;
+    if (!indexLaidOut_) return;
     if (point.y < viewport_.top) scroll(-lineHeight_, false);
     else if (point.y >= viewport_.bottom) scroll(lineHeight_, false);
-    const auto row = std::min(rows_.size() - 1, static_cast<size_t>(
+    const auto row = std::min(rowCount() - 1, static_cast<size_t>(
         std::max(0.0f, scroll_ + std::clamp(point.y, viewport_.top, viewport_.bottom) - viewport_.top) / lineHeight_));
     caret_ = hitOffset(gfx, doc, row, point.x - textX());
     preferredRow_ = row;
@@ -640,8 +678,8 @@ void TextRenderer::pointCaret(D2DContext& gfx, const PreviewDocument& doc, D2D1_
 }
 
 void TextRenderer::revealCaret() noexcept {
-    if (rows_.empty()) return;
-    const size_t row = preferredRow_ < rows_.size() ? preferredRow_ : rowAt(caret_);
+    if (!indexLaidOut_) return;
+    const size_t row = preferredRow_ < rowCount() ? preferredRow_ : rowAt(caret_);
     const float y = static_cast<float>(row) * lineHeight_;
     if (y < scroll_) scroll_ = y;
     else if (y + lineHeight_ > scroll_ + page()) scroll_ = y + lineHeight_ - page();
@@ -686,7 +724,7 @@ void TextRenderer::clearSearch() noexcept {
 }
 
 void TextRenderer::revealOffset(size_t offset) noexcept {
-    if (rows_.empty()) return;
+    if (!indexLaidOut_) return;
     const float y = static_cast<float>(rowAt(offset)) * lineHeight_;
     if (y < scroll_) scroll_ = y;
     else if (y + lineHeight_ > scroll_ + page()) scroll_ = y + lineHeight_ - page();

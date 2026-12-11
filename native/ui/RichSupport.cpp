@@ -2,6 +2,7 @@
 #include <cstring>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <propkey.h>
 #include <propsys.h>
 #include <shobjidl.h>
@@ -11,18 +12,26 @@
 #pragma comment(lib, "shell32.lib")
 
 namespace fp::ui {
-bool FrameCache::store(const WorkerFrame& source, const WorkerRequest& key) {
+SIZE rasterRequestSize(float widthDip, float heightDip, UINT dpi, float zoom) noexcept {
+    constexpr float clarity = 1.10f;
+    // Quantize to 32 px so minor layout or monitor rounding doesn't invalidate a warm frame.
+    const auto pixels = [scale = static_cast<float>(dpi) / 96.0f * clarity * zoom](float dip) {
+        constexpr float step = 32.0f;
+        return static_cast<LONG>(std::clamp(std::ceil(dip * scale / step) * step, step,
+                                            static_cast<float>(worker_protocol::maxSide)));
+    };
+    return {pixels(widthDip), pixels(heightDip)};
+}
+
+bool FrameCache::store(WorkerFrame&& source, const WorkerRequest& key) {
     const auto pixels = source.pixels();
     const auto& h = source.header();
     if (!key.identity.valid || !h.width || !h.height || h.width > key.width || h.height > key.height ||
         h.stride != h.width * 4 || pixels.size() != size_t{h.stride} * h.height ||
         (key.kind == PreviewKind::Pdf && (h.pageIndex != key.page || h.pageCount < key.page))) return false;
     auto path = key.path;
-    auto* allocation = VirtualAlloc(nullptr, pixels.size(), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (!allocation) return false;
-    std::memcpy(allocation, pixels.data(), pixels.size());
-    reset();
-    pixels_ = allocation;
+    mapped_ = std::move(source);
+    deadline_ = 0;
     path_.swap(path);
     identity_ = key.identity;
     page_ = key.page;
@@ -30,32 +39,26 @@ bool FrameCache::store(const WorkerFrame& source, const WorkerRequest& key) {
     height_ = key.height;
     mode_ = key.mode;
     timestampMs_ = key.timestampMs;
-    frame = h;
-    video = source.videoInfo();
-    videoFrame = source.videoFrameInfo();
     return true;
 }
 bool FrameCache::reuse(const WorkerRequest& key) noexcept {
-    if (!pixels_ || expire() || !sameIdentity(identity_, key.identity) ||
-        page_ != key.page || width_ != key.width || height_ != key.height ||
+    if (expire() || !sameIdentity(identity_, key.identity) ||
+        page_ != key.page || (key.kind == PreviewKind::Pdf ? width_ < key.width || height_ < key.height :
+                              width_ != key.width || height_ != key.height) ||
         mode_ != key.mode || timestampMs_ != key.timestampMs ||
         CompareStringOrdinal(path_.c_str(), -1, key.path.c_str(), -1, TRUE) != CSTR_EQUAL) return false;
     deadline_ = 0;
     return true;
 }
-void FrameCache::idle() noexcept { if (pixels_) deadline_ = GetTickCount64() + 5000; }
+void FrameCache::idle() noexcept { if (pixels()) deadline_ = GetTickCount64() + previewReuseMs; }
 bool FrameCache::expire() noexcept {
     if (deadline_ && GetTickCount64() >= deadline_) reset();
-    return !pixels_;
+    return !pixels();
 }
 void FrameCache::reset() noexcept {
-    if (pixels_) VirtualFree(pixels_, 0, MEM_RELEASE);
-    pixels_ = nullptr;
+    mapped_ = {};
     deadline_ = 0;
     std::wstring().swap(path_);
-    frame = {};
-    video = {};
-    videoFrame = {};
 }
 bool sameIdentity(const FileIdentity& a, const FileIdentity& b) noexcept {
     return a.valid && b.valid && a.volumeSerial == b.volumeSerial && a.fileIndex == b.fileIndex &&
@@ -177,6 +180,14 @@ struct RichDecodeQueue::Job {
     Job() : done(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
     ~Job() { if (done) CloseHandle(done); }
     HANDLE done;
+    std::atomic<HWND> target = nullptr;
+    void finish() noexcept {
+        ready.store(true);
+        SetEvent(done);
+        // A canceled job may still have to wake the UI to launch its successor.
+        if (auto hwnd = target.load())
+            PostMessageW(hwnd, richReadyMessage, reinterpret_cast<WPARAM>(done), 0);
+    }
     std::atomic_bool canceled = false;
     std::atomic_bool ready = false;
     WorkerPayload payload;
@@ -185,6 +196,7 @@ struct RichDecodeQueue::Job {
 void RichDecodeQueue::launch(WorkerRequest request) {
     auto job = std::make_shared<Job>();
     if (!job->done) return;
+    job->target = target_;
     job->payload.kind = request.kind;
     job->payload.page = request.page;
     running_ = job;
@@ -207,6 +219,8 @@ void RichDecodeQueue::launch(WorkerRequest request) {
                         job->payload.result = WorkerClient::extractVideoCover(input.path, request.width, request.height);
                     else if (request.kind == PreviewKind::Audio)
                         job->payload.audioDurationMs = audioDuration(input);
+                    if (job->payload.result && !LocalInput::open(request.path, request.identity))
+                        job->payload.result = {};
                 }
             } catch (...) {
                 job->payload.result = {};
@@ -216,26 +230,27 @@ void RichDecodeQueue::launch(WorkerRequest request) {
             if (QueryPerformanceFrequency(&frequency))
                 job->payload.decodeUs = static_cast<double>(stop.QuadPart - start.QuadPart) * 1000000.0 /
                                         static_cast<double>(frequency.QuadPart);
-            job->ready.store(true, std::memory_order_release);
-            SetEvent(job->done);
+            job->finish();
         }).detach();
     } catch (...) {
-        job->ready.store(true, std::memory_order_release);
-        SetEvent(job->done);
+        job->finish();
     }
 }
 
-void RichDecodeQueue::request(WorkerRequest request) {
-    cancel();
+void RichDecodeQueue::request(WorkerRequest request, HWND target) {
+    cancel(target);
     if (!running_) launch(std::move(request));
     else pending_.emplace(std::move(request));
 }
 
-void RichDecodeQueue::cancel() noexcept {
+void RichDecodeQueue::cancel(HWND successor) noexcept {
+    target_ = successor;
     pending_.reset();
     if (!running_) return;
+    // Pair with finish(): either we observe ready or the job sees the new target.
+    running_->target = successor;
     running_->canceled.store(true);
-    if (running_->ready.load(std::memory_order_acquire)) running_.reset();
+    if (running_->ready.load()) running_.reset();
 }
 
 std::optional<WorkerPayload> RichDecodeQueue::poll() {
@@ -257,7 +272,8 @@ void RasterView::zoom(int direction) noexcept {
     if (zoom_ <= 1.0f) x_ = y_ = 0;
 }
 
-void RasterView::draw(D2DContext& gfx, const void* data, uint32_t width, uint32_t height, D2D1_RECT_F viewport) {
+void RasterView::draw(D2DContext& gfx, const void* data, uint32_t width, uint32_t height,
+                      D2D1_RECT_F viewport, float radius) {
     if (!data || !width || !height) return;
     const float ww = viewport.right - viewport.left, vh = viewport.bottom - viewport.top;
     if (ww <= 0 || vh <= 0) return;
@@ -269,17 +285,49 @@ void RasterView::draw(D2DContext& gfx, const void* data, uint32_t width, uint32_
     y_ = std::clamp(y_, -my, my);
     const float x = viewport.left + (ww - w) / 2 + x_, y = viewport.top + (vh - h) / 2 + y_;
     const auto dest = gfx.pixels({x, y, x + w, y + h});
-    DcClip clip(gfx.dc(), gfx.pixels(viewport));
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = static_cast<LONG>(width);
-    bmi.bmiHeader.biHeight = -static_cast<LONG>(height);
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    const auto mode = SetStretchBltMode(gfx.dc(), COLORONCOLOR);
-    StretchDIBits(gfx.dc(), dest.left, dest.top, dest.right - dest.left, dest.bottom - dest.top,
-                  0, 0, bmi.bmiHeader.biWidth, -bmi.bmiHeader.biHeight, data, &bmi, DIB_RGB_COLORS, SRCCOPY);
-    if (mode) SetStretchBltMode(gfx.dc(), mode);
+    const auto band = gfx.bandBounds(), vp = gfx.pixels(viewport);
+    RECT visible{}, dcClip{};
+    if (!IntersectRect(&visible, &dest, &vp) || !IntersectRect(&visible, &visible, &band)) return;
+    const auto clipKind = GetClipBox(gfx.dc(), &dcClip);
+    if (clipKind == ERROR || !IntersectRect(&visible, &visible, &dcClip)) return;
+
+    // Sample only the part of the frame written to this band, in the original
+    // destination coordinate system so fractional scaling/panning has no seams.
+    const int dw = dest.right - dest.left, dh = dest.bottom - dest.top;
+    const auto* source = static_cast<const uint32_t*>(data);
+    auto* target = gfx.writablePixels() + size_t(visible.top - band.top) * gfx.width();
+    const int step = width / dw, remainder = width % dw;
+    const int corner = std::clamp(gfx.px(radius), 0, std::min(dw, dh) / 2);
+    int previousY = -1, previousLeft = 0, previousRight = 0;
+    for (int row = visible.top; row < visible.bottom; ++row, target += gfx.width()) {
+        LONG left = visible.left, right = visible.right;
+        const auto edgeY = std::min(row - dest.top, dest.bottom - 1 - row);
+        if (edgeY < corner) {
+            const double arcY = corner - edgeY - .5;
+            const auto inset = static_cast<LONG>(std::ceil(corner - std::sqrt(double(corner) * corner - arcY * arcY) - .5));
+            left = std::max(left, dest.left + inset);
+            right = std::min(right, dest.right - inset);
+            if (left >= right) { previousY = -1; continue; }
+        }
+        const int64_t start = int64_t(left - dest.left) * width + width / 2;
+        const int sx = static_cast<int>(start / dw), count = right - left;
+        const size_t bytes = size_t(count) * sizeof(uint32_t);
+        const int sy = static_cast<int>((int64_t(row - dest.top) * height + height / 2) / dh);
+        const auto* scan = source + size_t(sy) * width;
+        if (clipKind != COMPLEXREGION && dw == static_cast<int>(width)) {
+            std::memcpy(target + left, scan + sx, bytes);
+        } else if (clipKind != COMPLEXREGION && sy == previousY && left == previousLeft && right == previousRight) {
+            std::memcpy(target + left, target + left - gfx.width(), bytes);
+        } else {
+            for (int col = left, index = sx, error = static_cast<int>(start % dw); col < right; ++col) {
+                if (clipKind != COMPLEXREGION || PtVisible(gfx.dc(), col, row)) target[col] = scan[index];
+                index += step;
+                if ((error += remainder) >= dw) { error -= dw; ++index; }
+            }
+        }
+        previousY = sy;
+        previousLeft = left;
+        previousRight = right;
+    }
 }
 } // namespace fp::ui

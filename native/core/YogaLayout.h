@@ -1,53 +1,83 @@
 #pragma once
 #include <d2d1.h>
-#include <memory>
-#include <yoga/Yoga.h>
+#include <span>
 
 namespace fp {
 
-// Handles and IDs are borrowed; the tree owns every node and its config.
+// Use the parent's snapped origin for placement, but its unsnapped origin
+// for measuring the pixel extent. This preserves nested control hit targets.
+class LayoutPixels {
+public:
+    struct Origin { double x = 0, y = 0, left = 0, top = 0; };
+    explicit LayoutPixels(float dpi) noexcept : scale_(dpi / 96.0f) {}
+    [[nodiscard]] float snap(double dip) const noexcept;
+    [[nodiscard]] Origin at(Origin parent, float left, float top) const noexcept;
+    [[nodiscard]] D2D1_RECT_F rect(Origin origin, float width, float height) const noexcept;
+
+private:
+    float scale_;
+};
+
+struct StripItem {
+    float ideal, minimum = 0;
+    float width = 0;
+};
+
+// Fit a horizontal strip by shrinking in proportion to the ideal widths.
+// Returns the spare width for start/center/end alignment (zero on overflow).
+float fitStrip(std::span<StripItem> items, float available, float gap = 0) noexcept;
+
+} // namespace fp
+
+#ifdef FLASHPEEK_LAYOUT_TESTS
+#include <array>
+#include <cstddef>
+#include <limits>
+
+// Fixture vocabulary kept for the unchanged Phase4 layout assertions.
+enum { YGAlignCenter, YGJustifyCenter };
+
+namespace fp {
+class FlexTree;
+class FlexNode;
 class NodeId {
-    friend class FlexNode;
     friend class FlexTree;
-    explicit NodeId(YGNodeRef node) noexcept : node_(node) {}
-    YGNodeRef node_;
+    friend class FlexNode;
+    const FlexTree* tree_;
+    std::size_t index_;
+    NodeId(const FlexTree* tree, std::size_t index) noexcept : tree_(tree), index_(index) {}
 };
 
 class FlexNode {
 public:
-    [[nodiscard]] NodeId id() const noexcept { return NodeId(node_); }
+    [[nodiscard]] NodeId id() const noexcept { return {tree_, index_}; }
     [[nodiscard]] FlexNode child() const;
-
-    FlexNode row() const noexcept { YGNodeStyleSetFlexDirection(node_, YGFlexDirectionRow); return *this; }
-    FlexNode column() const noexcept { YGNodeStyleSetFlexDirection(node_, YGFlexDirectionColumn); return *this; }
-    FlexNode gap(float value) const noexcept { YGNodeStyleSetGap(node_, YGGutterAll, value); return *this; }
-    FlexNode padding(float value) const noexcept;
-    FlexNode padding(float horizontal, float vertical) const noexcept;
-    FlexNode padding(float left, float top, float right, float bottom) const noexcept;
-    FlexNode margin(float value) const noexcept;
-    FlexNode margin(float horizontal, float vertical) const noexcept;
-    FlexNode margin(float left, float top, float right, float bottom) const noexcept;
-    FlexNode width(float value) const noexcept { YGNodeStyleSetWidth(node_, value); return *this; }
-    FlexNode height(float value) const noexcept { YGNodeStyleSetHeight(node_, value); return *this; }
-    FlexNode minWidth(float value) const noexcept { YGNodeStyleSetMinWidth(node_, value); return *this; }
-    FlexNode maxWidth(float value) const noexcept { YGNodeStyleSetMaxWidth(node_, value); return *this; }
-    FlexNode minHeight(float value) const noexcept { YGNodeStyleSetMinHeight(node_, value); return *this; }
-    FlexNode maxHeight(float value) const noexcept { YGNodeStyleSetMaxHeight(node_, value); return *this; }
-    FlexNode flexGrow(float value) const noexcept { YGNodeStyleSetFlexGrow(node_, value); return *this; }
-    FlexNode flexShrink(float value) const noexcept { YGNodeStyleSetFlexShrink(node_, value); return *this; }
-    FlexNode alignItems(YGAlign value) const noexcept { YGNodeStyleSetAlignItems(node_, value); return *this; }
-    FlexNode justifyContent(YGJustify value) const noexcept { YGNodeStyleSetJustifyContent(node_, value); return *this; }
-    FlexNode wrap(bool enabled = true) const noexcept {
-        YGNodeStyleSetFlexWrap(node_, enabled ? YGWrapWrap : YGWrapNoWrap);
-        return *this;
-    }
-    // Insets from the four edges; pass YGUndefined to leave an edge unset.
-    FlexNode absolute(float left, float top, float right, float bottom) const noexcept;
+    FlexNode row() const noexcept;
+    FlexNode column() const noexcept;
+    FlexNode gap(float value) const noexcept;
+    FlexNode padding(float value) const noexcept { return padding(value, value); }
+    FlexNode padding(float h, float v) const noexcept { return padding(h, v, h, v); }
+    FlexNode padding(float l, float t, float r, float b) const noexcept;
+    FlexNode margin(float value) const noexcept { return margin(value, value); }
+    FlexNode margin(float h, float v) const noexcept;
+    FlexNode width(float value) const noexcept;
+    FlexNode height(float value) const noexcept;
+    FlexNode minWidth(float value) const noexcept;
+    FlexNode maxWidth(float value) const noexcept;
+    FlexNode minHeight(float value) const noexcept;
+    FlexNode maxHeight(float value) const noexcept;
+    FlexNode flexGrow(float value) const noexcept;
+    FlexNode flexShrink(float value) const noexcept;
+    FlexNode alignItems(int) const noexcept;
+    FlexNode justifyContent(int) const noexcept;
+    FlexNode wrap(bool enabled) const noexcept;
+    FlexNode absolute(float l, float t, float r, float b) const noexcept;
 
 private:
     friend class FlexTree;
-    explicit FlexNode(YGNodeRef node) noexcept : node_(node) {}
-    YGNodeRef node_;
+    FlexNode(FlexTree* tree, std::size_t index) noexcept : tree_(tree), index_(index) {}
+    FlexTree* tree_;
+    std::size_t index_;
 };
 
 class FlexTree {
@@ -55,18 +85,27 @@ public:
     explicit FlexTree(float dpi = 96.0f);
     FlexTree(const FlexTree&) = delete;
     FlexTree& operator=(const FlexTree&) = delete;
-
-    [[nodiscard]] FlexNode root() const noexcept { return FlexNode(root_.get()); }
+    [[nodiscard]] FlexNode root() noexcept { return {this, 0}; }
     void compute(float width, float height);
-    // Call compute after changing styles. Results are pixel-aligned DIPs,
-    // relative to the root's top-left (excluding the root's own position).
     [[nodiscard]] D2D1_RECT_F rect(NodeId id) const noexcept;
 
 private:
-    struct FreeConfig { void operator()(YGConfigRef config) const noexcept { YGConfigFree(config); } };
-    struct FreeTree { void operator()(YGNodeRef node) const noexcept { YGNodeFreeRecursive(node); } };
-    std::unique_ptr<YGConfig, FreeConfig> config_;
-    std::unique_ptr<YGNode, FreeTree> root_;
+    friend class FlexNode;
+    static constexpr std::size_t capacity = 32;
+    struct Edges { float left = 0, top = 0, right = 0, bottom = 0; };
+    struct Node {
+        std::size_t parent = 0;
+        std::array<float, 2> size{-1, -1}, min{};
+        std::array<float, 2> max{(std::numeric_limits<float>::max)(), (std::numeric_limits<float>::max)()};
+        Edges pad, margin, inset;
+        float gap = 0, grow = 0, shrink = 0;
+        bool row = false, wrap = false, alignCenter = false, justifyCenter = false, absolute = false;
+        D2D1_RECT_F rect{};
+    };
+    void place(std::size_t index, LayoutPixels::Origin origin, std::array<float, 2> size);
+    LayoutPixels pixels_;
+    std::array<Node, capacity> nodes_{};
+    std::size_t count_ = 1;
 };
-
 } // namespace fp
+#endif

@@ -8,6 +8,9 @@
 #include <numeric>
 #include <propvarutil.h>
 #include <wincodec.h>
+#if defined(_M_X64) || defined(_M_IX86)
+#include <intrin.h>
+#endif
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
@@ -26,19 +29,6 @@ unsigned orientation(IWICBitmapFrameDecode* frame) {
         if (SUCCEEDED(hr) && result >= 1 && result <= 8) return result;
     }
     return 1;
-}
-
-WICBitmapTransformOptions transform(unsigned o) {
-    switch (o) {
-    case 2: return WICBitmapTransformFlipHorizontal;
-    case 3: return WICBitmapTransformRotate180;
-    case 4: return WICBitmapTransformFlipVertical;
-    case 5: return static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal);
-    case 6: return WICBitmapTransformRotate90;
-    case 7: return static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal);
-    case 8: return WICBitmapTransformRotate270;
-    default: return WICBitmapTransformRotate0;
-    }
 }
 
 bool verifiedImage(HANDLE file, const FileIdentity& expected) noexcept {
@@ -143,6 +133,173 @@ HRESULT createMemoryDecoder(IWICImagingFactory* wic, std::span<uint8_t> data,
 
 struct FreePixels { void operator()(void* p) const noexcept { VirtualFree(p, 0, MEM_RELEASE); } };
 
+#if defined(_M_X64) || defined(_M_IX86)
+// Compact PBGRA in place. Each group is loaded before its (shorter) BGR
+// output is written. Opaque groups never touch the sparse mask.
+HRESULT unpackRows(const BYTE* in, UINT top, UINT count, UINT width, UINT height,
+                   UINT stride, BYTE* bits, UINT& endRow, RECT& bounds, bool straight) {
+    const auto shuffle = _mm_setr_epi8(0,1,2,4,5,6,8,9,10,12,13,14,3,7,11,15);
+    BYTE* mask = bits + stride * height;
+    const auto ensureRow = [&](UINT y) {
+        if (y < endRow) return true;
+        const UINT start = endRow ? endRow : y;
+        endRow = std::min(height, y + 32);
+        return VirtualAlloc(mask + start * width, (endRow - start) * width,
+                            MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    };
+    for (UINT y = top; y < top + count; ++y) {
+        BYTE* dst = bits + y * stride;
+        UINT left = width, right = 0;
+        UINT x = 0;
+        for (; x + 4 <= width; x += 4, in += 16, dst += 12) {
+            const auto pixels = _mm_loadu_si128(reinterpret_cast<const __m128i*>(in));
+            auto group = _mm_shuffle_epi8(pixels, shuffle);
+            const UINT inverse = ~static_cast<UINT>(_mm_cvtsi128_si32(_mm_srli_si128(group, 12)));
+            if (inverse && straight) {
+                // WIC BGRA -> PBGRA rounds c*a/255 to nearest. For 8-bit
+                // products this is exactly ((c*a + 128) * 257) >> 16.
+                const auto a = _mm_shuffle_epi8(pixels, _mm_setr_epi8(
+                    3,3,3,3,7,7,7,7,11,11,11,11,15,15,15,15));
+                const auto zero = _mm_setzero_si128();
+                const auto premultiply = [](__m128i c, __m128i alpha) {
+                    const auto product = _mm_mullo_epi16(c, alpha);
+                    return _mm_mulhi_epu16(_mm_add_epi16(product, _mm_set1_epi16(128)), _mm_set1_epi16(257));
+                };
+                const auto lo = premultiply(_mm_unpacklo_epi8(pixels, zero), _mm_unpacklo_epi8(a, zero));
+                const auto hi = premultiply(_mm_unpackhi_epi8(pixels, zero), _mm_unpackhi_epi8(a, zero));
+                group = _mm_shuffle_epi8(_mm_packus_epi16(lo, hi), shuffle);
+            }
+            std::memcpy(dst, &group, 12);
+            if (!inverse) continue;
+            if (!ensureRow(y)) return E_OUTOFMEMORY;
+            std::memcpy(mask + y * width + x, &inverse, 4);
+            left = std::min(left, x);
+            right = x + 4;
+        }
+        for (; x < width; ++x, in += 4, dst += 3) {
+            const BYTE inverse = static_cast<BYTE>(255 - in[3]);
+            if (inverse && straight) {
+                for (UINT c = 0; c < 3; ++c)
+                    dst[c] = static_cast<BYTE>((in[c] * (255 - inverse) + 127) / 255);
+            } else {
+                std::memmove(dst, in, 3);
+            }
+            if (!inverse) continue;
+            if (!ensureRow(y)) return E_OUTOFMEMORY;
+            mask[y * width + x] = inverse;
+            left = std::min(left, x);
+            right = x + 1;
+        }
+        if (!right) continue;
+        const BYTE* row = mask + y * width;
+        while (!row[left]) ++left;
+        while (!row[right - 1]) --right;
+        bounds.left = std::min(bounds.left, static_cast<LONG>(left));
+        bounds.right = std::max(bounds.right, static_cast<LONG>(right));
+        bounds.top = std::min(bounds.top, static_cast<LONG>(y));
+        bounds.bottom = static_cast<LONG>(y + 1);
+    }
+    return S_OK;
+}
+#endif
+
+// Read the scaler in source scan order. A WIC flip-rotator above a lazy scaler
+// can turn each output scanline into another pass through the JPEG decoder.
+HRESULT decodeStill(IWICImagingFactory* wic, IWICBitmapSource* source, unsigned o, bool mayHaveAlpha,
+                    UINT width, UINT height, UINT stride, BYTE* bits, RECT& alphaBounds) {
+    const UINT colorBytes = stride * height;
+    if (!VirtualAlloc(bits, colorBytes, MEM_COMMIT, PAGE_READWRITE)) return E_OUTOFMEMORY;
+    WICPixelFormatGUID format{};
+    HRESULT hr = source->GetPixelFormat(&format);
+    if (FAILED(hr)) return hr;
+    const bool bgr = format == GUID_WICPixelFormat24bppBGR;
+    if (o == 1 && bgr)
+        return source->CopyPixels(nullptr, stride, colorBytes, bits);
+
+    bool straight = false;
+#if defined(_M_X64) || defined(_M_IX86)
+    const bool fast = o == 1 && !bgr && mayHaveAlpha &&
+                      IsProcessorFeaturePresent(PF_SSSE3_INSTRUCTIONS_AVAILABLE);
+    straight = fast && format == GUID_WICPixelFormat32bppBGRA;
+#endif
+    ComPtr<IWICFormatConverter> converted;
+    if (!bgr && !straight && format != GUID_WICPixelFormat32bppPBGRA) {
+        if (FAILED(hr = wic->CreateFormatConverter(&converted))) return hr;
+        hr = converted->Initialize(source, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+                                   nullptr, 0.0, WICBitmapPaletteTypeCustom);
+        if (FAILED(hr)) return hr;
+        source = converted.Get();
+    }
+
+    const bool transpose = o >= 5;
+    const bool flipX = o == 2 || o == 3 || o == 6 || o == 7;
+    const bool flipY = o == 3 || o == 4 || o == 7 || o == 8;
+    const UINT sw = transpose ? height : width, sh = transpose ? width : height;
+    const UINT channels = bgr ? 3u : 4u;
+    const UINT pitch = sw * channels;
+    const UINT rows = std::min(sh, std::max(1u, 65536u / pitch));
+    std::unique_ptr<BYTE, FreePixels> band(static_cast<BYTE*>(VirtualAlloc(
+        nullptr, rows * pitch, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)));
+    if (!band) return E_OUTOFMEMORY;
+
+    // The DIB stores premultiplied BGR. Reserve the optional inverse-alpha
+    // plane after it; zero-filled pages represent fully opaque pixels.
+    BYTE* mask = bits + colorBytes;
+    UINT firstRow = height, endRow = 0;
+    RECT bounds{static_cast<LONG>(width), static_cast<LONG>(height), 0, 0};
+    for (UINT top = 0; top < sh;) {
+        UINT count = std::min(rows, sh - top);
+        BYTE* buffer = band.get();
+#if defined(_M_X64) || defined(_M_IX86)
+        // Borrow the unwritten DIB for large CopyPixels calls. Only the
+        // last few rows need the separate 64 KiB scratch buffer.
+        if (fast && (sh - top) * stride / pitch > count) {
+            count = (sh - top) * stride / pitch;
+            buffer = bits + top * stride;
+        }
+#endif
+        WICRect rect{0, static_cast<INT>(top), static_cast<INT>(sw), static_cast<INT>(count)};
+        hr = source->CopyPixels(&rect, pitch, count * pitch, buffer);
+        if (FAILED(hr)) return hr;
+#if defined(_M_X64) || defined(_M_IX86)
+        if (fast) {
+            hr = unpackRows(buffer, top, count, width, height, stride, bits, endRow, bounds, straight);
+            if (FAILED(hr)) return hr;
+            top += count;
+            continue;
+        }
+#endif
+        const BYTE* in = band.get();
+        for (UINT sy = top; sy < top + count; ++sy) {
+            for (UINT sx = 0; sx < sw; ++sx, in += channels) {
+                UINT x = transpose ? sy : sx, y = transpose ? sx : sy;
+                if (flipX) x = width - 1 - x;
+                if (flipY) y = height - 1 - y;
+                std::memcpy(bits + y * stride + x * 3, in, 3);
+                if (bgr || !mayHaveAlpha || in[3] == 255) continue;
+                // Commit a contiguous span of rows, including any opaque gaps.
+                if (y < firstRow || y >= endRow) {
+                    const bool backwards = endRow && y < firstRow;
+                    const UINT start = backwards ? (y / 32) * 32 : (endRow ? endRow : y);
+                    const UINT end = backwards ? firstRow : std::min(height, y + 32);
+                    if (!VirtualAlloc(mask + start * width, (end - start) * width, MEM_COMMIT, PAGE_READWRITE))
+                        return E_OUTOFMEMORY;
+                    firstRow = std::min(firstRow, start);
+                    endRow = std::max(endRow, end);
+                }
+                mask[y * width + x] = static_cast<BYTE>(255 - in[3]);
+                bounds.left = std::min(bounds.left, static_cast<LONG>(x));
+                bounds.right = std::max(bounds.right, static_cast<LONG>(x + 1));
+                bounds.top = std::min(bounds.top, static_cast<LONG>(y));
+                bounds.bottom = std::max(bounds.bottom, static_cast<LONG>(y + 1));
+            }
+        }
+        top += count;
+    }
+    if (endRow) alphaBounds = bounds;
+    return S_OK;
+}
+
 std::wstring metadataText(IWICMetadataQueryReader* reader, const wchar_t* first, const wchar_t* second) {
     for (const auto key : {first, second}) {
         PROPVARIANT value{};
@@ -175,6 +332,50 @@ uint32_t onChecker(uint32_t p, uint32_t back) noexcept {
     const uint32_t rb = (((back & 0x00ff00ffu) * inverse + 0x00800080u) >> 8) & 0x00ff00ffu;
     const uint32_t g = (((back & 0x0000ff00u) * inverse + 0x00008000u) >> 8) & 0x0000ff00u;
     return (p & 0x00ffffffu) + rb + g;
+}
+
+// GDI's 24 -> 32 bit stretch is costly. For 1:1 and enlargement, reproduce
+// COLORONCOLOR's pixel-center sampling directly in the visible back buffer.
+void stretchBgr(D2DContext& gfx, RECT dest, RECT view, const BYTE* bits, UINT stride,
+                UINT width, UINT height) noexcept {
+    RECT region{};
+    const RECT surface = gfx.bandBounds();
+    if (!IntersectRect(&region, &dest, &view) || !IntersectRect(&region, &region, &surface)) return;
+    const auto dw = static_cast<UINT>(dest.right - dest.left), dh = static_cast<UINT>(dest.bottom - dest.top);
+    const uint64_t start = (uint64_t{2} * (region.left - dest.left) + 1) * width;
+    const UINT sx = static_cast<UINT>(start / (2u * dw));
+    const UINT phase = static_cast<UINT>(start % (2u * dw));
+    auto* back = gfx.writablePixels();
+    const size_t count = static_cast<size_t>(region.right - region.left);
+    const BYTE* previous = nullptr;
+    for (LONG y = region.top; y < region.bottom; ++y) {
+        const auto sy = (uint64_t{2} * (y - dest.top) + 1) * height / (2u * dh);
+        const BYTE* src = bits + sy * stride + sx * 3;
+        auto* out = back + static_cast<size_t>(y - surface.top) * gfx.width() + region.left;
+        // Reuse duplicate scanlines when enlarging. Never read across bands.
+        if (src == previous) {
+            std::copy_n(out - gfx.width(), count, out);
+            continue;
+        }
+        previous = src;
+        if (dw == width) {
+            // Unaligned packed BGR loads; the final pixel can end at the
+            // allocation boundary, so only read its three color bytes.
+            for (size_t x = 1; x < count; ++x, src += 3) {
+                uint32_t pixel;
+                std::memcpy(&pixel, src, sizeof(pixel));
+                *out++ = pixel | 0xff000000u;
+            }
+            *out = 0xff000000u | src[0] | (UINT{src[1]} << 8) | (UINT{src[2]} << 16);
+            continue;
+        }
+        UINT error = phase;
+        for (LONG x = region.left; x < region.right; ++x) {
+            *out++ = 0xff000000u | src[0] | (UINT{src[1]} << 8) | (UINT{src[2]} << 16);
+            error += 2u * width;
+            if (error >= 2u * dw) { error -= 2u * dw; src += 3; }
+        }
+    }
 }
 }  // namespace
 
@@ -456,34 +657,23 @@ HRESULT ImageRenderer::loadFrame(PreviewDocument& doc, IWICImagingFactory* wic, 
                                             WICBitmapInterpolationModeFant))) return hr;
         source = scaler;
     }
-    if (o != 1) {
-        ComPtr<IWICBitmapFlipRotator> rotator;
-        if (FAILED(hr = wic->CreateBitmapFlipRotator(&rotator))) return hr;
-        if (FAILED(hr = rotator->Initialize(source.Get(), transform(o)))) return hr;
-        source = rotator;
-    }
-    ComPtr<IWICFormatConverter> converted;
-    if (FAILED(hr = wic->CreateFormatConverter(&converted))) return hr;
-    hr = converted->Initialize(source.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
-                               nullptr, 0.0, WICBitmapPaletteTypeCustom);
-    if (FAILED(hr)) return hr;
     UINT scaledWidth = 0, scaledHeight = 0;
-    if (FAILED(hr = converted->GetSize(&scaledWidth, &scaledHeight))) return hr;
+    if (FAILED(hr = source->GetSize(&scaledWidth, &scaledHeight))) return hr;
+    if (o >= 5) std::swap(scaledWidth, scaledHeight);
     if (!scaledWidth || !scaledHeight || scaledWidth > target_.width || scaledHeight > target_.height ||
         static_cast<uint64_t>(scaledWidth) * scaledHeight > pixelLimit) return WINCODEC_ERR_BADIMAGE;
-    const UINT stride = scaledWidth * static_cast<UINT>(sizeof(uint32_t));
-    const UINT bytes = stride * scaledHeight;
-    // WIC writes into the final bounded surface, with no application heap copy.
-    pixels_ = static_cast<uint32_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    if (!pixels_) return E_OUTOFMEMORY;
-    hr = converted->CopyPixels(nullptr, stride, bytes, reinterpret_cast<BYTE*>(pixels_));
-    if (FAILED(hr)) {
-        releasePixels();
-        return hr;
-    }
+    const UINT stride = (scaledWidth * 3 + 3) & ~3u;
+    const UINT bytes = (stride + (mayHaveAlpha ? scaledWidth : 0u)) * scaledHeight;
+    std::unique_ptr<uint32_t, FreePixels> surface(static_cast<uint32_t*>(
+        VirtualAlloc(nullptr, bytes, MEM_RESERVE, PAGE_READWRITE)));
+    if (!surface) return E_OUTOFMEMORY;
+    hr = decodeStill(wic, source.Get(), o, mayHaveAlpha, scaledWidth, scaledHeight, stride,
+                     reinterpret_cast<BYTE*>(surface.get()), alphaBounds_);
+    if (FAILED(hr)) return hr;
+    pixels_ = surface.release();
+    bgrStride_ = stride;
     width_ = scaledWidth;
     height_ = scaledHeight;
-    if (mayHaveAlpha) scanAlpha();
     identity_ = doc.identity;
     decodedTarget_ = target_;
     intrinsicWidth_ = doc.imageWidth;
@@ -546,6 +736,7 @@ void ImageRenderer::releasePixels() noexcept {
     animation_.reset();
     if (pixels_) VirtualFree(pixels_, 0, MEM_RELEASE);
     pixels_ = nullptr;
+    bgrStride_ = 0;
     width_ = height_ = 0;
     intrinsicWidth_ = intrinsicHeight_ = 0;
     alphaBounds_ = {};
@@ -593,8 +784,26 @@ void ImageRenderer::rotate(int direction) noexcept {
     panX_ = panY_ = 0.0f;
 }
 
+uint32_t ImageRenderer::pixel(UINT x, UINT y) const noexcept {
+    if (!bgrStride_) return pixels_[y * width_ + x];
+    const auto* bits = reinterpret_cast<const BYTE*>(pixels_);
+    const auto* p = bits + y * bgrStride_ + x * 3;
+    const UINT a = y >= static_cast<UINT>(alphaBounds_.top) && y < static_cast<UINT>(alphaBounds_.bottom)
+        ? 255u - bits[bgrStride_ * height_ + y * width_ + x] : 255u;
+    return p[0] | (UINT{p[1]} << 8) | (UINT{p[2]} << 16) | (a << 24);
+}
+
 bool ImageRenderer::copy(HWND owner) const noexcept {
-    return copyBgraDib(owner, pixels_, width_, height_, !IsRectEmpty(&alphaBounds_), rotation_);
+    const bool alpha = !IsRectEmpty(&alphaBounds_);
+    if (!bgrStride_) return copyBgraDib(owner, pixels_, width_, height_, alpha, rotation_);
+    // Only the clipboard requires an interleaved 32-bit copy of a still.
+    std::unique_ptr<uint32_t, FreePixels> expanded(static_cast<uint32_t*>(VirtualAlloc(
+        nullptr, width_ * height_ * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)));
+    if (!expanded) return false;
+    for (UINT y = 0; y < height_; ++y)
+        for (UINT x = 0; x < width_; ++x)
+            expanded.get()[y * width_ + x] = pixel(x, y);
+    return copyBgraDib(owner, expanded.get(), width_, height_, alpha, rotation_);
 }
 
 void ImageRenderer::loadExif(const PreviewDocument& doc) {
@@ -727,31 +936,41 @@ void ImageRenderer::drawImage(D2DContext& gfx, const ThemePalette& palette, D2D1
     const RECT view = gfx.pixels(viewport);
     const int dw = dest.right - dest.left, dh = dest.bottom - dest.top;
     if (dw <= 0 || dh <= 0) return;
+    if (!gfx.intersectsBand(viewport.top, viewport.bottom)) return;
     DcClip clip(gfx.dc(), view);
-    if (dest.left > view.left || dest.top > view.top || dest.right < view.right || dest.bottom < view.bottom)
-        gfx.fill(viewport, palette.mediaMatte);
+    // At fit scale, rounding often leaves just one column of matte. Avoid
+    // clearing the entire image behind the opaque BGR and checkerboard passes.
+    if (dest.left > view.left) gfx.fill({viewport.left, viewport.top, x, viewport.bottom}, palette.mediaMatte);
+    if (dest.right < view.right) gfx.fill({x + w, viewport.top, viewport.right, viewport.bottom}, palette.mediaMatte);
+    if (dest.top > view.top) gfx.fill({viewport.left, viewport.top, viewport.right, y}, palette.mediaMatte);
+    if (dest.bottom < view.bottom) gfx.fill({viewport.left, y + h, viewport.right, viewport.bottom}, palette.mediaMatte);
     if (rotation_) {
         drawRotated(gfx, palette, dest, view);
         return;
     }
 
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
-    bmi.bmiHeader.biWidth = static_cast<LONG>(width_);
-    bmi.bmiHeader.biHeight = -static_cast<LONG>(height_);
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
     const bool alpha = !IsRectEmpty(&alphaBounds_);
-    const int mode = !alpha && (dw < bmi.bmiHeader.biWidth || dh < -bmi.bmiHeader.biHeight) ? HALFTONE : COLORONCOLOR;
-    const int oldMode = SetStretchBltMode(gfx.dc(), mode);
-    if (mode == HALFTONE) SetBrushOrgEx(gfx.dc(), 0, 0, nullptr);
-    const int drawn = StretchDIBits(gfx.dc(), dest.left, dest.top, dw, dh, 0, 0, static_cast<int>(width_),
-                                   static_cast<int>(height_), pixels_, &bmi, DIB_RGB_COLORS, SRCCOPY);
-    if (oldMode) SetStretchBltMode(gfx.dc(), oldMode);
-    if (drawn <= 0) {
-        gfx.fill(viewport, palette.mediaMatte);
-        return;
+    const bool shrink = static_cast<UINT>(dw) < width_ || static_cast<UINT>(dh) < height_;
+    if (bgrStride_ && !shrink) {
+        stretchBgr(gfx, dest, view, reinterpret_cast<const BYTE*>(pixels_), bgrStride_, width_, height_);
+    } else {
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
+        bmi.bmiHeader.biWidth = static_cast<LONG>(width_);
+        bmi.bmiHeader.biHeight = -static_cast<LONG>(height_);
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = bgrStride_ ? 24 : 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        const int mode = !alpha && shrink ? HALFTONE : COLORONCOLOR;
+        const int oldMode = SetStretchBltMode(gfx.dc(), mode);
+        if (mode == HALFTONE) SetBrushOrgEx(gfx.dc(), 0, 0, nullptr);
+        const int drawn = StretchDIBits(gfx.dc(), dest.left, dest.top, dw, dh, 0, 0, static_cast<int>(width_),
+                                       static_cast<int>(height_), pixels_, &bmi, DIB_RGB_COLORS, SRCCOPY);
+        if (oldMode) SetStretchBltMode(gfx.dc(), oldMode);
+        if (drawn <= 0) {
+            gfx.fill(viewport, palette.mediaMatte);
+            return;
+        }
     }
     if (!alpha) return;
 
@@ -762,7 +981,7 @@ void ImageRenderer::drawImage(D2DContext& gfx, const ThemePalette& palette, D2D1
     const auto right = dest.left + MulDiv(alphaBounds_.right, dw, static_cast<int>(width_)) + 2;
     const auto bottom = dest.top + MulDiv(alphaBounds_.bottom, dh, static_cast<int>(height_)) + 2;
     RECT region{left, top, right, bottom};
-    const RECT surface{0, 0, static_cast<LONG>(gfx.width()), static_cast<LONG>(gfx.height())};
+    const RECT surface = gfx.bandBounds();
     if (!IntersectRect(&region, &region, &dest) || !IntersectRect(&region, &region, &view) ||
         !IntersectRect(&region, &region, &surface)) return;
     auto* bits = gfx.writablePixels();
@@ -772,12 +991,11 @@ void ImageRenderer::drawImage(D2DContext& gfx, const ThemePalette& palette, D2D1
     const uint64_t u0 = step * static_cast<unsigned>(region.left - dest.left);
     for (LONG py = region.top; py < region.bottom; ++py) {
         const auto localY = static_cast<unsigned>(py - dest.top);
-        const size_t row = static_cast<size_t>(localY) * height_ / static_cast<unsigned>(dh);
-        const auto* source = pixels_ + row * width_;
-        auto* out = bits + static_cast<size_t>(py) * gfx.width() + static_cast<size_t>(region.left);
+        const UINT row = static_cast<UINT>(static_cast<size_t>(localY) * height_ / static_cast<unsigned>(dh));
+        auto* out = bits + static_cast<size_t>(py - surface.top) * gfx.width() + static_cast<size_t>(region.left);
         uint64_t u = u0;
         for (LONG px = region.left; px < region.right; ++px, ++out, u += step) {
-            const uint32_t p = source[u >> 20];
+            const uint32_t p = pixel(static_cast<UINT>(u >> 20), row);
             if (p >= 0xff000000u) { *out = p; continue; }
             const uint32_t back = ((static_cast<unsigned>(px - dest.left) / tile + localY / tile) & 1u) ? edge : matte;
             *out = onChecker(p, back);
@@ -787,7 +1005,7 @@ void ImageRenderer::drawImage(D2DContext& gfx, const ThemePalette& palette, D2D1
 
 void ImageRenderer::drawRotated(D2DContext& gfx, const ThemePalette& palette, RECT dest, RECT view) const noexcept {
     RECT region{};
-    const RECT surface{0, 0, static_cast<LONG>(gfx.width()), static_cast<LONG>(gfx.height())};
+    const RECT surface = gfx.bandBounds();
     if (!IntersectRect(&region, &dest, &view) || !IntersectRect(&region, &region, &surface)) return;
     auto* bits = gfx.writablePixels();
     const bool sideways = (rotation_ & 1u) != 0;
@@ -800,16 +1018,13 @@ void ImageRenderer::drawRotated(D2DContext& gfx, const ThemePalette& palette, RE
     for (LONG y = region.top; y < region.bottom; ++y) {
         const auto localY = static_cast<UINT>(y - dest.top);
         const UINT sy = static_cast<UINT>((uint64_t{2} * localY + 1) * rh / (uint64_t{2} * dh));
-        auto* out = bits + static_cast<size_t>(y) * gfx.width() + static_cast<size_t>(region.left);
-        const uint32_t* base = rotation_ == 1 ? pixels_ + size_t{height_ - 1} * width_ + sy :
-            rotation_ == 2 ? pixels_ + size_t{height_ - 1 - sy} * width_ + width_ - 1 :
-            pixels_ + width_ - 1 - sy;
-        const auto stride = rotation_ == 1 ? -static_cast<ptrdiff_t>(width_) :
-            rotation_ == 2 ? ptrdiff_t{-1} : static_cast<ptrdiff_t>(width_);
+        auto* out = bits + static_cast<size_t>(y - surface.top) * gfx.width() + static_cast<size_t>(region.left);
         uint64_t u = step * start + step / 2;
         auto localX = start;
         for (LONG x = region.left; x < region.right; ++x, ++out, ++localX, u += step) {
-            const uint32_t p = base[static_cast<ptrdiff_t>(u >> 24) * stride];
+            const UINT sx = static_cast<UINT>(u >> 24);
+            const uint32_t p = rotation_ == 1 ? pixel(sy, height_ - 1 - sx) :
+                rotation_ == 2 ? pixel(width_ - 1 - sx, height_ - 1 - sy) : pixel(width_ - 1 - sy, sx);
             *out = p >= 0xff000000u ? p : onChecker(p, ((localX / tile + localY / tile) & 1u) ? edge : matte);
         }
     }

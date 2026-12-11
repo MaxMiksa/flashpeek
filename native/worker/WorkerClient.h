@@ -59,10 +59,10 @@ public:
     WorkerFrame(const WorkerFrame&) = delete;
     WorkerFrame& operator=(const WorkerFrame&) = delete;
 
-    const SharedBitmapHeader& header() const { return header_; }
-    const worker_protocol::VideoInfo& videoInfo() const { return video_; }
+    const SharedBitmapHeader& header() const noexcept { return header_; }
+    const worker_protocol::VideoInfo& videoInfo() const noexcept { return video_; }
     const worker_protocol::VideoFrameInfo& videoFrameInfo() const { return videoFrame_; }
-    std::span<const uint8_t> pixels() const;
+    std::span<const uint8_t> pixels() const noexcept;
     // For PDF text replies only. Like pixels(), lives as long as the frame.
     std::wstring_view text() const;
     PdfTextStatus pdfTextStatus() const { return textStatus_; }

@@ -40,6 +40,10 @@ public:
     const StageTimings& timings() const noexcept { return timings_; }
     double commitUs() const noexcept { return commitUs_; }
     double focusUs() const noexcept { return focusUs_; }
+    PreviewKind previewKind() const noexcept { return doc_.kind; }
+    NoticeKind noticeKind() const noexcept { return doc_.noticeKind; }
+    bool cacheHit() const noexcept { return lastCacheHit_; }
+    bool workerFailed() const noexcept { return workerRasterFailed_; }
     bool waitForContent();
     void syncTheme();
     void enableDevPreview(DevPreviewOptions options);
@@ -63,13 +67,19 @@ private:
     void submitPageJump();
     void showToast(std::wstring_view text);
     bool create();
-    bool makeDeviceResources();
+    bool makeDeviceResources(bool minimal = false);
+    bool resizeSurface(const RECT& client);
     void releaseDevice() noexcept;
     bool recoverDevice();
-    bool renderFrame();
+    bool renderFrame(UINT bandTop = 0);
+    bool presentFrame();
+    bool presentFrame(HDC dc, RECT update);
     void arrange();
+    void syncTextInput() noexcept;
     void redraw() noexcept;
     void closeDoc(PreviewKind keep = PreviewKind::None, HostMarker terminal = HostMarker::Closed);
+    void evictIdleCache() noexcept;
+    void reclaimIdle() noexcept;
     void activate(HWND expected);
     void toggleFullscreen();
     void action(Action action);
@@ -100,7 +110,11 @@ private:
     void loadPhase3(std::optional<HostProtocolRequest>& host);
     void selectCatalog(size_t index);
     void hostReady();
+    WorkerRequest openingRichRequest(HWND anchor, bool preserveBounds) const;
     void startRich(uint32_t page = 1);
+    void startRich(WorkerRequest request);
+    void zoomPdf(int direction) noexcept;
+    void refreshPdfRaster();
     void queueRich(WorkerRequest request);
     void pollRich();
     void turnPdf(int direction);
@@ -124,22 +138,27 @@ private:
     std::wstring graphLabel_, hostPath_, linkedSourcePath_;
     StagedInput staged_;
     bool hostReady_ = false, hostLegacyLocate_ = false;
-    std::vector<OfficeSheet> sheets_;
     std::optional<WorkerRequest> richRequest_;
+    uint64_t richGeneration_ = 0, richVersion_ = 0;
     DesignTokens tokens_ = defaultDesignTokens();
     const ThemePalette& palette() const noexcept { return dark_ ? tokens_.dark : tokens_.light; }
     std::unique_ptr<DevPreview> dev_;
     bool dark_ = false, reducedMotion_ = false;
     bool opened_ = false, opening_ = false, fullscreen_ = false;
+    bool lastCacheHit_ = false;
     bool frameDirty_ = true, presentedOnShow_ = false, appearanceSet_ = false;
     bool requestedReadOnly_ = false, suppressReturn_ = false, wicApartment_ = false;
     bool pointerInside_ = false, tipShown_ = false;
     bool markdownSource_ = false, markdownStale_ = false, svgSource_ = false;
     bool windowPinned_ = true;
     ResidencyMode residencyMode_ = ResidencyMode::Smart;
+    bool inputEnabled_ = false;
     bool pageJump_ = false;
     bool pdfAuxActive_ = false;
     uint32_t pdfCopyPage_ = 0;
+    ULONGLONG reclaimAt_ = 0;
+    bool wicRetirePending_ = false;
+    std::wstring idleCachePath_;
     DWORD clipboardSequence_ = 0;
     bool keepDraft_ = false, confirmReload_ = false;
     SourceNotice sourceNotice_ = SourceNotice::None;
