@@ -1,0 +1,711 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+internal static partial class RequestTests
+{
+    private static void CheckProductRegressions(string workspace, string worker)
+    {
+        string fixture = Directory.CreateDirectory(Path.Combine(workspace, "product-" + Guid.NewGuid().ToString("N"))).FullName;
+        string root = Path.Combine(fixture, "requests");
+        try
+        {
+            CheckTextAndActions(fixture, root);
+            CheckSaveMailbox(fixture, root);
+            CheckTopLevel(fixture, root);
+            CheckSessionReplacement(fixture, root, worker);
+            CheckSourceChanges(fixture, root, worker);
+            CheckExplorerSelection(fixture, root, worker);
+            CheckArchiveEntries(fixture, root, worker);
+            CheckCurrentPdfPage(fixture, root, worker);
+            CheckTextChunks(fixture, root);
+            CheckRawAndFont(fixture, root, worker);
+            CheckOfficeVisualsAndArchive(fixture, root, worker);
+            CheckWindowRouting(fixture, root, worker);
+            Require(EmptyStaging(root), "all product regression requests cleaned up");
+            Console.WriteLine("Backend product regressions passed.");
+        }
+        finally { Directory.Delete(fixture, true); }
+    }
+
+    private static void CheckSaveMailbox(string fixture, string root)
+    {
+        string source = Path.Combine(fixture, "mailbox.txt");
+        File.WriteAllText(source, "original");
+        string directory;
+        using (var request = PreviewRequest.Stage(source, root))
+        {
+            directory = Path.GetDirectoryName(request.RequestPath);
+            string mailbox = Path.Combine(directory, "save.json"), staging = Path.Combine(directory, "save.tmp");
+            const string first = "{\"revision\":1,\"body\":\"first\"}", retry = "{\"revision\":2,\"body\":\"retry\"}";
+            File.WriteAllText(mailbox, first);
+            string claimed = PreviewRequest.ClaimSaveCommand(mailbox);
+            Require(claimed == Path.Combine(directory, "save.work") && !File.Exists(mailbox), "claim retires only the current mailbox entry");
+            using (var reader = new StreamReader(File.Open(claimed, FileMode.Open, FileAccess.Read, FileShare.Read)))
+            {
+                File.WriteAllText(staging, retry);
+                File.Move(staging, mailbox);
+                Require(reader.ReadToEnd() == first, "a newer save uses a different path from the command being read");
+            }
+            File.Delete(claimed);
+            Require(File.ReadAllText(mailbox) == retry, "cleaning the old command does not remove the retry");
+
+            request.CheckSave();
+            var reply = ReadSessionFile(request, "save-result.json");
+            Require((int)reply["revision"] == 2 && (string)reply["status"] == "saved" &&
+                File.ReadAllText(source) == "retry" && !File.Exists(claimed) && !File.Exists(mailbox),
+                "the surviving retry is applied and acknowledged independently");
+
+            File.WriteAllText(mailbox, "invalid JSON");
+            request.CheckSave();
+            Require(!File.Exists(claimed) && !File.Exists(mailbox) && File.ReadAllText(source) == "retry",
+                "invalid payloads are discarded without writing the source");
+            Require(Save(request, 3, "after invalid") == "saved", "invalid payload does not wedge the save mailbox");
+
+            File.WriteAllText(claimed, first);
+        }
+        Require(!Directory.Exists(directory), "abandoned claims are cleared with the session");
+    }
+
+    private static void CheckTextAndActions(string fixture, string root)
+    {
+        string text = Path.Combine(fixture, "notes.txt");
+        foreach (var encoding in new[] { new UnicodeEncoding(false, true), new UnicodeEncoding(true, true),
+            new UnicodeEncoding(false, false), new UnicodeEncoding(true, false), Encoding.GetEncoding(54936) })
+        {
+            const string content = "preview example: 中文文本\r\n";
+            File.WriteAllText(text, content, encoding);
+            using (var request = PreviewRequest.Stage(text, root, cliActions: true))
+            {
+                var data = ReadRequest(root);
+                Require((string)data["body"] == content.Replace("\r", "") && ReadOnlyReason(data) == "non-utf8" &&
+                    (bool)data["openable"] && (bool)data["locatable"], "legacy encoding displays read-only with both CLI actions");
+            }
+        }
+        foreach (var sample in new[] { new { Body = "a\rb\n", Reason = "mixed-line-endings" }, new { Body = "a\rb\r", Reason = "cr-line-endings" },
+            new { Body = new string('a', 8193), Reason = "truncated" } })
+        {
+            File.WriteAllText(text, sample.Body);
+            using (PreviewRequest.Stage(text, root)) Require(ReadOnlyReason(ReadRequest(root)) == sample.Reason, "newline/truncation reason");
+        }
+        string hard = Path.Combine(fixture, "hard.txt");
+        File.WriteAllText(text, "stable");
+        Require(CreateHardLink(hard, text, IntPtr.Zero), "hard link fixture");
+        using (PreviewRequest.Stage(text, root)) Require(ReadOnlyReason(ReadRequest(root)) == "hard-link", "hard link reason");
+        File.Delete(hard);
+        using (PreviewRequest.Stage(text, root, readOnly: true))
+            Require(ReadOnlyReason(ReadRequest(root)) == "requested-read-only", "requested read-only reason");
+
+        foreach (var example in new[] { new { Ext = "json", Body = "{\"value\":1}" }, new { Ext = "jsonc", Body = "{ /* value */ \"value\":1, }" },
+            new { Ext = "yaml", Body = "value: 1" }, new { Ext = "toml", Body = "value = 1" }, new { Ext = "ini", Body = "[test]\nvalue=1" } })
+            foreach (bool cli in new[] { false, true })
+            {
+                string path = Path.Combine(fixture, "config." + example.Ext);
+                File.WriteAllText(path, example.Body, Encoding.UTF8);
+                using (var request = PreviewRequest.Stage(path, root, cliActions: cli))
+                    Require((bool)ReadRequest(root)["editable"] && Save(request, 1, example.Body.Replace('1', '2')) == "saved" &&
+                        File.ReadAllText(path) == example.Body.Replace('1', '2'), "structured write-back shares the same broker");
+            }
+
+        foreach (string ext in "tsx jsx html css scss less xml sql rs go java cs cpp c h hpp bat cmd vue svelte".Split(' '))
+        {
+            string path = Path.Combine(fixture, "manual." + ext);
+            File.WriteAllText(path, "manual preview");
+            using (PreviewRequest.Stage(path, root, cliActions: true))
+            {
+                var data = ReadRequest(root);
+                Require((string)data["saveMode"] == "manual", "manual whitelist: " + ext);
+                if (ext == "bat" || ext == "cmd") Require(!(bool)data["openable"], "CLI never launches command scripts");
+            }
+        }
+        string svg = Path.Combine(fixture, "image.svg");
+        File.WriteAllText(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\" />");
+        using (PreviewRequest.Stage(svg, root))
+        {
+            var data = ReadRequest(root);
+            Require(ReadOnlyReason(data) == "unsupported-extension" && data.ContainsKey("visualSource") &&
+                !data.ContainsKey("image"), "SVG stays inert and opts into a future sanitized image lane");
+        }
+        File.SetAttributes(text, FileAttributes.Offline);
+        using (PreviewRequest.Stage(text, root, cliActions: true)) RequireNotice(ReadRequest(root), "limit", "cloud-only");
+        File.SetAttributes(text, FileAttributes.Normal);
+        var originalAcl = File.GetAccessControl(text);
+        var denied = File.GetAccessControl(text);
+        using (var identity = WindowsIdentity.GetCurrent())
+            denied.AddAccessRule(new FileSystemAccessRule(identity.User, FileSystemRights.ReadData, AccessControlType.Deny));
+        try
+        {
+            File.SetAccessControl(text, denied);
+            Require(PreviewCli.LocalPath(text) == text, "denied read permission is not a CLI path error");
+            using (PreviewRequest.Stage(text, root, cliActions: true))
+                RequireNotice(ReadRequest(root), "failed", "file-unavailable");
+        }
+        finally { File.SetAccessControl(text, originalAcl); }
+    }
+
+    private static string ReadOnlyReason(Dictionary<string, object> data)
+    {
+        Require(!data.ContainsKey("editable") && !data.ContainsKey("saveMode"), "reason is only published for noneditable text");
+        return (string)((Dictionary<string, object>)data["readOnly"])["readOnlyReason"];
+    }
+
+    private static void CheckTopLevel(string fixture, string root)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(fixture, "folder")).FullName;
+        string big = Directory.CreateDirectory(Path.Combine(folder, ".git")).FullName;
+        for (int i = 0; i < 520; i++) File.WriteAllText(Path.Combine(folder, "top-" + i.ToString("D3") + ".txt"), "7 bytes");
+        for (int i = 0; i < 12; i++) File.WriteAllText(Path.Combine(big, "child-" + i + ".txt"), "subdir");
+        string cloud = Path.Combine(folder, "cloud.txt");
+        File.WriteAllText(cloud, "cloud");
+        File.SetAttributes(cloud, FileAttributes.Offline);
+        var tail = new List<PreviewOverview.Row>();
+        var overview = PreviewOverview.Folder(folder, fixture, () => true, tail.Add, 2, 1);
+        Require(overview.truncated && overview.TopCount == 522 && overview.entries[1].cloud &&
+            tail.Last().size == 7 && tail.Last().modified > 0,
+            "top-level listing survives exhausted recursive budget and shows cloud metadata");
+        using (var request = PreviewRequest.Stage(folder, root))
+        {
+            var data = ReadRequest(root);
+            var pages = (Dictionary<string, object>)data["folderPages"];
+            string json = File.ReadAllText(Path.Combine(Path.GetDirectoryName(request.RequestPath), "folder-page-2.json"));
+            Require((int)pages["count"] == 2 && (int)pages["total"] == 522 &&
+                new JavaScriptSerializer().Deserialize<ArrayList>(json).Count == 22, "legacy first 500 rows plus complete paged top-level listing");
+        }
+        using (var request = PreviewRequest.Stage(folder, root, sessionParts: true))
+        {
+            var before = (List<PreviewOverview.Row>)request.RequestFolderPart("folder-page", 1, () => true);
+            var stats = (PreviewOverview.Summary)request.RequestFolderPart("folder-stats", 0, () => true);
+            var after = (List<PreviewOverview.Row>)request.RequestFolderPart("folder-page", 1, () => true);
+            Require(before[0].sizeKnown == false && after[0].name == ".git" && after[0].size == 72 &&
+                !stats.truncated && stats.total == 534 && stats.bytes == 520 * 7 + 5 + 72,
+                "session totals count descendants once; prior page objects are immutable");
+        }
+        File.SetAttributes(cloud, FileAttributes.Normal);
+        // Cross both the sort-run boundary and the old 5000-item summary cap.
+        // Compare every position, not just page lengths: loss, duplication or
+        // a differently sorted run must fail, including the partial tail page.
+        for (int i = 4580; i >= 0; --i)
+        {
+            using (File.Create(Path.Combine(folder, "mix-" + i.ToString("D4") + ".txt"))) { }
+            if (i == 3500)
+            {
+                var measured = PreviewOverview.Folder(folder, fixture, () => true, milliseconds: 10000);
+                Require(!measured.truncated && measured.entries[0].name == ".git" && measured.entries[0].size == 72 &&
+                    measured.bytes == 520 * 7 + 5 + 72, "spilled folder index joins recursive totals exactly once");
+            }
+        }
+        var expected = Directory.GetFiles(folder).Select(Path.GetFileName).OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(n => n, StringComparer.Ordinal).ToList();
+        expected.Insert(0, ".git");
+        CheckSessionFolderPages(folder, root, expected);
+        using (var request = PreviewRequest.Stage(folder, root))
+        {
+            var data = ReadRequest(root);
+            var stats = (Dictionary<string, object>)data["overview"];
+            var pages = (Dictionary<string, object>)data["folderPages"];
+            var names = new List<string>();
+            var serializer = new JavaScriptSerializer();
+            string dir = Path.GetDirectoryName(request.RequestPath);
+            for (int page = 1; page <= (int)pages["count"]; ++page)
+            {
+                var rows = page == 1 ? (ArrayList)stats["entries"] :
+                    serializer.Deserialize<ArrayList>(File.ReadAllText(Path.Combine(dir, "folder-page-" + page + ".json")));
+                Require(rows.Count == Math.Min(500, expected.Count - names.Count), "complete v1 folder page");
+                foreach (Dictionary<string, object> item in rows) names.Add((string)item["name"]);
+            }
+            Require(names.SequenceEqual(expected) && (int)pages["total"] == expected.Count &&
+                (int)stats["total"] == 5000 && (bool)stats["truncated"] &&
+                !Directory.EnumerateFiles(dir, "index-*.tmp").Any(), "spilled folder pages exactly match the complete sorted listing");
+        }
+        // Cancel mid-compaction; every exclusive temporary run closes even on unwinding.
+        bool cancelled = false;
+        int remaining = int.MaxValue;
+        try
+        {
+            using (var index = new FolderIndex(fixture, () => --remaining > 0))
+            {
+                for (int i = 0; i < FolderIndex.BatchRows * 2; ++i) index.Add(new PreviewOverview.Row { name = "a" + i });
+                remaining = 11;
+                index.Add(new PreviewOverview.Row { name = "last" });
+            }
+        }
+        catch (TimeoutException) { cancelled = true; }
+        Require(cancelled && !Directory.EnumerateFiles(fixture, "index-*.tmp").Any(), "cancellation cleans every partial merge run");
+        remaining = Int32.MaxValue;
+        cancelled = false;
+        try
+        {
+            using (var index = new FolderIndex(fixture, () => --remaining > 0))
+            {
+                for (int i = 2200; i > 0; --i) index.Add(new PreviewOverview.Row { name = "part-" + i });
+                remaining = 4;
+                using (index.Freeze()) { }
+            }
+        }
+        catch (TimeoutException) { cancelled = true; }
+        Require(cancelled && !Directory.EnumerateFiles(fixture, "index-*.tmp").Any(), "cancelling final sort/offset construction releases every run");
+        string adjacent = Directory.CreateDirectory(Path.Combine(fixture, "neighbors")).FullName;
+        foreach (string name in new[] { "item2.txt", "item3.txt", "item9.bin", "item10.txt", "item11.txt" })
+            File.WriteAllText(Path.Combine(adjacent, name), name);
+        File.SetAttributes(Path.Combine(adjacent, "item3.txt"), FileAttributes.Hidden);
+        var result = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+            new JavaScriptSerializer().Serialize(PreviewRequest.Neighbors(Path.Combine(adjacent, "item10.txt"))));
+        Require((string)result["previous"] == Path.Combine(adjacent, "item2.txt") &&
+            (string)result["next"] == Path.Combine(adjacent, "item11.txt"), "natural sort skips hidden and unsupported siblings");
+    }
+
+    private static void CheckSessionFolderPages(string source, string root, List<string> expected)
+    {
+        int candidates = 0;
+        var prefix = PreviewOverview.FirstFolder(source, () => ++candidates <= PreviewOverview.FirstFolderCandidates);
+        Require(prefix.entries.Count == candidates && candidates == PreviewOverview.FirstFolderCandidates, "prepare never scans beyond its candidate budget");
+        using (var request = PreviewRequest.Stage(source, root, sessionParts: true))
+        {
+            string dir = Path.GetDirectoryName(request.RequestPath);
+            var payload = ReadRequestDirectory(dir);
+            var first = (Dictionary<string, object>)payload["overview"];
+            Require(payload.ContainsKey("sessionParts") && !payload.ContainsKey("folderPages") &&
+                ((ArrayList)first["entries"]).Count == PreviewOverview.FirstFolderCandidates && (bool)first["truncated"] &&
+                !Directory.EnumerateFiles(dir, "index-*.tmp").Any() && !Directory.EnumerateFiles(dir, "folder-page-*").Any(),
+                "negotiated prepare publishes only a bounded, provisional prefix without index or page files");
+
+            int checks = 0;
+            bool cancelled = false;
+            try { request.RequestFolderPart("folder-index", 0, () => ++checks <= 1600); }
+            catch (TimeoutException) { cancelled = true; }
+            Require(cancelled && !Directory.EnumerateFiles(dir, "index-*.tmp").Any(),
+                "cancel after first spill deletes partial runs and does not cache a partial snapshot");
+
+            var serializer = new JavaScriptSerializer();
+            var index = serializer.Deserialize<Dictionary<string, object>>(
+                serializer.Serialize(request.RequestFolderPart("folder-index", 0, () => true)));
+            int count = (int)index["count"];
+            var listed = ((ArrayList)index["entries"]).Cast<Dictionary<string, object>>().Select(r => (string)r["name"]).ToList();
+            for (int page = 2; page <= count; ++page)
+                listed.AddRange(((List<PreviewOverview.Row>)request.RequestFolderPart("folder-page", page, () => true)).Select(r => r.name));
+            Require((int)index["total"] == expected.Count && listed.SequenceEqual(expected) &&
+                !Directory.EnumerateFiles(dir, "folder-page-*").Any() && Directory.EnumerateFiles(dir, "index-*.tmp").Count() == 1,
+                "all sorted session pages match v1 exactly using one compact lease, no staged page collection");
+            Require(((List<PreviewOverview.Row>)request.RequestFolderPart("folder-page", 1, () => true))[0].name == expected[0],
+                "evicted first page is read from the same final order, not the provisional prefix");
+            bool rejected = false;
+            try { request.RequestFolderPart("folder-page", count + 1, () => true); }
+            catch (ArgumentOutOfRangeException) { rejected = true; }
+            Require(rejected, "out-of-range session page rejected");
+            bool wrongSource = false;
+            try { request.RequestFolderPart(dir, dir, "folder-stats", 0, () => true); }
+            catch (InvalidOperationException) { wrongSource = true; }
+            Require(wrongSource, "a request cannot select a different source");
+            request.ReleaseSessionFolder();
+            Require(!Directory.EnumerateFiles(dir, "index-*.tmp").Any(), "release removes compact index immediately");
+            rejected = false;
+            try { request.RequestFolderPart("folder-page", 1, () => true); }
+            catch (InvalidOperationException) { rejected = true; }
+            Require(rejected, "a released lease cannot produce new pages");
+        }
+        using (var request = PreviewRequest.Stage(source, root, sessionParts: true))
+        using (var spilled = new System.Threading.ManualResetEvent(false))
+        using (var resume = new System.Threading.ManualResetEvent(false))
+        {
+            Exception stopped = null;
+            int checks = 0;
+            var reader = new System.Threading.Thread(() => {
+                try { request.RequestFolderPart("folder-index", 0, () => {
+                    if (++checks == 1700) { spilled.Set(); resume.WaitOne(5000); }
+                    return true;
+                }); }
+                catch (Exception error) { stopped = error; }
+            }) { IsBackground = true };
+            reader.Start();
+            try
+            {
+                Require(spilled.WaitOne(5000), "in-flight index reaches its first spilled run");
+                request.ReleaseSessionFolder();
+            }
+            finally { resume.Set(); reader.Join(5000); }
+            Require(stopped is TimeoutException && !Directory.EnumerateFiles(Path.GetDirectoryName(request.RequestPath), "index-*.tmp").Any(),
+                "close cancels a running producer and drops its spill before the worker exits");
+        }
+    }
+
+    private static Dictionary<string, object> ExtractEntry(PreviewRequest request, long revision, int index)
+    {
+        string dir = Path.GetDirectoryName(request.RequestPath);
+        File.WriteAllText(Path.Combine(dir, "ready"), "");
+        File.WriteAllText(Path.Combine(dir, "archive-entry.json"), "{\"revision\":" + revision + ",\"index\":" + index + "}");
+        request.CheckArchiveEntry(() => true);
+        return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(dir, "archive-entry-result.json")));
+    }
+
+    private static Dictionary<string, object> ReadSessionFile(PreviewRequest request, string name)
+    {
+        return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+            File.ReadAllText(Path.Combine(Path.GetDirectoryName(request.RequestPath), name)));
+    }
+
+    private static void WriteSessionFile(PreviewRequest request, string name, string value)
+    {
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(request.RequestPath), name), value);
+    }
+
+    private static string OfferReplacement(PreviewRequest request, string worker, string action, string command, string status)
+    {
+        WriteSessionFile(request, action + ".json", command);
+        Require(request.CheckReplacement(worker, () => {}, () => true) == null,
+            "a proposal does not take over before the viewer acknowledges it");
+        var reply = ReadSessionFile(request, action + "-result.json");
+        Require((string)reply["status"] == status, action + " returns " + status);
+        return (string)reply["request"];
+    }
+
+    private static PreviewRequest AcceptReplacement(PreviewRequest request, string worker, string id)
+    {
+        Guid parsed;
+        Require(Guid.TryParseExact(id, "D", out parsed) && request.AwaitingReplacement &&
+            request.CheckReplacement(worker, () => {}, () => true) == null, "a staged sibling remains pending before ready");
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(request.RequestPath)), id, "ready"), "");
+        var adopted = request.CheckReplacement(worker, () => {}, () => true);
+        Require(adopted != null && !request.AwaitingReplacement && Path.GetFileName(Path.GetDirectoryName(adopted.RequestPath)) == id,
+            "acknowledgement transfers the successor lease to the active session");
+        return adopted;
+    }
+
+    private static void CheckSessionReplacement(string fixture, string root, string worker)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(fixture, "session-files")).FullName;
+        string first = Path.Combine(folder, "item2.txt"), second = Path.Combine(folder, "item10.txt"),
+            third = Path.Combine(folder, "item11.txt"), hidden = Path.Combine(folder, "item3.txt");
+        foreach (var path in new[] { first, second, third, hidden, Path.Combine(folder, "item4.bin") })
+            File.WriteAllText(path, Path.GetFileName(path));
+        File.SetAttributes(hidden, FileAttributes.Hidden);
+        Directory.CreateDirectory(Path.Combine(folder, "item5"));
+        foreach (bool cli in new[] { false, true })
+        {
+            using (var start = PreviewRequest.Stage(first, root, readOnly: cli, language: "zh", cliActions: cli))
+            {
+                var opening = ReadSessionFile(start, "request.previewreq");
+                Require(!opening.ContainsKey("explorerSelection"), "single-file and CLI requests do not advertise Explorer selection");
+                var flags = (Dictionary<string, object>)opening["navigable"];
+                Require((bool)flags["previous"] && (bool)flags["next"], "navigation is advertised without a first-screen directory scan");
+                WriteSessionFile(start, "ready", "");
+                Require(OfferReplacement(start, worker, "navigate", "{\"revision\":1,\"direction\":\"previous\"}", "unavailable") == null,
+                    "directory boundary never wraps");
+                OfferReplacement(start, worker, "navigate", "{\"revision\":2,\"direction\":\"next\",\"path\":\"elsewhere\"}", "invalid");
+                WriteSessionFile(start, "navigate.json", "{\"revision\":2,\"direction\":\"next\"}");
+                Require(start.CheckReplacement(worker, () => {}, () => true) == null && !start.AwaitingReplacement,
+                    "stale command cannot overwrite a reply or stage a successor");
+                var id = OfferReplacement(start, worker, "navigate", "{\"revision\":3,\"direction\":\"next\"}", "ok");
+                using (var middle = AcceptReplacement(start, worker, id))
+                {
+                    var payload = ReadSessionFile(middle, "request.previewreq");
+                    Require(middle.Original == second && (string)payload["body"] == "item10.txt" &&
+                        (bool)payload["zh"] && (bool)payload["locatable"] && payload.ContainsKey("editable") != cli,
+                        "natural ordering skips hidden, unsupported and directory entries, preserving entry-point options");
+                    var rejected = OfferReplacement(middle, worker, "navigate", "{\"revision\":1,\"direction\":\"previous\"}", "ok");
+                    string rejectedDir = Path.Combine(root, rejected);
+                    File.WriteAllText(Path.Combine(rejectedDir, "blocked"), "");
+                    Require(middle.CheckReplacement(worker, () => {}, () => true) == null &&
+                        !Directory.Exists(rejectedDir) && File.Exists(middle.RequestPath), "blocked handoff keeps the active snapshot");
+                    var forward = OfferReplacement(middle, worker, "navigate", "{\"revision\":2,\"direction\":\"next\"}", "ok");
+                    using (var end = AcceptReplacement(middle, worker, forward))
+                    {
+                        Require(end.Original == third, "second navigation advances from the newly active file");
+                        var back = OfferReplacement(end, worker, "navigate", "{\"revision\":1,\"direction\":\"previous\"}", "ok");
+                        using (var previous = AcceptReplacement(end, worker, back))
+                            Require(previous.Original == second, "previous returns from the end");
+                    }
+                }
+            }
+            using (var start = PreviewRequest.Stage(third, root, cliActions: cli))
+            {
+                Require((bool)ReadSessionFile(start, "request.previewreq")["reloadable"], "editable text exposes reload");
+                WriteSessionFile(start, "ready", "");
+                File.WriteAllText(third, "external");
+                Require(Save(start, 1, "draft") == "conflict", "external writes cannot be overwritten by a stale draft");
+                File.Delete(third);
+                OfferReplacement(start, worker, "reload", "{\"revision\":1}", "failed");
+                Require(!start.AwaitingReplacement && File.Exists(start.RequestPath), "unavailable disk file keeps the conflict snapshot");
+                File.WriteAllText(third, "latest disk version");
+                var id = OfferReplacement(start, worker, "reload", "{\"revision\":2}", "ok");
+                using (var refreshed = AcceptReplacement(start, worker, id))
+                {
+                    Require(refreshed.Original == third && (string)ReadSessionFile(refreshed, "request.previewreq")["body"] ==
+                        "latest disk version" && File.ReadAllText(third) == "latest disk version", "reload reads rather than writes the original");
+                    Require(Save(refreshed, 1, "new draft") == "saved" && File.ReadAllText(third) == "new draft",
+                        "reloaded editor saves against the new disk baseline");
+                }
+            }
+            File.WriteAllText(third, "item11.txt");
+        }
+    }
+
+    private static Dictionary<string, object> WaitSourceChange(PreviewRequest request, AutoResetEvent wake, int timeout)
+    {
+        var clock = Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < timeout)
+        {
+            request.CheckSourceChange();
+            if (request.Has("source-change-result.json")) return ReadSessionFile(request, "source-change-result.json");
+            wake.WaitOne((int)Math.Max(0, timeout - clock.ElapsedMilliseconds));
+        }
+        return null;
+    }
+
+    private static void CheckSourceChanges(string fixture, string root, string worker)
+    {
+        string path = Path.Combine(fixture, "live-source.md");
+        File.WriteAllText(path, "# First");
+        using (var wake = new AutoResetEvent(false))
+        using (var request = PreviewRequest.Stage(path, root))
+        {
+            var opening = ReadSessionFile(request, "request.previewreq");
+            Require(Object.Equals(true, opening["sourceChanges"]), "the active source opts into live notification");
+            WriteSessionFile(request, "ready", "");
+            request.Watch(() => wake.Set());
+            Require(Save(request, 1, "# Own save") == "saved" && WaitSourceChange(request, wake, 450) == null,
+                "acknowledged internal save must not be published as an external change");
+
+            string external = path + ".replacement";
+            File.WriteAllText(external, "# Replaced by another program");
+            File.Replace(external, path, null);
+            var result = WaitSourceChange(request, wake, 4000);
+            Require(result != null && (int)result["revision"] == 1 && (string)result["status"] == "changed",
+                "an atomic external replacement wakes the file watcher");
+            Require(Save(request, 2, "# Unsaved draft") == "conflict", "external notification never advances write authority");
+
+            string mailbox = Path.Combine(Path.GetDirectoryName(request.RequestPath), "source-change-result.json");
+            File.Delete(mailbox);
+            File.Delete(path);
+            result = WaitSourceChange(request, wake, 4000);
+            Require(result != null && (int)result["revision"] == 2 && (string)result["status"] == "unavailable",
+                "deletion reports unavailable without dropping the last request");
+            OfferReplacement(request, worker, "reload", "{\"revision\":1}", "failed");
+            File.Delete(mailbox);
+            File.WriteAllText(path, "# Recreated");
+            result = WaitSourceChange(request, wake, 4000);
+            Require(result != null && (int)result["revision"] == 3 && (string)result["status"] == "changed",
+                "reappearance on the same path is reported as a new change");
+            using (var next = AcceptReplacement(request, worker, OfferReplacement(request, worker, "reload", "{\"revision\":2}", "ok")))
+                Require((string)ReadSessionFile(next, "request.previewreq")["body"] == "# Recreated", "reload stages the recovered text");
+        }
+
+        using (var wake = new AutoResetEvent(false))
+        using (var request = PreviewRequest.Stage(path, root, readOnly: true, strictAccess: true, cliActions: true))
+        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            WriteSessionFile(request, "ready", "");
+            request.Watch(() => wake.Set());
+            var result = WaitSourceChange(request, wake, 4000);
+            Require(result != null && (string)result["status"] == "unavailable", "an unreadable source retains its staged snapshot");
+            OfferReplacement(request, worker, "reload", "{\"revision\":1}", "failed");
+        }
+
+        string raster = Path.Combine(fixture, "live-source.png");
+        using (var first = new System.Drawing.Bitmap(8, 6)) first.Save(raster, System.Drawing.Imaging.ImageFormat.Png);
+        using (var wake = new AutoResetEvent(false))
+        using (var request = PreviewRequest.Stage(raster, root, worker, strictAccess: true, readOnly: true, cliActions: true))
+        {
+            WriteSessionFile(request, "ready", "");
+            request.Watch(() => wake.Set());
+            File.Delete(raster);
+            using (var updated = new System.Drawing.Bitmap(10, 6)) updated.Save(raster, System.Drawing.Imaging.ImageFormat.Png);
+            var result = WaitSourceChange(request, wake, 4000);
+            Require(result != null && (string)result["status"] == "changed", "the same protocol detects a read-only CLI image change");
+            using (var next = AcceptReplacement(request, worker, OfferReplacement(request, worker, "reload", "{\"revision\":1}", "ok")))
+                Require(Convert.ToInt32(ReadSessionFile(next, "request.previewreq")["width"]) == 10, "reload stages the new raster, not its cached predecessor");
+        }
+    }
+
+    private static void CheckExplorerSelection(string fixture, string root, string worker)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(fixture, "selected-files")).FullName;
+        string a = Path.Combine(folder, "item1.txt"), b = Path.Combine(folder, "item2.txt"),
+            c = Path.Combine(folder, "item3.txt"), unrelated = Path.Combine(folder, "item4.txt");
+        foreach (string path in new[] { a, b, c, unrelated }) File.WriteAllText(path, Path.GetFileName(path));
+        var paths = new[] { c, b, a };
+        var selected = ShellPreviewSelection.Create(paths, b);
+        Require(selected != null && selected.Current == b && selected.IndexOf(b) == 1 &&
+            selected.SameAs(ShellPreviewSelection.Create(paths, b)), "the selected focused item is the start, not the first row");
+        Require(!selected.SameAs(ShellPreviewSelection.Create(paths, a)) &&
+            !selected.SameAs(ShellPreviewSelection.Create(new[] { a, b, c }, b)) &&
+            !selected.SameAs(ShellPreviewSelection.Create(new[] { c, b, unrelated }, b)),
+            "a change in focus, order, or membership invalidates the captured selection");
+        Require(ShellPreviewSelection.Create(paths, unrelated).Current == c &&
+            ShellPreviewSelection.Create(new[] { a, a }, a) == null &&
+            ShellPreviewSelection.Create(new[] { a, @"\\server\share\b.txt" }, a) == null &&
+            ShellPreviewSelection.Create(new string[ShellPreviewSelection.Limit + 1], null) == null,
+            "unselected focus falls back to the first row; duplicates, nonlocal paths and oversized selections are rejected");
+
+        paths[0] = unrelated; // Subsequent mutations cannot change the captured order.
+        Require(PreviewRequest.Stage(unrelated, root, explorerSelection: selected) == null,
+            "unselected paths cannot be staged for the selection");
+        using (var start = PreviewRequest.Stage(selected.Current, root, explorerSelection: selected))
+        {
+            var payload = ReadSessionFile(start, "request.previewreq");
+            var position = (Dictionary<string, object>)payload["explorerSelection"];
+            Require(Directory.GetDirectories(root).Count(dir => File.Exists(Path.Combine(dir, "request.previewreq"))) == 1 &&
+                (int)position["position"] == 2 &&
+                (int)position["count"] == 3 && !position.ContainsKey("paths"), "only the focused file is staged; no source paths are sent");
+            WriteSessionFile(start, "ready", "");
+            const string next = "{\"revision\":1,\"direction\":\"next\"}";
+            const string previous = "{\"revision\":1,\"direction\":\"previous\"}";
+            using (var last = AcceptReplacement(start, worker, OfferReplacement(start, worker, "navigate", next, "ok")))
+            {
+                Require(last.Original == a, "next follows the captured order, not natural sort");
+                using (var first = AcceptReplacement(last, worker, OfferReplacement(last, worker, "navigate", next, "ok")))
+                {
+                    Require(first.Original == c && first.ExplorerSelection == selected, "next wraps only within the snapshot");
+                    var incoming = OfferReplacement(first, worker, "navigate", previous, "ok");
+                    string rejected = Path.Combine(root, incoming);
+                    File.WriteAllText(Path.Combine(rejected, "blocked"), "");
+                    Require(first.CheckReplacement(worker, () => {}, () => true) == null && !Directory.Exists(rejected) &&
+                        first.Original == c && File.Exists(first.RequestPath), "a draft veto leaves the old preview and removes the candidate");
+                    File.Delete(a);
+                    OfferReplacement(first, worker, "navigate", "{\"revision\":2,\"direction\":\"previous\"}", "failed");
+                    Require(!first.AwaitingReplacement && File.Exists(first.RequestPath), "a vanished selection does not advance the preview");
+                    File.WriteAllText(a, "restored");
+                    using (var back = AcceptReplacement(first, worker, OfferReplacement(first, worker, "navigate",
+                        "{\"revision\":3,\"direction\":\"previous\"}", "ok")))
+                        Require(back.Original == a, "previous wraps and can retry after failure");
+                }
+            }
+        }
+    }
+
+    private static void CheckArchiveEntries(string fixture, string root, string worker)
+    {
+        string archive = Path.Combine(fixture, "gbk.zip");
+        using (var zip = new ZipArchive(File.Create(archive), ZipArchiveMode.Create, false, Encoding.GetEncoding(936)))
+        {
+            using (var content = new StreamWriter(zip.CreateEntry("资料/中文.txt").Open())) content.Write("selected text");
+            using (var content = new StreamWriter(zip.CreateEntry("../outside.txt").Open())) content.Write("outside");
+            using (var content = zip.CreateEntry("oversized.txt").Open())
+            {
+                var bytes = new byte[64 * 1024];
+                for (int i = 0; i <= PreviewRequest.ArchiveEntryLimit / bytes.Length; i++) content.Write(bytes, 0, bytes.Length);
+            }
+            using (var content = zip.CreateEntry("long.txt").Open())
+            {
+                var bytes = Enumerable.Repeat((byte)'a', 600 * 1024).ToArray();
+                content.Write(bytes, 0, bytes.Length);
+            }
+            using (var content = zip.CreateEntry("sample.png").Open())
+            {
+                // Probe only the header; image decoding belongs to the native viewer.
+                var header = new byte[24] { 137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,12,0,0,0,15 };
+                content.Write(header, 0, header.Length);
+                content.Write(new byte[65536], 0, 65536);
+            }
+        }
+        using (var request = PreviewRequest.Stage(archive, root, worker))
+        {
+            var payload = ReadRequest(root);
+            var overview = (Dictionary<string, object>)payload["overview"];
+            var rows = (ArrayList)overview["entries"];
+            Require((string)((Dictionary<string, object>)rows[0])["name"] == "资料/中文.txt", "ZIP entries without UTF-8 bit decode as GBK");
+            Require((string)ExtractEntry(request, 1, 1)["status"] == "invalid" &&
+                (string)ExtractEntry(request, 2, 2)["status"] == "invalid", "archive rejection of traversal and oversized entries");
+            var reply = ExtractEntry(request, 3, 0);
+            string dir = Path.GetDirectoryName(request.RequestPath);
+            Require((string)reply["status"] == "ok" && (string)reply["name"] == "中文.txt" &&
+                File.ReadAllText(Path.Combine(dir, (string)reply["asset"])) == "selected text", "ZIP extraction is bounded, ordinal and staged");
+            var text = ExtractEntry(request, 4, 3);
+            string textAsset = Path.Combine(dir, (string)text["asset"]);
+            Require((int)text["prefixBytes"] == 160 * 1024 && new FileInfo(textAsset).Length == 600 * 1024 &&
+                File.ReadAllBytes(textAsset + ".head").SequenceEqual(Enumerable.Repeat((byte)'a', 160 * 1024)),
+                "long archive text exposes only its exact preview prefix and preserves the full verified asset");
+            using (var pinned = new FileStream(textAsset, FileMode.Open, FileAccess.Read, FileShare.Read))
+                Require((string)ExtractEntry(request, 5, 4)["status"] == "busy" && File.Exists(textAsset + ".head"),
+                    "an asset still in use keeps its verified prefix when replacement is declined");
+            var image = ExtractEntry(request, 6, 4);
+            string imageAsset = Path.Combine(dir, (string)image["asset"]);
+            Require((int)image["prefixBytes"] == 24 && File.ReadAllBytes(imageAsset + ".head").SequenceEqual(File.ReadAllBytes(imageAsset).Take(24)) &&
+                !File.Exists(textAsset + ".head") && !File.Exists(textAsset), "raster dimensions use a bounded header; old prefix and asset are retired");
+            File.SetLastWriteTimeUtc(archive, File.GetLastWriteTimeUtc(archive).AddMinutes(1));
+            Require((string)ExtractEntry(request, 7, 0)["status"] == "failed", "reject archive extraction from a changed original");
+        }
+
+        string tar = Path.Combine(Environment.SystemDirectory, "tar.exe");
+        if (File.Exists(tar))
+        {
+            File.WriteAllText(Path.Combine(fixture, "member.txt"), "tar member");
+            foreach (string suffix in new[] { "tar", "tar.gz", "tgz", "tar.bz2", "tar.xz" })
+            {
+                string path = Path.Combine(fixture, "package." + suffix);
+                using (var process = Process.Start(new ProcessStartInfo(tar, "-acf \"" + path + "\" -C \"" + fixture + "\" member.txt") {
+                    UseShellExecute = false, CreateNoWindow = true
+                }))
+                {
+                    Require(process.WaitForExit(5000) && process.ExitCode == 0, "system tar creates " + suffix);
+                }
+                using (var request = PreviewRequest.Stage(path, root, worker))
+                {
+                    var data = ReadRequest(root);
+                    object format, entry, notice;
+                    data.TryGetValue("notice", out notice);
+                    Require(data.TryGetValue("archiveFormat", out format) && (string)format == suffix.Split('.').Last() &&
+                        data.TryGetValue("archiveEntry", out entry) && Object.Equals(entry, true),
+                        "read-only archive format " + suffix + "; notice=" + new JavaScriptSerializer().Serialize(notice) + "; fields=" + String.Join(",", data.Keys));
+                    var reply = ExtractEntry(request, 1, 0);
+                    Require((string)reply["status"] == "ok" &&
+                        File.ReadAllText(Path.Combine(Path.GetDirectoryName(request.RequestPath), (string)reply["asset"])) == "tar member",
+                        "stream-extract only selected member from " + suffix);
+                }
+            }
+        }
+        if (!File.Exists(Path.Combine(Environment.SystemDirectory, "archiveint.dll"))) return;
+        string[] formats = { "gz", "bz2", "xz" };
+        string[] encoded = { "H4sIAAi6C2sC/ysoSi3LTC1XKEosVyguKUpNzOXlAgDUvuLRFAAAAA==",
+            "QlpoOTFBWSZTWea3ReEAAAXRgAASQAAiIl2AIAAiJozRpPQgGgBwmB5aNlf6iw0XckU4UJDmt0Xh",
+            "/Td6WFoAAATm1rRGAgAhARYAAAB0L+WjAQATcHJldmlldyByYXcgc3RyZWFtDQoAZCxZJIa/e78AASwU+AptAx+2830BAAAAAARZWg==" };
+        for (int i = 0; i < formats.Length; i++)
+        {
+            string path = Path.Combine(fixture, "raw.txt." + formats[i]);
+            File.WriteAllBytes(path, Convert.FromBase64String(encoded[i]));
+            using (var request = PreviewRequest.Stage(path, root, worker))
+            {
+                Require((string)ReadRequest(root)["archiveFormat"] == formats[i], "standalone compressed stream");
+                var reply = ExtractEntry(request, 1, 0);
+                Require((string)reply["status"] == "ok" &&
+                    File.ReadAllText(Path.Combine(Path.GetDirectoryName(request.RequestPath), (string)reply["asset"])) == "preview raw stream\r\n",
+                    "bounded standalone decompression: " + formats[i]);
+            }
+        }
+    }
+
+    private static void CheckCurrentPdfPage(string fixture, string root, string worker)
+    {
+        string path = Path.Combine(fixture, "pages.pdf");
+        string prefix = String.Join("\n", Enumerable.Range(0, 200).Select(i => "(This first page is deliberately longer than 16000 code units. " +
+            "Here is more text to ensure it is long enough. " + i + ") Tj T*"));
+        const string page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 720 2250] /Resources << /Font << /F1 9 0 R >> >> /Contents ";
+        WritePdfObjects(path, new[] { "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] >>",
+            page + "6 0 R >>", page + "7 0 R >>", page + "8 0 R >>", PdfStream("BT /F1 8 Tf 10 TL 16 2100 Td\n" + prefix + "\nET"),
+            PdfStream(""), PdfStream("BT /F1 12 Tf 16 50 Td (The requested third page.) Tj ET"),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>" });
+        using (var request = PreviewRequest.Stage(path, root, worker))
+        {
+            Require((bool)ReadRequest(root)["pdfTextPage"], "page-text capability advertised independently of legacy text");
+            string dir = Path.GetDirectoryName(request.RequestPath);
+            File.WriteAllText(Path.Combine(dir, "ready"), "");
+            File.WriteAllText(Path.Combine(dir, "pdf-text.json"), "{\"revision\":1,\"page\":3}");
+            request.CheckPdfPage();
+            var reply = WaitPdfText(dir, 1);
+            Require((int)reply["page"] == 3 && (string)reply["status"] == "ok" &&
+                ((string)reply["text"]).Trim() == "The requested third page.", "select a later page after a long and a blank page");
+            File.WriteAllText(Path.Combine(dir, "pdf-text.json"), "{\"revision\":2,\"page\":2}");
+            request.CheckPdfPage();
+            reply = WaitPdfText(dir, 2);
+            Require((int)reply["page"] == 2 && (string)reply["status"] == "empty", "blank PDF page remains empty");
+        }
+    }
+}
