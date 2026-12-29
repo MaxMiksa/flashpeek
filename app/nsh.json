@@ -1,0 +1,35 @@
+{
+  "name": "Preview",
+  "id": "dev.preview.windows.v2",
+  "dataDir": "${homeDir}/dev.preview.windows",
+  "version": "0.2.0",
+  "entry": "App.tsx",
+  "icon": "../assets/icons/preview-256.png",
+  "appearance": "dark",
+  "singleInstance": true,
+  "fileTypes": [{"name":"Preview request","extensions":["previewreq"]}],
+  "window": {
+    "title": "Preview",
+    "titleBar": {"style":"hidden","height":44},
+    "frame": "none",
+    "defaultVisible": false,
+    "defaultSize": {"width":280,"height":200},
+    "minSize": {"width":280,"height":200},
+    "minimizable": false,
+    "maximizable": false,
+    "taskbar": false,
+    "level": "normal"
+  },
+  "capabilities": {
+    "application": true,
+    "audio": true,
+    "clipboard": true,
+    "process": { "env": ["PREVIEW_LAUNCH", "PREVIEW_LAUNCH_MONITOR", "PREVIEW_WARM_STANDBY_MS"] },
+    "openUrl": {"schemes":["http","https"]},
+    "windows": {"kinds":["normal"],"levels":["normal","floating"],"max":1},
+    "fs": {
+      "read":["${dataDir}/requests","${dataDir}/top-bar.preference","${homeDir}/Preview"],
+      "write":["${dataDir}/requests","${homeDir}/Preview"]
+    }
+  }
+}

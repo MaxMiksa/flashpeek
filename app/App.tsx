@@ -1,0 +1,1203 @@
+import { Clipboard, Text, View, batch, computed, effect, keymap, mount, reduceMotion, signal } from "nsh";
+import type { MouseEvent, ViewRef } from "nsh";
+import { AlertDialog, Editor, TextView } from "nsh/base";
+import type { EditorRef } from "nsh/base";
+import { Application, currentWindow, displays } from "nsh/desktop";
+import { lstat, readFile, rename, stat, unlink, writeFile } from "fs/promises";
+import { dirname, join } from "path";
+import process from "process";
+import { pathToFileURL } from "url";
+import { runnerBudget, skipHighlighting } from "./load-budget";
+import { isOfficeMarkdown, parseTextReply, type TextAction } from "./preview-content";
+import { previewPayload, type Item } from "./preview-payload";
+import { activateSessionParts } from "./session-parts";
+import { gridPanel, workbookIndex } from "./worksheet-preview";
+import { fontFooterHeight, minWindow, previewWindowSize, sidebarSize, windowCap } from "./preview-layout";
+import { interpolatePreviewFrame, nextZoom, physicalZoomKey, previewFrame as centeredFrame, unscaledVisual } from "./preview-zoom";
+import { noticeReason, readOnlyLabel } from "./preview-notice";
+import { boundedJson, notifyRequestChange, optionalStat, publishReady, requestCancelled, requestChanges, requestOperation, saveReply, waitForRequest, writePinned } from "./request-files";
+import { ChromeTextButton, PreviewChrome, PreviewNotice, PreviewStatus } from "./ui/PreviewChrome";
+import { SearchBar } from "./ui/SearchBar";
+import type { SearchNavigation } from "./ui/SearchBar";
+import { ImagePreview, MarkdownPreview, MediaPreview, OverviewPreview, PdfPreview, PreviewGrid, prepareVisuals } from "./preview-features";
+import { readPreferences, writePreferences, type OverviewSort, type PreviewPreferences } from "./preview-preferences";
+import { createWarmStandby, standbyMilliseconds, warmMarker } from "./warm-standby";
+import { chrome, markdownStyles, motion, palette, shortcuts, space, type } from "./ui/preview-theme";
+import { canReloadDraft, configExtension, hasUnsavedDraft, isNewVersion, launchMonitor,
+  delimitedRevision, navigationKeys, type parseDelimited, replacementReply, type Direction, type Navigable } from "./preview-interaction";
+import { canParseMarkdownForSearch, markdownOptions } from "./markdown-preview-plan";
+import manifest from "./nsh.json";
+
+type DismissAction = "closed" | "open" | "locate";
+type SaveStatus = "editable" | "dirty" | "saving" | "saved" | "conflict" | "limit" | "invalid" | "error";
+type Draft = {
+  item: Item; value: string; saved: string; revision: number; status: SaveStatus;
+  timer?: ReturnType<typeof setTimeout>; pending?: Promise<boolean>;
+};
+type Replacement = {from:Item; direction:Direction} | {from:Item; edit:Draft; value:string};
+const saveDelay = 450;
+const textLimit = 160 * 1024;
+const dismissArg = "--dismiss-preview=";
+const validRequest = /^(?:(?:windows|cli)\/(?:v2\/(?:sessions\/)?)?)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/request\.previewreq$/;
+const requestRoot = process.dataDir ? join(process.dataDir, "requests") : "";
+const requestPrefix = requestRoot && requestRoot.replace(/\\/g, "/").toLowerCase() + "/";
+const topBarPreference = process.dataDir ? join(process.dataDir, "top-bar.preference") : "";
+// The packaged Windows launcher binds this NSH filesystem anchor to LocalAppData.
+const settingsDir = "${homeDir}/Preview";
+const preferencesPath = settingsDir + "/preferences.json";
+
+function requestPath(input: string) {
+  if (typeof input !== "string" || !requestPrefix) return null;
+  const candidate = input.replace(/\\/g, "/");
+  if (candidate.slice(0, requestPrefix.length).toLowerCase() !== requestPrefix) return null;
+  const relative = candidate.slice(requestPrefix.length);
+  if (!validRequest.test(relative)) return null;
+  return join(requestRoot, ...relative.split("/"));
+}
+
+function mark(request: string, kind: "presented" | "ready" | "failed" | DismissAction | "recycle" | "blocked",
+    pid = "") {
+  const dir = dirname(request);
+  if (kind === "ready") return publishReady(request).catch(() => {});
+  if (kind !== "recycle") return writeFile(join(dir, kind), "").catch(() => {});
+  const tmp = join(dir, kind + ".tmp");
+  return writeFile(tmp, pid)
+    .then(() => rename(tmp, join(dir, kind))).catch(() => {});
+}
+
+async function readRunnerPid() {
+  const launch = process.env.PREVIEW_LAUNCH ?? "";
+  if (!requestRoot || !/^[1-9][0-9]{0,9}$/.test(launch)) return "";
+  const file = join(requestRoot, "runner-" + launch);
+  try {
+    const info = await lstat(file);
+    const pid = info.isFile() && info.size <= 10 ? await readFile(file, "utf8") : "";
+    if (!/^[1-9][0-9]{0,9}$/.test(pid)) return "";
+    await unlink(file).catch(() => {});
+    return pid;
+  } catch { return ""; }
+}
+
+function sizeLabel(size: number) {
+  if (size >= 1048576) return `${(size / 1048576).toFixed(1)} MiB`;
+  if (size >= 1024) return `${(size / 1024).toFixed(1)} KiB`;
+  return `${size} B`;
+}
+
+function extension(f: Item) {
+  return typeof f.ext === "string" && f.ext ? f.ext.toLowerCase() : /\.([^.]+)$/.exec(f.name.toLowerCase())?.[1] ?? "";
+}
+
+function delimiter(f: Item) {
+  const ext = /\.(csv|tsv)$/i.exec(f.name)?.[1].toLowerCase() ?? extension(f);
+  return ext === "csv" ? "," : ext === "tsv" ? "\t" : undefined;
+}
+
+function previewFrame(...[base,current,work,minimum,factor]:Parameters<typeof centeredFrame>) {
+  const cap = windowCap(work.size);
+  const size = {width:Math.min(cap.width,base.width * factor),height:Math.min(cap.height,base.height * factor)};
+  return centeredFrame(size,current,work,{
+    width:Math.min(minimum.width,cap.width),height:Math.min(minimum.height,cap.height),
+  },1);
+}
+
+function openingContent(f:Item, headerPinned:boolean, table?:ReturnType<typeof parseDelimited>):Parameters<typeof previewWindowSize>[0] {
+  const header = headerPinned ? chrome.height : 0;
+  if (f.notice) return {notice:true};
+  if (f.overview) return {panel:{width:630,height:Math.min(520,136 + f.overview.entries.length * 32)}};
+  if (f.media) return f.media.kind === "audio" ? {panel:{width:460,height:300}} :
+    {width:f.media.width,height:f.media.height,footer:96 + header};
+  if (f.image || f.svgPreview) return {width:f.width ?? f.svgPreview!.width,height:f.height ?? f.svgPreview!.height,
+    footer:header + (f.font ? fontFooterHeight : f.page !== undefined ? 44 : 0)};
+  const slide = f.officeSlides?.find(page => page.frame)?.frame;
+  if (slide) return {width:slide.width,height:slide.height,footer:chrome.height + space.xs};
+  if (table) return {panel:gridPanel(table.headers.length,table.rows.length,new Map(),false)};
+  if (isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name)) {
+    const grid = workbookIndex(f)[0]?.grid;
+    if (grid) return {panel:gridPanel(grid.headers.length,grid.rowCount,
+      new Map(f.officeSheets?.[0]?.columns.map(c => [c.index,c.widthChars])),true)};
+  }
+  return {body:f.body ?? "",markdown:isMarkdown(f),lineNumbers:editorHasLineNumbers(extension(f))};
+}
+
+function isMarkdown(f: Item) {
+  return f.body !== undefined && !f.notice && (isOfficeMarkdown(f) ||
+    ["md", "markdown"].includes(extension(f)) || /\.(?:md|markdown)$/i.test(f.name));
+}
+
+function editorHasLineNumbers(ext: string) {
+  return Boolean(ext && !["txt", "md", "markdown", "log"].includes(ext));
+}
+
+async function readLegacyPin() {
+  if (!topBarPreference) return false;
+  try {
+    const stored = await stat(topBarPreference);
+    return stored.isFile() && stored.size === 1 && (await readFile(topBarPreference, "utf8")) === "0";
+  } catch {
+    return false;
+  }
+}
+
+async function pendingUpdate() {
+  try {
+    const value = await boundedJson(settingsDir + "/update-state.json", 8192) as {version?: unknown} | null;
+    return isNewVersion(value?.version, manifest.version) ? value.version : "";
+  } catch { return ""; }
+}
+
+function saveLabel(status: SaveStatus, zh: boolean, manual: boolean) {
+  switch (status) {
+    case "editable": return manual
+      ? (zh ? "可编辑 · Ctrl+S 保存" : "Editable · Ctrl+S to save")
+      : (zh ? "可编辑 · 自动保存" : "Editable · Autosave");
+    case "dirty": return zh ? "未保存 · Ctrl+S 保存" : "Unsaved · Ctrl+S to save";
+    case "saving": return zh ? "正在保存…" : "Saving…";
+    case "saved": return zh ? "已保存" : "Saved";
+    case "conflict": return zh ? "原文件已变更，未覆盖" : "File changed on disk; not overwritten";
+    case "limit": return zh ? "超出编辑限制，未保存" : "Edit limit exceeded; not saved";
+    case "invalid": return zh ? "配置语法无效，未保存" : "Invalid config syntax; not saved";
+    case "error": return zh ? "保存失败 · Ctrl+S 重试" : "Save failed · Ctrl+S to retry";
+  }
+}
+
+function App() {
+  const win = currentWindow();
+  const item = signal<Item | null>(null);
+  const saveStatus = signal<SaveStatus>("editable");
+  const pinned = signal(false);
+  const zoom = signal(100), visualZoom = signal(unscaledVisual);
+  const scale = () => zoom() / 100;
+  const scaled = (points:number) => points * scale();
+  const chunk = signal<Item["textPaging"]>(undefined), chunkBusy = signal(false), chunkChanged = signal(false);
+  let chunkRevision = 0;
+  const update = signal("");
+  const feedback = signal("");
+  const viewBody = signal("");
+  const sourceMode = signal(false);
+  const sourceEditorMounted = signal(false);
+  const plainMarkdown = signal(false);
+  const autoHide = signal(true);
+  const overviewSort = signal<OverviewSort | null>(null);
+  const readOnlyDismissed = signal(false);
+  const hoverTop = signal(false);
+  const actionFocused = signal(false);
+  const showSaved = signal(false);
+  const searchOpen = signal(false), searchQuery = signal("");
+  const searchInputFocused = signal(false), imageZoomed = signal(false);
+  const searchCount = signal({count:0, current:0});
+  let searchEditor: EditorRef | undefined;
+  let listSearch: ((step: 1 | -1) => void) | undefined;
+  let mediaSpace: (() => void) | undefined;
+  let returnFocus: EditorRef | undefined;
+  let searchFocus: (() => void) | undefined;
+  const chromeVisible = computed(() => !autoHide() || hoverTop() || actionFocused() || searchOpen());
+  const monitorHint = process.env.PREVIEW_LAUNCH_MONITOR;
+  let firstWindow = true;
+  const legacyPin = readLegacyPin();
+  let preferenceWrite = Promise.resolve();
+  let preferenceRevision = 0;
+  let preferencesInitialized = false;
+  let leaveTimer: ReturnType<typeof setTimeout> | undefined;
+  let savedTimer: ReturnType<typeof setTimeout> | undefined;
+  let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
+  let updateTimer: ReturnType<typeof setTimeout> | undefined;
+  let resizeFrame: number | undefined;
+  let updateCheckedAt = -Infinity;
+  let viewportHeight = 0;
+  let rootView:ViewRef | undefined;
+  let needsKeyTarget = false;
+  let openingSize = minWindow;
+  let rootBase = minWindow, sidebar = 0, railBase:typeof minWindow | undefined;
+  const railWidth = signal(0), nestedArrowKeys = signal(false);
+  let windowBase = minWindow;
+  let tableRevision: ReturnType<typeof delimitedRevision> | undefined;
+  let serial = 0, lastRequest = "", timer: ReturnType<typeof setTimeout>;
+  let queued: {request: string; ticket: number; wake:Promise<void>} | undefined;
+  let reading = false;
+  let replacing = false, replacementRevision = 0;
+  let recycle = "";
+  const runnerPid = readRunnerPid();
+  const standbyMs = standbyMilliseconds(process.env.PREVIEW_WARM_STANDBY_MS);
+  const standby = createWarmStandby(standbyMs, runnerPid.then(pid =>
+    manifest.singleInstance && standbyMs > 0 ? warmMarker(requestRoot,pid) : undefined), () => Application.quit());
+  const recycleMarks = new Map<string, Promise<void>>();
+  function markRecycle(request: string) {
+    const sent = recycleMarks.get(request) ?? runnerPid.then(pid => mark(request, "recycle", pid));
+    recycleMarks.set(request, sent);
+    return sent;
+  }
+  let draft: Draft | undefined;
+  let sourceEditor: EditorRef | undefined;
+  const editorFocused = signal(false);
+  const editing = () => Boolean(item()?.editable && (sourceMode() || editorFocused()));
+  let paintedRequest = "";
+  const dismissing = signal(false);
+  let pinWrite = Promise.resolve();
+  function syncPin(request:string, enabled:boolean) {
+    pinWrite = pinWrite.then(async () => writePinned(request, enabled ? await runnerPid : null,
+      () => pinned() && item()?.request === request && paintedRequest === request)).catch(() => {
+      const f = item();
+      if (f?.request === request && pinned() === enabled) showFeedback(f.zh ?
+        "无法同步并排预览状态" : "Couldn’t sync comparison window state");
+    });
+    return pinWrite;
+  }
+  function togglePin() {
+    const enabled = !pinned();
+    win.set({level:enabled ? "floating" : "normal"});
+    pinned.set(enabled);
+    const f = item();
+    if (f && (!enabled || paintedRequest === f.request)) void syncPin(f.request, enabled);
+  }
+  function setZoom(direction:-1 | 0 | 1) {
+    if (!item() || dismissing()) return;
+    const percent = nextZoom(zoom(), direction), factor = percent / 100;
+    const state = win.state();
+    const work = state?.display?.visibleBounds;
+    if (percent !== zoom() && state && work) {
+      cancelAnimationFrame(resizeFrame);
+      const target = sidebarSize({width:windowBase.width * factor,height:windowBase.height * factor},sidebar * factor,work.size);
+      const frame = previewFrame(target,state.bounds,work,minWindow,1);
+      railBase = undefined;
+      railWidth.set(sidebar);
+      win.set({minSize:{width:Math.min(work.size.width, minWindow.width),height:Math.min(work.size.height,minWindow.height)}});
+      win.setBounds(frame);
+      updateVisualZoom({...frame.size,width:Math.max(1,frame.size.width - sidebar * factor)},factor);
+    } else if (!work) updateVisualZoom(windowBase,factor);
+    zoom.set(percent);
+    showFeedback(`${percent}%`);
+  }
+  function updateVisualZoom(size:typeof minWindow, factor:number) {
+    visualZoom.set({factor,delta:{width:size.width - windowBase.width,height:size.height - windowBase.height}});
+  }
+  function setSidebar(width:number, force = false) {
+    if (!force && sidebar === width) return;
+    const wasClosed = !sidebar;
+    sidebar = width;
+    const state = win.state(), work = state?.display?.visibleBounds;
+    if (!state || !work) { railWidth.set(width); return; }
+    const factor = scale();
+    if (force) railBase = undefined;
+    else if (wasClosed && resizeFrame === undefined) railBase = state.bounds.size;
+    const base = railBase ?? {width:windowBase.width * factor,height:windowBase.height * factor};
+    const size = sidebarSize(base,width * factor,work.size);
+    const from = railWidth();
+    resizeTo(previewFrame(size,state.bounds,work,minWindow,1),state.bounds,
+      t => railWidth.set(from + (width - from) * t));
+  }
+  function resizeTo(target:ReturnType<typeof previewFrame>, from?:ReturnType<typeof previewFrame>, animate?:(progress:number) => void) {
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = undefined;
+    if (!from || reduceMotion() ||
+        !animate && from.origin.x === target.origin.x && from.origin.y === target.origin.y &&
+        from.size.width === target.size.width && from.size.height === target.size.height) {
+      animate?.(1);
+      win.setBounds(target);
+      return;
+    }
+    // NSH 0.7.2's Windows setBounds does not animate. Ease one full frame at a
+    // time so position and size change in the same native operation.
+    let start:number | undefined;
+    function step(timestamp:number) {
+      start ??= timestamp;
+      const progress = (timestamp - start) / motion.resize;
+      animate?.(1 - (1 - Math.min(1,progress)) ** 3);
+      win.setBounds(progress >= 1 ? target : interpolatePreviewFrame(from!,target,progress));
+      resizeFrame = progress < 1 ? requestAnimationFrame(step) : undefined;
+    }
+    resizeFrame = requestAnimationFrame(step);
+  }
+  async function changeChunk(action:TextAction) {
+    const f = item(), page = chunk();
+    if (!f || !page || chunkBusy() || chunkChanged() || paintedRequest !== f.request ||
+        action === "next" && !page.hasNext || action === "prev" && !page.hasPrevious) return;
+    chunkBusy.set(true);
+    const revision = ++chunkRevision, current = () => item() === f && !dismissing();
+    const offset = action === "next" ? page.chunkEnd : action === "prev" ? page.chunkStart : undefined;
+    try {
+      const response = await requestOperation(f.request, "text-chunk", {revision,action,offset},
+        value => parseTextReply(value, revision, page.totalBytes, action), current);
+      if (!current()) return;
+      if (response.status === "ok") {
+        batch(() => { viewBody.set(response.body); chunk.set(response.paging); searchCount.set({count:0,current:0}); });
+        requestAnimationFrame(() => {
+          if (item() !== f || chunk() !== response.paging) return;
+          if (action === "tail") sourceEditor?.run("moveDocumentEnd");
+          else sourceEditor?.run("moveDocumentStart");
+        });
+      } else if (response.status === "changed") {
+        chunkChanged.set(true);
+        showFeedback(f.zh ? "文件已变更，请重新打开预览。" : "File changed. Reopen the preview.");
+      } else if (response.status === "end") {
+        showFeedback(f.zh ? "没有更多内容" : "No more content");
+      } else throw Error("Text chunk unavailable");
+    } catch { if (current()) showFeedback(f.zh ? "无法读取此段，可重试。" : "Couldn’t read this section. Try again."); }
+    finally { if (item() === f) chunkBusy.set(false); }
+  }
+  function showFeedback(label: string) {
+    clearTimeout(feedbackTimer);
+    feedback.set(label);
+    feedbackTimer = setTimeout(() => feedback.set(""), 2100);
+  }
+  function resetSearch() {
+    searchOpen.set(false);
+    searchInputFocused.set(false);
+    searchQuery.set("");
+    searchCount.set({count:0,current:0});
+    returnFocus = undefined;
+  }
+  function closeSearch() {
+    const focus = returnFocus, active = item();
+    batch(resetSearch);
+    if (focus) requestAnimationFrame(() => { if (item() === active) focus.focus(); });
+  }
+  function openSearch() {
+    if (searchOpen()) searchFocus?.();
+    else {
+      returnFocus = editorFocused() ? sourceEditor : undefined;
+      searchOpen.set(true);
+    }
+  }
+  function searchMove(step: 1 | -1) {
+    if (item()?.overview && listSearch) listSearch(step);
+    else searchEditor?.run(step === 1 ? "findNext" : "findPrevious");
+  }
+  const search: SearchNavigation = {
+    query:searchQuery,
+    report:(count, current) => searchCount.set({count,current}),
+    register:move => { listSearch = move; },
+  };
+  function toggleAutoHide() {
+    if (!item() || dismissing()) return;
+    const enabled = !autoHide();
+    batch(() => {
+      autoHide.set(enabled);
+      if (!enabled) clearHover();
+    });
+    persist({pinHeader:!enabled});
+  }
+  function changeOverviewSort(sort:OverviewSort) {
+    if (!item()?.overview || dismissing()) return;
+    overviewSort.set(sort);
+    persist({overviewSort:sort});
+  }
+  function persist(patch:Partial<PreviewPreferences>) {
+    preferenceRevision++;
+    preferenceWrite = preferenceWrite.then(() => writePreferences(preferencesPath, patch)).catch(() => {
+      const f = item();
+      if (f) showFeedback(f.zh ? "无法保存预览设置" : "Couldn’t save preview settings");
+    });
+  }
+  async function loadPreferences() {
+    const revision = preferenceRevision;
+    await preferenceWrite;
+    const fallback = await legacyPin;
+    return {revision, fallback, value:await readPreferences(preferencesPath, fallback).catch(() => undefined)};
+  }
+  function clearHover() {
+    clearTimeout(leaveTimer);
+    leaveTimer = undefined;
+    hoverTop.set(false);
+  }
+  function leaveTop() {
+    if (!hoverTop() || leaveTimer !== undefined) return;
+    leaveTimer = setTimeout(clearHover, motion.grace);
+  }
+  function trackPointer(e: MouseEvent) {
+    if (!(viewportHeight > 0) || e.pressedButton != null) return;
+    if (e.position.y < 0 || e.position.y >= viewportHeight / 4) {
+      leaveTop();
+      return;
+    }
+    clearTimeout(leaveTimer);
+    leaveTimer = undefined;
+    hoverTop.set(true);
+  }
+  function resetChrome() {
+    clearHover();
+    clearTimeout(savedTimer);
+    showSaved.set(false);
+    actionFocused.set(false);
+    clearTimeout(feedbackTimer);
+    feedback.set("");
+    resetSearch();
+    searchEditor = undefined;
+    searchFocus = undefined;
+    listSearch = undefined;
+    mediaSpace = undefined;
+    imageZoomed.set(false);
+    readOnlyDismissed.set(false);
+  }
+  function arm(delay = 500) {
+    clearTimeout(timer);
+    timer = setTimeout(() => Application.quit(), delay);
+  }
+  function releaseContent() {
+    activateSessionParts();
+    clearTimeout(timer);
+    clearTimeout(updateTimer);
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = undefined;
+    if (draft) clearTimeout(draft.timer);
+    draft = undefined;
+    sourceEditor = undefined;
+    tableRevision = undefined;
+    paintedRequest = "";
+    needsKeyTarget = false;
+    batch(() => {
+      resetChrome();
+      item.set(null);
+      editorFocused.set(false);
+      viewBody.set("");
+      sourceMode.set(false);
+      sourceEditorMounted.set(false);
+      plainMarkdown.set(false);
+      chunk.set(undefined);
+      chunkBusy.set(false);
+      chunkChanged.set(false);
+      saveStatus.set("editable");
+      dismissing.set(false);
+      zoom.set(100);
+      visualZoom.set(unscaledVisual);
+      pinned.set(false);
+    });
+  }
+  async function hide(action: DismissAction = "closed") {
+    const closing = ++serial;
+    notifyRequestChange();
+    clearTimeout(timer);
+    const pending = queued, request = item()?.request, supersedes = item()?.supersedes;
+    queued = undefined;
+    win.hide();
+    win.set({level:"normal"});
+    releaseContent();
+    if (pending) void mark(pending.request, "closed");
+    await Promise.all([request && syncPin(request, false).then(() => mark(request, action)),
+      supersedes && syncPin(supersedes, false).then(() => mark(supersedes, "closed"))]);
+    if (!recycle && closing === serial) await standby.enter(() => closing === serial && !item() && !recycle,
+      runnerBudget.underPressure());
+  }
+  function setStatus(edit: Draft, status: SaveStatus) {
+    edit.status = status;
+    if (draft !== edit) return;
+    clearTimeout(savedTimer);
+    batch(() => {
+      showSaved.set(status === "saved");
+      saveStatus.set(status);
+    });
+    if (status === "saved") savedTimer = setTimeout(() => showSaved.set(false), 1600);
+  }
+  function setSourceMode(source: boolean) {
+    const f = item();
+    const edit = draft;
+    if (dismissing() || !f || !(f.visualSource?.kind === "svg" || delimiter(f) && f.body !== undefined ||
+        isMarkdown(f) && f.editable) || sourceMode() === source) return;
+    const sep = delimiter(f);
+    if (!source && sep && !tableRevision?.(edit?.value ?? f.body ?? "")) {
+      showFeedback(f.zh ? "表格格式无效，已保留源码视图" : "Invalid table format; staying in source view");
+      return;
+    }
+    if (searchOpen()) resetSearch();
+    if (!source) {
+      sourceEditor?.blur();
+      batch(() => {
+        if (edit) viewBody.set(edit.value);
+        sourceMode.set(false);
+        if (!edit || !edit.pending && edit.value === edit.saved) sourceEditorMounted.set(false);
+      });
+    } else {
+      batch(() => {
+        sourceEditorMounted.set(true);
+        sourceMode.set(true);
+      });
+      requestAnimationFrame(() => {
+        if (item() === f && sourceMode()) sourceEditor?.focus();
+      });
+    }
+  }
+  function toggleSourceMode() {
+    setSourceMode(!sourceMode());
+  }
+  function openFile() {
+    const active = item();
+    if (!active || !active.openable && active.locatable === false) return;
+    void dismiss(active.openable || active.locatable === undefined ? "open" : "locate").catch(() => {});
+  }
+  function locateFile() {
+    if (item()?.locatable) void dismiss("locate").catch(() => {});
+  }
+  async function copyDraft() {
+    const edit = draft;
+    if (!edit || edit.status !== "conflict") return;
+    const zh = edit.item.zh;
+    const result = await Clipboard.writeText(edit.value).catch(() => "failed");
+    if (draft === edit) showFeedback(result === "failed" ? (zh ? "无法复制草稿" : "Couldn’t copy the draft")
+      : (zh ? "草稿已复制" : "Draft copied"));
+  }
+  async function reloadFile() {
+    const edit = draft;
+    if (!edit || edit.status !== "conflict" || dismissing()) return;
+    if (edit.item.reloadable) {
+      await replace({from:edit.item, edit, value:edit.value});
+      return;
+    }
+    const zh = edit.item.zh;
+    // Older or non-participating hosts can still offer a safe way out.
+    dismissing.set(true);
+    try {
+      const result = await AlertDialog.show({
+        title:zh ? "重新打开以查看磁盘版本" : "Reopen to see the disk version",
+        description:zh ? "当前入口不能在原窗口重新读取文件。可先复制草稿，或关闭并丢弃草稿，再从原入口重新打开。"
+          : "This session can’t reload in place. Copy your draft first, or close and discard it, then reopen from the original entry point.",
+        closeOnEscape:true,
+        actions:[
+          {id:"keep",label:zh ? "保留草稿" : "Keep draft",role:"cancel"},
+          {id:"copy",label:zh ? "复制草稿" : "Copy draft"},
+        {id:"close",label:edit.item.locatable ? (zh ? "丢弃并定位文件" : "Discard and locate file") :
+          (zh ? "关闭并丢弃" : "Close and discard"),role:"destructive"},
+        ],
+      });
+      if (draft !== edit) return;
+      if (result.action === "copy") await copyDraft();
+      else if (result.action === "close") await hide(edit.item.locatable ? "locate" : "closed");
+    } finally { if (draft === edit) dismissing.set(false); }
+  }
+  function navigate(direction: Direction) {
+    const from = item();
+    if (!from?.navigable?.[direction] || dismissing() || editing() || searchInputFocused()) return;
+    if (hasUnsavedDraft(draft)) {
+      showFeedback(from.zh ? "请先保存修改，再切换文件" : "Save your changes before switching files");
+      return;
+    }
+    void replace({from, direction});
+  }
+  async function replace(change: Replacement) {
+    const {from} = change;
+    if (replacing || reading || queued || item() !== from || paintedRequest !== from.request) return;
+    const reload = "edit" in change;
+    const allowed = () => !dismissing() && (reload
+      ? draft === change.edit && canReloadDraft(draft, change.value)
+      : !hasUnsavedDraft(draft));
+    if (!allowed()) return;
+    replacing = true;
+    const ticket = serial;
+    const current = () => ticket === serial && item() === from && !recycle;
+    const revision = ++replacementRevision;
+    let result: "unavailable" | "failed" | undefined;
+    try {
+      const reply = await requestOperation(from.request, reload ? "reload" : "navigate",
+        reload ? {revision} : {revision, direction:change.direction},
+        value => replacementReply(value, revision), current);
+      if (typeof reply === "string") result = reply;
+      else if (current()) {
+        const request = requestPath(join(dirname(dirname(from.request)), reply.request, "request.previewreq"));
+        if (!request || request === from.request) throw Error("Invalid replacement");
+        await load(request, ticket, {from, allowed, reload});
+      }
+    } catch { result = "failed"; }
+    finally { replacing = false; }
+    if (!current()) return;
+    const zh = from.zh;
+    showFeedback(!allowed() && !reload ? (zh ? "已保留未保存的修改" : "Unsaved changes kept") :
+      reload ? (zh ? "无法重新加载磁盘版本，草稿已保留" : "Couldn’t reload the disk version. Draft kept.") :
+      result === "unavailable" ? (zh ? "该方向没有可预览的文件" : "No file to preview in that direction.") :
+      (zh ? "无法切换文件" : "Couldn’t switch files"));
+  }
+  async function offerUpdate() {
+    const active = item();
+    if (!active || !update() || dismissing()) return;
+    const zh = active.zh;
+    dismissing.set(true);
+    try {
+      await AlertDialog.show({
+        title:zh ? "新版本 v" + update() : "Version " + update() + " is available",
+        description:zh ? "请从 Preview 托盘菜单安装更新，或在安装目录运行 PreviewUpdater.exe --update。"
+          : "Use the Preview tray menu to install the update, or run PreviewUpdater.exe --update from the installation folder.",
+        closeOnEscape:true,
+        actions:[{id:"ok", label:zh ? "知道了" : "OK", role:"cancel"}],
+      });
+    } finally { dismissing.set(false); }
+  }
+  function schedule(edit: Draft) {
+    clearTimeout(edit.timer);
+    if (edit.item.saveMode !== "manual" && edit.status !== "conflict" && edit.value !== edit.saved)
+      edit.timer = setTimeout(() => void save(edit), saveDelay);
+  }
+  function changed(f: Item, value: string) {
+    const edit = draft;
+    if (!edit || edit.item !== f || edit.value === value) return;
+    edit.value = value;
+    if (!edit.pending && edit.status !== "conflict")
+      setStatus(edit, value === edit.saved ? "saved" : edit.item.saveMode === "manual" ? "dirty" : "saving");
+    if (!edit.pending && !dismissing()) schedule(edit);
+  }
+  async function send(edit: Draft, body: string): Promise<SaveStatus> {
+    const revision = ++edit.revision;
+    const dir = dirname(edit.item.request), result = join(dir, "save-result.json");
+    const tmp = join(dir, "save.tmp");
+    const changes = requestChanges(), current = () => draft === edit && edit.revision === revision;
+    try {
+      if (!current()) return "error";
+      await writeFile(tmp, JSON.stringify({revision, body}));
+      if (!current()) { await unlink(tmp).catch(() => {}); return "error"; }
+      await rename(tmp, join(dir, "save.json"));
+      const deadline = Date.now() + 5000;
+      while (current() && Date.now() < deadline) {
+        try {
+          if (await optionalStat(result)) {
+            const response = saveReply(await boundedJson(result, 256, current),revision);
+            if (!current()) return "error";
+            if (response !== null) return response;
+          }
+        } catch { /* Host has not yet published the reply. */ }
+        await changes.wait(deadline);
+      }
+      return "error";
+    } finally { changes.close(); }
+  }
+  function save(edit: Draft): Promise<boolean> {
+    clearTimeout(edit.timer);
+    if (edit.pending) return edit.pending;
+    if (edit.value === edit.saved) return Promise.resolve(true);
+    if (edit.status === "conflict") return Promise.resolve(false);
+    const body = edit.value;
+    if (body.length > textLimit) {
+      setStatus(edit, "limit");
+      return Promise.resolve(false);
+    }
+    const ext = configExtension(edit.item.name, edit.item.ext);
+    setStatus(edit, "saving");
+    const submit = async (): Promise<SaveStatus> => {
+      if (ext === "json") {
+        try { JSON.parse(body); } catch { return "invalid"; }
+      } else if (ext) {
+        const { validConfig } = await import("./config-syntax.mjs");
+        if (!validConfig(ext, body)) return "invalid";
+      }
+      return draft === edit ? send(edit, body) : "error";
+    };
+    const task = submit().catch((): SaveStatus => "error").then(status => {
+      edit.pending = undefined;
+      if (status === "saved") edit.saved = body;
+      if (draft === edit && !sourceMode() && edit.value === edit.saved) sourceEditorMounted.set(false);
+      const newer = edit.value !== body;
+      setStatus(edit, status === "conflict" || !newer ? status : edit.value === edit.saved
+        ? "saved" : edit.item.saveMode === "manual" ? "dirty" : "saving");
+      if (!dismissing() && draft === edit && newer) schedule(edit);
+      return status === "saved";
+    });
+    edit.pending = task;
+    return task;
+  }
+  async function dismiss(action: DismissAction = "closed") {
+    if (dismissing()) return;
+    const active = item();
+    dismissing.set(true);
+    try {
+      const edit = draft;
+      if (edit) {
+        const manual = edit.item.saveMode === "manual";
+        if (edit.pending) await edit.pending;
+        while (edit.value !== edit.saved) {
+          if (!manual && (await save(edit) || edit.value === edit.saved)) continue;
+          const zh = edit.item.zh;
+          const result = await AlertDialog.show({
+            title: zh ? "关闭并丢弃未保存的修改？" : "Discard unsaved changes?",
+            description: saveLabel(edit.status, zh, manual),
+            closeOnEscape: true,
+            actions: [
+              { id: "keep", label: zh ? "继续编辑" : "Keep editing", role: "cancel" },
+              { id: "discard", label: zh ? "丢弃修改" : "Discard", role: "destructive" },
+            ],
+          });
+          if (result.action !== "discard") return;
+          break;
+        }
+      }
+      await hide(action);
+    } finally {
+      if (item() === active) dismissing.set(false);
+    }
+  }
+  function painted(f: Item) {
+    if (item() !== f || paintedRequest === f.request) return;
+    const request = paintedRequest = f.request;
+    clearTimeout(updateTimer);
+    if (Date.now() - updateCheckedAt >= 60_000) {
+      // Not on the first paint or in the Markdown hydration callback.
+      updateTimer = setTimeout(() => {
+        if (item()?.request !== request) return;
+        void pendingUpdate().then(value => {
+          if (item() !== f || recycle) return;
+          updateCheckedAt = Date.now();
+          update.set(value);
+        });
+      }, 180);
+    }
+    if (win.state()?.focused) confirmKeyTarget();
+    // Activate only once rendered; a failed image should not steal focus from its host.
+    void mark(f.request, "presented").then(async () => {
+      if (item() !== f) return;
+      await mark(f.request, "ready");
+      if (item() === f) await syncPin(f.request, pinned());
+      if (f.supersedes) { await syncPin(f.supersedes, false); await mark(f.supersedes, "closed"); }
+    });
+  }
+  function failed(f: Item) {
+    if (item()?.request !== f.request) return;
+    if (f.supersedes) {
+      const notice: Item = {...f, image:undefined, notice:{kind:"failed", code:f.page === undefined ? "invalid-image" : "invalid-pdf"}};
+      activateSessionParts();
+      imageZoomed.set(false);
+      item.set(notice);
+      requestAnimationFrame(() => painted(notice));
+      return;
+    }
+    win.hide();
+    win.set({level:"normal"});
+    releaseContent();
+    arm();
+    void syncPin(f.request, false).then(() => mark(f.request, "failed"));
+  }
+  function receive(path: string) {
+    const request = requestPath(path);
+    if (!request || request === lastRequest) return;
+    lastRequest = request;
+    if (recycle) {
+      void markRecycle(request);
+      return;
+    }
+    if (queued) void mark(queued.request, "closed");
+    clearTimeout(timer);
+    queued = {request, ticket:++serial, wake:standby.cancel()};
+    notifyRequestChange(); // Don't leave an obsolete preparing read asleep on its fallback tick.
+    if (!reading) void readLatest();
+  }
+  async function readLatest() {
+    reading = true;
+    try {
+      while (queued) {
+        const {request, ticket, wake} = queued;
+        queued = undefined;
+        await wake;
+        if (ticket === serial) await load(request, ticket);
+        else void mark(request, "closed");
+      }
+    } finally {
+      reading = false;
+    }
+  }
+  async function load(request: string, ticket: number,
+      handoff?: {from:Item; allowed:() => boolean; reload:boolean}): Promise<void> {
+    const stale = () => {
+      if (ticket === serial && !recycle && (!handoff || item() === handoff.from)) return false;
+      if (handoff) void mark(request, "blocked");
+      else if (recycle) void markRecycle(request);
+      else void mark(request, "closed");
+      return true;
+    };
+    const abandon = () => { if (!stale() && !item()) Application.quit(); };
+    try {
+      const preferences = loadPreferences();
+      const status = await waitForRequest(request, () => ticket === serial && !recycle);
+      if (stale()) return;
+      if (!status) { abandon(); return; }
+      if (!status.isFile() || !status.size || status.size > 1024 * 1024) throw Error("Invalid request");
+      let payload = await readFile(request, "utf8");
+      if (stale()) return;
+      const value = JSON.parse(payload);
+      payload = "";
+      const next = await previewPayload(value, request, handoff?.from.request, false, () => ticket === serial && !recycle);
+      if (stale()) return;
+      const sep = next.body !== undefined && !next.textPaging ? delimiter(next) : undefined;
+      const markdown = isMarkdown(next) && next.visualSource?.kind !== "svg" && !next.textPaging && !sep;
+      const [settings] = await Promise.all([preferences, prepareVisuals(next, markdown, !!sep)]);
+      if (stale()) return;
+      const [stopped, present] = await Promise.all([requestCancelled(request), optionalStat(request)]);
+      if (stopped || !present) { abandon(); return; }
+      if (stale()) return;
+      if (handoff?.reload && (next.name !== handoff.from.name || next.body === undefined || next.truncated))
+        throw Error("Invalid reload payload");
+      if (handoff ? !handoff.allowed() : dismissing() || hasUnsavedDraft(draft)) {
+        void mark(request, "blocked");
+        return;
+      }
+      const old = item();
+      if (next.image && !runnerBudget.reserve(join(dirname(dirname(request)), next.image),
+        next.imageWidth ?? next.width!, next.imageHeight ?? next.height!, next.page !== undefined ? "pdf-body" : "image")) {
+        recycle = request;
+        // Let the old request's owner transfer the staged candidate before
+        // seeing the close. An unsaved draft has already vetoed this branch.
+        await markRecycle(request);
+        await hide();
+        Application.quit();
+        return;
+      }
+      clearTimeout(timer);
+      if (next.media?.kind === "video") runnerBudget.account("media",request,next.media.width,next.media.height);
+      if (draft) clearTimeout(draft.timer);
+      draft = next.editable
+        ? {item:next, value:next.body!, saved:next.body!, revision:0, status:"editable"}
+        : undefined;
+      sourceEditor = undefined;
+      const state = win.state();
+      const screens = displays();
+      const preferred = firstWindow ? launchMonitor(monitorHint, screens) : undefined;
+      const display = preferred?.display ?? state?.display ?? screens.find(screen => screen.primary) ?? screens[0];
+      tableRevision = sep ? delimitedRevision(sep) : undefined;
+      const initialTable = tableRevision?.(next.body!);
+      const invalidTable = initialTable === null;
+      const headerPinned = settings.revision === preferenceRevision
+        ? settings.value?.pinHeader ?? (!preferencesInitialized ? settings.fallback : !autoHide()) : !autoHide();
+      const content = openingContent(next,headerPinned,initialTable);
+      const work = preferred?.work ?? display?.visibleBounds;
+      const size = previewWindowSize(content, display?.bounds.size, work?.size);
+      rootBase = size;
+      sidebar = 0;
+      railBase = undefined;
+      windowBase = size;
+      const frame = work && previewFrame(size, old ? state?.bounds : undefined, work, minWindow, scale());
+      openingSize = frame?.size ?? size;
+      activateSessionParts(request,next.sessionParts);
+      batch(() => {
+        resetChrome();
+        if (settings.revision === preferenceRevision) {
+          if (settings.value) {
+            autoHide.set(!settings.value.pinHeader);
+            overviewSort.set(settings.value.overviewSort);
+          } else if (!preferencesInitialized) autoHide.set(!settings.fallback);
+          preferencesInitialized = true;
+        }
+        updateVisualZoom(openingSize,scale());
+        item.set(next);
+        railWidth.set(0);
+        nestedArrowKeys.set(false);
+        editorFocused.set(false);
+        saveStatus.set("editable");
+        sourceMode.set(invalidTable);
+        sourceEditorMounted.set(invalidTable);
+        plainMarkdown.set(false);
+        chunk.set(next.textPaging);
+        chunkBusy.set(false);
+        chunkChanged.set(false);
+        chunkRevision = 0;
+        viewBody.set(next.body ?? "");
+      });
+      if (!handoff && old && old.request !== request) {
+        void syncPin(old.request, false).then(() => mark(old.request, "closed"));
+        if (old.supersedes) void syncPin(old.supersedes, false).then(() => mark(old.supersedes!, "closed"));
+      }
+      win.set({minSize:{width:Math.min(openingSize.width,minWindow.width),height:Math.min(openingSize.height,minWindow.height)}});
+      cancelAnimationFrame(resizeFrame);
+      resizeFrame = undefined;
+      if (frame) win.setBounds(frame);
+      else {
+        win.setBounds({size});
+        if (!old) win.center();
+      }
+      firstWindow = false;
+      needsKeyTarget = true;
+      if (!handoff) {
+        win.show();
+      }
+      win.set({title: next.name + " — Preview"});
+      requestAnimationFrame(() => {
+        if (item() !== next) return;
+        if (!next.image && !markdown && !next.svgPreview && !next.media?.cover) painted(next);
+      });
+    } catch {
+      if (stale()) return;
+      if (await requestCancelled(request).catch(() => false) ||
+          await optionalStat(request).then(info => !info, () => false)) { abandon(); return; }
+      if (stale()) return;
+      await mark(request, "failed");
+      if (ticket === serial && !item()) Application.quit();
+    }
+  }
+  Application.on("openFiles", ({ paths }) => { if (paths[0]) void receive(paths[0]); });
+  Application.on("secondInstance", ({ args }) => {
+    const arg = args[0];
+    if (arg === "--preview-files-changed") { notifyRequestChange(); return; }
+    if (!arg) return;
+    if (!arg.startsWith(dismissArg)) {
+      void receive(arg);
+      return;
+    }
+    const request = requestPath(arg.slice(dismissArg.length));
+    if (!request || request !== item()?.request) return;
+    if (args[1] === "--space") {
+      if (mediaSpace) { mediaSpace(); return; }
+      if (editing() || searchOpen() || actionFocused()) return;
+    } else if (searchOpen()) { closeSearch(); return; }
+    void dismiss().catch(() => {});
+  });
+  Application.on("quit", async () => {
+    const request = item()?.request;
+    releaseContent();
+    await Promise.all([standby.cancel(), preferenceWrite, ...recycleMarks.values(),
+      request ? syncPin(request, false).then(() => mark(request, "closed")) : pinWrite]);
+  });
+  win.set({ closeOnPress: false, activate: false, minSize:minWindow });
+  win.on("closePress", () => { void dismiss().catch(() => {}); });
+  function confirmKeyTarget() {
+    if (needsKeyTarget && rootView && item()?.request === paintedRequest) {
+      needsKeyTarget = false;
+      rootView.focus();
+    }
+  }
+  win.on("focusChange", ({focused}) => { if (focused) confirmKeyTarget(); else clearHover(); });
+  effect(() => {
+    if (!item() || dismissing()) return;
+    return keymap.bind("escape", () => { if (searchOpen()) closeSearch(); else void dismiss().catch(() => {}); },
+      { when: "always", overFocused: true });
+  });
+  effect(() => {
+    if (!item() || editing() || dismissing() || actionFocused() || searchOpen()) return;
+    return keymap.bind("space", () => {
+      if (mediaSpace) mediaSpace();
+      else if (item() && !editing() && !actionFocused()) void dismiss().catch(() => {});
+    },
+      { when: "always", forFocus: true, overFocused: true });
+  });
+  keymap.bind("mod+s", () => { if (draft && !dismissing()) void save(draft); }, { when: "always", overFocused: true });
+  effect(() => {
+    if (!item() || dismissing()) return;
+    return keymap.bind({
+      [shortcuts.edit.key]: toggleSourceMode,
+      [shortcuts.file.key]: openFile,
+      [shortcuts.autoHide.key]: toggleAutoHide,
+      [shortcuts.pin.key]: togglePin,
+      "mod+plus": () => setZoom(1),
+      "mod+shift+plus": () => setZoom(1),
+      "mod+minus": () => setZoom(-1),
+      "mod+0": () => setZoom(0),
+    }, { when: "always", overFocused: true });
+  });
+  effect(() => {
+    const f = item();
+    if (!f || dismissing() || !(f.overview || f.body !== undefined)) return;
+    return keymap.bind("mod+f", openSearch, {when:"always",overFocused:true});
+  });
+  effect(() => {
+    const f = item();
+    if (!f || dismissing()) return;
+    const keys = navigationKeys(f.navigable, {editing:editing(), input:searchInputFocused(),
+      slides:f.officeParts?.kind === "pptx" || extension(f) === "pptx" && !!f.officeSlides?.length || nestedArrowKeys(), video:f.media?.kind === "video", pdf:f.pageCount !== undefined || extension(f) === "pdf", zoomed:imageZoomed()});
+    if (!Object.keys(keys).length) return;
+    return keymap.bind(Object.fromEntries(Object.entries(keys).map(([key, direction]) =>
+      [key, () => { if (key.startsWith("alt+") || !editorFocused()) navigate(direction); }])),
+      {when:"notEditing", repeat:true});
+  });
+  if (!reading) arm();
+
+  return <View ref={ref => { rootView = ref; }} focusable style={{flex:1,width:"100%",flexDirection:"column",overflow:"hidden",backgroundColor:palette.canvas}}
+    onKeyDown={event => {
+      if (event.repeat || event.defaultPrevented || !event.modifiers.control || event.modifiers.alt || event.modifiers.platform) return;
+      const direction = physicalZoomKey(event.code,event.key);
+      if (direction !== undefined) setZoom(direction);
+    }}
+    onLayout={({bounds}) => { viewportHeight = bounds.size.height; }}
+    onMouseMove={autoHide() ? trackPointer : undefined} onMouseLeave={autoHide() ? leaveTop : undefined}>
+    {() => {
+      const f = item();
+      if (!f) return null;
+      const headerInset = () => autoHide() && !searchOpen() ? chrome.height : 0;
+      const sidebarChanged = (width:number) => { if (item() === f) setSidebar(width); };
+      const ext = extension(f);
+      const sep = f.body !== undefined && !f.textPaging ? delimiter(f) : undefined;
+      const svgMode = f.visualSource?.kind === "svg";
+      const markdown = !svgMode && !sep && !f.textPaging && isMarkdown(f);
+      const svg = f.svgPreview;
+      const parsedTable = tableRevision;
+      const grid = () => parsedTable?.(viewBody());
+      const ordinaryEditor = () => !svgMode && !markdown && !grid();
+      const textMode = () => ordinaryEditor() || sourceMode();
+      const formattedSearch = () => !f.overview && searchOpen() && !textMode() && f.body !== undefined;
+      const officeSearchBody = f.officeParts ? signal(f.body ?? "") : undefined;
+      function plainSearchText() {
+        const body = officeSearchBody ? officeSearchBody() : viewBody();
+        let text = body;
+        try {
+          if (markdown && canParseMarkdownForSearch(body)) text = TextView.plainText(TextView.parse(body,
+            isOfficeMarkdown(f) ? {...markdownOptions,links:false,math:false} : markdownOptions)) || body;
+        } catch { /* Keep the staged source searchable if formatting fails. */ }
+        return text;
+      }
+      const plainSource = computed(() => f.body !== undefined && skipHighlighting(viewBody()));
+      const highlight = () => (ext ? ext !== "txt" && ext !== "log" : /^(?:dockerfile|makefile)$/i.test(f.name)) && !plainSource();
+      const paging = f.page !== undefined && (f.pageCount ?? 0) > 1;
+      const notice = () => {
+        const status = saveStatus();
+        if (f.editable && (status !== "editable" && (status !== "saved" || showSaved()) ||
+            status === "editable" && f.saveMode === "manual" && editing())) {
+          const warning = status === "conflict" || status === "limit" || status === "invalid" || status === "error";
+          return <PreviewNotice warning={warning} docked={status === "conflict"}
+            label={saveLabel(status, f.zh, f.saveMode === "manual")}
+            actions={status === "conflict" ? [
+              {label:f.zh ? "重新加载磁盘版本" : "Reload disk version", onPress:() => void reloadFile().catch(() => {})},
+              {label:f.zh ? "复制当前草稿" : "Copy current draft", onPress:() => void copyDraft()},
+            ] : undefined} onActionFocus={actionFocused.set}/>;
+        }
+        const info = [
+          f.readOnlyReason ? readOnlyLabel(f.readOnlyReason, f.zh, f.encoding) : null,
+          f.poster === true ? (f.zh ? "视频封面" : "Video poster") : null,
+          f.pageCount === undefined || paging ? null : f.pageCount === 1 ? "PDF" :
+            (f.zh ? `PDF · 第 1/${f.pageCount} 页` : `PDF · Page 1 of ${f.pageCount}`),
+          f.truncated && !f.textPaging && f.readOnlyReason !== "truncated" ? (f.zh ? (isOfficeMarkdown(f) ? "部分预览" : "仅预览开头") : "Partial preview") : null,
+          (textMode() ? plainSource() : plainMarkdown()) ? (f.zh ? "纯文本" : "Plain text") : null,
+          sep && !grid() ? (f.zh ? "无法显示表格，已显示源码" : "Table unavailable; showing source") : null,
+        ].filter(Boolean).join(" · ");
+        if (!info) return null;
+        if (f.readOnlyReason) return !readOnlyDismissed() && !feedback() ?
+          <PreviewNotice label={info} dismissLabel={f.zh ? "收起只读提示" : "Dismiss read-only notice"}
+            onActionFocus={actionFocused.set} onDismiss={() => { actionFocused.set(false); readOnlyDismissed.set(true); }}/> : null;
+        return <PreviewNotice label={info}/>;
+      };
+      function reportSearch({result}: {result: {count:number;current?:number | null}}) {
+        if (item() === f && searchOpen()) search.report(result.count, result.current == null ? 0 : result.current + 1);
+      }
+      const textEditor = (searchOnly = false) => <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",paddingHorizontal:scaled(space.sm)}}>
+        <Editor style={{flex:1,backgroundColor:palette.canvas}}
+          fontSize={scaled(13)} lineHeight={scaled(20)}
+          ref={ref => {
+            if (item() !== f) return;
+            if (!searchOnly) sourceEditor = ref;
+            if (searchOnly || textMode()) searchEditor = ref;
+          }}
+          onFocus={() => { if (item() === f) editorFocused.set(true); }}
+          onBlur={() => { if (item() === f) editorFocused.set(false); }}
+          defaultValue={!searchOnly && f.editable ? draft?.value ?? f.body ?? "" : undefined}
+          value={searchOnly ? plainSearchText() : f.editable ? undefined : viewBody()}
+          language={!searchOnly && highlight() ? ext || f.name : undefined}
+          highlighting={!searchOnly && highlight()}
+          onChange={!searchOnly && f.editable ? event => changed(f, event.value) : undefined}
+          search={searchOpen() && (searchOnly || textMode()) ? {query:searchQuery()} : null}
+          onSearchChange={reportSearch}
+          readOnly={searchOnly || !f.editable} autoClose={searchOnly || !f.editable}
+          folding={!searchOnly && editorHasLineNumbers(ext)} indentGuides={!searchOnly && editorHasLineNumbers(ext)}
+          activeLine={false} scrollBeyondLastLine={false}
+          lineNumbers={!searchOnly && editorHasLineNumbers(ext)} softWrap/>
+      </View>;
+      const visual = () => f.image ? {
+        src:pathToFileURL(join(dirname(dirname(f.request)), f.image)).href,
+        width:f.width!,height:f.height!,pixelWidth:f.imageWidth ?? f.width!,pixelHeight:f.imageHeight ?? f.height!,
+        animated:f.visualSource && f.visualSource.kind !== "svg"
+          ? pathToFileURL(join(dirname(f.request), f.visualSource.asset)).href : undefined,
+      } : svg;
+      const imageView = () => <ImagePreview {...visual()!} zh={f.zh} keyboard={() => !searchOpen()}
+        visualZoom={visualZoom()} font={f.font} scale={scale()}
+        onReady={() => painted(f)} onError={() => f.image ? failed(f) : painted(f)}
+        onFeedback={showFeedback} onActionFocus={actionFocused.set} onZoomChange={imageZoomed.set}/>;
+      const switchable = () => svgMode || !!sep && (Boolean(grid()) || Boolean(f.editable)) || markdown && Boolean(f.editable);
+      return <View style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",position:"relative"}}>
+        <View style={{position:autoHide() ? "absolute" : "relative",top:0,left:0,width:"100%",
+          height:chrome.height,flexShrink:0,zIndex:2,pointerEvents:"box-none"}}>
+        <PreviewChrome name={f.name} size={f.overview?.kind === "folder" ? "" : sizeLabel(f.size)} zh={f.zh}
+          image={Boolean(f.image || svgMode && !sourceMode() || f.media?.kind === "video")}
+          openable={f.openable} locatable={f.locatable} folder={f.overview?.kind === "folder"} visible={chromeVisible()}
+          autoHide={autoHide()} switchable={switchable()} source={sourceMode()}
+          sourceLabel={svgMode || sep ? (f.zh ? "源码" : "Source") : undefined}
+          pinned={pinned()} update={update()} onUpdate={() => void offerUpdate().catch(() => {})}
+          onActionFocus={actionFocused.set} onPin={togglePin} onLocate={locateFile}
+          onToggleAutoHide={toggleAutoHide} onToggleSource={toggleSourceMode}
+          onFileAction={openFile} onClose={() => { void dismiss().catch(() => {}); }}/>
+        </View>
+        {searchOpen() ? <View style={{width:"100%",flexDirection:"column",paddingTop:autoHide() ? chrome.height : 0}}>
+          <SearchBar zh={f.zh} query={searchQuery()} current={searchCount().current} count={searchCount().count}
+            onQuery={value => { if (value !== searchQuery()) batch(() => {
+              searchCount.set({count:0,current:0}); searchQuery.set(value);
+            }); }}
+            onMove={searchMove} onClose={closeSearch} onInputFocus={searchInputFocused.set}
+            onFocusHandle={focus => { searchFocus = focus; }}/>
+        </View> : null}
+        <If when={chunk()}>{page => <View role="toolbar" onFocusIn={() => actionFocused.set(true)} onFocusOut={() => actionFocused.set(false)}
+          style={{paddingTop:headerInset(),flexDirection:"row",flexWrap:"wrap",alignItems:"center",
+            paddingHorizontal:space.lg,borderBottomWidth:1,borderColor:palette.line}}>
+          <Text accessibilityLiveRegion="polite" style={{color:palette.fg,fontSize:scaled(type.chrome),flexGrow:1}}>
+            {f.zh ? "字节 " : "Bytes "}{page().chunkStart.toLocaleString()}–{page().chunkEnd.toLocaleString()} / {page().totalBytes.toLocaleString()}
+          </Text>
+          <ChromeTextButton label={f.zh ? "头部" : "Head"} disabled={chunkBusy() || chunkChanged() || page().mode === "head"} onPress={() => void changeChunk("head")}/>
+          <ChromeTextButton label={f.zh ? "上一段" : "Previous"} disabled={chunkBusy() || chunkChanged() || !page().hasPrevious} onPress={() => void changeChunk("prev")}/>
+          <ChromeTextButton label={f.zh ? "下一段" : "Next"} disabled={chunkBusy() || chunkChanged() || !page().hasNext} onPress={() => void changeChunk("next")}/>
+          <ChromeTextButton label={f.zh ? "尾部" : "Tail"} disabled={chunkBusy() || chunkChanged()} onPress={() => void changeChunk("tail")}/>
+        </View>}</If>
+        {f.notice ? <PreviewStatus name={f.name} size={sizeLabel(f.size)} reason={noticeReason(f.notice, f.zh)} detail={f.noticeDetail}/> :
+          f.overview ? <OverviewPreview headerInset={headerInset()} railWidth={railWidth()} onSidebar={sidebarChanged}
+            onEntry={entry => {
+              if (item() !== f) return;
+              if (entry?.image) runnerBudget.account("nested-media",entry.ext === "svg" ? f.request + ":" + entry.name :
+                entry.image.src,entry.image.width,entry.image.height);
+              if (entry?.nested) {
+                const n = entry.nested, raster = n.media ?? n;
+                if (n.page === undefined) runnerBudget.account("nested-media",n.request,
+                  n.imageWidth ?? raster.width ?? 0,n.imageHeight ?? raster.height ?? 0);
+              }
+              nestedArrowKeys.set(entry?.nested?.media?.kind === "video" || entry?.ext === "pptx" && !!entry.nested?.officeSlides?.length);
+              const work = win.state()?.display?.visibleBounds.size;
+              const content = entry?.nested ? openingContent(entry.nested,true) : entry?.image ??
+                (entry?.body !== undefined ? {body:entry.body,markdown:false,lineNumbers:false} : {notice:true as const});
+              const toolbar = chrome.control + 1;
+              const header = entry?.image ? chrome.height : 0;
+              const extra = toolbar + header;
+              const base = previewWindowSize(content,work,work && {...work,height:Math.max(1,work.height - extra * 4 / 3)});
+              windowBase = entry ? {width:base.width,height:base.height + extra} : rootBase;
+              setSidebar(0,true);
+              return windowBase;
+            }}
+            overview={f.overview} zh={f.zh} request={f.request} folderPages={f.folderPages}
+            archiveEntry={f.archiveEntry} archiveFormat={f.archiveFormat} search={search} searchOpen={searchOpen()}
+            sort={overviewSort()} onSort={changeOverviewSort}
+            scale={scale()} visualZoom={visualZoom()} openingSize={openingSize}
+            onSpace={toggle => { if (item() === f) mediaSpace = toggle; }}
+            onActionFocus={actionFocused.set} onFeedback={showFeedback} onZoomChange={imageZoomed.set}/> :
+          f.media ? <MediaPreview headerInset={headerInset()} media={f.media} name={f.name} size={f.size} zh={f.zh}
+            request={f.request} frameEnabled={f.videoFrame} visualZoom={visualZoom()} scale={scale()}
+            keyboard={() => !searchOpen()} onFeedback={showFeedback} onCoverReady={() => painted(f)}
+            src={f.playbackPending ? undefined : pathToFileURL(join(dirname(f.request), f.media.asset)).href}
+            playbackPending={f.playbackPending} onActionFocus={actionFocused.set}
+            onSpace={toggle => { if (item() === f) mediaSpace = toggle; }}/> :
+          f.page !== undefined ? <PdfPreview onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} request={f.request} count={f.pageCount!}
+            textAvailable={!!(f.pdfText || f.pdfTextPage)} textByPage={f.pdfTextPage === true}
+            first={{page:f.page!,image:f.image!,width:f.width!,height:f.height!,imageWidth:f.imageWidth,imageHeight:f.imageHeight}}
+            zh={f.zh} onReady={() => painted(f)} onError={() => failed(f)} onActionFocus={actionFocused.set}
+            onFeedback={showFeedback} scale={scale()} visualZoom={visualZoom()}/> :
+          f.image ? imageView() : <>
+          {() => !sourceMode() && markdown ? <View accessibilityElementsHidden={formattedSearch()}
+            style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex"}}>
+            <MarkdownPreview keyboard={() => ext === "pptx" && !searchOpen()} onSidebar={sidebarChanged} railWidth={railWidth()} headerInset={headerInset()} body={viewBody()} styles={markdownStyles}
+              office={isOfficeMarkdown(f)} workbook={isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name)}
+              worksheets={isOfficeMarkdown(f) && /\.xlsx?$/i.test(f.name) ? workbookIndex(f) : undefined}
+              officeParts={f.officeParts} onOfficeBody={officeSearchBody?.set}
+              openingSize={openingSize} zh={f.zh} onActionFocus={actionFocused.set}
+              request={f.request} officeImages={f.officeImages} officeSheets={f.officeSheets} officeSlides={f.officeSlides} scale={scale()}
+              onReady={plain => { if (item() === f) plainMarkdown.set(plain); painted(f); }}/>
+          </View> : null}
+          {() => !sourceMode() && !formattedSearch() && svgMode ? svg ? imageView() :
+            <PreviewStatus name={f.name} size={sizeLabel(f.size)}
+              reason={f.zh ? "无法安全显示此 SVG，请查看源码。" : "This SVG can’t be rendered safely. View its source instead."}/> : null}
+          {() => {
+            if (sourceMode()) return null;
+            const data = grid();
+            return data ? <View accessibilityElementsHidden={formattedSearch()}
+              style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:formattedSearch() ? "none" : "flex",
+                paddingTop:headerInset() + space.xs,paddingHorizontal:space.sm}}>
+              <PreviewGrid grid={{headers:data.headers,rowCount:data.rows.length,readRow:i => data.rows[i]}}
+                label={f.zh ? "分隔文本表格" : "Delimited text table"} openingWidth={openingSize.width}
+                openingHeight={openingSize.height - chrome.height} onActionFocus={actionFocused.set} scale={scale()}/>
+            </View> : null;
+          }}
+          {() => (ordinaryEditor() || sourceEditorMounted()) && f.body !== undefined ?
+            <View accessibilityElementsHidden={!textMode()}
+              style={{flex:1,minHeight:0,width:"100%",flexDirection:"column",display:textMode() ? "flex" : "none",paddingTop:searchOpen() || f.textPaging ? space.xs : headerInset() + space.xs}}>
+            {textEditor()}
+          </View> : null}
+          {() => formattedSearch() ? textEditor(true) : null}
+        </>}
+        {!f.notice && notice}
+        {feedback() ? <PreviewNotice label={feedback()}/> : null}
+      </View>;
+    }}
+  </View>;
+}
+mount(App);
