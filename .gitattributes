@@ -1,0 +1,2 @@
+docs/benchmarks/hosted/** -text whitespace=cr-at-eol
+docs/benchmarks/hosted-desktop/** -text whitespace=cr-at-eol
