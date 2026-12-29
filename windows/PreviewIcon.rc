@@ -1,0 +1,3 @@
+#include "PreviewIcon.h"
+
+IDI_APP_ICON ICON "preview.ico"
