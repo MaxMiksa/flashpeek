@@ -1,0 +1,23 @@
+name: Feature request / 功能建议
+description: Describe the task and desired outcome / 描述使用场景及期待的结果
+body:
+  - type: markdown
+    attributes:
+      value: Public report. Use fictional examples only. 公开可见，请只使用虚构示例。
+  - type: textarea
+    id: usecase
+    attributes:
+      label: What are you trying to do? / 想完成什么任务？
+      description: Include the entry point and file format. 请说明入口和文件格式。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired behavior / 期望行为
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Current workaround or alternatives / 现有办法或替代方案

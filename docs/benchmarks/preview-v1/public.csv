@@ -1,0 +1,53 @@
+﻿app,version,file,n,first_ms,body_ms,private_mib,ws_mib,peak_mib,status,body_n
+FlashPeek,native:e21b4e9 Smart probe,idle,3,,,1.836,0.156,,idle,
+FlashPeek,native:e21b4e9 Smart probe,03-table-03-large-many-rows.csv,3,11.4,27.43,4.93,23.879,6.293,ok:3,3
+FlashPeek,native:e21b4e9 Smart probe,06-image-04-xlarge-6000x4000-entropy.jpg,3,107.99,116.69,9.371,28.051,12.262,ok:3,3
+FlashPeek,native:e21b4e9 Smart probe,09-docx-03-large-field-report.docx,3,29.23,29.23,4.465,23.504,8.203,ok:3,3
+FlashPeek,native:e21b4e9 Smart probe,10-xlsx-03-large-station-data.xlsx,3,14.86,33.69,4.426,23.328,5.82,ok:3,3
+FlashPeek,native:e21b4e9 Smart probe,14-archive-03-large-field-bundle.tar.gz,3,36.43,36.43,4.355,23.395,12.371,ok:3,3
+FlashPeek,native:e21b4e9 Smart probe,code.ts,3,19.83,23.26,4.352,23.492,6.652,ok:3,3
+FlashPeek,native:e21b4e9 Smart probe,document.pdf,3,23.03,152.3,4.488,25.477,66.113,ok:3,3
+FlashPeek,native:e21b4e9 Smart probe,large.png,3,55.21,58.27,10.387,29.062,13.422,ok:3,3
+FlashPeek,native:e21b4e9 Smart probe,log-32m.log,3,24.09,24.91,4.766,23.715,7.734,ok:3,3
+FlashPeek,native:e21b4e9 Smart probe,reading.md,3,26.34,26.34,5.223,24.105,8.777,ok:3,3
+FlashPeek,native:e21b4e9 Smart probe,small.txt,3,23.61,23.61,4.164,23.457,5.645,ok:3,3
+FlashPeek,native:e21b4e9 Smart probe,video-4k.mp4,3,19.53,,4.727,27.008,105.512,video:3,0
+QuickLook,4.5.0 portable,idle,3,,,85.914,113.547,,idle,
+QuickLook,4.5.0 portable,03-table-03-large-many-rows.csv,3,133.91,406.89,285.129,319.23,285.609,ok:3,3
+QuickLook,4.5.0 portable,06-image-04-xlarge-6000x4000-entropy.jpg,3,145.81,413.8,611.105,401.875,611.156,ok:3,3
+QuickLook,4.5.0 portable,09-docx-03-large-field-report.docx,3,,,,,,metadata:3,0
+QuickLook,4.5.0 portable,10-xlsx-03-large-station-data.xlsx,3,,,,,,metadata:3,0
+QuickLook,4.5.0 portable,14-archive-03-large-field-bundle.tar.gz,3,235.56,456.04,403.414,287.66,469.777,ok:3,3
+QuickLook,4.5.0 portable,code.ts,3,140.42,378.49,324.883,284.754,354.328,ok:3,3
+QuickLook,4.5.0 portable,document.pdf,3,124.09,869.5,381.527,351.699,502.637,ok:3,3
+QuickLook,4.5.0 portable,large.png,3,141.4,379.96,453.523,349.754,499.441,ok:3,3
+QuickLook,4.5.0 portable,log-32m.log,3,521.87,762.25,307.033,292.767,310.188,ok:3,3
+QuickLook,4.5.0 portable,reading.md,3,,,,,,unverified:3,0
+QuickLook,4.5.0 portable,small.txt,3,127.75,367.41,341.445,307.531,402.66,ok:3,3
+QuickLook,4.5.0 portable,video-4k.mp4,3,134.2,,973.734,826.805,1177.59,video:3,0
+WinQuickLook,3.11.11 local build,idle,3,,,81.098,107.738,,idle,
+WinQuickLook,3.11.11 local build,03-table-03-large-many-rows.csv,3,,,,,,no-window:3,0
+WinQuickLook,3.11.11 local build,06-image-04-xlarge-6000x4000-entropy.jpg,3,,,,,,no-window:3,0
+WinQuickLook,3.11.11 local build,09-docx-03-large-field-report.docx,3,,,,,,no-window:3,0
+WinQuickLook,3.11.11 local build,10-xlsx-03-large-station-data.xlsx,3,,,,,,no-window:3,0
+WinQuickLook,3.11.11 local build,14-archive-03-large-field-bundle.tar.gz,3,,,,,,metadata:3,0
+WinQuickLook,3.11.11 local build,code.ts,3,56.04,78.97,631.91,593.594,631.91,ok:3,3
+WinQuickLook,3.11.11 local build,document.pdf,3,,,,,,no-window:3,0
+WinQuickLook,3.11.11 local build,large.png,3,130.95,138.6,591.113,507.434,597.664,ok:3,3
+WinQuickLook,3.11.11 local build,log-32m.log,3,644.54,694.8,,,442.855,ok:3,3
+WinQuickLook,3.11.11 local build,reading.md,3,37.69,,641.434,603.652,641.434,source:3,0
+WinQuickLook,3.11.11 local build,small.txt,3,,,,,,no-window:3,0
+WinQuickLook,3.11.11 local build,video-4k.mp4,3,74.93,,884.5,519.293,916.168,video:3,0
+PowerToys Peek,0.97.2,idle,3,,,85.148,159.215,,idle,
+PowerToys Peek,0.97.2,03-table-03-large-many-rows.csv,3,,,,,,unverified:3,0
+PowerToys Peek,0.97.2,06-image-04-xlarge-6000x4000-entropy.jpg,3,,,,,,no-window:2;verified-file:1,1
+PowerToys Peek,0.97.2,09-docx-03-large-field-report.docx,3,,,,,,unverified:3,0
+PowerToys Peek,0.97.2,10-xlsx-03-large-station-data.xlsx,3,,,,,,no-window:2;unverified:1,0
+PowerToys Peek,0.97.2,14-archive-03-large-field-bundle.tar.gz,3,48.77,671.88,565.183,717.248,578.111,no-window:1;verified-file:2,2
+PowerToys Peek,0.97.2,code.ts,3,61.85,611.51,476.93,654.133,653.843,no-window:1;verified-file:2,2
+PowerToys Peek,0.97.2,document.pdf,3,,,,,,unverified:3,0
+PowerToys Peek,0.97.2,large.png,3,58.23,184.39,470.52,643.109,470.715,verified-file:3,3
+PowerToys Peek,0.97.2,log-32m.log,3,,,,,,unverified:3,0
+PowerToys Peek,0.97.2,reading.md,3,,,,,,no-window:3,0
+PowerToys Peek,0.97.2,small.txt,3,,,,,,no-window:1;unverified:2,0
+PowerToys Peek,0.97.2,video-4k.mp4,3,478.03,,472.345,515.557,674.317,no-window:1;video-file:2,0

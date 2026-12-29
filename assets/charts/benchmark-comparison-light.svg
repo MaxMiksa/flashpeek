@@ -1,0 +1,225 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 734" width="1000" height="734" role="img" aria-labelledby="title desc">
+<title id="title">FlashPeek · Windows 11 preview benchmark</title>
+<desc id="desc">Lower is better. Each badge compares FlashPeek with the lowest median among the three other apps for that metric and file.</desc>
+<style>text {font-family: "Segoe UI", Arial, sans-serif; font-variant-numeric: tabular-nums}</style>
+<rect x="0.5" y="0.5" width="999" height="733" rx="14" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1"/>
+<text x="24.00" y="32.00" text-anchor="start" font-size="18" font-weight="700" fill="#111115">FlashPeek · Windows 11 Benchmark</text>
+<text x="24.00" y="52.00" text-anchor="start" font-size="12" font-weight="400" fill="#52525B">Preview v1.1  ·  100 Hz  ·  Same PC  ·  Three attempts per file</text>
+<rect x="488" y="27" width="13" height="13" rx="3" fill="#18181B"/>
+<text x="507.00" y="38.00" text-anchor="start" font-size="12" font-weight="700" fill="#111115">FlashPeek (Smart)</text>
+<rect x="636" y="27" width="13" height="13" rx="3" fill="#878791"/>
+<text x="655.00" y="38.00" text-anchor="start" font-size="12" font-weight="500" fill="#52525B">WinQuickLook</text>
+<rect x="751" y="27" width="13" height="13" rx="3" fill="#AAAAB4"/>
+<text x="770.00" y="38.00" text-anchor="start" font-size="12" font-weight="500" fill="#52525B">QuickLook</text>
+<rect x="844" y="27" width="13" height="13" rx="3" fill="#CECED5"/>
+<text x="863.00" y="38.00" text-anchor="start" font-size="12" font-weight="500" fill="#52525B">PowerToys Peek</text>
+<rect x="24" y="69" width="952" height="298" rx="12" fill="#FAFAFA" stroke="#E4E4E7"/>
+<text x="42.00" y="97.00" text-anchor="start" font-size="15" font-weight="700" fill="#111115">Open latency</text>
+<text x="145.00" y="97.00" text-anchor="start" font-size="12" font-weight="400" fill="#52525B">ms  ·  Space to 90% content match for static files or first preview frame for MP4</text>
+<text x="956.00" y="97.00" text-anchor="end" font-size="12" font-weight="500" fill="#52525B">Separate scales per group  ·  Lower is better</text>
+<path d="M79.00 329.00 H256.00" stroke="#DCDCE2"/>
+<text x="74.00" y="333.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">0</text>
+<path d="M79.00 285.25 H256.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="74.00" y="289.25" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">200</text>
+<path d="M79.00 241.50 H256.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="74.00" y="245.50" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">400</text>
+<path d="M79.00 197.75 H256.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="74.00" y="201.75" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">600</text>
+<path d="M79.00 154.00 H256.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="74.00" y="158.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">800</text>
+<text x="167.50" y="351.00" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111115">1,400-line TS</text>
+<rect x="90.50" y="323.912" width="31" height="5.088" rx="2.544" fill="#18181B"><title>1,400-line TS · FlashPeek: 23.3 ms</title></rect>
+<text x="106.00" y="317.91" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111115">23.3</text>
+<rect x="131.50" y="311.725" width="31" height="17.275" rx="3.500" fill="#878791"><title>1,400-line TS · WinQuickLook: 79.0 ms</title></rect>
+<text x="147.00" y="305.73" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">79.0</text>
+<rect x="172.50" y="246.205" width="31" height="82.795" rx="3.500" fill="#AAAAB4"><title>1,400-line TS · QuickLook: 378.5 ms</title></rect>
+<text x="188.00" y="240.21" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">378.5</text>
+<rect x="213.50" y="195.232" width="31" height="133.768" rx="3.500" fill="#CECED5"><title>1,400-line TS · PowerToys Peek: 611.5 ms</title></rect>
+<text x="229.00" y="189.23" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">611.5</text>
+<g><title>FlashPeek vs WinQuickLook: 70.5% less</title><rect x="121.50" y="114" width="92" height="21" rx="10.5" fill="#111115"/>
+<text x="167.50" y="128.60" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">70.5% less</text>
+</g>
+<path d="M312.00 329.00 H489.00" stroke="#DCDCE2"/>
+<text x="307.00" y="333.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">0</text>
+<path d="M312.00 285.25 H489.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="307.00" y="289.25" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">2,500</text>
+<path d="M312.00 241.50 H489.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="307.00" y="245.50" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">5,000</text>
+<path d="M312.00 197.75 H489.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="307.00" y="201.75" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">7,500</text>
+<path d="M312.00 154.00 H489.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="307.00" y="158.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">10,000</text>
+<text x="400.50" y="351.00" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111115">32 MiB log</text>
+<rect x="323.50" y="328.564" width="31" height="0.436" rx="0.218" fill="#18181B"><title>32 MiB log · FlashPeek: 24.9 ms</title></rect>
+<text x="339.00" y="322.56" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111115">24.9</text>
+<rect x="364.50" y="315.758" width="31" height="13.242" rx="3.500" fill="#878791"><title>32 MiB log · WinQuickLook: 756.7 ms</title></rect>
+<text x="380.00" y="309.76" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">756.7</text>
+<rect x="405.50" y="315.661" width="31" height="13.339" rx="3.500" fill="#AAAAB4"><title>32 MiB log · QuickLook: 762.3 ms</title></rect>
+<text x="421.00" y="309.66" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">762.3</text>
+<rect x="446.50" y="154.813" width="31" height="174.187" rx="3.500" fill="#CECED5"><title>32 MiB log · PowerToys Peek: 9953.6 ms</title></rect>
+<text x="462.00" y="148.81" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">9953.6</text>
+<g><title>FlashPeek vs WinQuickLook: 96.7% less</title><rect x="354.50" y="114" width="92" height="21" rx="10.5" fill="#111115"/>
+<text x="400.50" y="128.60" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">96.7% less</text>
+</g>
+<path d="M545.00 329.00 H722.00" stroke="#DCDCE2"/>
+<text x="540.00" y="333.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">0</text>
+<path d="M545.00 285.25 H722.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="540.00" y="289.25" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">100</text>
+<path d="M545.00 241.50 H722.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="540.00" y="245.50" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">200</text>
+<path d="M545.00 197.75 H722.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="540.00" y="201.75" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">300</text>
+<path d="M545.00 154.00 H722.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="540.00" y="158.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">400</text>
+<text x="633.50" y="351.00" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111115">12 MP PNG</text>
+<rect x="556.50" y="303.507" width="31" height="25.493" rx="3.500" fill="#18181B"><title>12 MP PNG · FlashPeek: 58.3 ms</title></rect>
+<text x="572.00" y="297.51" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111115">58.3</text>
+<rect x="597.50" y="268.363" width="31" height="60.638" rx="3.500" fill="#878791"><title>12 MP PNG · WinQuickLook: 138.6 ms</title></rect>
+<text x="613.00" y="262.36" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">138.6</text>
+<rect x="638.50" y="162.768" width="31" height="166.232" rx="3.500" fill="#AAAAB4"><title>12 MP PNG · QuickLook: 380.0 ms</title></rect>
+<text x="654.00" y="156.77" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">380.0</text>
+<rect x="679.50" y="248.329" width="31" height="80.671" rx="3.500" fill="#CECED5"><title>12 MP PNG · PowerToys Peek: 184.4 ms</title></rect>
+<text x="695.00" y="242.33" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">184.4</text>
+<g><title>FlashPeek vs WinQuickLook: 58.0% less</title><rect x="587.50" y="114" width="92" height="21" rx="10.5" fill="#111115"/>
+<text x="633.50" y="128.60" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">58.0% less</text>
+</g>
+<path d="M778.00 329.00 H955.00" stroke="#DCDCE2"/>
+<text x="773.00" y="333.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">0</text>
+<path d="M778.00 285.25 H955.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="773.00" y="289.25" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">150</text>
+<path d="M778.00 241.50 H955.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="773.00" y="245.50" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">300</text>
+<path d="M778.00 197.75 H955.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="773.00" y="201.75" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">450</text>
+<path d="M778.00 154.00 H955.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="773.00" y="158.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">600</text>
+<text x="866.50" y="351.00" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111115">4K MP4</text>
+<rect x="789.50" y="323.304" width="31" height="5.696" rx="2.848" fill="#18181B"><title>4K MP4 · FlashPeek: 19.5 ms</title></rect>
+<text x="805.00" y="317.30" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111115">19.5</text>
+<rect x="830.50" y="307.145" width="31" height="21.855" rx="3.500" fill="#878791"><title>4K MP4 · WinQuickLook: 74.9 ms</title></rect>
+<text x="846.00" y="301.15" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">74.9</text>
+<rect x="871.50" y="289.858" width="31" height="39.142" rx="3.500" fill="#AAAAB4"><title>4K MP4 · QuickLook: 134.2 ms</title></rect>
+<text x="887.00" y="283.86" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">134.2</text>
+<rect x="912.50" y="189.575" width="31" height="139.425" rx="3.500" fill="#CECED5"><title>4K MP4 · PowerToys Peek: 478.0 ms</title></rect>
+<text x="928.00" y="183.57" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">478.0</text>
+<g><title>FlashPeek vs WinQuickLook: 73.9% less</title><rect x="820.50" y="114" width="92" height="21" rx="10.5" fill="#111115"/>
+<text x="866.50" y="128.60" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">73.9% less</text>
+</g>
+<rect x="24" y="383" width="952" height="298" rx="12" fill="#FAFAFA" stroke="#E4E4E7"/>
+<text x="42.00" y="411.00" text-anchor="start" font-size="15" font-weight="700" fill="#111115">Memory usage</text>
+<text x="158.00" y="411.00" text-anchor="start" font-size="12" font-weight="400" fill="#52525B">MiB  ·  Cold idle working set and private memory 500 ms after Space</text>
+<rect x="36" y="422" width="182.40" height="251" rx="9" fill="#F1F1F4" stroke="#DCDCE2"/>
+<text x="956.00" y="411.00" text-anchor="end" font-size="12" font-weight="500" fill="#52525B">Separate scales per group  ·  Lower is better</text>
+<path d="M79.00 643.00 H209.40" stroke="#DCDCE2"/>
+<text x="74.00" y="647.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">0</text>
+<path d="M79.00 599.25 H209.40" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="74.00" y="603.25" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">50</text>
+<path d="M79.00 555.50 H209.40" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="74.00" y="559.50" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">100</text>
+<path d="M79.00 511.75 H209.40" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="74.00" y="515.75" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">150</text>
+<path d="M79.00 468.00 H209.40" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="74.00" y="472.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">200</text>
+<text x="144.20" y="665.00" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111115">Idle · WS</text>
+<rect x="85.70" y="642.864" width="24" height="0.137" rx="0.068" fill="#18181B"><title>Idle · WS · FlashPeek: 0.2 MiB</title></rect>
+<text x="97.70" y="636.86" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111115">0.2</text>
+<rect x="116.70" y="548.729" width="24" height="94.271" rx="3.500" fill="#878791"><title>Idle · WS · WinQuickLook: 107.7 MiB</title></rect>
+<text x="128.70" y="542.73" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">107.7</text>
+<rect x="147.70" y="543.646" width="24" height="99.354" rx="3.500" fill="#AAAAB4"><title>Idle · WS · QuickLook: 113.5 MiB</title></rect>
+<text x="159.70" y="537.65" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">113.5</text>
+<rect x="178.70" y="503.687" width="24" height="139.313" rx="3.500" fill="#CECED5"><title>Idle · WS · PowerToys Peek: 159.2 MiB</title></rect>
+<text x="190.70" y="497.69" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">159.2</text>
+<g><title>FlashPeek vs WinQuickLook: 99.9% less</title><rect x="98.20" y="428" width="92" height="21" rx="10.5" fill="#111115"/>
+<text x="144.20" y="442.60" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">99.9% less</text>
+</g>
+<path d="M265.40 643.00 H395.80" stroke="#DCDCE2"/>
+<text x="260.40" y="647.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">0</text>
+<path d="M265.40 599.25 H395.80" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="260.40" y="603.25" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">200</text>
+<path d="M265.40 555.50 H395.80" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="260.40" y="559.50" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">400</text>
+<path d="M265.40 511.75 H395.80" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="260.40" y="515.75" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">600</text>
+<path d="M265.40 468.00 H395.80" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="260.40" y="472.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">800</text>
+<text x="330.60" y="665.00" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111115">1,400-line TS</text>
+<rect x="272.10" y="642.048" width="24" height="0.952" rx="0.476" fill="#18181B"><title>1,400-line TS · FlashPeek: 4.4 MiB</title></rect>
+<text x="284.10" y="636.05" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111115">4.4</text>
+<rect x="303.10" y="504.770" width="24" height="138.230" rx="3.500" fill="#878791"><title>1,400-line TS · WinQuickLook: 631.9 MiB</title></rect>
+<text x="315.10" y="498.77" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">631.9</text>
+<rect x="334.10" y="571.932" width="24" height="71.068" rx="3.500" fill="#AAAAB4"><title>1,400-line TS · QuickLook: 324.9 MiB</title></rect>
+<text x="346.10" y="565.93" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">324.9</text>
+<rect x="365.10" y="538.672" width="24" height="104.328" rx="3.500" fill="#CECED5"><title>1,400-line TS · PowerToys Peek: 476.9 MiB</title></rect>
+<text x="377.10" y="532.67" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">476.9</text>
+<g><title>FlashPeek vs QuickLook: 98.7% less</title><rect x="284.60" y="428" width="92" height="21" rx="10.5" fill="#111115"/>
+<text x="330.60" y="442.60" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">98.7% less</text>
+</g>
+<path d="M451.80 643.00 H582.20" stroke="#DCDCE2"/>
+<text x="446.80" y="647.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">0</text>
+<path d="M451.80 599.25 H582.20" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="446.80" y="603.25" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">150</text>
+<path d="M451.80 555.50 H582.20" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="446.80" y="559.50" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">300</text>
+<path d="M451.80 511.75 H582.20" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="446.80" y="515.75" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">450</text>
+<path d="M451.80 468.00 H582.20" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="446.80" y="472.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">600</text>
+<text x="517.00" y="665.00" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111115">32 MiB log</text>
+<rect x="458.50" y="641.610" width="24" height="1.390" rx="0.695" fill="#18181B"><title>32 MiB log · FlashPeek: 4.8 MiB</title></rect>
+<text x="470.50" y="635.61" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111115">4.8</text>
+<rect x="489.50" y="509.245" width="24" height="133.755" rx="3.500" fill="#878791"><title>32 MiB log · WinQuickLook: 458.6 MiB</title></rect>
+<text x="501.50" y="503.24" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">458.6</text>
+<rect x="520.50" y="553.449" width="24" height="89.551" rx="3.500" fill="#AAAAB4"><title>32 MiB log · QuickLook: 307.0 MiB</title></rect>
+<text x="532.50" y="547.45" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">307.0</text>
+<rect x="551.50" y="480.676" width="24" height="162.324" rx="3.500" fill="#CECED5"><title>32 MiB log · PowerToys Peek: 556.5 MiB</title></rect>
+<text x="563.50" y="474.68" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">556.5</text>
+<g><title>FlashPeek vs QuickLook: 98.4% less</title><rect x="471.00" y="428" width="92" height="21" rx="10.5" fill="#111115"/>
+<text x="517.00" y="442.60" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">98.4% less</text>
+</g>
+<path d="M638.20 643.00 H768.60" stroke="#DCDCE2"/>
+<text x="633.20" y="647.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">0</text>
+<path d="M638.20 599.25 H768.60" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="633.20" y="603.25" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">150</text>
+<path d="M638.20 555.50 H768.60" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="633.20" y="559.50" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">300</text>
+<path d="M638.20 511.75 H768.60" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="633.20" y="515.75" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">450</text>
+<path d="M638.20 468.00 H768.60" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="633.20" y="472.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">600</text>
+<text x="703.40" y="665.00" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111115">12 MP PNG</text>
+<rect x="644.90" y="639.970" width="24" height="3.030" rx="1.515" fill="#18181B"><title>12 MP PNG · FlashPeek: 10.4 MiB</title></rect>
+<text x="656.90" y="633.97" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111115">10.4</text>
+<rect x="675.90" y="470.592" width="24" height="172.408" rx="3.500" fill="#878791"><title>12 MP PNG · WinQuickLook: 591.1 MiB</title></rect>
+<text x="687.90" y="464.59" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">591.1</text>
+<rect x="706.90" y="510.722" width="24" height="132.278" rx="3.500" fill="#AAAAB4"><title>12 MP PNG · QuickLook: 453.5 MiB</title></rect>
+<text x="718.90" y="504.72" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">453.5</text>
+<rect x="737.90" y="505.765" width="24" height="137.235" rx="3.500" fill="#CECED5"><title>12 MP PNG · PowerToys Peek: 470.5 MiB</title></rect>
+<text x="749.90" y="499.76" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">470.5</text>
+<g><title>FlashPeek vs QuickLook: 97.7% less</title><rect x="657.40" y="428" width="92" height="21" rx="10.5" fill="#111115"/>
+<text x="703.40" y="442.60" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">97.7% less</text>
+</g>
+<path d="M824.60 643.00 H955.00" stroke="#DCDCE2"/>
+<text x="819.60" y="647.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">0</text>
+<path d="M824.60 599.25 H955.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="819.60" y="603.25" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">250</text>
+<path d="M824.60 555.50 H955.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="819.60" y="559.50" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">500</text>
+<path d="M824.60 511.75 H955.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="819.60" y="515.75" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">750</text>
+<path d="M824.60 468.00 H955.00" stroke="#DCDCE2" stroke-dasharray="2 3"/>
+<text x="819.60" y="472.00" text-anchor="end" font-size="10" font-weight="400" fill="#52525B">1,000</text>
+<text x="889.80" y="665.00" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111115">4K MP4</text>
+<rect x="831.30" y="642.173" width="24" height="0.827" rx="0.414" fill="#18181B"><title>4K MP4 · FlashPeek: 4.7 MiB</title></rect>
+<text x="843.30" y="636.17" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111115">4.7</text>
+<rect x="862.30" y="488.212" width="24" height="154.787" rx="3.500" fill="#878791"><title>4K MP4 · WinQuickLook: 884.5 MiB</title></rect>
+<text x="874.30" y="482.21" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">884.5</text>
+<rect x="893.30" y="472.597" width="24" height="170.403" rx="3.500" fill="#AAAAB4"><title>4K MP4 · QuickLook: 973.7 MiB</title></rect>
+<text x="905.30" y="466.60" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">973.7</text>
+<rect x="924.30" y="560.340" width="24" height="82.660" rx="3.500" fill="#CECED5"><title>4K MP4 · PowerToys Peek: 472.3 MiB</title></rect>
+<text x="936.30" y="554.34" text-anchor="middle" font-size="10.5" font-weight="500" fill="#52525B">472.3</text>
+<g><title>FlashPeek vs PowerToys Peek: 99.0% less</title><rect x="843.80" y="428" width="92" height="21" rx="10.5" fill="#111115"/>
+<text x="889.80" y="442.60" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">99.0% less</text>
+</g>
+<text x="24.00" y="702.00" text-anchor="start" font-size="12" font-weight="500" fill="#111115">Measured after Explorer prewarming. MP4 timing ends at the first nonblank preview frame, not playback.</text>
+<text x="24.00" y="721.00" text-anchor="start" font-size="11.5" font-weight="400" fill="#52525B">Percentages compare FlashPeek with the lowest other median in each group. PowerToys Peek includes its host.</text>
+</svg>

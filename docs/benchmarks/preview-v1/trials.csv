@@ -1,0 +1,157 @@
+﻿app,version,file,n,first_ms,body_ms,private_mib,ws_mib,peak_mib,status,body_n,sample_ms,max_gap_ms,job_high_mib,regions,frames,hold_ms
+FlashPeek,native:e21b4e9 Smart probe,idle,1,,,1.836,0.156,,idle,,,,,,,
+FlashPeek,native:e21b4e9 Smart probe,idle,2,,,1.836,0.156,,idle,,,,,,,
+FlashPeek,native:e21b4e9 Smart probe,idle,3,,,1.836,0.156,,idle,,,,,,,
+FlashPeek,native:e21b4e9 Smart probe,document.pdf,1,69.6425,177.6419,3.703,21.012,65.605,ok,,500.479,5.797,65.762,4,106,60.1122
+FlashPeek,native:e21b4e9 Smart probe,code.ts,1,19.8292,19.8292,3.672,19.223,6.199,ok,,500.177,5.646,65.762,4,118,60.4312
+FlashPeek,native:e21b4e9 Smart probe,video-4k.mp4,1,17.9793,,4.414,25.691,104.93,video,,500.503,5.477,104.941,4,122,60.2483
+FlashPeek,native:e21b4e9 Smart probe,14-archive-03-large-field-bundle.tar.gz,1,86.508,86.508,4.293,22.441,11.992,ok,,500.51,5.545,104.941,4,109,60.2149
+FlashPeek,native:e21b4e9 Smart probe,09-docx-03-large-field-report.docx,1,78.0674,78.0674,4.418,22.871,7.961,ok,,500.037,5.763,104.941,4,110,60.493
+FlashPeek,native:e21b4e9 Smart probe,large.png,1,55.2087,55.2087,10.387,28.664,13.418,ok,,500.422,5.453,104.941,4,121,60.2732
+FlashPeek,native:e21b4e9 Smart probe,reading.md,1,42.0353,42.0353,5.223,23.879,8.773,ok,,500.245,5.609,104.941,4,121,60.1421
+FlashPeek,native:e21b4e9 Smart probe,10-xlsx-03-large-station-data.xlsx,1,61.459,61.459,4.434,23.133,5.82,ok,,500.187,5.516,104.941,4,118,60.4797
+FlashPeek,native:e21b4e9 Smart probe,06-image-04-xlarge-6000x4000-entropy.jpg,1,107.9854,128.6912,9.371,28.051,12.262,ok,,500.165,5.48,104.941,4,121,60.1392
+FlashPeek,native:e21b4e9 Smart probe,small.txt,1,35.2405,35.2405,4.137,23.332,5.645,ok,,500.336,5.547,104.941,4,121,60.4846
+FlashPeek,native:e21b4e9 Smart probe,log-32m.log,1,14.0575,52.6819,4.863,23.762,7.734,ok,,500.032,5.38,104.941,4,121,60.4882
+FlashPeek,native:e21b4e9 Smart probe,03-table-03-large-many-rows.csv,1,26.8911,26.8911,4.93,23.879,6.293,ok,,500.214,5.582,104.941,4,120,60.1021
+FlashPeek,native:e21b4e9 Smart probe,log-32m.log,2,24.9124,24.9124,4.766,23.715,7.879,ok,,500.258,5.499,104.941,4,121,60.2976
+FlashPeek,native:e21b4e9 Smart probe,06-image-04-xlarge-6000x4000-entropy.jpg,2,109.9514,109.9514,9.438,28.125,12.273,ok,,500.094,5.604,104.941,4,116,60.5504
+FlashPeek,native:e21b4e9 Smart probe,reading.md,2,22.4432,22.4432,5.344,24.266,8.934,ok,,500.449,5.468,104.941,4,121,60.0955
+FlashPeek,native:e21b4e9 Smart probe,large.png,2,58.2662,58.2662,10.441,29.094,13.535,ok,,500.408,5.455,104.941,4,120,60.4069
+FlashPeek,native:e21b4e9 Smart probe,03-table-03-large-many-rows.csv,2,11.4015,30.5905,4.977,23.926,6.336,ok,,500.606,5.471,104.941,4,114,60.2369
+FlashPeek,native:e21b4e9 Smart probe,14-archive-03-large-field-bundle.tar.gz,2,30.8789,30.8789,4.469,23.418,12.398,ok,,500.512,5.523,104.941,4,121,60.366
+FlashPeek,native:e21b4e9 Smart probe,code.ts,2,4.6464,25.0752,4.551,23.625,6.934,ok,,500.175,5.437,104.941,4,121,60.3909
+FlashPeek,native:e21b4e9 Smart probe,small.txt,2,21.2653,21.2653,4.277,23.48,5.766,ok,,500.347,5.423,104.941,4,118,60.4341
+FlashPeek,native:e21b4e9 Smart probe,video-4k.mp4,2,19.5326,,4.902,27.09,105.512,video,,500.248,5.49,105.547,4,121,60.3444
+FlashPeek,native:e21b4e9 Smart probe,09-docx-03-large-field-report.docx,2,27.5037,27.5037,4.566,23.551,8.203,ok,,500.314,6.29,105.547,4,116,60.3222
+FlashPeek,native:e21b4e9 Smart probe,document.pdf,2,23.0296,152.2993,4.504,25.477,66.203,ok,,500.453,5.433,105.547,4,118,60.3461
+FlashPeek,native:e21b4e9 Smart probe,10-xlsx-03-large-station-data.xlsx,2,14.8592,33.6914,4.301,23.328,5.855,ok,,500.477,5.545,105.547,4,121,60.3807
+FlashPeek,native:e21b4e9 Smart probe,reading.md,3,26.3414,26.3414,5.102,24.105,8.777,ok,,500.074,5.41,105.547,4,121,60.0774
+FlashPeek,native:e21b4e9 Smart probe,06-image-04-xlarge-6000x4000-entropy.jpg,3,97.2081,116.688,9.203,27.973,12.125,ok,,500.41,5.47,105.547,4,115,60.3824
+FlashPeek,native:e21b4e9 Smart probe,code.ts,3,23.2644,23.2644,4.352,23.492,6.652,ok,,500.344,5.736,105.547,4,121,60.1959
+FlashPeek,native:e21b4e9 Smart probe,10-xlsx-03-large-station-data.xlsx,3,7.6763,27.8008,4.426,23.449,5.344,ok,,500.195,5.444,105.547,4,122,60.1246
+FlashPeek,native:e21b4e9 Smart probe,03-table-03-large-many-rows.csv,3,9.4584,27.427,4.824,23.852,6.184,ok,,500.25,5.845,105.547,4,121,60.3377
+FlashPeek,native:e21b4e9 Smart probe,log-32m.log,3,24.0862,24.0862,4.672,23.699,7.578,ok,,500.442,5.794,105.547,4,121,60.3504
+FlashPeek,native:e21b4e9 Smart probe,document.pdf,3,18.052,116.8412,4.488,25.492,66.113,ok,,500.404,7.442,105.547,4,118,60.5078
+FlashPeek,native:e21b4e9 Smart probe,video-4k.mp4,3,29.693,,4.727,27.008,105.543,video,,500.205,5.529,105.566,4,119,60.2254
+FlashPeek,native:e21b4e9 Smart probe,14-archive-03-large-field-bundle.tar.gz,3,36.4266,36.4266,4.355,23.395,12.371,ok,,500.046,5.511,105.566,4,121,60.4808
+FlashPeek,native:e21b4e9 Smart probe,small.txt,3,23.6075,23.6075,4.164,23.457,5.645,ok,,500.106,5.461,105.566,4,121,60.1803
+FlashPeek,native:e21b4e9 Smart probe,large.png,3,51.126,71.836,10.312,29.062,13.422,ok,,500.497,5.65,105.566,4,116,60.0937
+FlashPeek,native:e21b4e9 Smart probe,09-docx-03-large-field-report.docx,3,29.2269,29.2269,4.465,23.504,8.621,ok,,500.195,5.542,105.566,4,121,60.0804
+QuickLook,4.5.0 portable,idle,1,,,85.914,113.547,,idle,,,,,,,
+QuickLook,4.5.0 portable,idle,2,,,85.914,113.547,,idle,,,,,,,
+QuickLook,4.5.0 portable,idle,3,,,85.914,113.547,,idle,,,,,,,
+QuickLook,4.5.0 portable,document.pdf,1,177.2555,955.7832,293.336,223.512,417.207,ok,,500.128,40.491,417.254,4,36,60.4582
+QuickLook,4.5.0 portable,code.ts,1,139.0513,547.4686,324.883,229.125,354.328,ok,,500.167,14.522,417.254,4,68,60.2373
+QuickLook,4.5.0 portable,video-4k.mp4,1,122.8823,,816.512,633.0,1177.59,video,,500.305,6.058,1177.605,4,86,60.0793
+QuickLook,4.5.0 portable,14-archive-03-large-field-bundle.tar.gz,1,222.1691,451.2504,430.777,247.328,584.551,ok,,500.34,96.433,1177.68,4,71,60.3014
+QuickLook,4.5.0 portable,09-docx-03-large-field-report.docx,1,,,406.551,259.723,406.832,metadata,,500.174,6.109,1177.68,4,62,60.2481
+QuickLook,4.5.0 portable,large.png,1,141.3955,379.9592,471.395,309.535,517.305,ok,,500.417,25.027,1177.68,4,63,60.5258
+QuickLook,4.5.0 portable,reading.md,1,,,561.812,579.77,635.766,unverified,,500.211,6.092,1177.68,4,84,60.256
+QuickLook,4.5.0 portable,10-xlsx-03-large-station-data.xlsx,1,,,388.98,271.773,389.262,metadata,,500.185,9.167,1177.68,4,81,60.3957
+QuickLook,4.5.0 portable,06-image-04-xlarge-6000x4000-entropy.jpg,1,145.8101,390.9245,629.477,382.852,629.531,ok,,500.148,6.253,1177.68,4,61,60.2291
+QuickLook,4.5.0 portable,small.txt,1,150.5039,389.1118,443.117,377.117,619.184,ok,,500.366,5.754,1177.68,4,58,60.0691
+QuickLook,4.5.0 portable,log-32m.log,1,501.7125,740.908,352.445,287.301,398.102,ok,,500.128,371.372,1177.68,4,63,60.099
+QuickLook,4.5.0 portable,03-table-03-large-many-rows.csv,1,125.7898,435.3653,285.129,319.23,285.609,ok,,500.35,7.077,1177.68,4,86,60.4176
+QuickLook,4.5.0 portable,log-32m.log,2,668.5941,894.5549,,,301.582,ok,,566.767,510.093,1177.68,4,88,60.2995
+QuickLook,4.5.0 portable,06-image-04-xlarge-6000x4000-entropy.jpg,2,159.1784,413.7976,577.004,421.293,577.07,ok,,500.141,6.639,1177.68,4,70,60.4121
+QuickLook,4.5.0 portable,reading.md,2,,,601.391,676.84,678.359,unverified,,500.481,17.494,1177.68,4,63,60.3751
+QuickLook,4.5.0 portable,large.png,2,154.7653,386.0462,453.523,349.754,499.441,ok,,500.284,10.251,1177.68,4,61,60.4872
+QuickLook,4.5.0 portable,03-table-03-large-many-rows.csv,2,170.9386,406.8897,448.242,345.664,449.309,ok,,500.054,15.335,1177.68,4,93,60.3142
+QuickLook,4.5.0 portable,14-archive-03-large-field-bundle.tar.gz,2,245.6299,475.358,392.359,287.66,397.172,ok,,500.483,107.111,1177.68,4,82,60.2647
+QuickLook,4.5.0 portable,code.ts,2,140.4211,378.4947,291.262,284.754,291.34,ok,,500.495,6.473,1177.68,4,58,60.2292
+QuickLook,4.5.0 portable,small.txt,2,127.7481,367.4094,291.223,286.785,291.273,ok,,500.521,5.856,1177.68,4,81,60.3995
+QuickLook,4.5.0 portable,video-4k.mp4,2,134.1953,,984.605,854.262,1176.887,video,,500.39,6.023,1177.68,4,77,60.1314
+QuickLook,4.5.0 portable,09-docx-03-large-field-report.docx,2,,,534.414,298.621,582.418,metadata,,500.12,49.213,1177.68,4,75,60.3894
+QuickLook,4.5.0 portable,document.pdf,2,124.093,869.5003,447.66,351.699,553.422,ok,,500.294,5.853,1177.68,4,38,60.1911
+QuickLook,4.5.0 portable,10-xlsx-03-large-station-data.xlsx,2,,,459.98,334.906,460.305,metadata,,500.369,5.557,1177.68,4,60,60.0509
+QuickLook,4.5.0 portable,reading.md,3,,,566.262,582.492,664.949,unverified,,500.309,6.762,1177.68,4,75,60.4072
+QuickLook,4.5.0 portable,06-image-04-xlarge-6000x4000-entropy.jpg,3,141.8039,422.1794,611.105,401.875,611.156,ok,,500.49,10.952,1177.68,4,86,60.1014
+QuickLook,4.5.0 portable,code.ts,3,146.0019,375.5692,449.637,381.789,567.926,ok,,500.498,13.377,1177.68,4,66,60.1918
+QuickLook,4.5.0 portable,10-xlsx-03-large-station-data.xlsx,3,,,357.836,297.309,357.91,metadata,,500.265,6.505,1177.68,4,60,60.4081
+QuickLook,4.5.0 portable,03-table-03-large-many-rows.csv,3,133.9062,372.3824,258.793,294.332,261.137,ok,,500.21,5.787,1177.68,4,64,60.1962
+QuickLook,4.5.0 portable,log-32m.log,3,521.8747,762.25,261.621,298.234,310.188,ok,,500.502,404.942,1177.68,4,72,60.1062
+QuickLook,4.5.0 portable,document.pdf,3,115.9363,864.4087,381.527,370.809,502.637,ok,,500.06,5.899,1177.68,4,40,60.0416
+QuickLook,4.5.0 portable,video-4k.mp4,3,135.7145,,973.734,826.805,1193.359,video,,500.489,5.828,1193.723,4,59,60.2297
+QuickLook,4.5.0 portable,14-archive-03-large-field-bundle.tar.gz,3,235.5608,456.0373,403.414,300.781,469.777,ok,,500.348,109.934,1193.723,4,59,60.5252
+QuickLook,4.5.0 portable,small.txt,3,105.636,346.1945,341.445,307.531,402.66,ok,,500.106,45.631,1193.723,4,71,60.2739
+QuickLook,4.5.0 portable,large.png,3,102.3736,331.2807,444.352,360.008,490.27,ok,,500.221,41.023,1193.723,4,82,60.0555
+QuickLook,4.5.0 portable,09-docx-03-large-field-report.docx,3,,,435.848,355.027,435.91,metadata,,500.45,10.724,1193.723,4,67,60.0575
+WinQuickLook,3.11.11 local build,idle,1,,,81.098,107.738,,idle,,,,,,,
+WinQuickLook,3.11.11 local build,idle,2,,,81.098,107.738,,idle,,,,,,,
+WinQuickLook,3.11.11 local build,idle,3,,,81.098,107.738,,idle,,,,,,,
+WinQuickLook,3.11.11 local build,document.pdf,1,,,62.285,135.789,62.285,no-window,,500.54,88.034,92.766,0,0,60.2302
+WinQuickLook,3.11.11 local build,code.ts,1,223.6069,232.9363,96.305,153.105,96.305,ok,,500.4,158.511,96.305,4,41,60.0676
+WinQuickLook,3.11.11 local build,video-4k.mp4,1,292.9167,,541.406,206.867,553.543,video,,500.383,232.625,554.141,4,54,60.0999
+WinQuickLook,3.11.11 local build,14-archive-03-large-field-bundle.tar.gz,1,,,456.418,208.863,456.418,metadata,,500.481,6.416,554.141,4,60,60.7125
+WinQuickLook,3.11.11 local build,09-docx-03-large-field-report.docx,1,,,243.863,208.902,243.867,no-window,,500.268,6.343,554.141,0,0,60.1111
+WinQuickLook,3.11.11 local build,large.png,1,318.9638,327.2685,247.637,207.145,251.762,ok,,500.056,5.56,554.141,4,60,60.0647
+WinQuickLook,3.11.11 local build,reading.md,1,32.5899,,249.703,209.715,249.703,source,,500.331,5.828,554.141,4,62,60.3547
+WinQuickLook,3.11.11 local build,10-xlsx-03-large-station-data.xlsx,1,,,214.352,207.93,214.352,no-window,,500.316,5.978,554.141,0,0,60.0646
+WinQuickLook,3.11.11 local build,06-image-04-xlarge-6000x4000-entropy.jpg,1,,,146.184,209.836,146.574,no-window,,500.094,6.843,554.141,0,0,60.2625
+WinQuickLook,3.11.11 local build,small.txt,1,,,146.344,210.195,146.574,no-window,,500.312,5.646,554.141,0,0,60.2501
+WinQuickLook,3.11.11 local build,log-32m.log,1,421.7541,471.2095,442.855,483.695,442.855,ok,,500.184,339.476,554.141,4,51,60.0685
+WinQuickLook,3.11.11 local build,03-table-03-large-many-rows.csv,1,,,437.891,477.895,451.195,no-window,,500.357,6.081,554.141,0,0,60.3572
+WinQuickLook,3.11.11 local build,log-32m.log,2,644.541,694.7979,,,646.328,ok,,610.807,554.316,646.328,4,47,60.3662
+WinQuickLook,3.11.11 local build,06-image-04-xlarge-6000x4000-entropy.jpg,2,,,645.133,693.23,645.195,no-window,,500.118,53.347,646.328,0,0,60.2247
+WinQuickLook,3.11.11 local build,reading.md,2,37.6885,,647.59,695.828,647.59,source,,500.179,27.402,647.59,4,48,60.4952
+WinQuickLook,3.11.11 local build,large.png,2,85.6208,94.0281,652.039,700.652,652.039,ok,,500.2,25.155,656.168,4,75,60.5173
+WinQuickLook,3.11.11 local build,03-table-03-large-many-rows.csv,2,,,651.805,700.422,660.609,no-window,,500.132,5.959,660.609,0,0,60.5304
+WinQuickLook,3.11.11 local build,14-archive-03-large-field-bundle.tar.gz,2,,,635.762,684.031,635.762,metadata,,500.402,5.904,660.609,4,65,60.5095
+WinQuickLook,3.11.11 local build,code.ts,2,56.041,75.1793,640.816,687.547,640.816,ok,,500.154,5.706,660.609,4,63,60.3533
+WinQuickLook,3.11.11 local build,small.txt,2,,,636.047,684.828,636.047,no-window,,500.025,5.597,660.609,0,0,60.2606
+WinQuickLook,3.11.11 local build,video-4k.mp4,2,74.9259,,1055.949,704.719,1055.949,video,,500.447,8.773,1055.957,4,75,60.5506
+WinQuickLook,3.11.11 local build,09-docx-03-large-field-report.docx,2,,,956.926,701.531,956.926,no-window,,500.376,5.709,1055.957,0,0,60.1673
+WinQuickLook,3.11.11 local build,document.pdf,2,,,668.699,613.605,701.078,no-window,,500.099,13.139,1055.957,0,0,60.4772
+WinQuickLook,3.11.11 local build,10-xlsx-03-large-station-data.xlsx,2,,,620.535,593.926,640.941,no-window,,500.437,5.543,1055.957,0,0,60.0478
+WinQuickLook,3.11.11 local build,reading.md,3,166.8094,,641.434,603.652,641.434,source,,500.215,6.15,1055.957,4,55,60.4692
+WinQuickLook,3.11.11 local build,06-image-04-xlarge-6000x4000-entropy.jpg,3,,,627.27,589.098,643.785,no-window,,500.093,60.693,1055.957,0,0,60.2399
+WinQuickLook,3.11.11 local build,code.ts,3,35.6406,78.9684,631.91,593.594,631.91,ok,,500.515,5.951,1055.957,4,55,60.0714
+WinQuickLook,3.11.11 local build,10-xlsx-03-large-station-data.xlsx,3,,,628.457,591.039,637.246,no-window,,500.191,6.113,1055.957,0,0,60.1762
+WinQuickLook,3.11.11 local build,03-table-03-large-many-rows.csv,3,,,520.219,595.438,525.789,no-window,,500.349,6.77,1055.957,0,0,60.5364
+WinQuickLook,3.11.11 local build,log-32m.log,3,747.2974,814.089,,,405.426,ok,,741.211,684.084,1055.957,4,58,60.1081
+WinQuickLook,3.11.11 local build,document.pdf,3,,,421.047,490.746,421.047,no-window,,500.056,8.846,1055.957,0,0,60.564
+WinQuickLook,3.11.11 local build,video-4k.mp4,3,69.0373,,884.5,519.293,916.168,video,,500.213,5.965,1055.957,4,61,60.2467
+WinQuickLook,3.11.11 local build,14-archive-03-large-field-bundle.tar.gz,3,,,785.832,516.309,785.832,metadata,,500.238,5.892,1055.957,4,48,60.1873
+WinQuickLook,3.11.11 local build,small.txt,3,,,595.152,517.195,749.293,no-window,,500.265,5.753,1055.957,0,0,60.3086
+WinQuickLook,3.11.11 local build,large.png,3,130.9538,138.5982,591.113,507.434,597.664,ok,,500.038,66.301,1055.957,4,49,60.0944
+WinQuickLook,3.11.11 local build,09-docx-03-large-field-report.docx,3,,,591.176,507.469,591.566,no-window,,500.536,5.513,1055.957,0,0,60.0592
+PowerToys Peek,0.97.2,idle,1,,,85.148,159.215,,idle,,,,,,,
+PowerToys Peek,0.97.2,idle,2,,,85.148,159.215,,idle,,,,,,,
+PowerToys Peek,0.97.2,idle,3,,,85.148,159.215,,idle,,,,,,,
+PowerToys Peek,0.97.2,document.pdf,1,,,115.078,209.355,313.059,unverified,,500.108,6.305,483.422,4,112,60.2837
+PowerToys Peek,0.97.2,code.ts,1,62.3543,682.2579,436.758,635.426,658.625,verified-file,,500.506,9.98,661.613,4,102,60.3436
+PowerToys Peek,0.97.2,video-4k.mp4,1,66.0781,,842.242,851.273,855.125,video-file,,500.389,16.281,855.129,4,106,60.4045
+PowerToys Peek,0.97.2,14-archive-03-large-field-bundle.tar.gz,1,45.7935,603.5262,843.949,882.852,853.316,verified-file,,500.524,7.419,855.129,4,105,60.3026
+PowerToys Peek,0.97.2,09-docx-03-large-field-report.docx,1,,,851.344,905.129,853.23,unverified,,500.547,7.321,855.129,4,108,60.2584
+PowerToys Peek,0.97.2,large.png,1,58.229,184.3923,824.73,923.555,826.48,verified-file,,500.453,7.522,855.129,4,108,60.1298
+PowerToys Peek,0.97.2,reading.md,1,,,824.383,923.031,824.539,no-window,,500.642,6.634,855.129,0,0,60.4341
+PowerToys Peek,0.97.2,10-xlsx-03-large-station-data.xlsx,1,,,798.211,1075.5,804.414,no-window,,500.282,6.846,855.129,0,0,60.3903
+PowerToys Peek,0.97.2,06-image-04-xlarge-6000x4000-entropy.jpg,1,,,798.074,1092.125,798.074,no-window,,500.458,6.713,855.129,0,0,60.1063
+PowerToys Peek,0.97.2,small.txt,1,,,64.805,138.961,121.918,unverified,,500.5,6.482,855.129,4,99,60.3197
+PowerToys Peek,0.97.2,log-32m.log,1,,,618.398,830.422,885.676,unverified,,501.854,16.914,886.578,4,106,60.5899
+PowerToys Peek,0.97.2,03-table-03-large-many-rows.csv,1,,,1017.684,1222.016,1017.684,unverified,,500.264,8.591,1070.051,4,105,60.5226
+PowerToys Peek,0.97.2,log-32m.log,2,,,1015.633,1224.328,1048.234,unverified,,500.067,20.094,1070.051,4,98,60.144
+PowerToys Peek,0.97.2,06-image-04-xlarge-6000x4000-entropy.jpg,2,,,1142.133,1379.281,1142.137,no-window,,500.249,6.071,1143.254,0,0,60.3927
+PowerToys Peek,0.97.2,reading.md,2,,,1141.52,1508.203,1141.52,no-window,,500.504,6.78,1143.254,0,0,60.0826
+PowerToys Peek,0.97.2,large.png,2,1097.3109,1589.8303,85.766,158.355,155.797,verified-file,,500.394,6.979,1143.254,4,108,60.1431
+PowerToys Peek,0.97.2,03-table-03-large-many-rows.csv,2,,,287.758,545.465,289.242,unverified,,500.364,31.562,1143.254,4,101,60.3418
+PowerToys Peek,0.97.2,14-archive-03-large-field-bundle.tar.gz,2,51.739,740.2398,286.418,551.645,302.906,verified-file,,500.816,8.755,1143.254,4,114,60.4484
+PowerToys Peek,0.97.2,code.ts,2,,,300.98,625.523,301.152,no-window,,500.327,5.62,1143.254,0,0,60.0663
+PowerToys Peek,0.97.2,small.txt,2,,,12.852,56.531,300.324,no-window,,500.475,6.732,1143.254,0,0,60.5183
+PowerToys Peek,0.97.2,video-4k.mp4,2,889.9908,,102.449,179.84,493.508,video-file,,500.423,5.83,1143.254,4,106,60.1019
+PowerToys Peek,0.97.2,09-docx-03-large-field-report.docx,2,,,501.984,667.938,503.047,unverified,,500.094,6.483,1143.254,4,102,60.1062
+PowerToys Peek,0.97.2,document.pdf,2,,,680.754,902.605,931.422,unverified,,500.439,7.556,1143.254,4,105,60.3394
+PowerToys Peek,0.97.2,10-xlsx-03-large-station-data.xlsx,2,,,934.41,1025.934,934.426,no-window,,500.428,28.627,1143.254,0,0,237.2661
+PowerToys Peek,0.97.2,reading.md,3,,,916.703,1154.898,916.707,no-window,,500.26,5.859,1143.254,0,0,60.5439
+PowerToys Peek,0.97.2,06-image-04-xlarge-6000x4000-entropy.jpg,3,1164.7781,1780.8258,84.035,156.848,130.738,verified-file,,500.145,7.679,1143.254,4,107,60.4998
+PowerToys Peek,0.97.2,code.ts,3,61.3543,540.7536,517.102,672.84,649.062,verified-file,,500.277,8.435,1143.254,4,102,60.4642
+PowerToys Peek,0.97.2,10-xlsx-03-large-station-data.xlsx,3,,,629.496,760.824,630.746,unverified,,500.406,5.808,1143.254,4,103,60.1013
+PowerToys Peek,0.97.2,03-table-03-large-many-rows.csv,3,,,629.684,762.34,630.949,unverified,,500.244,16.296,1143.254,4,105,60.378
+PowerToys Peek,0.97.2,log-32m.log,3,,,1010.645,1083.84,1144.832,unverified,,500.561,27.83,1148.133,4,99,60.4638
+PowerToys Peek,0.97.2,document.pdf,3,,,1324.215,1445.43,1495.871,unverified,,500.158,7.25,1499.176,4,112,60.5773
+PowerToys Peek,0.97.2,video-4k.mp4,3,,,1493.066,1609.934,1493.066,no-window,,500.328,6.677,1499.176,0,0,60.3395
+PowerToys Peek,0.97.2,14-archive-03-large-field-bundle.tar.gz,3,,,1477.367,1729.266,1481.316,no-window,,500.181,6.309,1499.176,0,0,60.2987
+PowerToys Peek,0.97.2,small.txt,3,,,88.062,172.102,127.156,unverified,,500.564,6.146,1499.176,4,109,60.3208
+PowerToys Peek,0.97.2,large.png,3,46.5829,145.3761,470.52,643.109,470.715,verified-file,,500.236,6.274,1499.176,4,108,60.1778
+PowerToys Peek,0.97.2,09-docx-03-large-field-report.docx,3,,,468.551,642.73,469.18,unverified,,500.572,6.339,1499.176,4,110,60.2302

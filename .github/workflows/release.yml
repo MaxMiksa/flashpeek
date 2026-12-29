@@ -1,0 +1,136 @@
+name: FlashPeek Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flashpeek-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-package:
+    name: Windows C++20 native tests and release package
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - name: Require a version tag
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -notlike 'refs/tags/v*') {
+            throw 'Run this workflow on a version tag: gh workflow run release.yml --ref vX.Y.Z'
+          }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify release tag matches native version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $content = Get-Content -Raw -LiteralPath native/ui/main.cpp
+          if ($content -notmatch '#define FLASHPEEK_NATIVE_VERSION L"([^"]+)"') {
+            throw 'Could not locate FLASHPEEK_NATIVE_VERSION in native/ui/main.cpp.'
+          }
+          $ver = $Matches[1]
+          if ($env:GITHUB_REF_NAME -cne "v$ver") {
+            throw "Release tag ($env:GITHUB_REF_NAME) must match FLASHPEEK_NATIVE_VERSION (v$ver)."
+          }
+          "RELEASE_VERSION=$ver" >> $env:GITHUB_ENV
+      - name: Verify generated design tokens are up to date
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\scripts\Generate-DesignTokens.ps1
+          git diff --exit-code native/core/DesignTokensGenerated.h
+      - name: Run native tests
+        shell: pwsh
+        run: .\scripts\Test-Native.ps1
+      - name: Build LTCG release package and checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\scripts\Build-Native.ps1 -OutputDir .\dist\release -PackageZip
+          Set-Location .\dist\release
+          Copy-Item -LiteralPath FlashPeek-Native.zip -Destination FlashPeek.zip -Force
+          $tag = [Uri]::EscapeDataString($env:GITHUB_REF_NAME)
+          $releaseUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases"
+          $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath FlashPeek.zip).Hash.ToLowerInvariant()
+          @{
+            version = $env:RELEASE_VERSION
+            installerUrl = "$releaseUrl/download/$tag/FlashPeek.zip"
+            sha256 = $zipHash
+            notes = "$releaseUrl/tag/$tag"
+          } | ConvertTo-Json | Set-Content -LiteralPath flashpeek-update.json -Encoding utf8NoBOM
+          $checksums = foreach ($file in 'FlashPeek.zip', 'flashpeek-update.json') {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+            "$hash  $file"
+          }
+          ($checksums -join "`n") + "`n" | Set-Content -LiteralPath SHA256SUMS.txt -Encoding ascii -NoNewline
+      - name: Upload verified release assets
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: FlashPeek-Windows-x64
+          path: |
+            dist/release/FlashPeek.zip
+            dist/release/SHA256SUMS.txt
+            dist/release/flashpeek-update.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 5
+          compression-level: 0
+
+  draft-release:
+    name: Upload assets to a GitHub Release draft
+    needs: windows-package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release assets
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: FlashPeek-Windows-x64
+          path: release-assets
+      - name: Verify release checksums
+        working-directory: release-assets
+        shell: bash
+        run: sha256sum --check --strict SHA256SUMS.txt
+      - name: Create or refresh the Release draft
+        working-directory: release-assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          refs=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_REF" "$GITHUB_REF^{}")
+          if ! awk -v sha="$GITHUB_SHA" '$1 == sha { found = 1 } END { exit !found }' <<< "$refs"; then
+            echo "Release tag no longer matches this run: $GITHUB_REF" >&2
+            exit 1
+          fi
+
+          state=$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' |
+            jq -sr --arg tag "$GITHUB_REF_NAME" '
+              [.[][] | select(.tag_name == $tag) | .draft] |
+              if length == 0 then "missing"
+              elif length == 1 then .[0]
+              else error("Multiple releases match this tag") end')
+          assets=(FlashPeek.zip flashpeek-update.json SHA256SUMS.txt)
+          case "$state" in
+            missing)
+              gh release create --draft=true --verify-tag --generate-notes -- "$GITHUB_REF_NAME" "${assets[@]}"
+              ;;
+            true)
+              gh release upload --clobber -- "$GITHUB_REF_NAME" "${assets[@]}"
+              ;;
+            *)
+              echo "Refusing to modify an already published release: $GITHUB_REF_NAME" >&2
+              exit 1
+              ;;
+          esac

@@ -1,0 +1,344 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1370" viewBox="0 0 1000 1370" role="img" aria-labelledby="title desc">
+<title id="title">Preview v1.1 · Full Windows 11 results</title>
+<desc id="desc">Cold standby, opening time and private memory for twelve files. Only confirmed matching previews are plotted. Source-only timings are separate.</desc>
+<style>text {font-family:"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}</style>
+<rect x="0.5" y="0.5" width="999" height="1369" rx="14" fill="#09090B" stroke="#27272A" stroke-width="1"/>
+<text x="24" y="36" fill="#FAFAFA" font-size="23" font-weight="700" text-anchor="start">Preview v1.1  ·  Full results</text>
+<text x="975" y="35" fill="#B9B9C3" font-size="15" font-weight="500" text-anchor="end">Windows 11   /   100 Hz   /   3 attempts per file</text>
+<text x="24" y="65" fill="#B9B9C3" font-size="15" font-weight="400" text-anchor="start">12 files  ·  Same PC  ·  Lower is better  ·  Each row uses a separate linear scale from zero</text>
+<rect x="16" y="90" width="968" height="35" fill="#1A1A1E" rx="7"/>
+<text x="28" y="114" fill="#FAFAFA" font-size="17" font-weight="700" text-anchor="start">Cold standby</text>
+<text x="971" y="113" fill="#B9B9C3" font-size="14" font-weight="500" text-anchor="end">MiB</text>
+<text x="28" y="150" fill="#B9B9C3" font-size="15" font-weight="600" text-anchor="start">Metric</text>
+<text x="195" y="150" fill="#5EEAD4" font-size="15" font-weight="700" text-anchor="start">FlashPeek (Smart)</text>
+<text x="392" y="150" fill="#FAFAFA" font-size="15" font-weight="700" text-anchor="start">WinQuickLook</text>
+<text x="589" y="150" fill="#FAFAFA" font-size="15" font-weight="700" text-anchor="start">QuickLook</text>
+<text x="786" y="150" fill="#FAFAFA" font-size="15" font-weight="700" text-anchor="start">PowerToys Peek</text>
+<rect x="16" y="158" width="968" height="38" rx="4" fill="#111113"/>
+<text x="28" y="182" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">Working set</text>
+<rect x="195" y="174" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="174" width="0.105" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="182" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">0.2</text>
+<rect x="392" y="174" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="392" y="174" width="72.405" height="6" rx="2" fill="#9FA6B5"/>
+<text x="566" y="182" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">107.7</text>
+<rect x="589" y="174" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="174" width="76.309" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="182" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">113.5</text>
+<rect x="786" y="174" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="174" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="182" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">159.2</text>
+<text x="28" y="220" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">Private memory</text>
+<rect x="195" y="212" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="212" width="2.287" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="220" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">1.8</text>
+<rect x="392" y="212" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="392" y="212" width="101.002" height="6" rx="2" fill="#9FA6B5"/>
+<text x="566" y="220" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">81.1</text>
+<rect x="589" y="212" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="212" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="220" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">85.9</text>
+<rect x="786" y="212" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="212" width="106.046" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="220" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">85.1</text>
+<rect x="16" y="240" width="968" height="35" fill="#1A1A1E" rx="7"/>
+<text x="28" y="264" fill="#FAFAFA" font-size="17" font-weight="700" text-anchor="start">Open latency</text>
+<text x="971" y="263" fill="#B9B9C3" font-size="14" font-weight="500" text-anchor="end">ms  ·  90% content match for static files</text>
+<text x="28" y="300" fill="#B9B9C3" font-size="15" font-weight="600" text-anchor="start">File</text>
+<text x="195" y="300" fill="#5EEAD4" font-size="15" font-weight="700" text-anchor="start">FlashPeek (Smart)</text>
+<text x="392" y="300" fill="#FAFAFA" font-size="15" font-weight="700" text-anchor="start">WinQuickLook</text>
+<text x="589" y="300" fill="#FAFAFA" font-size="15" font-weight="700" text-anchor="start">QuickLook</text>
+<text x="786" y="300" fill="#FAFAFA" font-size="15" font-weight="700" text-anchor="start">PowerToys Peek</text>
+<rect x="16" y="308" width="968" height="38" rx="4" fill="#111113"/>
+<text x="28" y="332" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">Small text</text>
+<rect x="195" y="324" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="324" width="6.330" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="332" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">23.6</text>
+<text x="392" y="332" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">No window</text>
+<rect x="589" y="324" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="324" width="98.509" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="332" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">367.4</text>
+<rect x="786" y="324" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="324" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="332" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">399.1</text>
+<text x="28" y="370" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">1,400-line TS</text>
+<rect x="195" y="362" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="362" width="4.070" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="370" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">23.3</text>
+<rect x="392" y="362" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="392" y="362" width="13.818" height="6" rx="2" fill="#9FA6B5"/>
+<text x="566" y="370" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">79.0</text>
+<rect x="589" y="362" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="362" width="66.227" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="370" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">378.5</text>
+<rect x="786" y="362" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="362" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="370" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">611.5</text>
+<rect x="16" y="384" width="968" height="38" rx="4" fill="#111113"/>
+<text x="28" y="408" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">Long Markdown</text>
+<rect x="195" y="400" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="400" width="3.690" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="408" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">26.3</text>
+<text x="392" y="408" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">198.8 ms (source)</text>
+<rect x="589" y="400" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="400" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="408" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">763.9</text>
+<rect x="786" y="400" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="400" width="38.005" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="408" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">271.3</text>
+<text x="28" y="446" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">32 MiB log</text>
+<rect x="195" y="438" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="438" width="0.268" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="446" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">24.9</text>
+<rect x="392" y="438" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="392" y="438" width="8.134" height="6" rx="2" fill="#9FA6B5"/>
+<text x="566" y="446" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">756.7</text>
+<rect x="589" y="438" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="438" width="8.194" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="446" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">762.3</text>
+<rect x="786" y="438" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="438" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="446" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">9953.6</text>
+<rect x="16" y="460" width="968" height="38" rx="4" fill="#111113"/>
+<text x="28" y="484" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">Large CSV</text>
+<rect x="195" y="476" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="476" width="4.478" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="484" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">27.4</text>
+<text x="392" y="484" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">No window</text>
+<rect x="589" y="476" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="476" width="66.420" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="484" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">406.9</text>
+<rect x="786" y="476" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="476" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="484" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">655.5</text>
+<text x="28" y="522" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">12 MP PNG</text>
+<rect x="195" y="514" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="514" width="16.409" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="522" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">58.3</text>
+<rect x="392" y="514" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="392" y="514" width="39.031" height="6" rx="2" fill="#9FA6B5"/>
+<text x="566" y="522" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">138.6</text>
+<rect x="589" y="514" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="514" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="522" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">380.0</text>
+<rect x="786" y="514" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="514" width="51.926" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="522" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">184.4</text>
+<rect x="16" y="536" width="968" height="38" rx="4" fill="#111113"/>
+<text x="28" y="560" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">24 MP JPEG</text>
+<rect x="195" y="552" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="552" width="30.174" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="560" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">116.7</text>
+<text x="392" y="560" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">No window</text>
+<rect x="589" y="552" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="552" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="560" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">413.8</text>
+<rect x="786" y="552" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="552" width="67.631" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="560" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">261.6</text>
+<text x="28" y="598" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">PDF</text>
+<rect x="195" y="590" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="590" width="13.948" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="598" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">152.3</text>
+<text x="392" y="598" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">No window</text>
+<rect x="589" y="590" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="590" width="79.631" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="598" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">869.5</text>
+<rect x="786" y="590" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="590" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="598" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">1168.3</text>
+<rect x="16" y="612" width="968" height="38" rx="4" fill="#111113"/>
+<text x="28" y="636" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">Large DOCX</text>
+<rect x="195" y="628" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="628" width="0.967" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="636" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">29.2</text>
+<text x="392" y="636" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">No window</text>
+<text x="589" y="636" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">Info only</text>
+<rect x="786" y="628" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="628" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="636" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">3234.2</text>
+<text x="28" y="674" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">Large XLSX</text>
+<rect x="195" y="666" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="666" width="107.000" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="674" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">33.7</text>
+<text x="392" y="674" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">No window</text>
+<text x="589" y="674" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">Info only</text>
+<text x="786" y="674" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">1 valid run</text>
+<rect x="16" y="688" width="968" height="38" rx="4" fill="#111113"/>
+<text x="28" y="712" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">TAR.GZ</text>
+<rect x="195" y="704" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="704" width="5.802" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="712" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">36.4</text>
+<text x="392" y="712" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">Info only</text>
+<rect x="589" y="704" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="704" width="72.626" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="712" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">456.0</text>
+<rect x="786" y="704" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="704" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="712" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">671.9</text>
+<text x="28" y="750" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">4K MP4 · first frame</text>
+<rect x="195" y="742" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="742" width="4.372" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="750" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">19.5</text>
+<rect x="392" y="742" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="392" y="742" width="16.772" height="6" rx="2" fill="#9FA6B5"/>
+<text x="566" y="750" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">74.9</text>
+<rect x="589" y="742" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="742" width="30.039" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="750" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">134.2</text>
+<rect x="786" y="742" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="742" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="750" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">478.0</text>
+<rect x="16" y="770" width="968" height="35" fill="#1A1A1E" rx="7"/>
+<text x="28" y="794" fill="#FAFAFA" font-size="17" font-weight="700" text-anchor="start">Private memory</text>
+<text x="971" y="793" fill="#B9B9C3" font-size="14" font-weight="500" text-anchor="end">MiB  ·  500 ms after Space</text>
+<text x="28" y="830" fill="#B9B9C3" font-size="15" font-weight="600" text-anchor="start">File</text>
+<text x="195" y="830" fill="#5EEAD4" font-size="15" font-weight="700" text-anchor="start">FlashPeek (Smart)</text>
+<text x="392" y="830" fill="#FAFAFA" font-size="15" font-weight="700" text-anchor="start">WinQuickLook</text>
+<text x="589" y="830" fill="#FAFAFA" font-size="15" font-weight="700" text-anchor="start">QuickLook</text>
+<text x="786" y="830" fill="#FAFAFA" font-size="15" font-weight="700" text-anchor="start">PowerToys Peek</text>
+<rect x="16" y="838" width="968" height="38" rx="4" fill="#111113"/>
+<text x="28" y="862" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">Small text</text>
+<rect x="195" y="854" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="854" width="0.346" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="862" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">4.2</text>
+<text x="392" y="862" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">No window</text>
+<rect x="589" y="854" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="854" width="28.341" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="862" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">341.4</text>
+<rect x="786" y="854" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="854" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="862" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">1289.1</text>
+<text x="28" y="900" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">1,400-line TS</text>
+<rect x="195" y="892" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="892" width="0.737" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="900" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">4.4</text>
+<rect x="392" y="892" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="392" y="892" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="566" y="900" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">631.9</text>
+<rect x="589" y="892" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="892" width="55.012" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="900" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">324.9</text>
+<rect x="786" y="892" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="892" width="80.758" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="900" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">476.9</text>
+<rect x="16" y="914" width="968" height="38" rx="4" fill="#111113"/>
+<text x="28" y="938" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">Long Markdown</text>
+<rect x="195" y="930" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="930" width="0.342" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="938" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">5.2</text>
+<rect x="392" y="930" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="392" y="930" width="29.966" height="6" rx="2" fill="#9FA6B5"/>
+<text x="566" y="938" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">457.8</text>
+<rect x="589" y="930" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="930" width="21.140" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="938" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">323.0</text>
+<rect x="786" y="930" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="930" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="938" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">1634.7</text>
+<text x="28" y="976" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">32 MiB log</text>
+<rect x="195" y="968" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="968" width="0.916" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="976" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">4.8</text>
+<rect x="392" y="968" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="392" y="968" width="88.168" height="6" rx="2" fill="#9FA6B5"/>
+<text x="566" y="976" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">458.6</text>
+<rect x="589" y="968" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="968" width="59.030" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="976" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">307.0</text>
+<rect x="786" y="968" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="968" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="976" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">556.5</text>
+<rect x="16" y="990" width="968" height="38" rx="4" fill="#111113"/>
+<text x="28" y="1014" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">Large CSV</text>
+<rect x="195" y="1006" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="1006" width="0.197" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="1014" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">4.9</text>
+<text x="392" y="1014" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">No window</text>
+<rect x="589" y="1006" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="1006" width="11.421" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="1014" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">285.1</text>
+<rect x="786" y="1006" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="1006" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="1014" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">2671.3</text>
+<text x="28" y="1052" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">12 MP PNG</text>
+<rect x="195" y="1044" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="1044" width="1.880" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="1052" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">10.4</text>
+<rect x="392" y="1044" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="392" y="1044" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="566" y="1052" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">591.1</text>
+<rect x="589" y="1044" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="1044" width="82.094" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="1052" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">453.5</text>
+<rect x="786" y="1044" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="1044" width="85.171" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="1052" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">470.5</text>
+<rect x="16" y="1066" width="968" height="38" rx="4" fill="#111113"/>
+<text x="28" y="1090" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">24 MP JPEG</text>
+<rect x="195" y="1082" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="1082" width="1.292" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="1090" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">9.4</text>
+<text x="392" y="1090" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">No window</text>
+<rect x="589" y="1082" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="1082" width="84.271" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="1090" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">611.1</text>
+<rect x="786" y="1082" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="1082" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="1090" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">775.9</text>
+<text x="28" y="1128" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">PDF</text>
+<rect x="195" y="1120" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="1120" width="0.971" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="1128" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">4.5</text>
+<text x="392" y="1128" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">No window</text>
+<rect x="589" y="1120" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="1120" width="82.571" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="1128" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">381.5</text>
+<rect x="786" y="1120" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="1120" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="1128" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">494.4</text>
+<rect x="16" y="1142" width="968" height="38" rx="4" fill="#111113"/>
+<text x="28" y="1166" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">Large DOCX</text>
+<rect x="195" y="1158" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="1158" width="1.361" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="1166" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">4.5</text>
+<text x="392" y="1166" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">No window</text>
+<text x="589" y="1166" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">Info only</text>
+<rect x="786" y="1158" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="1158" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="1166" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">350.9</text>
+<text x="28" y="1204" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">Large XLSX</text>
+<rect x="195" y="1196" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="1196" width="107.000" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="1204" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">4.4</text>
+<text x="392" y="1204" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">No window</text>
+<text x="589" y="1204" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">Info only</text>
+<text x="786" y="1204" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">1 valid run</text>
+<rect x="16" y="1218" width="968" height="38" rx="4" fill="#111113"/>
+<text x="28" y="1242" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">TAR.GZ</text>
+<rect x="195" y="1234" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="1234" width="0.824" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="1242" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">4.4</text>
+<text x="392" y="1242" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">Info only</text>
+<rect x="589" y="1234" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="1234" width="76.374" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="1242" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">403.4</text>
+<rect x="786" y="1234" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="1234" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="1242" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">565.2</text>
+<text x="28" y="1280" fill="#FAFAFA" font-size="15" font-weight="500" text-anchor="start">4K MP4</text>
+<rect x="195" y="1272" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="195" y="1272" width="0.519" height="6" rx="2" fill="#5EEAD4"/>
+<text x="369" y="1280" fill="#5EEAD4" font-size="15" font-weight="600" text-anchor="end">4.7</text>
+<rect x="392" y="1272" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="392" y="1272" width="97.194" height="6" rx="2" fill="#9FA6B5"/>
+<text x="566" y="1280" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">884.5</text>
+<rect x="589" y="1272" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="589" y="1272" width="107.000" height="6" rx="2" fill="#9FA6B5"/>
+<text x="763" y="1280" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">973.7</text>
+<rect x="786" y="1272" width="107.000" height="6" rx="2" fill="#303139"/>
+<rect x="786" y="1272" width="51.904" height="6" rx="2" fill="#9FA6B5"/>
+<text x="960" y="1280" fill="#FAFAFA" font-size="15" font-weight="600" text-anchor="end">472.3</text>
+<text x="24" y="1323" fill="#FAFAFA" font-size="14" font-weight="500" text-anchor="start">No window = no preview before timeout. Info only = file properties. Neither is treated as a successful open.</text>
+<text x="24" y="1348" fill="#B9B9C3" font-size="14" font-weight="400" text-anchor="start">4K uses the first nonblank preview frame, not playback. Peek includes its host. WinQuickLook shows Markdown source.</text>
+</svg>

@@ -1,0 +1,41 @@
+name: Bug report / 问题反馈
+description: Report unexpected behavior using a synthetic sample / 用合成样本描述异常
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Public report. Remove personal files, paths and clipboard data. **[Report vulnerabilities privately](https://github.com/MaxMiksa/flashpeek/security/advisories/new)**.
+        此处公开可见，请勿上传真实文件、私人路径及剪贴板内容。安全漏洞请使用上方私密渠道。
+  - type: input
+    id: environment
+    attributes:
+      label: FlashPeek version, Windows build and tray mode / 软件版本、系统版本及常驻模式
+      placeholder: "v0.3.1 · Windows 11 x64 · Smart"
+    validations:
+      required: true
+  - type: dropdown
+    id: entry
+    attributes:
+      label: Entry point / 入口
+      multiple: true
+      options:
+        - Explorer or desktop / 资源管理器或桌面
+        - CLI / 命令行
+        - Clipboard / 剪贴板
+        - Host snapshot / 宿主快照
+        - Other / 其他
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps, file type and approximate size / 复现步骤、格式和大致大小
+      description: Give steps to create a small synthetic example. 请说明如何构造脱敏样本。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual result / 预期与实际结果
+    validations:
+      required: true

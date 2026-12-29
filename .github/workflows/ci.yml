@@ -1,0 +1,62 @@
+name: FlashPeek CI
+
+on:
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'assets/screenshots/**'
+      - 'assets/charts/**'
+      - 'assets/videos/**'
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'assets/screenshots/**'
+      - 'assets/charts/**'
+      - 'assets/videos/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flashpeek-ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows-native:
+    name: Windows C++20 native tests and portable package
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify generated design tokens are up to date
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\scripts\Generate-DesignTokens.ps1
+          git diff --exit-code native/core/DesignTokensGenerated.h
+      - name: Run native tests
+        shell: pwsh
+        run: .\scripts\Test-Native.ps1
+      - name: Build LTCG release binaries and portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\scripts\Build-Native.ps1 -OutputDir .\dist\release -PackageZip
+          Copy-Item -LiteralPath .\dist\release\FlashPeek-Native.zip -Destination .\dist\release\FlashPeek.zip -Force
+          if (!(Test-Path -LiteralPath .\dist\release\FlashPeek.zip -PathType Leaf)) {
+            throw 'FlashPeek.zip was not produced.'
+          }
+      - name: Upload portable build artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: FlashPeek-Windows-x64
+          path: dist/release/FlashPeek.zip
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0

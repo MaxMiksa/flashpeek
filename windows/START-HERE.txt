@@ -1,0 +1,21 @@
+FlashPeek — Windows x64
+
+1. 将整个 ZIP 解压到新文件夹。升级前请先保存修改并从托盘退出旧版。
+2. 双击 FlashPeek.exe。看到托盘图标即可，不会弹出主窗口。
+3. 在资源管理器或桌面选中文件，按空格预览，按 Esc 关闭。
+
+FlashPeekWorker.exe 是辅助程序，请留在同一目录，不要单独启动。
+原生版不再需要 FlashPeekHotkey.exe。请勿同时运行旧版监听程序。
+提示：编辑常见源码时会自动保存。仅查看 HTML 源码请使用：
+FlashPeek.exe --wait --read-only file.html
+
+1. Extract the entire ZIP to a new folder. If upgrading, save edits and exit the old tray app first.
+2. Double-click FlashPeek.exe. Look for the tray icon; no main window opens.
+3. Select a file in Explorer or on the desktop, press Space to preview, then Esc to close.
+
+Keep FlashPeekWorker.exe beside FlashPeek.exe. Do not launch the worker separately.
+The native version replaces FlashPeekHotkey.exe. Do not run both listeners.
+Common source files autosave when edited. For read-only HTML source, use:
+FlashPeek.exe --wait --read-only file.html
+
+https://github.com/MaxMiksa/flashpeek
