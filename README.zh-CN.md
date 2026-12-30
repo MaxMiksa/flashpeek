@@ -47,10 +47,10 @@ https://github.com/user-attachments/assets/517e9235-564e-4878-a099-95667c4eca1e
 
 | 解压后看到的文件 | 双击运行 |
 | :--- | :--- |
-| 有 `FlashPeekWorker.exe`（原生版，如 v0.3.1） | **`FlashPeek.exe`**，让 `FlashPeekWorker.exe` 留在同一目录，无需单独启动 |
+| 有 `FlashPeekWorker.exe`（原生版，如 v0.4.0） | **`FlashPeek.exe`**，让 `FlashPeekWorker.exe` 留在同一目录，无需单独启动 |
 | 有 `FlashPeekHotkey.exe`（v0.2.6） | **`FlashPeekHotkey.exe`**，不是同目录的 `FlashPeek.exe` |
 
-[PowerShell 安装脚本](install.ps1) 仅适用于提供 `FlashPeek-Setup.exe` 的版本。下文介绍**原生版 v0.3.1**，旧版快捷键和保存规则可能不同。
+[PowerShell 安装脚本](install.ps1) 仅适用于提供 `FlashPeek-Setup.exe` 的版本。下文介绍**原生版 v0.4.0**，旧版快捷键和保存规则可能不同。
 
 ### 三步上手
 
@@ -96,9 +96,10 @@ https://github.com/user-attachments/assets/517e9235-564e-4878-a099-95667c4eca1e
 | **Office 文档（只读）** | 零 Office/WPS 依赖原生解析 `.docx`、`.xlsx`（多工作表、样式与合并单元格）、`.pptx`（幻灯片大纲）；对旧版 `.doc` / `.xls` / `.ppt` 提供轻量文本提取 |
 | **SQLite（只读）** | 浏览 `.sqlite`、`.sqlite3` 和 SQLite `.db` 的数据表；每表最多预览 200 行、16 列，BLOB 仅显示大小 |
 | **Jupyter Notebook（只读）** | 浏览 `.ipynb` v4 的 Markdown、代码和已保存的输出，不执行单元格 |
+| **电子书与开放文档（只读）** | 提取 EPUB 中的 XHTML 正文和 ODT、ODS、ODP 的文本与表格，不还原原始版式 |
 | **PDF** | 多页按需渲染、缩放、页码跳转、可折叠缩略图侧边栏与按页提取可选文本 |
 | **Graphviz（只读）** | `.dot` / `.gv` 显示源码；支持的简单图还显示节点数与边数，不生成布局图 |
-| **图片、矢量图与字体** | JPEG、PNG、WebP、BMP、GIF、ICO、TIFF、SVG、系统解码器支持的 HEIC/AVIF、部分相机 RAW 内嵌预览；支持 `.ttf` / `.otf` 字体预览 |
+| **图片、矢量图与字体** | JPEG、PNG、WebP、BMP、GIF、ICO、TIFF、SVG、RGB 或灰度 PSD 合成图、系统解码器支持的 HEIC/AVIF、部分相机 RAW 内嵌预览；支持 `.ttf` / `.otf` 字体预览 |
 | **音频与视频** | MP3、WAV、M4A、FLAC、OGG、AAC、WMA、MP4、M4V、MOV、WebM、MKV、AVI、WMV 等，播放取决于系统解码器。支持进度、音量、视频逐帧步进（`,` / `.`）和复制当前帧 |
 | **文件夹与压缩包（只读）** | 文件夹概览与逐级浏览；查看 ZIP、RAR、7z、TAR、TGZ、ISO 等目录或 GZ、BZ2、XZ 等压缩文件信息。当前不直接打开包内文件 |
 

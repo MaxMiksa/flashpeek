@@ -47,10 +47,10 @@ Download [**FlashPeek.zip**](https://github.com/MaxMiksa/flashpeek/releases/late
 
 | In the extracted folder | Double-click |
 | :--- | :--- |
-| `FlashPeekWorker.exe` is present (native builds such as v0.3.1) | **`FlashPeek.exe`**. Leave `FlashPeekWorker.exe` beside it; do not launch the worker separately. |
+| `FlashPeekWorker.exe` is present (native builds such as v0.4.0) | **`FlashPeek.exe`**. Leave `FlashPeekWorker.exe` beside it; do not launch the worker separately. |
 | `FlashPeekHotkey.exe` is present (v0.2.6) | **`FlashPeekHotkey.exe`**, not the `FlashPeek.exe` beside it |
 
-The [PowerShell installer](install.ps1) only works with releases that include `FlashPeek-Setup.exe`. The instructions below describe **native v0.3.1**; older builds may use different shortcuts and save rules.
+The [PowerShell installer](install.ps1) only works with releases that include `FlashPeek-Setup.exe`. The instructions below describe **native v0.4.0**; older builds may use different shortcuts and save rules.
 
 ### Basic workflow
 
@@ -96,9 +96,10 @@ Select multiple local files in File Explorer and press **`Space`** to start at t
 | **Office (Read-only)** | `.docx`, `.xlsx` (multi-sheet, styles, merged cells), `.pptx` (slide outline) with zero Office/WPS dependency; bounded text extraction for legacy `.doc` / `.xls` / `.ppt` |
 | **SQLite (Read-only)** | Browse tables in `.sqlite`, `.sqlite3`, and SQLite `.db` files; up to 200 rows and 16 columns per table, with BLOB sizes instead of contents |
 | **Jupyter Notebooks (Read-only)** | Browse Markdown, code, and saved outputs in v4 `.ipynb` files without executing cells |
+| **E-books & OpenDocument (read-only)** | Extract text from EPUB XHTML chapters and text and tables from ODT, ODS and ODP files without reproducing the original layout |
 | **PDF** | On-demand multi-page rendering, zoom, page jump, collapsible thumbnail sidebar, and per-page selectable text extraction |
 | **Graphviz (read-only)** | `.dot` / `.gv` source with node and edge counts for supported simple graphs, not a rendered layout |
-| **Images, Vector & Fonts** | JPEG, PNG, WebP, BMP, GIF, ICO, TIFF, SVG, HEIC/AVIF with installed codecs, embedded previews from some camera RAW files, and `.ttf` / `.otf` fonts |
+| **Images, Vector & Fonts** | JPEG, PNG, WebP, BMP, GIF, ICO, TIFF, SVG, flattened RGB or grayscale PSD previews, HEIC/AVIF with installed codecs, embedded previews from some camera RAW files, and `.ttf` / `.otf` fonts |
 | **Audio & Video** | MP3, WAV, M4A, FLAC, OGG, AAC, WMA, MP4, M4V, MOV, WebM, MKV, AVI, and WMV, subject to Windows codec support. Seek, adjust volume, step video frames (`,` / `.`), or copy the current frame. |
 | **Folders & Archives (read-only)** | Browse folders, inspect ZIP, RAR, 7z, TAR, TGZ, and ISO listings, and view GZ, BZ2, and XZ metadata. Archive entries cannot be opened directly. |
 

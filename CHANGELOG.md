@@ -2,8 +2,10 @@
 
 For downloads and earlier builds, see [Releases](https://github.com/MaxMiksa/flashpeek/releases). / 下载与早期版本见发布页。
 
-## Unreleased / 尚未发布
+## 0.4.0
 
+- Preview flattened RGB and grayscale PSD images and extract read-only text from EPUB documents. / 支持预览 RGB 和灰度 PSD 的合成图，并以只读方式提取 EPUB 文本。
+- Load worksheets on demand and limit buffered reads for large images. / 按需加载工作表，限制大图读取缓冲区。
 - Explorer previews start on Space key-down. Reuse verified Explorer views, defer workbook tab preparation, and reclaim inactive previews. / 按下空格即触发预览，复用已验证的资源管理器视图，延后工作表标签准备并回收闲置预览资源。
 - Preview v1.1 publishes desktop measurements and trial data for the identified build, not a new measurement of the released ZIP. / 公开指定构建的桌面测量与逐次数据，并非已发布 ZIP 的复测。
 - Portable packages now include icon attribution and a third-party notice index. / 便携包新增图标署名与第三方声明索引。
